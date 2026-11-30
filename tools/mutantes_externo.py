@@ -75,6 +75,24 @@ MUTANTS = (
         "        # Answered only once the last observation the disk sent is settled: read and\n",
     ),
     Mutant(
+        "E4C3-19: the barrier of a retirement ignored",
+        SOURCE,
+        'if disk not in self.state["discos"] and seen in retired.get("barrera", []):',
+        'if False and disk not in self.state["discos"] and seen in retired.get("barrera", []):',
+    ),
+    Mutant(
+        "E4C3-02, model of the PC: an observation without its dependencies",
+        MODEL,
+        '                "dependencias": held,\n',
+        '                "dependencias": [],\n',
+    ),
+    Mutant(
+        "E4C3-01, model of the PC: an answer from other bytes",
+        MODEL,
+        "data[offset : offset + length]",
+        "data[offset + 1 : offset + 1 + length]",
+    ),
+    Mutant(
         "E4C3-16, model of the PC: the closing only when a resynchronization was answered",
         MODEL,
         "        close = True  # the closing goes with every observation\n",

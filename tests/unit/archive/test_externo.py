@@ -4,6 +4,7 @@ points 2, 4 and 7): a fake catalog stands for the three queries of the verifier.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -879,6 +880,70 @@ def test_the_identity_of_a_file_does_not_depend_on_the_loop_device(
     report = s.run()
     assert set(s.state()["discos"]) == {OTHER}
     assert any("was retired" in r for r in report.rejected), report
+
+
+def fail_reading(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """The metadata of one file of recibos/ cannot be read (EIO), by open and by lstat."""
+    real_open, real_lstat = os.open, os.lstat
+
+    def opening(path: Any, *args: Any, **kwargs: Any) -> int:
+        if str(path).endswith(name):
+            raise OSError(errno.EIO, "Input/output error", str(path))
+        return real_open(path, *args, **kwargs)
+
+    def lstating(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path).endswith(name):
+            raise OSError(errno.EIO, "Input/output error", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(externo.os, "open", opening)
+    monkeypatch.setattr(externo.os, "lstat", lstating)
+
+
+def test_a_retirement_that_cannot_read_a_receipt_stops_and_can_be_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C3-19: the identity of a pending receipt of the disk cannot be read during the
+    retirement. The retirement stops, and the private and public states are as before; a
+    run does not record that file either. Once it can be read, the retirement, repeated,
+    includes it, and the disk stays retired; a file put there afterwards admits it again."""
+    s = Setup(tmp_path)
+    g2 = str(uuid.UUID("2c8e7cde-ccfe-4c3e-8c6e-bc9e0ccecc5e"))
+    s.add_generation(g2, date(2026, 11, 23))
+    s.send("recibo_a.json", s.receipt(disk=DISK))
+    s.send("recibo_b.json", s.receipt(disk=OTHER))
+    s.run()
+    pending = s.receipts / "recibo_a_g2.json"
+    put_in_place(pending, json.dumps(s.receipt(disk=DISK, generation=g2)).encode())
+
+    def snapshot() -> dict[str, bytes]:
+        return {
+            str(p.relative_to(s.base)): p.read_bytes()
+            for p in sorted(s.base.rglob("*"))
+            if p.is_file()
+        }
+
+    before = snapshot()
+    with monkeypatch.context() as patched:
+        fail_reading(patched, pending.name)
+        with pytest.raises(OSError):
+            s.verifier().retire_disk(DISK)
+        assert snapshot() == before  # nothing saved, nothing published
+        report = s.run()  # a run while it cannot be read: rejected, not recorded
+        assert any("cannot be opened now" in r for r in report.rejected), report
+        assert pending.name not in s.state()["procesados"]
+    assert set(s.state()["discos"]) == {DISK, OTHER}
+    s.verifier().retire_disk(DISK)  # repeated, once it can be read
+    s.send("recibo_c.json", s.receipt(disk=THIRD))
+    report = s.run()
+    assert set(s.state()["discos"]) == {OTHER, THIRD}
+    assert any("was retired" in r for r in report.rejected), report
+    s.verifier().retire_disk(THIRD)
+    s.run()
+    assert set(s.state()["discos"]) == {OTHER}
+    put_in_place(pending, pending.read_bytes())  # put there after the retirement
+    assert s.run().accepted == [g2]
+    assert set(s.state()["discos"]) == {OTHER, DISK}
 
 
 def test_a_file_still_being_sent_under_a_temporary_name_is_never_read(tmp_path: Path) -> None:

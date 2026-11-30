@@ -38,6 +38,7 @@ It never inserts ``elegible_para_exclusion_backup``: that comes with stage E4c-4
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -80,6 +81,11 @@ class Ignored(Rejected):
     """Not even read: a link, a directory, a file of another owner or too big."""
 
 
+class Unreadable(Exception):
+    """A file of recibos/ whose bytes or identity could not be read now: nothing is recorded
+    of it, and the next run tries it again (E4C3-19)."""
+
+
 class NotAdmitted(Rejected):
     """Refused only because of which disks are admitted: looked at again when that set
     changes (E4C3-12)."""
@@ -115,29 +121,42 @@ def _disk(value: object) -> str:
 FS_IOC_GETVERSION = 0x80087601  # _IOR('v', 1, long): the generation of an inode (ext4)
 
 
+# The answers of a file system that has no generation of inodes, always the same for it.
+_NO_GENERATION = frozenset(
+    {errno.ENOTTY, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", -1)}
+)
+# What opening a file of recibos/ answers when it is not a regular file this service may open
+# (a link, a directory, a file it may not read): its identity comes from lstat.
+_NOT_OPENED = frozenset({errno.ELOOP, errno.EISDIR, errno.EACCES, errno.EPERM})
+
+
 def _generation(descriptor: int) -> str:
     """The generation of the inode, which ext4 gives anew each time an inode is allocated, so
-    that a new file never takes the identity of a deleted one; ``-`` where there is none."""
+    that a new file never takes the identity of a deleted one; ``-`` where the file system
+    has none. Any other error is raised: an identity is never half computed (E4C3-19)."""
     try:
         import fcntl  # only on Linux, as the server
     except ImportError:
         return "-"
     try:
         answer = fcntl.ioctl(descriptor, FS_IOC_GETVERSION, bytes(8))
-    except OSError:
-        return "-"
+    except OSError as error:
+        if error.errno in _NO_GENERATION:
+            return "-"
+        raise
     return str(int.from_bytes(answer[:4], "little"))
 
 
 def _filesystem(where: int | Path) -> str | None:
     """The identity of the file system, kept across mounts: its ``f_fsid``, which ext4
     derives from the UUID of its superblock, so that mounting the same image of recibos/ on
-    another loop device does not change it. None where there is no statvfs (Windows)."""
+    another loop device does not change it. None where there is no statvfs (Windows); an
+    error of the file system is raised."""
     try:
-        found = os.fstatvfs(where) if isinstance(where, int) else os.statvfs(where)
-    except (AttributeError, OSError):
+        query = os.fstatvfs if isinstance(where, int) else os.statvfs
+    except AttributeError:
         return None
-    return f"fs{found.f_fsid}"
+    return f"fs{query(where).f_fsid}"  # type: ignore[arg-type]
 
 
 def _stamp(info: os.stat_result, generation: str = "-", filesystem: str | None = None) -> str:
@@ -152,14 +171,20 @@ def _stamp(info: os.stat_result, generation: str = "-", filesystem: str | None =
 
 
 def _identity(path: Path) -> str | None:
-    """The stamp of whatever ``path`` is, without following a link."""
+    """The stamp of whatever ``path`` is, without following a link. None only when it is
+    gone; when its identity cannot be read, the error is raised, so that no caller ever
+    takes "unreadable" for "gone" (E4C3-19)."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(path, flags)
-    except OSError:
-        try:  # a link, or what this system does not open: its lstat
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno not in _NOT_OPENED:
+            raise
+        try:  # a link, a directory, or a file this service may not read: its lstat
             return _stamp(os.lstat(path), "-", _filesystem(path.parent))
-        except OSError:
+        except FileNotFoundError:
             return None
     try:
         return _stamp(os.fstat(descriptor), _generation(descriptor), _filesystem(descriptor))
@@ -175,20 +200,29 @@ def _opened(path: Path, owner: int | None, limit: int) -> Iterator[tuple[bytes, 
     try:
         descriptor = os.open(path, flags)
     except OSError as error:
+        if error.errno not in _NOT_OPENED and not isinstance(error, FileNotFoundError):
+            raise Unreadable(f"cannot be opened now: {error.strerror}") from error
         raise Ignored(f"cannot open without following links: {error.strerror}") from error
     try:
-        info = os.fstat(descriptor)
+        try:
+            info = os.fstat(descriptor)
+        except OSError as error:
+            raise Unreadable(f"cannot be read now: {error.strerror}") from error
         if not stat.S_ISREG(info.st_mode):
             raise Ignored("not a regular file")
         if owner is not None and info.st_uid != owner:
             raise Ignored("not a file of kbot_sync")
         if info.st_size > limit:
             raise Ignored(f"bigger than {limit} bytes")
-        with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            content = handle.read(limit + 1)
+        try:
+            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                content = handle.read(limit + 1)
+            seen = _stamp(info, _generation(descriptor), _filesystem(descriptor))
+        except OSError as error:
+            raise Unreadable(f"cannot be read now: {error.strerror}") from error
         if len(content) > limit:
             raise Ignored(f"bigger than {limit} bytes")
-        yield content, _stamp(info, _generation(descriptor), _filesystem(descriptor))
+        yield content, seen
     finally:
         os.close(descriptor)
 
@@ -392,7 +426,10 @@ class Verifier:
         entry = self.state["procesados"].get(name)
         if not entry or "sello" not in entry:
             return False
-        seen = _identity(self.receipts / name)
+        try:
+            seen = _identity(self.receipts / name)
+        except OSError:
+            return False  # unreadable now: _one tries it, and records nothing if it fails
         return seen is None or seen == entry["sello"]  # gone since the listing: nothing to do
 
     def _one(
@@ -429,7 +466,10 @@ class Verifier:
                 else:
                     raise Rejected(f"unknown kind {kind!r}")
         except Ignored as error:
-            seen = _identity(path)  # recorded, so that it is not looked at again until it changes
+            try:  # recorded, so that it is not looked at again until it changes
+                seen = _identity(path)
+            except OSError:
+                seen = None  # unreadable now: not recorded, tried again in the next run
             if seen is not None:
                 processed[name] = {"sha256": None, "sello": seen, "fecha": self._today()}
             report.rejected.append(f"{name}: {error}")
@@ -440,6 +480,8 @@ class Verifier:
             report.rejected.append(f"{name}: {error}")
         except (ValueError, KeyError, TypeError) as error:
             report.rejected.append(f"{name}: malformed: {error}")
+        except Unreadable as error:  # nothing recorded: the next run tries it again
+            report.rejected.append(f"{name}: {error}")
 
     def _today(self) -> str:
         return self.clock().astimezone(UTC).date().isoformat()
@@ -501,6 +543,9 @@ class Verifier:
         # moment of the retirement, processed or still pending, so that none of them admits
         # this disk again. Only a file put there afterwards can. It is bounded by the files
         # there were then, and an identity is never taken by a later file.
+        # A file whose identity cannot be read stops the retirement here, before anything
+        # is saved or published: a barrier is complete or there is none. Only a file that is
+        # gone is left out. The retirement can be repeated once the reading works.
         barrier = {
             seen
             for name in os.listdir(self.receipts)
@@ -740,8 +785,12 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command == "retirar-disco":
         if not arguments.disk:
             parser.error("retirar-disco needs the identifier of the disk")
-        with exclusive(BASE / "privado"):
-            verifier.retire_disk(arguments.disk)
+        try:
+            with exclusive(BASE / "privado"):
+                verifier.retire_disk(arguments.disk)
+        except OSError as error:  # nothing saved nor published: it can be repeated
+            log.error("disk_not_retired", disk=arguments.disk, error=str(error))
+            return 1
         log.info("disk_retired", disk=arguments.disk)
         return 0
     with exclusive(BASE / "privado"):

@@ -946,6 +946,49 @@ def test_a_retirement_that_cannot_read_a_receipt_stops_and_can_be_repeated(
     assert set(s.state()["discos"]) == {OTHER, DISK}
 
 
+def test_unreadable_files_never_stop_the_ones_that_can_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C3-20: the first 1,000 files of the queue cannot be opened (EIO, lasting), and a
+    newer observation of the point comes after them. With the error still there, a run
+    reaches that observation without more than 1,000 attempts, and no unreadable file is
+    acknowledged; once they can be read, they are processed."""
+    s = Setup(tmp_path)
+    s.send(f"recibo_{GENERATION}.json", s.receipt())  # admits the disk
+    h = "caliente-20261127T004000Z"
+    dump, manifest = b"hot", manifest_of(h, [])
+    register(s, h, dump, manifest)
+    s.send(POINT, point(h, dump, manifest, [], 1))
+    s.run()
+    receipt = s.receipt()
+    for n in range(externo.PER_RUN):
+        s.send(f"recibo_{n:04d}.json", receipt)
+    s.send(POINT, point(h, dump, manifest, [], 2) | {"copia": None})
+    real_open = os.open
+    attempts: list[str] = []
+
+    def opening(path: Any, *args: Any, **kwargs: Any) -> int:
+        name = Path(path).name
+        if name.startswith("recibo_") and name[7:11].isdigit():
+            attempts.append(name)
+            raise OSError(errno.EIO, "Input/output error", str(path))
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(externo.os, "open", opening)
+        for _ in range(3):
+            attempts.clear()
+            s.run()
+            assert len(attempts) <= externo.PER_RUN
+        assert s.state()["discos"][DISK]["observacion"] == 2  # reached
+        assert s.state()["discos"][DISK]["punto"] is None
+        acknowledged = json.loads((s.base / "publico" / "procesados.json").read_text("utf-8"))
+        assert not any(n[7:11].isdigit() for n in acknowledged if n.startswith("recibo_"))
+    s.run()  # the error is gone
+    assert len(s.state()["ilegibles"]) == 0
+    assert all(f"recibo_{n:04d}.json" in s.state()["procesados"] for n in range(externo.PER_RUN))
+
+
 def test_a_file_still_being_sent_under_a_temporary_name_is_never_read(tmp_path: Path) -> None:
     """Residual of E4C3-16: the PC sends each file as ``.subiendo-<name>`` and renames it;
     until then the verifier does not read it, nor record it."""

@@ -406,13 +406,27 @@ class Verifier:
             self._publish("generaciones.json", index(generations, self._verified_disks()))
             report.published = True
             reads = PER_RUN
-            for name in sorted(os.listdir(self.receipts)):
+            unreadable = self.state.setdefault("ilegibles", {})
+            names = sorted(n for n in os.listdir(self.receipts) if not n.startswith("."))
+            # (Names starting with a dot are still being sent by the PC: never read.)
+            for name in names:
                 if reads == 0:
                     break
-                if name.startswith("."):
-                    continue  # still being sent by the PC under a temporary name: never read
+                if name in unreadable:
+                    continue  # tried below, with what is left (E4C3-20)
                 if self._unchanged(name):
                     continue  # processed and not touched since: not even read (E4C3-13)
+                reads -= 1
+                self._one(conn, name, generations, states, report)
+            # What could not be read before is tried again only with the reads left over, the
+            # longest untried first: it never stops the files that can be read, and each of
+            # them gets its turn (E4C3-20).
+            present = set(names)
+            for name in sorted(
+                (n for n in unreadable if n in present), key=lambda n: (unreadable[n], n)
+            ):
+                if reads == 0:
+                    break
                 reads -= 1
                 self._one(conn, name, generations, states, report)
         self._prune()
@@ -445,6 +459,7 @@ class Verifier:
         processed = self.state["procesados"]
         try:
             with _opened(path, self.owner, limit) as (content, seen):
+                self.state.setdefault("ilegibles", {}).pop(name, None)  # read at last
                 digest = hashlib.sha256(content).hexdigest()
                 # Recorded by its stamp, and dispatched again even when its bytes are the
                 # ones seen before (E4C3-18): what makes a repeated receipt change nothing is
@@ -466,6 +481,7 @@ class Verifier:
                 else:
                     raise Rejected(f"unknown kind {kind!r}")
         except Ignored as error:
+            self.state.setdefault("ilegibles", {}).pop(name, None)
             try:  # recorded, so that it is not looked at again until it changes
                 seen = _identity(path)
             except OSError:
@@ -480,7 +496,8 @@ class Verifier:
             report.rejected.append(f"{name}: {error}")
         except (ValueError, KeyError, TypeError) as error:
             report.rejected.append(f"{name}: malformed: {error}")
-        except Unreadable as error:  # nothing recorded: the next run tries it again
+        except Unreadable as error:  # nothing recorded nor acknowledged; tried again later
+            self.state.setdefault("ilegibles", {})[name] = self.state["ejecucion"]
             report.rejected.append(f"{name}: {error}")
 
     def _today(self) -> str:
@@ -492,9 +509,9 @@ class Verifier:
         disk, is never read again, however long it stays. It stays bounded by the files of
         the 256 MiB of ``recibos/``."""
         present = set(os.listdir(self.receipts))
-        processed = self.state["procesados"]
-        for name in [n for n in processed if n not in present]:
-            del processed[name]
+        for record in (self.state["procesados"], self.state.setdefault("ilegibles", {})):
+            for name in [n for n in record if n not in present]:
+                del record[name]
 
     def _verified_disks(self) -> dict[str, list[str]]:
         """The disks on which each generation is verified and still holds: after a failed

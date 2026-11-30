@@ -3308,6 +3308,29 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
     - **E4C3-10:** en una cuarta visita, el disco ya no tiene ninguna caliente completa, y el servidor se queda sin punto;
     - **E4C3-07:** como `kbot_archive` con el grupo `kbot_upload`, valida un punto leyendo el registro y el manifiesto, y no puede modificar ninguna copia ni leer `/srv/kbot/subidas`. Sin el grupo, no lee el registro;
     - **lo que `kbot_sync` no puede hacer, por el SFTP real:** escribir en `copias/`, `archivo/` o `desafios/`, pasar de 256 MiB en `recibos/`, crear un enlace simbólico o duro, leer `privado`, salir del chroot, abrir una shell o reenviar un puerto.
+- **Las reglas y la prueba de averías** (método aprobado por el propietario el 30 nov 2026). Las garantías de E4c-3 se escriben como reglas comprobables, y una prueba de Hypothesis con estados (`tests/unit/archive/test_externo_model.py`) busca sola combinaciones de fallos.
+  - **La prueba:**
+    - mueve el verificador real y un modelo del protocolo de `sincronizar.ps1`;
+    - el guion real sigue probándose en `tests/unit/pc` y `tests/db`;
+    - en cada secuencia elige unos pocos tipos de fallo y los usa a menudo (*swarm testing*). Los errores de disco, las publicaciones fallidas y las descargas fallidas duran hasta que se apagan;
+    - el servidor se ejecuta varias veces seguidas y lee un solo archivo por ejecución, para que las colas se llenen.
+  - **Las reglas:**
+    - **R1.** Nada se anuncia antes de guardarse: cada acuse, cada desafío y el contador de `discos.json` salen de un estado guardado y confirmado. Se comprueba tras cada ejecución.
+    - **R2.** El contador de observaciones aceptadas nunca retrocede, y el punto aceptado es el de la observación que el PC envió con ese número.
+    - **R3.** Cuando los fallos paran, en pocas visitas y ejecuciones: el PC no está bloqueado, el punto del servidor es la caliente más nueva completa del disco (o ninguna), la generación queda verificada fuera y no queda nada sin leer.
+    - **R4.** El PC nunca pone en su sitio una observación con un número que el servidor ya aceptó, aunque sea en privado y sin publicar.
+    - **R5.** Lo legible se procesa aunque haya ilegibles: la observación del disco se lee en como mucho tres ejecuciones seguidas que terminan. Una ejecución que no puede guardar ni publicar se detiene antes de su trabajo, a propósito.
+  - **Los fallos modelados:**
+    - en el PC: pérdida del estado, descarga fallida de cada referencia, corte en cualquier orden del lote (también dentro de un `put`, tras vaciar el destino), corte antes del último guardado y la visita «a ciegas» (sin estado y con descargas fallidas);
+    - en el servidor: fallo en cada paso del guardado, publicación fallida de cada archivo público y EIO en los archivos de `recibos/`;
+    - alrededor: calientes que el disco gana o pierde, y su observación perdida o vaciada en el servidor.
+  - **Comprobación de la propia prueba** (mutaciones). Se reintroducen, una a una, siete correcciones de las revisiones y se mira si la prueba lo detecta, cada una con 300 secuencias y sin ejemplos guardados de otra:
+    - **detecta 3:** E4C3-09 (acuses antes de guardar), su residual (sin confirmar el estado cargado) y E4C3-10 (el punto no retrocede);
+    - **no detecta 4:** E4C3-21 (respuesta antes de resolver la observación), E4C3-20 (los ilegibles primero) y las dos de E4C3-16 (el cierre solo tras usar la respuesta, y el número guardado por una visita bloqueada). Las cuatro necesitan cadenas de cinco a siete pasos concretos, con dos o tres fallos que duran a la vez, y la búsqueda al azar no las alcanza en 300 secuencias. Cada una tiene su prueba dirigida en `test_externo.py` o en `tests/unit/pc`.
+
+    El revisor revisa si las reglas y el modelo de fallos están completos, y qué falta para que la prueba alcance esas cadenas.
+  - **En la CI** corre con 60 secuencias (`KBOT_MODEL_EXAMPLES` lo sube en local) y la pasa el código de este commit.
+
 - **Lo que queda para la instalación,** con el permiso del propietario:
   - la clave pública de `kbot_sync` y `06_externo.sh`;
   - la primera sincronización real y la siguiente, con los desafíos;
@@ -3792,3 +3815,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 30 nov 2026 | **E4C3-20, corregido** (§13.1, punto 4, «Implementado en E4c-3»). Un archivo ilegible se anota aparte (`ilegibles`), sin acusarse. Cada ejecución lee primero todo lo demás, en su orden, y con las lecturas que sobren reintenta los ilegibles, empezando por el que lleva más tiempo sin intentarse. Prueba: con 1.000 archivos con EIO persistente, la observación posterior se acepta sin pasar de 1.000 intentos por ejecución, ninguno se acusa, y al recuperarse se procesan todos | Claude |
 | 30 nov 2026 | **Decimotercera revisión del código de E4c-3 (commit `6ab15bb`): APROBABLE CON CORRECCIONES.** **E4C3-20, RESUELTO:** el punto sano avanza con 1.501 ilegibles delante, se respeta el cupo y la recuperación funciona. **E4C3-21** (MEDIO): la resincronización podía contestarse con el contador aceptado mientras una observación anterior del disco seguía ilegible. Al recuperarse y aceptarse en privado, con `discos.json` sin publicar, el guion usaba la respuesta vieja y repetía un número; el servidor conservaba el punto perdido. Revisó las transiciones alrededor y no ve más. **Verificación del revisor:** los 328 archivos del ZIP y el diff; dos visitas del guion entero con Windows PowerShell 5.1 | Revisor |
 | 30 nov 2026 | **E4C3-21, corregido** (§13.1, punto 4, «Implementado en E4c-3»). Una petición de resincronización solo se contesta cuando la última observación del disco no está o está procesada tal como está ahora. Si no, se aplaza sin anotarse y se vuelve a mirar en la ejecución siguiente. Prueba: con la observación 2 ilegible, ninguna de tres ejecuciones publica el nonce con el contador 1; cuando se acepta, la respuesta llega con el 2, la observación 3 se acepta y la antigua sigue rechazada | Claude |
+| 30 nov 2026 | **Las reglas y la prueba de averías de E4c-3** (§13.1, punto 4, «Implementado en E4c-3»), por el método que el propietario aprobó ese día: garantías escritas como reglas comprobables (R1 a R5) y una prueba de Hypothesis con estados que combina al azar los fallos de las revisiones. Pasa con el código actual. Comprobada contra siete correcciones reintroducidas, detecta tres y no detecta cuatro, las que necesitan cadenas largas de fallos que duran; esas cuatro tienen su prueba dirigida. Se pide al revisor que revise las reglas y el modelo de fallos | Claude |

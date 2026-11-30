@@ -86,6 +86,11 @@ class Unreadable(Exception):
     of it, and the next run tries it again (E4C3-19)."""
 
 
+class Postponed(Exception):
+    """A request that cannot be answered yet: it is not recorded as processed, and the next
+    run looks at it again (E4C3-21)."""
+
+
 class NotAdmitted(Rejected):
     """Refused only because of which disks are admitted: looked at again when that set
     changes (E4C3-12)."""
@@ -499,6 +504,9 @@ class Verifier:
         except Unreadable as error:  # nothing recorded nor acknowledged; tried again later
             self.state.setdefault("ilegibles", {})[name] = self.state["ejecucion"]
             report.rejected.append(f"{name}: {error}")
+        except Postponed as error:  # not processed: the next run looks at it again
+            processed.pop(name, None)
+            report.rejected.append(f"{name}: postponed: {error}")
 
     def _today(self) -> str:
         return self.clock().astimezone(UTC).date().isoformat()
@@ -731,6 +739,21 @@ class Verifier:
             return
         if not isinstance(nonce, str) or len(nonce) != 32 or not set(nonce) <= _DISK:
             raise Rejected("the nonce is not 32 hexadecimal characters")
+        # Answered only once the last observation the disk sent is settled: read and
+        # processed as it stands now, or gone. Otherwise it could still be accepted after the
+        # answer and raise the counter that the answer gives as current (E4C3-21).
+        observation = f"{POINT_PREFIX}{disk}.json"
+        if observation in self.state.get("ilegibles", {}):
+            raise Postponed(f"its observation {observation} cannot be read yet")
+        try:
+            current = _identity(self.receipts / observation)
+        except OSError as error:
+            raise Postponed(f"its observation {observation} cannot be read yet") from error
+        if (
+            current is not None
+            and self.state["procesados"].get(observation, {}).get("sello") != current
+        ):
+            raise Postponed(f"its observation {observation} is not processed yet")
         record["resincronizacion"] = nonce
 
     def _hot_point(self, name: str, document: Mapping[str, Any]) -> dict[str, str]:

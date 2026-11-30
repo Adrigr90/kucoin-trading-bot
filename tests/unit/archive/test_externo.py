@@ -989,6 +989,49 @@ def test_unreadable_files_never_stop_the_ones_that_can_be_read(
     assert all(f"recibo_{n:04d}.json" in s.state()["procesados"] for n in range(externo.PER_RUN))
 
 
+def test_a_resynchronization_waits_for_the_last_observation_of_the_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C3-21: observation 1 accepted; observation 2, already sent, cannot be read; the
+    disk asks for a resynchronization. No answer is published with counter 1 while 2 is
+    pending, however many runs. Once 2 is read and accepted, the answer comes with 2, so
+    the next observation of the PC (3) is newer; the old observation stays refused."""
+    s = Setup(tmp_path)
+    s.send(f"recibo_{GENERATION}.json", s.receipt())  # admits the disk
+    h = "caliente-20261127T004000Z"
+    dump, manifest = b"hot", manifest_of(h, [])
+    register(s, h, dump, manifest)
+    first = point(h, dump, manifest, [], 1)
+    s.send(POINT, first)
+    s.run()
+    s.send(POINT, point(h, dump, manifest, [], 2) | {"copia": None})
+    nonce = "f" * 32
+    s.send(f"resincronizar_{DISK}.json", {"tipo": "resincronizar", "disco": DISK, "nonce": nonce})
+
+    def public() -> dict[str, Any]:
+        value = json.loads((s.base / "publico" / "discos.json").read_text(encoding="utf-8"))
+        return dict(value[DISK])
+
+    with monkeypatch.context() as patched:
+        fail_reading(patched, POINT)
+        for _ in range(3):
+            report = s.run()
+            assert any("postponed" in r for r in report.rejected), report
+            assert public()["resincronizacion"] is None  # never N with counter 1
+            assert public()["observacion"] == 1
+        assert f"resincronizar_{DISK}.json" not in s.state()["procesados"]
+    s.run()  # observation 2 is read and accepted; the request waited for it
+    assert public()["observacion"] == 2
+    s.run()
+    assert public() == {"observacion": 2, "sha256": public()["sha256"], "resincronizacion": nonce}
+    s.send(POINT, point(h, dump, manifest, [], 3) | {"copia": None})  # the PC, from 2 + 1
+    s.run()
+    assert s.state()["discos"][DISK]["observacion"] == 3
+    assert s.state()["discos"][DISK]["punto"] is None
+    s.send(POINT, first)
+    assert any("not newer" in r for r in s.run().rejected)
+
+
 def test_a_file_still_being_sent_under_a_temporary_name_is_never_read(tmp_path: Path) -> None:
     """Residual of E4C3-16: the PC sends each file as ``.subiendo-<name>`` and renames it;
     until then the verifier does not read it, nor record it."""

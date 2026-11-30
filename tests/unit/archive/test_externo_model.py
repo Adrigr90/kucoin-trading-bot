@@ -1,85 +1,170 @@
 """The external disk under random combinations of faults (02 §13.1, point 4, E4c-3; the
-rules of 30 Nov 2026).
+rules of 30 Nov 2026, completed after the fourteenth review: E4C3-22 to E4C3-25).
 
 A Hypothesis state machine drives the real verifier and a model of the protocol of
-tools/pc/sincronizar.ps1 (the real script runs in tests/unit/pc and tests/db): visits of the
-PC and runs of the server, with any of the faults the reviews found, in any order and any
-number. After every step it checks the safety rules; a ``settle`` step stops the faults and
-checks that everything comes back.
+tools/pc/sincronizar.ps1 (the real script runs in tests/unit/pc and tests/db) over three
+disks, at most two in use, each with its own bytes: its copy of the archive, its copies of
+the backups, its state and its cache of fingerprints. The server archives a second
+generation at some point, makes new copies (hot copies that fix several day copies) and
+drops old ones as its retention does, and may make a day copy again with another identity.
+A sequence starts cold or from a healthy phase of the protocol. The rules are checked at
+the very moment each thing happens: each confirmation and save of the state, each
+publication, each read and each file the PC puts in place. At the end of every sequence the
+faults stop and the recovery is required (R3), within a number of visits and runs fixed by
+the work that is pending.
 
 The rules:
 
-- R1. Nothing is announced before it is saved: every acknowledgement in procesados.json,
-  every published challenge and the counter of discos.json come from a state the verifier
-  saved and confirmed (E4C3-09).
-- R2. The counter of accepted observations never goes back, and the accepted point is the
-  one of the observation the PC sent with that number: never an older one, never invented
-  (E4C3-10, E4C3-16 and E4C3-21).
-- R3. Once the faults stop, within a few visits and runs: the PC is not blocked, the point
-  of the server is the newest hot copy the disk holds complete (or none), the generation is
-  verified outside, and nothing is left unread (E4C3-10, E4C3-16, E4C3-17, E4C3-20 and
-  E4C3-21).
-- R4. The PC never puts in place an observation with a number the server has already
-  accepted, even privately and unpublished: a used number would be refused and the server
-  would keep a point the disk may have lost (E4C3-16 and E4C3-21).
-- R5. What can be read is processed even while other files cannot: the observation of the
-  disk, readable, is processed within three runs in a row that complete (a run that cannot
-  save or publish stops before its work, by design), whatever lies unreadable before it in
-  the queue (E4C3-13 and E4C3-20). The reads per run are lowered to one, so that the
-  queue fills.
+- R1. Every public file is written from a state confirmed durable before the write, and
+  says exactly what that state says: each challenge with its content, the counter, the SHA
+  and the nonce of each disk in discos.json, the acknowledgements of procesados.json and
+  the disks of generaciones.json. Once an announcement ends, the challenges published are
+  exactly the pending ones. A file left by an earlier announcement stays legitimate after a
+  partial failure; nothing else ever writes them (E4C3-09 and its residual, E4C3-22).
+- R2. The counter of accepted observations of a disk never goes back, not even across its
+  retirement, and its point is exactly the one of the observation the PC put in place with
+  that number: the same bytes (SHA-256) and the same copy (E4C3-10, E4C3-16, E4C3-21).
+- R3. Once the faults stop, within the visits and runs that the pending work needs: no PC
+  is blocked; every disk in use is admitted, with its pair valid and verified now, its last
+  observation read and accepted, its point the newest hot copy its bytes can restore (or
+  none) and no request left open; every file of recibos/ is processed as it stands and none
+  is unreadable; and the public files are those of the saved state (E4C3-10, E4C3-16,
+  E4C3-17, E4C3-20, E4C3-21, E4C3-23).
+- R4. The PC never puts in place an observation with a number the server has accepted,
+  even privately and unpublished, nor while a request of resynchronization of its disk
+  stands open in recibos/: the closing goes before every observation (E4C3-16).
+- R5. Every run that reaches its reads reads, in name order, the first READS files of
+  recibos/ that are new or changed since processed and not known unreadable, and with the
+  reads left over retries the known unreadable ones, the longest waiting first. So a
+  readable file waits only for the files ahead of it in that order, whatever lies unreadable
+  before it, and a visit that does not change it changes nothing of that (E4C3-13, E4C3-20,
+  E4C3-24). A run that admits a disk is exempt: it reads again, by design, what was refused
+  for its lack.
+- R6. What the PC sends states what its disk holds: each receipt the SHA-256 of the bytes on
+  the disk, each answer the bytes at the offsets asked, each observation the newest hot copy
+  the disk can restore with exactly the dependencies its manifest fixes. In a full check
+  that is the truth of the bytes; between full checks it is the truth as their size and time
+  show it (a change that keeps both is caught by the next full check). The server holds a
+  pair valid only from a receipt of a disk that held that generation entire (E4C3-01,
+  E4C3-02, E4C3-25).
+- R7. A retired disk is admitted again only through a receipt its PC put in place after the
+  retirement, never through what was in recibos/ when it was retired, and its counter goes
+  on from where it was (E4C3-12, E4C3-16, E4C3-19, E4C3-25).
+- R8. The server answers a request of resynchronization only when the last observation of
+  that disk is settled: read and processed as it stands, or gone (E4C3-21).
 
-The faults: on the PC, the loss of its state, a failed download of each of its references,
-a connection cut at any command of the batch (also inside a put, after emptying its
-target), and a cut before its last save; on the server, a failure at each step of saving
-its state, a failure to publish each public file, and read errors (EIO) on any file of
-recibos/; around them, the disk gaining or losing hot copies, and its observation file on
-the server lost or emptied.
+The faults: on the PC, the loss of its state or of its cache, a failed download of each of
+its references and of its challenges, downloads that fail or come corrupted (the copies are
+assembled whole or not at all), a cut while placing what it downloaded, a cut at any command
+of the batch (also inside a put, after emptying its target), a cut before its last save or
+before saving its cache, and the visit of a PC that lost its state and its references; on
+the disk, a changed byte (seen by size and time, or not) in the archive or in a copy, a
+file cut short, and a lost file or copy; on
+the server, a failure at each step of saving its state, a failure to publish each public
+file, read errors (EIO) on any file of recibos/, files that are not the PC's piling up ahead
+in the queue, and the observation or the request of a disk lost or emptied; and the owner
+retiring a disk, bringing one back, or plugging in a third one before retiring another.
+
+Besides the random combinations, composite actions prepare the long chains that regressions
+of the reviews need (the reviewer's table, fourteenth review): an observation stuck while
+its PC asks for a resynchronization (E4C3-21), a request left open whose download fails
+(E4C3-16, the closing), a counter ahead of what the PC can see (E4C3-16, the number) and a
+disk that loses its point (E4C3-10); unreadable files filling the reads (E4C3-20) are a
+fault of their own. Four fixed traces of the same model run the four chains of that table
+always (``test_trace_*``). The identity of the files across a remount stays in its own
+test (E4C3-19, test_externo.py): it is a property of the file system on the server.
 """
 
 from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import errno
+import functools
 import hashlib
 import json
+import math
 import os
 import shutil
 import tempfile
-from collections.abc import Iterator
+import types
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
+from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
 from kbot.archive import externo
 from kbot.upload import durable
-from tests.unit.archive.test_externo import (
-    GENERATION,
-    PrivateStepFails,
-    Setup,
-    manifest_of,
-    register,
-)
+from tests.unit.archive.test_externo import GENERATION, PrivateStepFails, Setup
 
-DISK = "d" * 32
-POINT_NAME = f"recibo_punto_{DISK}.json"
-REQUEST_NAME = f"resincronizar_{DISK}.json"
+DISKS = ("d" * 32, "e" * 32, "f" * 32)  # d and e in use at first; f is the spare one
+READS = 4  # the reads of each run: enough for the protocol, while the junk fills the queue
+JUNK = tuple(f"basura_{n:02d}.json" for n in range(8))  # sorted before every file of the PC
+SECOND = str(uuid.UUID("2c8e7a10-5f3b-4c2d-8e9f-0a1b2c3d4e5f"))  # archived later, maybe
+RECEIPT = f"recibo_{GENERATION}.json"  # one name for every disk, as in the script
 PUBLIC = ("discos.json", "procesados.json", "generaciones.json", "desafio")
-# The kinds of fault. Each sequence enables a few of them and uses those often (swarm
-# testing): rare combinations of the same few faults come up far more than with all of them
-# drawn at once. Disk errors, publication failures and failed downloads last until they are
-# switched off, as on a real machine.
-LASTING = {
-    "eio": (POINT_NAME, REQUEST_NAME, f"recibo_{GENERATION}.json"),
-    "unpublished": PUBLIC,
-    "fail_get": ("obs", "req", "discos"),
-}
-ONCE = ("state_loss", "cut", "cut_before_save", "persist", "obs_damaged")
-KINDS = tuple(sorted(LASTING)) + ONCE
+STEPS = (None, "write", "fsync_file", "rename", "fsync_directory")
+ROUNDS = 3  # the recovery: see ExternalDisk.recover
+
+
+def point_name(disk: str) -> str:
+    return f"recibo_punto_{disk}.json"
+
+
+def request_name(disk: str) -> str:
+    return f"resincronizar_{disk}.json"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def dumps(value: Any) -> bytes:
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def note(text: str) -> None:
+    """What a sequence reached, for --hypothesis-show-statistics; nothing in a fixed trace."""
+    if currently_in_test_context():
+        event(text)
+
+
+# -- the faults ---------------------------------------------------------------------------
+# Each sequence enables a few kinds and uses those often (swarm testing): rare combinations
+# of the same few faults come up far more than with all of them drawn at once.
+KINDS = (
+    "eio",
+    "unpublished",
+    "fail_get",
+    "downloads",
+    "state_loss",
+    "cache_loss",
+    "cut",
+    "persist",
+    "obs_damaged",
+    "disk_damage",
+    "junk",
+    "retire",
+    "stuck_resync",
+    "counter_ahead",
+    "request_open",
+    "point_lost",
+    "remade",
+)
+LASTING = ("eio", "unpublished", "fail_get", "downloads")  # they last until switched off
 
 
 @contextlib.contextmanager
@@ -118,65 +203,249 @@ def unpublishable(kinds: frozenset[str]) -> Iterator[None]:
         yield
 
 
-class Pc:
-    """The protocol of tools/pc/sincronizar.ps1, step by step, over the folders of the
-    server: what it reads, how it numbers its observation, what it deletes, what it sends
-    and in which order, and what it keeps on the disk."""
+class Fast(durable.FileOps):
+    """The durable writes in their order, without the fsyncs: the model needs the order."""
+
+    def fsync_file(self, path: Path) -> None:
+        return None
+
+    def fsync_directory(self, directory: Path) -> None:
+        return None
+
+
+class Faulty(PrivateStepFails, Fast):
+    """One step of the durable write of the private state fails, every time."""
+
+
+# -- the copies of the server -------------------------------------------------------------
+def day_copy(k: int) -> str:
+    return f"dia-2026-11-{k:02d}"
+
+
+def hot_copy(k: int) -> str:
+    return f"caliente-202611{k:02d}T004000Z"
+
+
+class Catalog:
+    """The copies of the server: its register, append-only, and what copias/ still holds.
+    Each new day brings the day copy of the day just sealed and a hot copy that fixes the
+    day copies of the last two sealed days (none on the first day). The server keeps the hot
+    copies of its last two days and every day copy they fix. A day copy can be made again
+    with the same name and another identity, as E4c-2 allows: the hot copies made after it
+    fix the new one, and the server then holds only the new one."""
 
     def __init__(self, s: Setup) -> None:
         self.s = s
-        self.estado: dict[str, Any] | None = None  # .kbot-estado.json; None if lost
-        self.new_marker = True  # .kbot-disco is written in the first visit
-        self.complete: list[str] = []  # hot copies complete on the disk, oldest first
-        self.nonces = 0
-        self.sent: dict[int, str | None] = {}  # number -> copy of each observation put in place
-        self.blocked = False
-        self.accepted = 0  # the highest number the server ever accepted, saved or not
+        self.day = 0
+        self.present: dict[str, tuple[bytes, bytes]] = {}
+        self.register: dict[str, tuple[str, str]] = {}  # name -> (dump, manifest) SHA-256
+        self.fixes: dict[str, list[str]] = {}  # hot copy -> the day copies it fixes
+        self.variants = 0
+        self.new_day()
 
+    def _add(self, name: str, dump: bytes, manifest: bytes) -> None:
+        entry = {
+            "copia": name,
+            "sha256_claro": "c" * 64,
+            "sha256_cifrado": sha(dump),
+            "sha256_manifiesto": sha(manifest),
+        }
+        with (self.s.copies / externo.REGISTER).open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+        self.register[name] = (sha(dump), sha(manifest))
+        self.present[name] = (dump, manifest)
+
+    def _day_copy(self, name: str) -> None:
+        self.variants += 1
+        manifest = json.dumps({"nombre": name, "variante": self.variants}, indent=1).encode()
+        self._add(name, f"day {name} {self.variants} ".encode() * 9, manifest)
+
+    def new_day(self) -> None:
+        self.day += 1
+        if self.day > 1:
+            self._day_copy(day_copy(self.day - 1))
+        fixed = [day_copy(k) for k in range(max(1, self.day - 2), self.day)]
+        hot = hot_copy(self.day)
+        manifest = json.dumps(
+            {
+                "nombre": hot,
+                "dias_excluidos": [
+                    {
+                        "dia": f"2026-11-{name[-2:]}",
+                        "copia_de_dia": {
+                            "copia": name,
+                            "sha256": self.register[name][0],
+                            "sha256_manifiesto": self.register[name][1],
+                        },
+                        "generacion": GENERATION,
+                    }
+                    for name in fixed
+                ],
+            },
+            indent=1,
+        ).encode()
+        self._add(hot, f"hot {hot} ".encode() * 9, manifest)
+        self.fixes[hot] = fixed
+        kept = {hot_copy(k) for k in (self.day - 1, self.day) if k >= 1}
+        kept |= {name for h in kept for name in self.fixes[h]}
+        for name in [n for n in self.present if n not in kept]:
+            del self.present[name]
+
+    def remake_a_day_copy(self) -> bool:
+        days = sorted(n for n in self.present if n.startswith("dia-"))
+        if not days:
+            return False
+        self._day_copy(days[-1])
+        return True
+
+
+# -- the bytes of a disk, and what they can restore -----------------------------------------
+@dataclass
+class File:
+    data: bytes
+    version: int  # changes with every write that changes its size or time
+
+    def stamp(self) -> tuple[int, int]:
+        return (len(self.data), self.version)
+
+
+def folders(files: Mapping[str, File]) -> set[str]:
+    return {key.split("/")[1] for key in files if key.startswith("copias/")}
+
+
+def holding(
+    files: Mapping[str, File], digest: Callable[[str], str], name: str, identity: tuple[str, str]
+) -> str | None:
+    """The folder of the disk that holds the copy ``name`` with exactly that identity."""
+    for folder in sorted(folders(files)):
+        if folder != name and not folder.startswith(name + "~"):
+            continue
+        dump, manifest = f"copias/{folder}/volcado.age", f"copias/{folder}/manifiesto.json"
+        if dump in files and manifest in files and (digest(dump), digest(manifest)) == identity:
+            return folder
+    return None
+
+
+def restorable(
+    files: Mapping[str, File], digest: Callable[[str], str], register: Mapping[str, tuple[str, str]]
+) -> str | None:
+    """The newest hot copy the disk can restore on its own: its dump and manifest with the
+    identity of the register, and every day copy its manifest fixes with exactly that
+    identity. Written apart from the PC's own search, as the oracle of R6 and R3."""
+    found = []
+    for name, identity in register.items():
+        if not name.startswith(externo.HOT_PREFIX):
+            continue
+        folder = holding(files, digest, name, identity)
+        if folder is None:
+            continue
+        manifest = json.loads(files[f"copias/{folder}/manifiesto.json"].data)
+        fixed = [i["copia_de_dia"] for i in manifest["dias_excluidos"] if i.get("copia_de_dia")]
+        if all(
+            holding(files, digest, d["copia"], (d["sha256"], d["sha256_manifiesto"])) for d in fixed
+        ):
+            found.append(name)
+    return max(found, default=None)
+
+
+@dataclass
+class Visit:
+    """The faults of one visit."""
+
+    fail_get: frozenset[str] = frozenset()  # discos, obs, req, desafio
+    downloads: str | None = None  # "fail" or "bad", for the downloads the mask picks
+    mask: int = 0
+    cut_in_downloads: int | None = None  # the downloads placed before the cut
+    cut_at: int | None = None  # the command of the batch before (or inside) which it is cut
+    cut_before_save: bool = False
+    cut_before_cache: bool = False  # the state saved, the cache of fingerprints not
+    full: bool = False  # -Completa, or 30 days since the last full check
+
+
+class Pc:
+    """One disk and the protocol of tools/pc/sincronizar.ps1 on it, step by step: what it
+    downloads and checks, how it numbers its observation, what it computes from its own
+    bytes, what it deletes, what it sends and in which order, and what it keeps."""
+
+    def __init__(self, machine: ExternalDisk, disk: str) -> None:
+        self.m = machine
+        self.s = machine.s
+        self.disk = disk
+        self.files: dict[str, File] = {}
+        self.estado: dict[str, Any] | None = None  # .kbot-estado.json; None if lost
+        self.huellas: dict[str, tuple[tuple[int, int], str]] | None = {}  # None: unreadable
+        self.marker = False  # .kbot-disco, written in the first visit
+        self.nonces = 0
+        self.blocked = False
+        self.cache: dict[str, tuple[tuple[int, int], str]] = {}  # during a visit
+        self.computed: set[str] = set()
+        self.full = False
+
+    # -- reading -------------------------------------------------------------------------
     def _public(self, name: str) -> Any:
         try:
             return json.loads((self.s.base / "publico" / name).read_text("utf-8"))
         except (OSError, ValueError):
             return None
 
-    def _own(self, name: str, failed: bool) -> tuple[Any, bytes | None]:
+    def _own(self, name: str, failed: bool) -> Any:
         if failed:
-            return None, None
+            return None
         try:
-            data = (self.s.receipts / name).read_bytes()
-        except OSError:
-            return None, None
-        try:
-            return json.loads(data), data
-        except ValueError:
-            return False, data  # there, but unreadable
+            return json.loads((self.s.receipts / name).read_bytes())
+        except (OSError, ValueError):
+            return None
 
-    def visit(
-        self,
-        fail_get: frozenset[str],
-        cut_at: int | None,
-        cut_before_save: bool,
-    ) -> None:
-        new_marker, self.new_marker = self.new_marker, False
-        procesados = self._public("procesados.json")
-        indice = self._public("generaciones.json")
-        if procesados is None or indice is None:
-            return  # the first batch of the visit fails: nothing more happens
-        discos = None if "discos" in fail_get else self._public("discos.json")
+    def _digest(self, key: str, fresh: bool) -> str:
+        """Get-Sha256: the cache by size and time answers, except in a full check and when
+        a fresh computation is asked; once computed in a visit, never again."""
+        stamp = self.files[key].stamp()
+        known = key in self.cache and self.cache[key][0] == stamp
+        if known and (key in self.computed or (not fresh and not self.full)):
+            return self.cache[key][1]
+        digest = sha(self.files[key].data)
+        self.cache[key] = (stamp, digest)
+        self.computed.add(key)
+        return digest
+
+    def _seen(self, key: str) -> str:
+        """The fingerprint as this visit sees it, without computing anything: the oracle's
+        view of the cache."""
+        stamp = self.files[key].stamp()
+        cached = self.cache.get(key)
+        if cached and cached[0] == stamp and (key in self.computed or not self.full):
+            return cached[1]
+        return sha(self.files[key].data)
+
+    # -- the visit ---------------------------------------------------------------------
+    def visit(self, faults: Visit) -> None:
+        m, s, disk = self.m, self.s, self.disk
+        own_point, own_request = point_name(disk), request_name(disk)
+        new_marker, self.marker = not self.marker, True
+        self.cache = dict(self.huellas or {})
+        self.computed = set()
         estado = self.estado or {}
+        self.full = (
+            faults.full or self.huellas is None or self.estado is None or not estado.get("completa")
+        )
+        # 1. what the server publishes; the index and the acknowledgements are required
+        indice = self._public("generaciones.json")
+        procesados = self._public("procesados.json")
+        if indice is None or procesados is None:
+            return
+        discos = None if "discos" in faults.fail_get else self._public("discos.json")
         local = int(estado.get("secuencia") or 0)
         subidos = dict(estado.get("subidos") or {})
-        mine = (discos or {}).get(DISK) or {}
+        mine = (discos or {}).get(disk) or {}
         observada = int(mine.get("observacion") or 0)
-        aceptada = mine.get("sha256")
-        ultima, _ = self._own(POINT_NAME, "obs" in fail_get)
+        ultima = self._own(own_point, "obs" in faults.fail_get)
         enviada, remote_ok = 0, False
-        if isinstance(ultima, dict) and ultima.get("disco") == DISK and "secuencia" in ultima:
+        if isinstance(ultima, dict) and ultima.get("disco") == disk and "secuencia" in ultima:
             enviada, remote_ok = int(ultima["secuencia"]), True
         pending = estado.get("resincronizar")
         if not pending:
-            peticion, _ = self._own(REQUEST_NAME, "req" in fail_get)
-            if isinstance(peticion, dict) and peticion.get("disco") == DISK:
+            peticion = self._own(own_request, "req" in faults.fail_get)
+            if isinstance(peticion, dict) and peticion.get("disco") == disk:
                 pending = peticion.get("nonce")
         resynced = bool(pending) and mine.get("resincronizacion") == pending
         reliable = local > 0 or remote_ok or new_marker or resynced
@@ -184,51 +453,177 @@ class Pc:
             pending = None
         elif not pending:
             self.nonces += 1
-            pending = f"{self.nonces:032x}"
+            pending = f"{DISKS.index(disk)}{self.nonces:031x}"
         number = max(observada, local, enviada) + 1
-        del aceptada  # only for the warning of the script
-        out: dict[str, bytes] = {}
-        pendientes = [g for g in indice if DISK not in g.get("verificada_en_discos", [])]
-        for g in pendientes:
-            receipt = self.s.receipt(disk=DISK)
-            out[f"recibo_{g['generacion']}.json"] = json.dumps(receipt).encode()
-        entire = {g["generacion"] for g in pendientes}
-        for path in sorted((self.s.base / "publico").glob("desafio_*.json")):
-            try:
-                challenge = json.loads(path.read_text("utf-8"))
-            except (OSError, ValueError):
+        register = dict(m.catalog.register)  # copias/registro.jsonl, required
+        listing = sorted(m.catalog.present)  # ls -1 copias
+        errors = 0 if reliable else 1
+        # 2. what is wrong or missing on the disk
+        pendientes = [g for g in indice if self.full or disk not in g["verificada_en_discos"]]
+        wanted: list[tuple[str, bytes, str, str | None]] = []
+        for g in indice:
+            for item in g["archivos"]:
+                key = f"archivo/{item['ruta']}"
+                wrong = True
+                if key in self.files:
+                    check = g in pendientes
+                    wrong = check and self._digest(key, check) != item["sha256"]
+                    if len(self.files[key].data) != item["bytes"]:
+                        wrong = True
+                if wrong:
+                    data = (s.root / item["ruta"]).read_bytes()
+                    wanted.append((key, data, item["sha256"], None))
+
+        def add_copy(name: str) -> None:
+            dump_sha, manifest_sha = register[name]
+            if self._find(name, dump_sha, manifest_sha):
+                return
+            target, n = name, 1
+            while target in folders(self.files):
+                target = f"{name}~{dump_sha[:8]}" + (f"-{n}" if n > 1 else "")
+                n += 1
+            dump, manifest = m.catalog.present[name]
+            wanted.append((f"copias/{target}/volcado.age", dump, dump_sha, target))
+            wanted.append((f"copias/{target}/manifiesto.json", manifest, manifest_sha, target))
+
+        for name in listing:
+            if name.startswith("dia-") and name in register:
+                add_copy(name)
+        hot = [n for n in listing if n.startswith(externo.HOT_PREFIX) and n in register]
+        if hot:
+            add_copy(next(n for n in hot if n[9:17] == hot[-1][9:17]))
+        # 3. download, check, and only then into place: a copy whole or not at all
+        arrived: dict[int, bytes] = {}
+        broken: set[str] = set()
+        for i, (_key, data, expected, folder) in enumerate(wanted):
+            hit = faults.downloads is not None and (faults.mask >> (i % 16)) & 1
+            if hit and faults.downloads == "fail":
+                errors += 1
+                if folder:
+                    broken.add(folder)
                 continue
-            if challenge.get("disco") == DISK and challenge.get("generacion") in entire:
-                out[f"respuesta_{challenge['id']}.json"] = json.dumps(
-                    self.s.answer(challenge) | {"disco": DISK}
-                ).encode()
+            payload = bytes([data[0] ^ 1]) + data[1:] if hit else data
+            if sha(payload) != expected:
+                errors += 1
+                if folder:
+                    broken.add(folder)
+                continue
+            arrived[i] = payload
+        placements: list[list[tuple[str, bytes]]] = []
+        assembled: dict[str, list[tuple[str, bytes]]] = {}
+        for i, (key, _data, _expected, folder) in enumerate(wanted):
+            if i not in arrived:
+                continue
+            if folder is None:
+                placements.append([(key, arrived[i])])
+            elif folder not in broken:
+                assembled.setdefault(folder, []).append((key, arrived[i]))
+        placements += list(assembled.values())
+        for k, placement in enumerate(placements):
+            if faults.cut_in_downloads == k:
+                return  # cut: nothing sent, nothing saved; what was placed stays
+            for key, payload in placement:
+                self.files[key] = File(payload, m.tick())
+                self._digest(key, True)
+        # 4. the receipts, computed again on the disk
+        out: dict[str, bytes] = {}
+        entire: set[str] = set()
+        for g in pendientes:
+            archivos, whole = [], True
+            for item in g["archivos"]:
+                key = f"archivo/{item['ruta']}"
+                if key not in self.files:
+                    whole = False
+                    continue
+                digest, size = self._digest(key, True), len(self.files[key].data)
+                assert digest == sha(self.files[key].data), "R6: a receipt not of the disk's bytes"
+                if digest != item["sha256"] or size != item["bytes"]:
+                    whole = False
+                archivos.append(
+                    {"ruta": item["ruta"], "bytes": size, "filas": item["filas"], "sha256": digest}
+                )
+            if not archivos:
+                continue
+            receipt = {
+                "tipo": "generacion",
+                "generacion": g["generacion"],
+                "dia": g["dia"],
+                "disco": disk,
+                "archivos": archivos,
+            }
+            out[f"recibo_{g['generacion']}.json"] = dumps(receipt)
+            if whole:
+                entire.add(g["generacion"])
+                m.entire_receipts.add(sha(out[f"recibo_{g['generacion']}.json"]))
+            else:
+                errors += 1
+        # 5. the challenges of this disk, answered from the disk only
+        if "desafio" not in faults.fail_get:
+            for path in sorted((s.base / "publico").glob("desafio_*.json")):
+                challenge = json.loads(path.read_text("utf-8"))
+                if challenge["disco"] != disk or challenge["generacion"] not in entire:
+                    continue
+                hashes = []
+                for p in challenge["pruebas"]:
+                    data = self.files[f"archivo/{p['ruta']}"].data[
+                        p["desde"] : p["desde"] + p["bytes"]
+                    ]
+                    hashes.append(sha(bytes.fromhex(p["nonce"]) + data))
+                answer = {
+                    "tipo": "respuesta",
+                    "desafio": challenge["id"],
+                    "generacion": challenge["generacion"],
+                    "disco": disk,
+                    "sha256": hashes,
+                }
+                out[f"respuesta_{challenge['id']}.json"] = dumps(answer)
+        # 6. the recoverable point: the newest hot copy whose exact dependencies are here
+        observation = self._observation(number, register, errors == 0)
+        chosen = observation["copia"]
+        assert chosen == restorable(self.files, self._seen, register), (
+            "R6: the observation is not the newest copy the disk can restore"
+        )
+        if self.full:
+            assert chosen == restorable(self.files, lambda k: sha(self.files[k].data), register), (
+                "R6: a full check that does not see the bytes as they are"
+            )
+        close = True  # the closing goes with every observation
         if reliable:
-            out[POINT_NAME] = json.dumps(self._observation(number)).encode()
-            out[REQUEST_NAME] = json.dumps(
-                {"tipo": "resincronizar", "disco": DISK, "nonce": None}
-            ).encode()
+            out[own_point] = dumps(observation)
+            if close:
+                out[own_request] = dumps({"tipo": "resincronizar", "disco": disk, "nonce": None})
         else:
-            out[REQUEST_NAME] = json.dumps(
-                {"tipo": "resincronizar", "disco": DISK, "nonce": pending}
-            ).encode()
-        hashes = {name: hashlib.sha256(data).hexdigest() for name, data in out.items()}
+            out[own_request] = dumps({"tipo": "resincronizar", "disco": disk, "nonce": pending})
+        # 7. delete what the server processed exactly as sent, then upload
+        hashes_out = {name: sha(data) for name, data in out.items()}
         batch: list[tuple[str, str]] = [("rm*", "")]
-        for name, sha in sorted(procesados.items()):
-            if subidos.get(name) == sha and name not in out and name != POINT_NAME:
+        for name, digest in sorted(procesados.items()):
+            if subidos.get(name) == digest and name not in out and name != own_point:
                 batch.append(("rm", name))
-        order = sorted(out, key=lambda n: (not n.startswith("resincronizar_"), n))
-        for name in order:
+        for name in sorted(out, key=lambda n: (not n.startswith("resincronizar_"), n)):
             batch += [("put", name), ("rename", name)]
-        subidos.update(hashes)
-        self.estado = {
-            "secuencia": number if reliable else None,
-            "resincronizar": pending,
-            "subidos": subidos,
-        }
+        subidos.update(hashes_out)
+        completa = bool(estado.get("completa"))
+
+        def save_state(done: bool, sent: Mapping[str, str]) -> None:
+            """Save-State, before sending and after it."""
+            self.estado = {
+                "secuencia": number if reliable else None,  # kept only when reliable
+                "resincronizar": pending,
+                "subidos": dict(sent),
+                "completa": completa or (done and self.full),
+            }
+
+        # The number and what is still to be deleted are kept before sending.
+        save_state(False, subidos)
         self.blocked = not reliable
+        if not reliable:
+            note("a blocked visit asks for a resynchronization")
+        if chosen and any(f.startswith(chosen + "~") for f in folders(self.files)):
+            note("a disk holding two identities of a copy")
+        receipts = s.receipts
         for index, (command, name) in enumerate(batch):
-            receipts = self.s.receipts
-            if cut_at == index and command != "put":
+            if faults.cut_at == index and command != "put":
                 return  # the connection is cut before this command
             if command == "rm*":
                 for leftover in receipts.glob(".subiendo-*"):
@@ -238,46 +633,151 @@ class Pc:
             elif command == "put":
                 temporary = receipts / f".subiendo-{name}"
                 temporary.write_bytes(b"")  # emptied first, as OpenSSH does
-                if cut_at == index:
+                if faults.cut_at == index:
                     return
                 temporary.write_bytes(out[name])
             else:
-                if name == POINT_NAME:
-                    assert number > self.accepted, "R4: a number the server already accepted"
+                if name == own_point:
+                    m.putting_an_observation(disk, number)
                 os.replace(receipts / f".subiendo-{name}", receipts / name)
-                if name == POINT_NAME:
-                    self.sent[number] = json.loads(out[name])["copia"]
-        present = {p.name for p in self.s.receipts.iterdir() if not p.name.startswith(".")}
-        if cut_before_save:
+                if name == own_point:
+                    m.sent.setdefault(disk, {}).setdefault(number, {})[sha(out[name])] = observation
+                elif name.startswith("recibo_") and name != own_point:
+                    m.receipts_after[disk] = m.receipts_after.get(disk, 0) + 1
+        present = {p.name for p in receipts.iterdir() if not p.name.startswith(".")}
+        if faults.cut_before_save:
             return
-        self.estado = {
-            "secuencia": number if reliable else None,
-            "resincronizar": pending,
-            "subidos": {n: h for n, h in subidos.items() if n in present},
-        }
+        save_state(True, {n: h for n, h in subidos.items() if n in present})
+        if faults.cut_before_cache:
+            return
+        self.huellas = dict(self.cache)
 
-    def _observation(self, number: int) -> dict[str, Any]:
-        if not self.complete:
+    def _find(self, name: str, dump_sha: str, manifest_sha: str) -> str | None:
+        """Find-Copy: a folder of that copy with exactly that identity, by the cache."""
+        for folder in sorted(folders(self.files)):
+            if folder != name and not folder.startswith(name + "~"):
+                continue
+            dump, manifest = f"copias/{folder}/volcado.age", f"copias/{folder}/manifiesto.json"
+            if (
+                dump in self.files
+                and manifest in self.files
+                and self._digest(dump, False) == dump_sha
+                and self._digest(manifest, False) == manifest_sha
+            ):
+                return folder
+        return None
+
+    def _observation(
+        self, number: int, register: Mapping[str, tuple[str, str]], clean: bool
+    ) -> dict[str, Any]:
+        """Step 6 of the script: the folders of hot copies, newest first, and the first one
+        whose files are those of the register and whose fixed day copies are all here."""
+        candidates = sorted(
+            (f for f in folders(self.files) if f.startswith(externo.HOT_PREFIX)), reverse=True
+        )
+        for folder in candidates:
+            name = folder.split("~")[0]
+            if name not in register:
+                continue
+            dump, manifest = f"copias/{folder}/volcado.age", f"copias/{folder}/manifiesto.json"
+            if dump not in self.files or manifest not in self.files:
+                continue
+            if (self._digest(dump, False), self._digest(manifest, False)) != register[name]:
+                continue
+            content = json.loads(self.files[manifest].data)
+            held, missing = [], False
+            for item in content["dias_excluidos"]:
+                dep = item.get("copia_de_dia")
+                if dep is None:
+                    continue
+                if not self._find(dep["copia"], dep["sha256"], dep["sha256_manifiesto"]):
+                    missing = True
+                    break
+                held.append({k: dep[k] for k in ("copia", "sha256", "sha256_manifiesto")})
+            if missing:
+                continue
             return {
                 "tipo": "punto",
-                "disco": DISK,
+                "disco": self.disk,
                 "secuencia": number,
-                "copia": None,
-                "sin_errores": True,
+                "copia": name,
+                "sha256": register[name][0],
+                "sha256_manifiesto": register[name][1],
+                "manifiesto_base64": base64.b64encode(self.files[manifest].data).decode(),
+                "dependencias": held,
+                "sin_errores": clean,
             }
-        name = self.complete[-1]
-        dump, manifest = name.encode(), manifest_of(name, [])
         return {
             "tipo": "punto",
-            "disco": DISK,
+            "disco": self.disk,
             "secuencia": number,
-            "copia": name,
-            "sha256": hashlib.sha256(dump).hexdigest(),
-            "sha256_manifiesto": hashlib.sha256(manifest).hexdigest(),
-            "manifiesto_base64": base64.b64encode(manifest).decode(),
-            "dependencias": [],
-            "sin_errores": True,
+            "copia": None,
+            "sin_errores": clean,
         }
+
+
+class Watched(externo.Verifier):
+    """The real verifier, with the model told of each confirmation, save, announcement,
+    publication and read at the moment it happens."""
+
+    def __init__(self, model: ExternalDisk, ops: durable.FileOps) -> None:
+        s = model.s
+        super().__init__(
+            lambda: s.conn,  # type: ignore[arg-type,return-value]
+            base=s.base,
+            archive_root=s.root,
+            receipts=s.receipts,
+            copies=s.copies,
+            owner=None,
+            clock=lambda: s.now,
+            ops=ops,
+            nonce=model.nonce_bytes,
+        )
+        self.model = model
+        self.read: list[str] = []
+        self.reading = False
+        self.saved = False
+
+    def _confirm(self) -> None:
+        super()._confirm()
+        self.model.confirmed(self.state, saved=False)
+
+    def _save(self) -> None:
+        try:
+            super()._save()
+        except durable.PersistenceError:
+            self.model.save_failed(self.state, getattr(self.ops, "step", None))
+            raise
+        self.saved = True
+        self.model.confirmed(self.state, saved=True)
+
+    def _announce(self) -> None:
+        self.model.announcing(self.state)
+        super()._announce()
+        self.model.announced()
+
+    def _publish(self, name: str, value: Any) -> None:
+        self.model.publishing(name, value)
+        super()._publish(name, value)
+        if name == "generaciones.json":
+            self.reading = True
+
+    def _one(self, conn: Any, name: str, *args: Any) -> None:
+        self.read.append(name)
+        super()._one(conn, name, *args)
+
+
+def guarded(function: Callable[..., None]) -> Callable[..., None]:
+    """A step that ends leaves the machine sound; one that fails does not, and then the end
+    of the sequence checks nothing more (its first failure is the one reported)."""
+
+    @functools.wraps(function)
+    def step(self: ExternalDisk, *args: Any, **kwargs: Any) -> None:
+        self.sound = False
+        function(self, *args, **kwargs)
+        self.sound = True
+
+    return step
 
 
 class ExternalDisk(RuleBasedStateMachine):
@@ -285,227 +785,690 @@ class ExternalDisk(RuleBasedStateMachine):
         super().__init__()
         self.folder = Path(tempfile.mkdtemp(prefix="kbot-modelo-"))
         self.s = Setup(self.folder)
-        self.pc = Pc(self.s)
-        self.hot = 0
+        self.catalog = Catalog(self.s)
+        self.pcs = {disk: Pc(self, disk) for disk in DISKS}
+        self.in_use: list[str] = list(DISKS[:2])
         self.enabled: frozenset[str] = frozenset()
-        self.lasting: dict[str, set[str]] = {"eio": set(), "unpublished": set(), "fail_get": set()}
-        self.saved_acks: set[tuple[str, str | None]] = set()
-        self.saved_challenges: set[str] = set()
-        self.saved_counter = 0
-        self.max_counter = 0
-        self.unprocessed_runs = 0  # runs in a row with the observation readable but not read
-        self.reads = mock.patch.object(externo, "PER_RUN", 1)
-        self.reads.start()
+        self.eio: set[str] = set()
+        self.unpublished: set[str] = set()
+        self.fail_get: set[str] = set()
+        self.downloads: str | None = None
+        self.clock = 0
+        self.ids = 0
+        # What the rules follow.
+        self.durable: dict[str, Any] | None = externo.empty()  # the state known on disk
+        self.legit: dict[str, set[str]] = {}  # public file -> every content published legitimately
+        self.max_counter: dict[str, int] = {}
+        self.accepted: dict[str, int] = {}  # the highest counter of any state in place
+        self.sent: dict[str, dict[int, dict[str, dict[str, Any]]]] = {}  # number -> SHA -> doc
+        self.entire_receipts: set[str] = set()
+        self.retired_out: set[str] = set()
+        self.receipts_after: dict[str, int] = {}
+        self.answers: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (before, after) saves
+        self.sound = True
+        self.started = False
+        self.patches = [
+            mock.patch.object(externo, "PER_RUN", READS),
+            mock.patch.object(
+                externo, "uuid", types.SimpleNamespace(UUID=uuid.UUID, uuid4=self._uuid)
+            ),
+            mock.patch.object(externo, "secrets", types.SimpleNamespace(randbelow=self._below)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    # Deterministic challenges, so that every run of a sequence is the same.
+    def _uuid(self) -> uuid.UUID:
+        self.ids += 1
+        return uuid.UUID(int=self.ids)
+
+    def _below(self, n: int) -> int:
+        self.ids += 1
+        return (self.ids * 7919) % n
+
+    def nonce_bytes(self, n: int) -> bytes:
+        self.ids += 1
+        return hashlib.sha256(str(self.ids).encode()).digest()[:n]
+
+    def tick(self) -> int:
+        self.clock += 1
+        return self.clock
 
     def teardown(self) -> None:
-        self.reads.stop()
-        shutil.rmtree(self.folder, ignore_errors=True)
+        try:
+            if self.started and self.sound:
+                self.recover()
+        finally:
+            for patch in reversed(self.patches):
+                patch.stop()
+            shutil.rmtree(self.folder, ignore_errors=True)
 
-    @initialize(enabled=st.frozensets(st.sampled_from(KINDS), min_size=1, max_size=5))
+    @initialize(enabled=st.frozensets(st.sampled_from(KINDS), min_size=1, max_size=6))
+    @guarded
     def choose_the_faults(self, enabled: frozenset[str]) -> None:
         self.enabled = enabled
+        self.started = True
 
-    # -- the server -----------------------------------------------------------------------
-    def _run(self, persist: str | None = None) -> None:
-        eio = frozenset(self.lasting["eio"])
-        before = self._visible_state()
-        self.s.ops = PrivateStepFails(persist) if persist else durable.REAL
-        completed = False
-        try:
-            with unreadable(eio), unpublishable(frozenset(self.lasting["unpublished"])):
-                self.s.run()
-            completed = True
-        except durable.PersistenceError:
-            pass  # a run that cannot save or publish stops, and nothing is lost
-        finally:
-            self.s.ops = durable.REAL
-        # What the run confirmed durable may be announced: the state it found, when its
-        # confirmation could fsync, and the state it saved, when nothing failed in saving.
-        if persist not in ("fsync_file", "fsync_directory"):
-            self._durable(before)
-        after = self._visible_state()
-        if persist is None:
-            self._durable(after)
-        if after:
-            record = after["discos"].get(DISK) or {}
-            self.pc.accepted = max(self.pc.accepted, int(record.get("observacion", 0)))
-        # R1 and R2 after each run, not only after each step: a later run of the same step
-        # could otherwise hide what an earlier one did.
-        self.nothing_is_announced_before_it_is_saved()
-        self.the_point_is_never_older_nor_invented()
-        self._check_progress(eio, after, completed)
-
-    def _check_progress(
-        self, eio: frozenset[str], state: dict[str, Any] | None, completed: bool
-    ) -> None:
-        path = self.s.receipts / POINT_NAME
-        if not completed:
-            return  # a run that could not save or publish stops before its work, by design
-        if POINT_NAME in eio or not path.exists() or not state:
-            self.unprocessed_runs = 0
+    @initialize(
+        phase=st.sampled_from(
+            ["cold", "published", "admitted", "verified", "observation pending", "resync pending"]
+        )
+    )
+    @guarded
+    def a_healthy_start(self, phase: str) -> None:
+        """Where the faults begin: from nothing, or from a healthy phase of the protocol, so
+        that the search does not spend itself on the start (fourteenth review)."""
+        if phase == "cold":
             return
-        if (state["procesados"].get(POINT_NAME) or {}).get("sello") == externo._identity(path):
-            self.unprocessed_runs = 0
+        self.run()
+        if phase == "published":
             return
-        self.unprocessed_runs += 1
-        assert self.unprocessed_runs <= 3, "R5: the observation, readable, is never read"
+        for _ in range(1 if phase == "admitted" else 2):
+            for disk in self.in_use:
+                self.visit(disk)
+                self.run()
+        if phase == "observation pending":
+            self.visit(self.in_use[0])
+        elif phase == "resync pending":
+            self.blind_visit(self.in_use[0], frozenset({"obs", "discos"}))
 
-    def _visible_state(self) -> dict[str, Any] | None:
-        try:
-            return self.s.state()
-        except (OSError, ValueError):
-            return None
+    # -- R1, R2, R6, R7: at each confirmation, save and publication ------------------------
+    def confirmed(self, state: dict[str, Any], *, saved: bool) -> None:
+        new = copy.deepcopy(state)
+        for disk, record in new["discos"].items():
+            counter = int(record.get("observacion", 0))
+            assert counter >= self.max_counter.get(disk, 0), "R2: the counter went back"
+            self.max_counter[disk] = counter
+            digest = record.get("sha256_observacion")
+            if digest is None:
+                assert record.get("punto") is None, "R2: a point without its observation"
+                continue
+            documents = self.sent.get(disk, {}).get(counter, {})
+            assert digest in documents, (
+                "R2: not an observation the PC put in place with that number"
+            )
+            name = documents[digest]["copia"]
+            expected = (
+                None
+                if name is None
+                else {"copia": name, "hora": externo.copy_time(name).isoformat()}
+            )
+            assert record.get("punto") == expected, "R2: not the point of that observation"
+            before = ((self.durable or {}).get("discos", {}).get(disk) or {}).get("punto")
+            if saved and before and expected != before:
+                note(
+                    "a point replaced, also by an older one or none"
+                    if not expected or expected["copia"] < before["copia"]
+                    else "a point replaced by a newer one"
+                )
+        for disk in list(self.retired_out):
+            if disk in new["discos"]:
+                assert self.receipts_after.get(disk, 0) > 0, "R7: admitted again by an old receipt"
+                self.retired_out.discard(disk)
+                note("a retired disk admitted again")
+        for pair in new["pares"].values():
+            if pair.get("valido"):
+                assert pair["recibo"] in self.entire_receipts, (
+                    "R6: a pair valid without an entire disk"
+                )
+        if saved:
+            self.answers.append((copy.deepcopy(self.durable or externo.empty()), new))
+        self.durable = new
+        self._in_place(new)
 
-    def _durable(self, state: dict[str, Any] | None) -> None:
-        if not state:
-            return
-        self.saved_acks |= {(n, e.get("sha256")) for n, e in state["procesados"].items()}
-        self.saved_challenges |= {
-            p["desafio"]["id"] for p in state["pares"].values() if p.get("desafio")
+    def save_failed(self, state: dict[str, Any], step: str | None) -> None:
+        if step == "fsync_directory":  # in place, but maybe not on the disk
+            self.durable = None
+            self._in_place(state)
+
+    def _in_place(self, state: Mapping[str, Any]) -> None:
+        for disk, record in state["discos"].items():
+            self.accepted[disk] = max(self.accepted.get(disk, 0), int(record.get("observacion", 0)))
+
+    def announcing(self, state: Mapping[str, Any]) -> None:
+        assert self.durable is not None, "R1: announced from a state not known durable"
+        assert canonical(state) == canonical(self.durable), "R1: announced a state not durable"
+
+    def announced(self) -> None:
+        assert self.durable is not None
+        published = {
+            p.name[len("desafio_") : -len(".json")]
+            for p in (self.s.base / "publico").glob("desafio_*.json")
         }
-        record = state["discos"].get(DISK) or {}
-        self.saved_counter = max(self.saved_counter, int(record.get("observacion", 0)))
+        assert published == set(self._challenges(self.durable)), (
+            "R1: the challenges are not the pending ones"
+        )
 
+    @staticmethod
+    def _challenges(state: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            p["desafio"]["id"]: p["desafio"]["publico"]
+            for p in state["pares"].values()
+            if p.get("desafio")
+        }
+
+    def projection(self, name: str) -> Any:
+        """What the durable state says each public file holds."""
+        state = self.durable
+        assert state is not None, f"R1: {name} published from a state not known durable"
+        if name == "discos.json":
+            return {
+                disk: {
+                    "observacion": int(r.get("observacion", 0)),
+                    "sha256": r.get("sha256_observacion"),
+                    "resincronizacion": r.get("resincronizacion"),
+                }
+                for disk, r in state["discos"].items()
+            }
+        if name == "procesados.json":
+            return {n: e.get("sha256") for n, e in state["procesados"].items()}
+        if name == "generaciones.json":
+            verified: dict[str, list[str]] = {}
+            for key, pair in state["pares"].items():
+                if pair.get("verificado") and pair.get("valido"):
+                    generation, disk = key.split("|")
+                    verified.setdefault(generation, []).append(disk)
+            return externo.index(externo.server_generations(self.s.conn), verified)  # type: ignore[arg-type]
+        identifier = name[len("desafio_") : -len(".json")]
+        challenges = self._challenges(state)
+        assert identifier in challenges, "R1: a challenge that is not pending"
+        return challenges[identifier]
+
+    def publishing(self, name: str, value: Any) -> None:
+        assert canonical(value) == canonical(self.projection(name)), (
+            f"R1: {name} is not the durable state"
+        )
+        self.legit.setdefault(name, set()).add(canonical(value))
+
+    @invariant()
+    @guarded
+    def public_files_come_only_from_publications(self) -> None:
+        for path in (self.s.base / "publico").iterdir():
+            if path.name.startswith("."):
+                continue
+            content = canonical(json.loads(path.read_text("utf-8")))
+            assert content in self.legit.get(path.name, set()), f"R1: {path.name} written otherwise"
+
+    # -- R4 at each observation the PC puts in place ----------------------------------------
+    def putting_an_observation(self, disk: str, number: int) -> None:
+        assert number > self.accepted.get(disk, 0), "R4: a number the server already accepted"
+        try:
+            request = json.loads((self.s.receipts / request_name(disk)).read_bytes())
+        except (OSError, ValueError):
+            request = None
+        assert not (isinstance(request, dict) and request.get("nonce")), (
+            "R4: an observation while a request of its disk stands open"
+        )
+
+    # -- the server ---------------------------------------------------------------------
+    def _loaded(self) -> dict[str, Any]:
+        try:
+            state = durable.read_json(self.s.base / "privado" / "estado.json")
+        except (OSError, ValueError):
+            return externo.empty()
+        return state if isinstance(state, dict) else externo.empty()
+
+    def _queue(self, state: Mapping[str, Any]) -> list[str]:
+        """R5: the files the next run must read, from the state it will load."""
+        unreadable_now = state.get("ilegibles", {})
+        processed = state["procesados"]
+        names = sorted(n for n in os.listdir(self.s.receipts) if not n.startswith("."))
+        queue = []
+        for name in names:
+            if name in unreadable_now:
+                continue
+            seal = (processed.get(name) or {}).get("sello")
+            if seal and name not in self.eio and externo._identity(self.s.receipts / name) == seal:
+                continue
+            queue.append(name)
+        first = queue[:READS]
+        retried = sorted(
+            (n for n in unreadable_now if n in names), key=lambda n: (unreadable_now[n], n)
+        )
+        return [n for n in first + retried[: READS - len(first)] if n not in self.eio]
+
+    def run(self, step: str | None = None) -> None:
+        state = self._loaded()
+        expected = self._queue(state)
+        loaded = set(state["discos"])
+        v = Watched(self, Faulty(step) if step else Fast())
+        self.answers = []
+        with (
+            contextlib.suppress(durable.PersistenceError),
+            unreadable(frozenset(self.eio)),
+            unpublishable(frozenset(self.unpublished)),
+        ):
+            v.run()
+        if v.reading and set(v.state["discos"]) == loaded:
+            missing = [n for n in expected if n not in v.read]
+            assert not missing, f"R5: {missing} readable and next in the queue, not read"
+            if any(n in state.get("ilegibles", {}) for n in v.read):
+                note("an unreadable file retried with the reads left over")
+        for before, after in self.answers:
+            for disk, record in after["discos"].items():
+                nonce = record.get("resincronizacion")
+                if not nonce or nonce == (before["discos"].get(disk) or {}).get("resincronizacion"):
+                    continue
+                observation = point_name(disk)
+                identity = externo._identity(self.s.receipts / observation)
+                settled = identity is None or (
+                    observation not in after.get("ilegibles", {})
+                    and (after["procesados"].get(observation) or {}).get("sello") == identity
+                )
+                assert settled, "R8: a resynchronization answered before its observation settled"
+                note("a resynchronization answered")
+
+    def retire(self, disk: str, step: str | None = None) -> bool:
+        v = Watched(self, Faulty(step) if step else Fast())
+        with (
+            contextlib.suppress(durable.PersistenceError, OSError),
+            unreadable(frozenset(self.eio)),
+            unpublishable(frozenset(self.unpublished)),
+        ):
+            v.retire_disk(disk)
+        if v.saved:
+            self.retired_out.add(disk)
+            self.receipts_after[disk] = 0
+            if disk in self.in_use:
+                self.in_use.remove(disk)
+        return v.saved
+
+    # -- the actions -------------------------------------------------------------------
+    def visit(self, disk: str, faults: Visit | None = None) -> None:
+        faults = faults or Visit()
+        self.pcs[disk].visit(
+            Visit(
+                frozenset(self.fail_get) | faults.fail_get,
+                faults.downloads or self.downloads,
+                faults.mask if faults.downloads or not self.downloads else 0xFFFF,
+                faults.cut_in_downloads,
+                faults.cut_at,
+                faults.cut_before_save,
+                faults.cut_before_cache,
+                faults.full,
+            )
+        )
+
+    def lasting(self, group: str, what: str | None) -> None:
+        if group == "downloads":
+            self.downloads = None if self.downloads == what else what
+        else:
+            getattr(self, group).symmetric_difference_update({what})
+
+    def lose_state(self, disk: str) -> None:
+        self.pcs[disk].estado = None
+
+    def blind_visit(self, disk: str, failed: frozenset[str]) -> None:
+        self.pcs[disk].estado = None
+        self.visit(disk, Visit(fail_get=failed))
+
+    def junk_arrives(self, count: int, unreadable_too: bool) -> None:
+        for name in [n for n in JUNK if not (self.s.receipts / n).exists()][:count]:
+            (self.s.receipts / name).write_bytes(b"not a receipt")
+            if unreadable_too:
+                self.eio.add(name)
+
+    def stuck_observation_then_resync(self, disk: str) -> None:
+        """E4C3-21: the disk's last observation cannot be read on the server while its PC,
+        having lost its state and its references, asks for a resynchronization."""
+        self.visit(disk)
+        self.eio.add(point_name(disk))
+        self.run()
+        self.blind_visit(disk, frozenset({"obs", "discos"}))
+        self.run()
+
+    def counter_ahead(self, disk: str) -> None:
+        """E4C3-16, its number: the server's counter is two or more ahead of what the PC can
+        see, and the PC loses its state. A run that cannot publish discos.json stops before
+        reading, so its unpublished counter is at most one ahead; the gap that matters comes
+        from the downloads: discos.json and the disk's own observation cannot be fetched."""
+        for _ in range(2):
+            self.visit(disk)
+            self.run()
+        self.lose_state(disk)
+        self.fail_get |= {"discos", "obs"}
+
+    def request_left_open(self, disk: str) -> None:
+        """E4C3-16, its closing: a request stays open in recibos/ and cannot be downloaded,
+        while the number becomes reliable by another way."""
+        self.blind_visit(disk, frozenset({"obs", "discos"}))
+        self.fail_get.add("req")
+
+    def the_disk_loses_its_point(self, disk: str, every_copy: bool) -> None:
+        """E4C3-10: the disk loses its newest hot copy, or all of them, and cannot download
+        them again: its next observation goes back to an older copy, or to none."""
+        pc = self.pcs[disk]
+        hot = sorted({f for f in folders(pc.files) if f.startswith(externo.HOT_PREFIX)})
+        for folder in hot if every_copy else hot[-1:]:
+            for key in [k for k in pc.files if k.startswith(f"copias/{folder}/")]:
+                del pc.files[key]
+        self.downloads = "fail"
+
+    # -- the rules -----------------------------------------------------------------------
     @rule(data=st.data(), times=st.integers(min_value=1, max_value=4))
+    @guarded
     def server_runs(self, data: st.DataObject, times: int) -> None:
         """Several runs in a row, as the timer runs every 15 minutes and the PC visits once
         a week: the faults that need runs without a visit in between come up."""
         for _ in range(times):
-            persist = None
-            if "persist" in self.enabled:
-                persist = data.draw(
-                    st.sampled_from([None, "write", "fsync_file", "rename", "fsync_directory"])
-                )
-            self._run(persist)
+            step = data.draw(st.sampled_from(STEPS)) if "persist" in self.enabled else None
+            self.run(step)
 
-    # -- the PC ---------------------------------------------------------------------------
     @rule(data=st.data())
+    @guarded
     def pc_visits(self, data: st.DataObject) -> None:
-        cut_at = None
+        disk = data.draw(st.sampled_from(self.in_use))
+        faults = Visit(full=data.draw(st.booleans()))
         if "cut" in self.enabled:
-            cut_at = data.draw(st.one_of(st.none(), st.integers(min_value=0, max_value=12)))
-        cut_before_save = "cut_before_save" in self.enabled and data.draw(st.booleans())
-        self.unprocessed_runs = 0
-        self.pc.visit(frozenset(self.lasting["fail_get"]), cut_at, cut_before_save)
+            faults.cut_at = data.draw(st.one_of(st.none(), st.integers(0, 14)))
+            faults.cut_before_save = data.draw(st.booleans())
+            faults.cut_before_cache = data.draw(st.booleans())
+            faults.cut_in_downloads = data.draw(st.one_of(st.none(), st.integers(0, 3)))
+        if "downloads" in self.enabled and self.downloads:
+            faults.downloads = self.downloads
+            faults.mask = data.draw(st.integers(0, 0xFFFF))
+        self.visit(disk, faults)
 
     @precondition(lambda self: bool(set(LASTING) & self.enabled))
     @rule(data=st.data())
+    @guarded
     def a_lasting_fault_starts_or_stops(self, data: st.DataObject) -> None:
         group = data.draw(st.sampled_from(sorted(set(LASTING) & self.enabled)))
-        what = data.draw(st.sampled_from(LASTING[group]))
-        self.lasting[group] ^= {what}
-
-    @precondition(lambda self: "state_loss" in self.enabled)
-    @rule()
-    def pc_loses_its_state(self) -> None:
-        self.pc.estado = None
-
-    @precondition(lambda self: "state_loss" in self.enabled)
-    @rule(failed=st.frozensets(st.sampled_from(["obs", "req", "discos"]), min_size=1))
-    def pc_visits_blind(self, failed: frozenset[str]) -> None:
-        """A visit of a PC that lost its state and cannot download some of its references:
-        the path to a request of resynchronization, and to the deepest faults."""
-        self.pc.estado = None
-        self.unprocessed_runs = 0
-        self.pc.visit(frozenset(self.lasting["fail_get"]) | failed, None, False)
+        choices = {
+            "eio": [point_name(d) for d in DISKS]
+            + [request_name(d) for d in DISKS]
+            + [RECEIPT, f"recibo_{SECOND}.json"],
+            "unpublished": list(PUBLIC),
+            "fail_get": ["obs", "req", "discos", "desafio"],
+            "downloads": ["fail", "bad"],
+        }[group]
+        self.lasting(group, data.draw(st.sampled_from(choices)))
 
     @rule()
-    def disk_gains_a_hot_copy(self) -> None:
-        if self.hot >= 30:
+    @guarded
+    def every_fault_stops(self) -> None:
+        self.eio.clear()
+        self.unpublished.clear()
+        self.fail_get.clear()
+        self.downloads = None
+
+    @precondition(lambda self: "state_loss" in self.enabled)
+    @rule(data=st.data())
+    @guarded
+    def pc_loses_its_state(self, data: st.DataObject) -> None:
+        self.lose_state(data.draw(st.sampled_from(self.in_use)))
+
+    @precondition(lambda self: "cache_loss" in self.enabled)
+    @rule(data=st.data())
+    @guarded
+    def pc_loses_its_cache(self, data: st.DataObject) -> None:
+        self.pcs[data.draw(st.sampled_from(self.in_use))].huellas = None
+
+    @precondition(lambda self: "state_loss" in self.enabled)
+    @rule(
+        data=st.data(), failed=st.frozensets(st.sampled_from(["obs", "req", "discos"]), min_size=1)
+    )
+    @guarded
+    def pc_visits_blind(self, data: st.DataObject, failed: frozenset[str]) -> None:
+        """A PC that lost its state and cannot download some of its references: the path to
+        a request of resynchronization, and to the deepest faults."""
+        self.blind_visit(data.draw(st.sampled_from(self.in_use)), failed)
+
+    @precondition(lambda self: self.catalog.day < 6)
+    @rule()
+    @guarded
+    def the_server_makes_new_copies(self) -> None:
+        self.catalog.new_day()
+
+    @precondition(lambda self: "remade" in self.enabled)
+    @rule()
+    @guarded
+    def a_day_copy_is_made_again(self) -> None:
+        if self.catalog.remake_a_day_copy():
+            note("a day copy made again with another identity")
+
+    @precondition(lambda self: SECOND not in self.s.conn.generations)
+    @rule()
+    @guarded
+    def the_server_archives_another_generation(self) -> None:
+        self.s.add_generation(SECOND, date(2026, 11, 23))
+
+    @precondition(lambda self: "disk_damage" in self.enabled)
+    @rule(data=st.data(), how=st.sampled_from(["changed", "changed unseen", "truncated", "lost"]))
+    @guarded
+    def the_disk_is_damaged(self, data: st.DataObject, how: str) -> None:
+        """A file of the archive or of a copy changes, is cut short or is lost (a copy is
+        lost whole). A changed byte that keeps size and time is seen only by a full check;
+        a manifest is read as JSON, so its damage is always seen."""
+        pc = self.pcs[data.draw(st.sampled_from(self.in_use))]
+        if not pc.files:
             return
-        self.hot += 1
-        name = f"caliente-202611{self.hot:02d}T004000Z"
-        register(self.s, name, name.encode(), manifest_of(name, []))
-        self.pc.complete.append(name)
-
-    @rule()
-    def disk_loses_its_newest_hot_copy(self) -> None:
-        if self.pc.complete:
-            self.pc.complete.pop()
+        key = data.draw(st.sampled_from(sorted(pc.files)))
+        old = pc.files[key]
+        if how == "lost":
+            folder = "/".join(key.split("/")[:2]) + "/" if key.startswith("copias/") else key
+            for k in [k for k in pc.files if k == key or k.startswith(folder)]:
+                del pc.files[k]
+        elif how == "truncated":
+            pc.files[key] = File(old.data[: len(old.data) // 2], self.tick())
+        else:
+            unseen = how == "changed unseen" and not key.endswith("manifiesto.json")
+            damaged = bytes([old.data[0] ^ 0xFF]) + old.data[1:]
+            pc.files[key] = File(damaged, old.version if unseen else self.tick())
 
     @precondition(lambda self: "obs_damaged" in self.enabled)
-    @rule(empty=st.booleans())
-    def observation_file_damaged_on_the_server(self, empty: bool) -> None:
-        path = self.s.receipts / POINT_NAME
+    @rule(data=st.data(), empty=st.booleans())
+    @guarded
+    def a_file_of_the_disk_is_damaged_on_the_server(self, data: st.DataObject, empty: bool) -> None:
+        disk = data.draw(st.sampled_from(DISKS))
+        path = self.s.receipts / data.draw(st.sampled_from([point_name(disk), request_name(disk)]))
         if empty:
             if path.exists():
                 path.write_bytes(b"")
         else:
             path.unlink(missing_ok=True)
 
-    # -- R1 and R2, after every step --------------------------------------------------------
-    @invariant()
-    def nothing_is_announced_before_it_is_saved(self) -> None:
-        public = self.s.base / "publico"
-        try:
-            acks = json.loads((public / "procesados.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            acks = {}
-        assert set(acks.items()) <= self.saved_acks, "R1: an acknowledgement never saved"
-        for path in public.glob("desafio_*.json"):
-            identifier = path.name[len("desafio_") : -len(".json")]
-            assert identifier in self.saved_challenges, "R1: a challenge never saved"
-        try:
-            discos = json.loads((public / "discos.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            discos = {}
-        published = int((discos.get(DISK) or {}).get("observacion", 0))
-        assert published <= self.saved_counter, "R1: a counter never saved"
+    @precondition(lambda self: "junk" in self.enabled)
+    @rule(count=st.integers(1, READS + 2), unreadable_too=st.booleans())
+    @guarded
+    def junk_piles_up_ahead(self, count: int, unreadable_too: bool) -> None:
+        self.junk_arrives(count, unreadable_too)
 
-    @invariant()
-    def the_point_is_never_older_nor_invented(self) -> None:
-        record = (self._visible_state() or {}).get("discos", {}).get(DISK)
-        if not record:
-            return
-        counter = int(record.get("observacion", 0))
-        assert counter >= self.max_counter, "R2: the counter went back"
-        self.max_counter = counter
-        self.pc.accepted = max(self.pc.accepted, counter)
-        if counter:
-            point = record.get("punto")
-            assert counter in self.pc.sent, "R2: a number the PC never put in place"
-            assert (point or {}).get("copia") == self.pc.sent[counter], "R2: not its point"
+    @precondition(lambda self: "retire" in self.enabled and len(self.in_use) > 1)
+    @rule(data=st.data())
+    @guarded
+    def the_owner_retires_a_disk(self, data: st.DataObject) -> None:
+        disk = data.draw(st.sampled_from(self.in_use))
+        step = data.draw(st.sampled_from(STEPS)) if "persist" in self.enabled else None
+        self.retire(disk, step)
 
-    # -- R3, once the faults stop -------------------------------------------------------------
-    def _settled(self) -> bool:
-        state = self._visible_state() or {}
-        record = state.get("discos", {}).get(DISK)
-        expected = self.pc.complete[-1] if self.pc.complete else None
-        return (
-            not self.pc.blocked
-            and record is not None
-            and (record.get("punto") or {}).get("copia") == expected
-            and "verificado_fuera" in self.s.conn.states[GENERATION]
-            and not state.get("ilegibles")
-        )
+    @precondition(lambda self: "retire" in self.enabled and len(self.in_use) < len(DISKS))
+    @rule(data=st.data())
+    @guarded
+    def the_owner_brings_a_disk(self, data: st.DataObject) -> None:
+        """A retired disk comes back, or the spare one comes in: also a third one before
+        another is retired, which the server refuses until there is room."""
+        self.in_use.append(data.draw(st.sampled_from([d for d in DISKS if d not in self.in_use])))
 
-    @rule()
-    def settle(self) -> None:
-        for group in self.lasting.values():
-            group.clear()
-        for _ in range(8):
-            for _ in range(5):  # one read per run: enough runs for a whole visit
-                self._run()
-            self.unprocessed_runs = 0
-            self.pc.visit(frozenset(), None, False)
-            for _ in range(5):
-                self._run()
-            if self._settled():
+    @precondition(lambda self: "stuck_resync" in self.enabled)
+    @rule(data=st.data())
+    @guarded
+    def an_observation_stuck_and_a_resync(self, data: st.DataObject) -> None:
+        self.stuck_observation_then_resync(data.draw(st.sampled_from(self.in_use)))
+
+    @precondition(lambda self: "counter_ahead" in self.enabled)
+    @rule(data=st.data())
+    @guarded
+    def a_counter_ahead_of_its_publication(self, data: st.DataObject) -> None:
+        self.counter_ahead(data.draw(st.sampled_from(self.in_use)))
+
+    @precondition(lambda self: "request_open" in self.enabled)
+    @rule(data=st.data())
+    @guarded
+    def a_request_left_open(self, data: st.DataObject) -> None:
+        self.request_left_open(data.draw(st.sampled_from(self.in_use)))
+
+    @precondition(lambda self: "point_lost" in self.enabled)
+    @rule(data=st.data(), every_copy=st.booleans())
+    @guarded
+    def a_point_lost(self, data: st.DataObject, every_copy: bool) -> None:
+        self.the_disk_loses_its_point(data.draw(st.sampled_from(self.in_use)), every_copy)
+
+    # -- R3: at the end of every sequence ------------------------------------------------
+    def _unsettled(self) -> str | None:
+        """What still keeps the system from its place, or None."""
+        state = self._loaded()
+        for disk in self.in_use:
+            pc, record = self.pcs[disk], state["discos"].get(disk)
+            if pc.blocked:
+                return f"R3: the PC of {disk[:1]} is still blocked"
+            if record is None:
+                return f"R3: {disk[:1]} is not admitted"
+            for generation in self.s.conn.generations:
+                pair = state["pares"].get(f"{generation}|{disk}") or {}
+                if not (pair.get("valido") and pair.get("verificado")):
+                    return f"R3: a generation is not verified now on {disk[:1]}"
+            name = restorable(
+                pc.files, lambda k, pc=pc: sha(pc.files[k].data), self.catalog.register
+            )
+            expected = (
+                None
+                if name is None
+                else {"copia": name, "hora": externo.copy_time(name).isoformat()}
+            )
+            if record.get("punto") != expected:
+                return f"R3: the point of {disk[:1]} is not what its bytes can restore"
+            observation = self.s.receipts / point_name(disk)
+            if not observation.exists() or record.get("sha256_observacion") != sha(
+                observation.read_bytes()
+            ):
+                return f"R3: the last observation of {disk[:1]} is not the accepted one"
+            if record.get("resincronizacion"):
+                return f"R3: a request of {disk[:1]} left open"
+        for disk in set(state["discos"]) - set(self.in_use):
+            return f"R3: {disk[:1]} admitted while not in use"
+        if state.get("ilegibles"):
+            return "R3: something left unread"
+        for path in self.s.receipts.iterdir():
+            if path.name.startswith("."):
+                return f"R3: {path.name} left half sent"
+            if (state["procesados"].get(path.name) or {}).get("sello") != externo._identity(path):
+                return f"R3: {path.name} not processed as it stands"
+        self.durable = state
+        for name in ("discos.json", "procesados.json", "generaciones.json"):
+            published = json.loads((self.s.base / "publico" / name).read_text("utf-8"))
+            if canonical(published) != canonical(self.projection(name)):
+                return f"R3: {name} is not the saved state"
+        published = {p.name for p in (self.s.base / "publico").glob("desafio_*.json")}
+        if published != {f"desafio_{i}.json" for i in self._challenges(state)}:
+            return "R3: the challenges are not the pending ones"
+        return None
+
+    def _drain(self) -> None:
+        """The server runs as often as its queue needs at READS a run, plus two."""
+        for _ in range(math.ceil(len(os.listdir(self.s.receipts)) / READS) + 2):
+            self.run()
+
+    def recover(self) -> None:
+        """R3. The faults stop, and the owner retires the disk plugged in too many, if any.
+        The server works through its queue; then, in each round, every disk in use visits
+        (the first round with a full check) and the server works through its queue again.
+        The longest chains of the protocol take two rounds, and they run side by side: a
+        request answered, then the observation it allows; a receipt, then the answer to its
+        challenge; a retired disk's receipt, which admits it, then the answer. One more
+        round is margin."""
+        self.every_fault_stops()
+        while len(self.in_use) > externo.MAX_DISKS:
+            assert self.retire(self.in_use[0]), "R3: a retirement without faults fails"
+        self._drain()
+        problem: str | None = "R3: not tried"
+        for round_ in range(ROUNDS):
+            for disk in list(self.in_use):
+                self.visit(disk, Visit(full=round_ == 0))
+                self._drain()
+            problem = self._unsettled()
+            note(f"after round {round_ + 1}: {problem}")
+            if problem is None:
+                note(f"recovered in {round_ + 1} rounds")
                 return
-        state = self._visible_state() or {}
-        record = state.get("discos", {}).get(DISK)
-        assert not self.pc.blocked, "R3: the PC is still blocked"
-        assert record is not None, "R3: the disk is not admitted"
-        expected = self.pc.complete[-1] if self.pc.complete else None
-        assert (record.get("punto") or {}).get("copia") == expected, "R3: the point"
-        assert "verificado_fuera" in self.s.conn.states[GENERATION], "R3: not verified"
-        assert not state.get("ilegibles"), "R3: something left unread"
+        raise AssertionError(problem)
 
 
 TestExternalDisk = ExternalDisk.TestCase
 TestExternalDisk.settings = settings(
     max_examples=int(os.environ.get("KBOT_MODEL_EXAMPLES", "60")),
-    stateful_step_count=40,
+    stateful_step_count=50,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
+
+
+# -- the fixed traces: the chains of the four regressions the random search missed -------------
+D, E = DISKS[0], DISKS[1]
+
+
+def trace(*steps: tuple[Any, ...]) -> None:
+    machine = ExternalDisk()
+    machine.started = True
+    try:
+        for name, *args in steps:
+            machine.sound = False
+            getattr(machine, name)(*args)
+            machine.public_files_come_only_from_publications()
+    finally:
+        machine.teardown()
+
+
+def test_trace_e4c3_21_no_answer_while_an_observation_is_unsettled() -> None:
+    """Observation 2 unreadable, the references lost and a request; then the observation
+    recovers while discos.json still cannot be published. R8 checks every answer."""
+    trace(
+        ("run",),
+        ("visit", D),
+        ("run",),
+        ("stuck_observation_then_resync", D),
+        ("lasting", "eio", point_name(D)),
+        ("lasting", "unpublished", "discos.json"),
+        ("run",),
+        ("blind_visit", D, frozenset({"obs"})),
+        ("run",),
+    )
+
+
+def test_trace_e4c3_20_the_unreadable_never_hold_back_the_readable() -> None:
+    """More unreadable files ahead than reads per run, and a sound observation behind."""
+    trace(
+        ("junk_arrives", READS + 1, True),
+        ("run",),
+        ("visit", D),
+        ("run",),
+        ("run",),
+    )
+
+
+def test_trace_e4c3_16_the_closing_goes_before_every_observation() -> None:
+    """A request open in recibos/ whose download fails, and a number reliable by another
+    way: the observation read back."""
+    trace(
+        ("run",),
+        ("visit", D),
+        ("run",),
+        ("request_left_open", D),
+        ("visit", D),
+        ("run",),
+    )
+
+
+def test_trace_e4c3_16_a_blocked_visit_keeps_no_number() -> None:
+    """The private counter two ahead of the published one, the state and the observation
+    lost: the blocked visit keeps no number, so the next one cannot reuse an accepted one."""
+    trace(
+        ("run",),
+        ("visit", D),
+        ("run",),
+        ("counter_ahead", D),
+        ("visit", D),
+        ("visit", D),
+        ("run",),
+        ("visit", D),
+    )

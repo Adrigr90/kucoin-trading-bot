@@ -47,14 +47,17 @@ The rules:
   at the offsets asked, and only for a generation the disk holds entire; each observation,
   the newest hot copy the disk can restore, with the identity of the register, its manifest
   as it is on the disk and exactly the day copies that manifest fixes. In a full check that
-  is the truth of the bytes; between full checks it is the truth as their size and time show
-  it (a change that keeps both is caught by the next full check). The server holds a pair
+  is the truth of the bytes, whatever the PC's cache says; between full checks a file whose
+  size and time have not changed may be taken for any content it had under them, as the
+  cache allows, by the model's own record of those contents (a change that keeps both is
+  caught by the next full check). The server holds a pair
   valid only from a receipt of a disk that held that generation entire (E4C3-01, E4C3-02,
   E4C3-25, E4C3-27).
 - R7. A retired disk is admitted again only by a receipt that was not in recibos/ when it was
   retired and that its PC put in place afterwards: the very receipt that admits it, by its
-  identity, against a fence taken apart from the verifier's own barrier. Its counter goes on
-  from where it was (E4C3-12, E4C3-16, E4C3-19, E4C3-25, E4C3-26).
+  identity, against a fence taken apart from the verifier's own barrier; a retirement in
+  place whose last fsync failed keeps its fence from the state that confirms it. Its counter
+  goes on from where it was (E4C3-12, E4C3-16, E4C3-19, E4C3-25, E4C3-26).
 - R8. The server answers a request of resynchronization only when the last observation of
   that disk is settled: read and processed as it stands, or gone (E4C3-21).
 
@@ -65,7 +68,8 @@ of the batch (also inside a put, after emptying its target), a cut before its la
 before saving its cache, and the visit of a PC that lost its state and its references; on
 the disk, a changed byte (seen by size and time, or not) in the archive or in a copy, a
 file cut short, and a lost file or copy; on
-the server, a failure at each step of saving its state, a failure to publish each public
+the server, a failure at each step of making its state durable, either in the confirmation
+of the state it loads or in its save, in a run or in a retirement, a failure to publish each public
 file, read errors (EIO) on any file of recibos/, files that are not the PC's piling up ahead
 in the queue, and the observation or the request of a disk lost or emptied; and the owner
 retiring a disk, bringing one back, or plugging in a third one before retiring another.
@@ -77,7 +81,8 @@ its PC asks for a resynchronization (E4C3-21), a request left open whose downloa
 cut visits or by failed downloads (E4C3-16, the number), and a disk that loses its point
 (E4C3-10); unreadable files filling the reads (E4C3-20) are a fault of their own. Fixed
 traces of the same model run those chains always, and the retirement with receipts of mixed
-age (E4C3-26) (``test_trace_*``). Further tests check that R5, R6 and R7 fail on what they
+age (E4C3-26) and the retirement in place without its last fsync (E4C3-31)
+(``test_trace_*``). Further tests check that R5, R6 and R7 fail on what they
 must: reads over the budget or out of order, each wrong payload at its first send, and an
 old receipt that admits a retired disk. The identity of the files across a remount stays in
 its own test (E4C3-19, test_externo.py): it is a property of the file system on the server.
@@ -91,6 +96,7 @@ import copy
 import errno
 import functools
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -113,7 +119,7 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 
 from kbot.archive import externo
 from kbot.upload import durable
-from tests.unit.archive.test_externo import GENERATION, PrivateStepFails, Setup
+from tests.unit.archive.test_externo import GENERATION, Setup
 
 DISKS = ("d" * 32, "e" * 32, "f" * 32)  # d and e in use at first; f is the spare one
 READS = 4  # the reads of each run: enough for the protocol, while the junk fills the queue
@@ -121,7 +127,18 @@ JUNK = tuple(f"basura_{n:02d}.json" for n in range(8))  # sorted before every fi
 SECOND = str(uuid.UUID("2c8e7a10-5f3b-4c2d-8e9f-0a1b2c3d4e5f"))  # archived later, maybe
 RECEIPT = f"recibo_{GENERATION}.json"  # one name for every disk, as in the script
 PUBLIC = ("discos.json", "procesados.json", "generaciones.json", "desafio")
-STEPS = (None, "write", "fsync_file", "rename", "fsync_directory")
+# A failure of one step of the durable write of the private state, at its first or second
+# call in a run or a retirement: the confirmation of the state loaded fsyncs the file and
+# its directory (first call), the save writes, fsyncs, renames and fsyncs again.
+STEPS: tuple[tuple[str, int] | None, ...] = (
+    None,
+    ("write", 1),
+    ("rename", 1),
+    ("fsync_file", 1),
+    ("fsync_file", 2),
+    ("fsync_directory", 1),
+    ("fsync_directory", 2),
+)
 ROUNDS = 3  # the recovery: see ExternalDisk.recover
 
 
@@ -222,8 +239,33 @@ class Fast(durable.FileOps):
         return None
 
 
-class Faulty(PrivateStepFails, Fast):
-    """One step of the durable write of the private state fails, every time."""
+class Faulty(Fast):
+    """One step of the durable write of the private state fails at one of its calls: the
+    confirmation at the start and the save at the end are told apart."""
+
+    def __init__(self, fault: tuple[str, int]) -> None:
+        self.step, self.occurrence = fault
+        self.calls = 0
+
+    def _fails(self, step: str, path: Path) -> None:
+        if step == self.step and "privado" in path.parts:
+            self.calls += 1
+            if self.calls == self.occurrence:
+                raise OSError(errno.EIO, "Input/output error", str(path))
+
+    def write(self, path: Path, data: bytes) -> None:
+        self._fails("write", path)
+        super().write(path, data)
+
+    def fsync_file(self, path: Path) -> None:
+        self._fails("fsync_file", path)
+
+    def rename(self, source: Path, target: Path) -> None:
+        self._fails("rename", target)
+        super().rename(source, target)
+
+    def fsync_directory(self, directory: Path) -> None:
+        self._fails("fsync_directory", directory / "estado.json")
 
 
 # -- the copies of the server -------------------------------------------------------------
@@ -313,6 +355,13 @@ class Catalog:
 class File:
     data: bytes
     version: int  # changes with every write that changes its size or time
+    # The SHA-256 of every content the file had under its present size and time: what the
+    # cache of the script may legitimately still say of it, apart from the cache itself.
+    under_stamp: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.under_stamp:
+            self.under_stamp = (sha(self.data),)
 
     def stamp(self) -> tuple[int, int]:
         return (len(self.data), self.version)
@@ -417,15 +466,6 @@ class Pc:
         self.cache[key] = (stamp, digest)
         self.computed.add(key)
         return digest
-
-    def _seen(self, key: str) -> str:
-        """The fingerprint as this visit sees it, without computing anything: the oracle's
-        view of the cache."""
-        stamp = self.files[key].stamp()
-        cached = self.cache.get(key)
-        if cached and cached[0] == stamp and (key in self.computed or not self.full):
-            return cached[1]
-        return sha(self.files[key].data)
 
     # -- the visit ---------------------------------------------------------------------
     def visit(self, faults: Visit) -> None:
@@ -739,6 +779,7 @@ class Watched(externo.Verifier):
         self.read: list[str] = []  # every attempt, in order, also those that fail
         self.reading = False
         self.saved = False
+        self.uncertain = False  # the save in place, its directory not fsynced
         self.current: str | None = None  # the file being read
         self.seen: str | None = None  # the identity of the receipt being processed
         self.admitted_at: str | None = None  # the file whose reading first admitted a disk
@@ -751,7 +792,9 @@ class Watched(externo.Verifier):
         try:
             super()._save()
         except durable.PersistenceError:
-            self.model.save_failed(self.state, getattr(self.ops, "step", None))
+            step = getattr(self.ops, "step", None)
+            self.uncertain = step == "fsync_directory"
+            self.model.save_failed(self.state, step)
             raise
         self.saved = True
         self.model.confirmed(self.state, saved=True)
@@ -821,6 +864,9 @@ class ExternalDisk(RuleBasedStateMachine):
         self.sent: dict[str, dict[int, dict[str, dict[str, Any]]]] = {}  # number -> SHA -> doc
         self.entire_receipts: set[str] = set()  # SHA-256 of receipts of an entire disk
         self.fences: dict[str, set[str]] = {}  # retired disk -> identities at its retirement
+        # A retirement in place but not known durable (its last fsync failed): its fence
+        # applies as soon as a confirmed state shows the disk retired.
+        self.pending_fences: dict[str, set[str]] = {}
         self.put_after: dict[str, set[str]] = {}  # disk -> receipts its PC put since then
         self.answers: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (before, after) saves
         self.sound = True
@@ -893,6 +939,10 @@ class ExternalDisk(RuleBasedStateMachine):
     # -- R1, R2, R6, R7: at each confirmation, save and publication ------------------------
     def confirmed(self, state: dict[str, Any], *, saved: bool) -> None:
         new = copy.deepcopy(state)
+        for disk in list(self.pending_fences):
+            fence = self.pending_fences.pop(disk)
+            if disk not in new["discos"] and disk in new.get("retirados", {}):
+                self.fences[disk] = fence
         for disk, record in new["discos"].items():
             counter = int(record.get("observacion", 0))
             assert counter >= self.max_counter.get(disk, 0), "R2: the counter went back"
@@ -1024,7 +1074,7 @@ class ExternalDisk(RuleBasedStateMachine):
                 "R4: an observation while a request of its disk stands open"
             )
             sent = {k: v for k, v in document.items() if k != "sin_errores"}
-            assert sent == self._witness_point(pc, number), (
+            assert sent in self._witness_points(pc, number), (
                 "R6: the observation is not what the disk can restore"
             )
             return
@@ -1084,40 +1134,58 @@ class ExternalDisk(RuleBasedStateMachine):
             for path, data in files.items()
         )
 
-    def _witness_point(self, pc: Pc, number: int) -> dict[str, Any]:
-        """The observation the disk's bytes give: the newest hot copy it can restore, with
+    def _witness_points(self, pc: Pc, number: int) -> list[dict[str, Any]]:
+        """The observations the disk's bytes allow: the newest hot copy it can restore, with
         the identity of the register, its manifest as it is on the disk and exactly the day
-        copies that manifest fixes."""
+        copies that manifest fixes. In a full check, from the bytes as they are. Between
+        full checks a file whose size and time have not changed may still be taken for any
+        content it had under them (the cache of the script, by size and time), so each such
+        choice gives one allowed observation; the record of those contents is the model's
+        own, never the PC's cache."""
         register = self.catalog.register
-        name = restorable(pc.files, pc._seen, register)
-        witness: dict[str, Any] = {
-            "tipo": "punto",
-            "disco": pc.disk,
-            "secuencia": number,
-            "copia": name,
-        }
-        if name is None:
-            return witness
-        folder = holding(pc.files, pc._seen, name, register[name])
-        manifest = pc.files[f"copias/{folder}/manifiesto.json"].data
-        fixed = [
-            item["copia_de_dia"]
-            for item in json.loads(manifest)["dias_excluidos"]
-            if item.get("copia_de_dia")
+        keys = [
+            k
+            for k, f in pc.files.items()
+            if k.startswith("copias/") and len(f.under_stamp) > 1 and not pc.full
         ]
-        return witness | {
-            "sha256": register[name][0],
-            "sha256_manifiesto": register[name][1],
-            "manifiesto_base64": base64.b64encode(manifest).decode(),
-            "dependencias": [
-                {
-                    "copia": d["copia"],
-                    "sha256": d["sha256"],
-                    "sha256_manifiesto": d["sha256_manifiesto"],
+        choices = [pc.files[k].under_stamp for k in keys]
+        allowed = []
+        for combination in itertools.product(*choices):
+            chosen = dict(zip(keys, combination, strict=True))
+
+            def digest(key: str, chosen: dict[str, str] = chosen) -> str:
+                return chosen.get(key) or sha(pc.files[key].data)
+
+            name = restorable(pc.files, digest, register)
+            witness: dict[str, Any] = {
+                "tipo": "punto",
+                "disco": pc.disk,
+                "secuencia": number,
+                "copia": name,
+            }
+            if name is not None:
+                folder = holding(pc.files, digest, name, register[name])
+                manifest = pc.files[f"copias/{folder}/manifiesto.json"].data
+                fixed = [
+                    item["copia_de_dia"]
+                    for item in json.loads(manifest)["dias_excluidos"]
+                    if item.get("copia_de_dia")
+                ]
+                witness |= {
+                    "sha256": register[name][0],
+                    "sha256_manifiesto": register[name][1],
+                    "manifiesto_base64": base64.b64encode(manifest).decode(),
+                    "dependencias": [
+                        {
+                            "copia": d["copia"],
+                            "sha256": d["sha256"],
+                            "sha256_manifiesto": d["sha256_manifiesto"],
+                        }
+                        for d in fixed
+                    ],
                 }
-                for d in fixed
-            ],
-        }
+            allowed.append(witness)
+        return allowed
 
     def admitting(self, disk: str, seen: str | None) -> None:
         """R7, at the very admission: a retired disk comes back only by a receipt that was
@@ -1177,7 +1245,7 @@ class ExternalDisk(RuleBasedStateMachine):
         retried = sorted(waiting, key=lambda n: (waiting[n], n))
         return first + retried[: READS - len(first)]
 
-    def run(self, step: str | None = None) -> None:
+    def run(self, step: tuple[str, int] | None = None) -> None:
         state = self._loaded()
         names = sorted(n for n in os.listdir(self.s.receipts) if not n.startswith("."))
         eio = frozenset(self.eio)
@@ -1208,7 +1276,7 @@ class ExternalDisk(RuleBasedStateMachine):
                 assert settled, "R8: a resynchronization answered before its observation settled"
                 note("a resynchronization answered")
 
-    def retire(self, disk: str, step: str | None = None) -> bool:
+    def retire(self, disk: str, step: tuple[str, int] | None = None) -> bool:
         # The fence of R7, taken here apart from the verifier's own barrier.
         fence = {
             identity
@@ -1227,6 +1295,9 @@ class ExternalDisk(RuleBasedStateMachine):
             self.put_after[disk] = set()
             if disk in self.in_use:
                 self.in_use.remove(disk)
+        elif v.uncertain:  # in place, not known durable: the owner will try again
+            self.pending_fences[disk] = fence
+            self.put_after[disk] = set()
         return v.saved
 
     def bring(self, disk: str) -> None:
@@ -1420,7 +1491,10 @@ class ExternalDisk(RuleBasedStateMachine):
         else:
             unseen = how == "changed unseen" and not key.endswith("manifiesto.json")
             damaged = bytes([old.data[0] ^ 0xFF]) + old.data[1:]
-            pc.files[key] = File(damaged, old.version if unseen else self.tick())
+            if unseen:
+                pc.files[key] = File(damaged, old.version, (*old.under_stamp, sha(damaged)))
+            else:
+                pc.files[key] = File(damaged, self.tick())
 
     @precondition(lambda self: "obs_damaged" in self.enabled)
     @rule(data=st.data(), empty=st.booleans())
@@ -1776,6 +1850,77 @@ def test_r7_fails_when_an_old_receipt_admits_a_retired_disk() -> None:
         path.write_text(json.dumps(state), encoding="utf-8")
         with pytest.raises(AssertionError, match="R7: admitted again by a receipt there"):
             machine.run()
+    finally:
+        machine.sound = False
+        machine.teardown()
+
+
+RETIREMENT_WITHOUT_ITS_LAST_FSYNC = (
+    ("run",),
+    ("visit", D),
+    ("run",),
+    ("visit", D),
+    ("run",),
+    ("visit", D, Visit(full=True)),  # the receipt sent again, not read yet
+    ("retire", D, ("fsync_directory", 2)),  # in place, its directory not fsynced
+)
+
+
+def test_trace_e4c3_31_a_retirement_in_place_without_its_last_fsync() -> None:
+    """The retirement is saved but its last fsync fails, so the owner sees it fail; the next
+    run confirms it. The receipt pending at the retirement must not admit the disk; a later
+    one, from the owner's next visit, does."""
+    trace(*RETIREMENT_WITHOUT_ITS_LAST_FSYNC, ("run",))
+
+
+def test_r7_keeps_the_fence_of_a_retirement_not_known_durable() -> None:
+    """The same, with the verifier's barrier emptied: R7 still holds the fence the model
+    took, and fails on the old receipt."""
+    machine = ExternalDisk()
+    try:
+        for name, *args in RETIREMENT_WITHOUT_ITS_LAST_FSYNC:
+            getattr(machine, name)(*args)
+        path = machine.s.base / "privado" / "estado.json"
+        state = json.loads(path.read_text("utf-8"))
+        state["retirados"][D]["barrera"] = []
+        path.write_text(json.dumps(state), encoding="utf-8")
+        with pytest.raises(AssertionError, match="R7: admitted again by a receipt there"):
+            machine.run()
+    finally:
+        machine.sound = False
+        machine.teardown()
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["fresh", "stale fingerprint"])
+def test_r6_holds_a_full_check_to_the_bytes(stale: bool) -> None:
+    """A hot copy changes without changing size nor time. A full check sees it and fetches
+    the copy again; one that reused the cached fingerprint would announce a copy its bytes
+    no longer restore, and R6 fails at that very send."""
+    machine = ExternalDisk()
+    real = Pc._digest
+
+    def reused(pc: Pc, key: str, fresh: bool) -> str:
+        known = key in pc.cache and pc.cache[key][0] == pc.files[key].stamp()
+        return pc.cache[key][1] if known else real(pc, key, fresh)
+
+    try:
+        machine.run()
+        machine.visit(D)
+        machine.run()
+        pc = machine.pcs[D]
+        [dump] = [k for k in pc.files if k.startswith("copias/caliente-") and k.endswith(".age")]
+        old = pc.files[dump]
+        damaged = bytes([old.data[0] ^ 0xFF]) + old.data[1:]
+        pc.files[dump] = File(damaged, old.version, (*old.under_stamp, sha(damaged)))
+        if stale:
+            with (
+                pytest.raises(AssertionError, match="R6"),
+                mock.patch.object(Pc, "_digest", reused),
+            ):
+                machine.visit(D, Visit(full=True))
+        else:
+            machine.visit(D, Visit(full=True))
+            assert any("~" in f for f in folders(pc.files))  # fetched again, apart
     finally:
         machine.sound = False
         machine.teardown()

@@ -93,6 +93,12 @@ MUTANTS = (
         "data[offset + 1 : offset + 1 + length]",
     ),
     Mutant(
+        "E4C3-11, model of the PC: a cached fingerprint trusted in a full check",
+        MODEL,
+        "        if known and (key in self.computed or (not fresh and not self.full)):\n",
+        "        if known:\n",
+    ),
+    Mutant(
         "E4C3-16, model of the PC: the closing only when a resynchronization was answered",
         MODEL,
         "        close = True  # the closing goes with every observation\n",

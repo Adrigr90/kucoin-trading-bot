@@ -49,8 +49,11 @@ The rules:
   as it is on the disk and exactly the day copies that manifest fixes. In a full check that
   is the truth of the bytes, whatever the PC's cache says; between full checks a file whose
   size and time have not changed may be taken for any content it had under them, as the
-  cache allows, by the model's own record of those contents (a change that keeps both is
-  caught by the next full check). The server holds a pair
+  cache allows, by the model's own record of those contents, which forgets the older ones
+  as soon as a full check sends its observation (a change that keeps both is caught by the
+  next full check). At the start of every visit: a full check begun and not ended with its
+  fingerprints saved makes this visit full, so the first ordinary visit after it never
+  trusts the cache (E4C3-32). The server holds a pair
   valid only from a receipt of a disk that held that generation entire (E4C3-01, E4C3-02,
   E4C3-25, E4C3-27).
 - R7. A retired disk is admitted again only by a receipt that was not in recibos/ when it was
@@ -64,10 +67,12 @@ The rules:
 The faults: on the PC, the loss of its state or of its cache, a failed download of each of
 its references and of its challenges, downloads that fail or come corrupted (the copies are
 assembled whole or not at all), a cut while placing what it downloaded, a cut at any command
-of the batch (also inside a put, after emptying its target), a cut before its last save or
-before saving its cache, and the visit of a PC that lost its state and its references; on
-the disk, a changed byte (seen by size and time, or not) in the archive or in a copy, a
-file cut short, and a lost file or copy; on
+of the batch (also inside a put, after emptying its target), a cut before saving its cache
+or between its cache and its last state, and the visit of a PC that lost its state and its
+references; on
+the disk, a changed byte (seen by size and time, or not) in the archive or in a copy, also
+drawn on its own among the files whose fingerprint the PC keeps (silent corruption, the
+reason for the full check), a file cut short, and a lost file or copy; on
 the server, a failure at each step of making its state durable, either in the confirmation
 of the state it loads or in its save, in a run or in a retirement, a failure to publish each public
 file, read errors (EIO) on any file of recibos/, files that are not the PC's piling up ahead
@@ -78,13 +83,16 @@ Besides the random combinations, composite actions prepare the long chains that 
 of the reviews need (the reviewer's table, fourteenth review): an observation stuck while
 its PC asks for a resynchronization (E4C3-21), a request left open whose download fails
 (E4C3-16, the closing), a counter far ahead of what the PC can see, by numbers reserved in
-cut visits or by failed downloads (E4C3-16, the number), and a disk that loses its point
-(E4C3-10); unreadable files filling the reads (E4C3-20) are a fault of their own. Fixed
+cut visits or by failed downloads (E4C3-16, the number), a disk that loses its point
+(E4C3-10), and an older hot copy damaged behind a newer one that a full check finds first
+(E4C3-32); unreadable files filling the reads (E4C3-20) are a fault of their own. Fixed
 traces of the same model run those chains always, and the retirement with receipts of mixed
-age (E4C3-26) and the retirement in place without its last fsync (E4C3-31)
-(``test_trace_*``). Further tests check that R5, R6 and R7 fail on what they
-must: reads over the budget or out of order, each wrong payload at its first send, and an
-old receipt that admits a retired disk. The identity of the files across a remount stays in
+age (E4C3-26), the retirement in place without its last fsync (E4C3-31) and the full check
+that cannot save its cache, then an ordinary visit (E4C3-32) (``test_trace_*``). Further
+tests check that R5, R6 and R7 fail on what they must: reads over the budget or out of
+order, each wrong payload at its first send, a full check that trusts the cache, a cache
+that keeps an older fingerprint across a full check, and an old receipt that admits a
+retired disk. The identity of the files across a remount stays in
 its own test (E4C3-19, test_externo.py): it is a property of the file system on the server.
 """
 
@@ -189,6 +197,7 @@ KINDS = (
     "request_open",
     "point_lost",
     "remade",
+    "older_damaged",
 )
 LASTING = ("eio", "unpublished", "fail_get", "downloads")  # they last until switched off
 
@@ -416,8 +425,8 @@ class Visit:
     cut_in_downloads: int | None = None  # the downloads placed before the cut
     cut_at: int | None = None  # the command of the batch before (or inside) which it is cut
     cut_before: str | None = None  # or the file before whose put it is cut
-    cut_before_save: bool = False
-    cut_before_cache: bool = False  # the state saved, the cache of fingerprints not
+    cut_before_save: bool = False  # after the cache, before the last state
+    cut_before_cache: bool = False  # before the cache, and so before the last state
     full: bool = False  # -Completa, or 30 days since the last full check
 
 
@@ -475,9 +484,18 @@ class Pc:
         self.cache = dict(self.huellas or {})
         self.computed = set()
         estado = self.estado or {}
+        pending_full = bool(estado.get("completa_pendiente"))  # a full check not finished
         self.full = (
-            faults.full or self.huellas is None or self.estado is None or not estado.get("completa")
+            faults.full
+            or self.huellas is None
+            or self.estado is None
+            or not estado.get("completa")
+            or pending_full
         )
+        if self.full and not pending_full:
+            # Recorded before anything else of the visit, cleared only after the cache.
+            self.estado = {**estado, "completa_pendiente": True}
+        m.starting(self)
         # 1. what the server publishes; the index and the acknowledgements are required
         indice = self._public("generaciones.json")
         procesados = self._public("procesados.json")
@@ -652,6 +670,7 @@ class Pc:
                 "resincronizar": pending,
                 "subidos": dict(sent),
                 "completa": completa or (done and self.full),
+                "completa_pendiente": self.full and not done,
             }
 
         # The number and what is still to be deleted are kept before sending.
@@ -687,12 +706,17 @@ class Pc:
                 elif name.startswith("recibo_"):
                     m.put_after.setdefault(disk, set()).add(externo._identity(receipts / name))
         present = {p.name for p in receipts.iterdir() if not p.name.startswith(".")}
-        if faults.cut_before_save:
-            return
-        save_state(True, {n: h for n, h in subidos.items() if n in present})
         if faults.cut_before_cache:
-            return
-        self.huellas = dict(self.cache)
+            return  # neither the cache nor the last state saved
+        self.huellas = self._cache_to_save()
+        m.fingerprints_saved(self)
+        if faults.cut_before_save:
+            return  # the cache saved, the last state not
+        save_state(True, {n: h for n, h in subidos.items() if n in present})
+
+    def _cache_to_save(self) -> dict[str, tuple[tuple[int, int], str]]:
+        """A full check keeps in the cache only what it computed (E4C3-32)."""
+        return {k: v for k, v in self.cache.items() if not self.full or k in self.computed}
 
     def _find(self, name: str, dump_sha: str, manifest_sha: str) -> str | None:
         """Find-Copy: a folder of that copy with exactly that identity, by the cache."""
@@ -867,6 +891,7 @@ class ExternalDisk(RuleBasedStateMachine):
         # A retirement in place but not known durable (its last fsync failed): its fence
         # applies as soon as a confirmed state shows the disk retired.
         self.pending_fences: dict[str, set[str]] = {}
+        self.full_open: dict[str, bool] = {}  # a full check begun, its fingerprints not saved
         self.put_after: dict[str, set[str]] = {}  # disk -> receipts its PC put since then
         self.answers: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (before, after) saves
         self.sound = True
@@ -1077,6 +1102,12 @@ class ExternalDisk(RuleBasedStateMachine):
             assert sent in self._witness_points(pc, number), (
                 "R6: the observation is not what the disk can restore"
             )
+            if pc.full:
+                # What a full check has announced is known from then on: no content a copy
+                # had before it may be taken for its present one any more.
+                for key, f in list(pc.files.items()):
+                    if key.startswith("copias/") and len(f.under_stamp) > 1:
+                        pc.files[key] = File(f.data, f.version)
             return
         catalog = externo.server_generations(self.s.conn)  # type: ignore[arg-type]
         if name.startswith("respuesta_"):
@@ -1126,6 +1157,20 @@ class ExternalDisk(RuleBasedStateMachine):
         assert document == expected, "R6: a receipt that is not of the disk's bytes"
         if self._entire(pc, generation):
             self.entire_receipts.add(sha(data))
+
+    def starting(self, pc: Pc) -> None:
+        """R6, at the start of every visit: a full check begun and not ended with its
+        fingerprints saved is repeated, so the first visit after it never trusts the cache
+        that check was about to replace (E4C3-32)."""
+        if self.full_open.get(pc.disk):
+            note("a full check repeated because it did not save its fingerprints")
+            assert pc.full, "R6: a full check left unfinished, and the next visit trusts the cache"
+        if pc.full:
+            self.full_open[pc.disk] = True
+
+    def fingerprints_saved(self, pc: Pc) -> None:
+        if pc.full:
+            self.full_open[pc.disk] = False
 
     def _entire(self, pc: Pc, generation: str) -> bool:
         files = self.s.conn.generations[generation][1]
@@ -1381,6 +1426,30 @@ class ExternalDisk(RuleBasedStateMachine):
                 del pc.files[key]
         self.downloads = "fail"
 
+    def older_copy_damaged_behind(self, disk: str) -> None:
+        """E4C3-32, its second half: an older hot copy changes keeping size and time behind
+        a newer one, which a full check finds restorable first and so does not look at the
+        older; then the newer one is lost and cannot be fetched again. The next visit must
+        not take the older one for whole on a fingerprint from before that full check."""
+        pc = self.pcs[disk]
+
+        def hot() -> list[str]:
+            return sorted(f for f in folders(pc.files) if f.startswith(externo.HOT_PREFIX))
+
+        if len(hot()) < 2:
+            if self.catalog.day < 6:
+                self.catalog.new_day()
+            self.visit(disk)
+        if len(hot()) < 2:
+            return
+        dump = f"copias/{hot()[0]}/volcado.age"
+        if dump in pc.files:
+            old = pc.files[dump]
+            damaged = bytes([old.data[0] ^ 0xFF]) + old.data[1:]
+            pc.files[dump] = File(damaged, old.version, (*old.under_stamp, sha(damaged)))
+        self.visit(disk, Visit(full=True))
+        self.the_disk_loses_its_point(disk, every_copy=False)
+
     # -- the rules -----------------------------------------------------------------------
     @rule(data=st.data(), times=st.integers(min_value=1, max_value=4))
     @guarded
@@ -1496,6 +1565,26 @@ class ExternalDisk(RuleBasedStateMachine):
             else:
                 pc.files[key] = File(damaged, self.tick())
 
+    @precondition(lambda self: "disk_damage" in self.enabled)
+    @rule(data=st.data())
+    @guarded
+    def a_file_with_a_fingerprint_kept_rots(self, data: st.DataObject) -> None:
+        """Silent corruption, the reason for the full check: a byte changes, keeping size and
+        time, in a file whose fingerprint the PC keeps. Drawn on its own: the changed byte of
+        the rule above rarely falls on such a file. Only a full check may see it, and the
+        recovery at the end of every sequence begins with one (E4C3-11)."""
+        pc = self.pcs[data.draw(st.sampled_from(self.in_use))]
+        kept = sorted(
+            key
+            for key, (stamp, _digest) in (pc.huellas or {}).items()
+            if key in pc.files
+            and pc.files[key].stamp() == stamp
+            and not key.endswith("manifiesto.json")
+        )
+        if kept:
+            _damage_unseen(pc, data.draw(st.sampled_from(kept)))
+            note("a file with a fingerprint kept changes, keeping size and time")
+
     @precondition(lambda self: "obs_damaged" in self.enabled)
     @rule(data=st.data(), empty=st.booleans())
     @guarded
@@ -1553,6 +1642,12 @@ class ExternalDisk(RuleBasedStateMachine):
     @guarded
     def a_point_lost(self, data: st.DataObject, every_copy: bool) -> None:
         self.the_disk_loses_its_point(data.draw(st.sampled_from(self.in_use)), every_copy)
+
+    @precondition(lambda self: "older_damaged" in self.enabled)
+    @rule(data=st.data())
+    @guarded
+    def an_older_copy_damaged_behind_a_newer_one(self, data: st.DataObject) -> None:
+        self.older_copy_damaged_behind(data.draw(st.sampled_from(self.in_use)))
 
     # -- R3: at the end of every sequence ------------------------------------------------
     def _unsettled(self) -> str | None:
@@ -1921,6 +2016,76 @@ def test_r6_holds_a_full_check_to_the_bytes(stale: bool) -> None:
         else:
             machine.visit(D, Visit(full=True))
             assert any("~" in f for f in folders(pc.files))  # fetched again, apart
+    finally:
+        machine.sound = False
+        machine.teardown()
+
+
+def _hot_dump(pc: Pc, day: int) -> str:
+    [key] = [k for k in pc.files if k.startswith(f"copias/{hot_copy(day)}") and k.endswith(".age")]
+    return key
+
+
+def _damage_unseen(pc: Pc, key: str) -> None:
+    old = pc.files[key]
+    damaged = bytes([old.data[0] ^ 0xFF]) + old.data[1:]
+    pc.files[key] = File(damaged, old.version, (*old.under_stamp, sha(damaged)))
+
+
+def test_trace_e4c3_32_a_full_check_that_cannot_save_its_cache() -> None:
+    """A hot copy changes keeping size and time and is gone from the server; the full check
+    that sees it is cut before saving its cache. The first ordinary retry checks everything
+    again (R6 at its start) and never announces the damaged copy (R6 at its send)."""
+    machine = ExternalDisk()
+    machine.started = True
+    try:
+        machine.run()
+        machine.visit(D)
+        machine.run()
+        machine.catalog.new_day()
+        machine.catalog.new_day()  # the server keeps only the last two days: day 1 is gone
+        _damage_unseen(machine.pcs[D], _hot_dump(machine.pcs[D], 1))
+        machine.lasting("downloads", "fail")  # and nothing newer arrives
+        machine.visit(D, Visit(full=True, cut_before_cache=True))
+        machine.run()
+        machine.visit(D)  # the first ordinary retry
+        machine.run()
+    except BaseException:
+        machine.sound = False
+        raise
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["only what it computed", "older kept"])
+def test_r6_after_a_full_check_no_older_fingerprint_is_trusted(kept: bool) -> None:
+    """An older hot copy changes keeping size and time. The full check finds a newer one
+    restorable first and does not need to look at it. Later the newer one is lost: the
+    older one is fetched no more, and the visit must not take it for whole. A cache that kept
+    the older fingerprint across the full check would, and R6 fails at that send."""
+    machine = ExternalDisk()
+    try:
+        machine.run()
+        machine.visit(D)  # hot copy 1, hashed and cached
+        machine.run()
+        machine.catalog.new_day()
+        machine.visit(D)  # hot copy 2
+        machine.run()
+        pc = machine.pcs[D]
+        _damage_unseen(pc, _hot_dump(pc, 1))
+        if kept:
+            with mock.patch.object(Pc, "_cache_to_save", lambda pc: dict(pc.cache)):
+                machine.visit(D, Visit(full=True))
+        else:
+            machine.visit(D, Visit(full=True))
+        machine.run()
+        machine.the_disk_loses_its_point(D, every_copy=False)  # hot copy 2, and no download
+        if kept:
+            with pytest.raises(AssertionError, match="R6"):
+                machine.visit(D)
+        else:
+            machine.visit(D)
+            assert json.loads((machine.s.receipts / point_name(D)).read_bytes())["copia"] is None
     finally:
         machine.sound = False
         machine.teardown()

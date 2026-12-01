@@ -162,7 +162,21 @@ if ((Has-Property $Estado 'ultima_completa') -and $Estado.ultima_completa) {
     $UltimaCompleta = [datetime]::Parse($Estado.ultima_completa, [Globalization.CultureInfo]::InvariantCulture)
 }
 $Ahora = [datetime]::UtcNow
-$TodoEntero = $Completa -or $Ilegible -or ($null -eq $UltimaCompleta) -or (($Ahora - $UltimaCompleta).TotalDays -ge 30)
+# A full check, once begun, is repeated until it ends with its fingerprints saved (E4C3-32):
+# one cut or failed before that would otherwise leave a recent date next to the older cache,
+# and the next visit would trust a fingerprint the full check had just disproved.
+$CompletaPendiente = (Has-Property $Estado 'completa_pendiente') -and [bool]$Estado.completa_pendiente
+if ($CompletaPendiente) {
+    $Avisos.Add('la última comprobación completa no terminó de guardar sus huellas: esta visita lo comprueba todo otra vez')
+}
+$TodoEntero = $Completa -or $Ilegible -or $CompletaPendiente -or ($null -eq $UltimaCompleta) -or (($Ahora - $UltimaCompleta).TotalDays -ge 30)
+if ($TodoEntero -and -not $CompletaPendiente) {
+    # Recorded before anything else of the visit, and cleared only after the cache.
+    $marca = [ordered]@{}
+    if ($null -ne $Estado) { foreach ($p in $Estado.PSObject.Properties) { $marca[$p.Name] = $p.Value } }
+    $marca['completa_pendiente'] = $true
+    Write-Utf8Durable $EstadoDisco (ConvertTo-Json $marca -Depth 4)
+}
 # What this disk last sent to recibos/, name by name, and the number of its last observation.
 $Subidos = @{}
 if ((Has-Property $Estado 'subidos') -and $null -ne $Estado.subidos) {
@@ -551,6 +565,8 @@ function Save-State([bool]$Done) {
         secuencia = $(if ($ContadorFiable) { $Secuencia } else { $null })
         resincronizar = $Pendiente
         subidos = [pscustomobject]$Subidos
+        # Pending while a full check has not saved its fingerprints (E4C3-32).
+        completa_pendiente = $(if ($Done) { $false } else { [bool]$TodoEntero })
     }
     Write-Utf8Durable $EstadoDisco (ConvertTo-Json $estado -Depth 4)
 }
@@ -564,9 +580,17 @@ $presentes = @{}
 foreach ($name in @(Invoke-Sftp @('ls -1 recibos') -Listing)) { $presentes[$name] = $true }
 foreach ($name in @($Subidos.Keys)) { if (-not $presentes.ContainsKey($name)) { $Subidos.Remove($name) } }
 
-# --- 8. the state of the disk, and the summary ------------------------------------------------
+# --- 8. the cache of fingerprints, then the state of the disk, and the summary -----------------
+# A full check keeps in the cache only what it computed: no fingerprint from before it is
+# trusted after it, also of a file it did not need to look at (E4C3-32). The state goes last:
+# only then is the full check no longer pending.
+$Guardar = $Huellas
+if ($TodoEntero) {
+    $Guardar = @{}
+    foreach ($key in @($EnEstaVisita.Keys)) { $Guardar[$key] = $Huellas[$key] }
+}
+Write-Utf8Durable $CacheHuellas (ConvertTo-Json ([pscustomobject]$Guardar) -Depth 4)
 Save-State $true
-Write-Utf8Durable $CacheHuellas (ConvertTo-Json ([pscustomobject]$Huellas) -Depth 4)
 Remove-Item -LiteralPath $Temporal -Recurse -Force
 
 $libre = $null

@@ -5,6 +5,7 @@ tests/db/test_externo_e2e.py (02 §13.1, point 4, E4c-3, point 7)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -295,3 +296,105 @@ def test_three_visits_through_a_fake_sftp_verify_and_clean_up(
     observation.write_bytes(sent_bytes)
     assert any("not newer" in r for r in s.run().rejected)
     assert point() is None
+
+
+def test_a_full_check_that_cannot_save_its_cache_is_done_again(tmp_path: Path) -> None:
+    """E4C3-32: a hot copy changes on the disk keeping its size and time, and is gone from the
+    server. The full check sees it and sends no point, but cannot save its cache. The next
+    ordinary visit checks everything again, so it never trusts the older fingerprint; and
+    after a full check the cache keeps only what that check computed."""
+    shell = powershell()
+    s = Setup(tmp_path / "servidor")
+    hot = publish(s.copies, "caliente-20261127T004000Z", b"recoverable hot copy")
+    disk = tmp_path / "disco"
+    sftp = fake_sftp(tmp_path)
+    environment = dict(
+        os.environ,
+        FAKE_SFTP_COPIAS=str(s.copies),
+        FAKE_SFTP_ARCHIVO=str(s.root),
+        FAKE_SFTP_DESAFIOS=str(s.base / "publico"),
+        FAKE_SFTP_RECIBOS=str(s.receipts),
+    )
+
+    def visit(*extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                shell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(SCRIPT),
+                "-Destino",
+                str(disk),
+                "-Sftp",
+                str(sftp),
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=300,
+            env=environment,
+        )
+
+    s.run()
+    first = visit("-Inicializar")
+    assert first.returncode == 0, first.stdout + first.stderr
+    s.run()
+    second = visit()
+    assert second.returncode == 0, second.stdout + second.stderr
+    s.run()
+    marker = disk.joinpath(".kbot-disco").read_text(encoding="utf-8").strip()
+    observation = s.receipts / f"recibo_punto_{marker}.json"
+
+    def point() -> object:
+        return s.state()["discos"][marker]["punto"]
+
+    assert point() is not None
+    dump = disk / "copias" / hot.path.name / "volcado.age"
+    data, before = dump.read_bytes(), dump.stat()
+    dump.write_bytes(bytes([data[0] ^ 0xFF]) + data[1:])
+    os.utime(dump, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert (dump.stat().st_size, dump.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    shutil.rmtree(hot.path)  # gone from the server too; its register stays
+    blocker = disk / ".kbot-huellas.json.tmp"
+    blocker.mkdir()  # the cache cannot be replaced
+    full = visit("-Completa")
+    assert full.returncode != 0, full.stdout + full.stderr
+    assert json.loads(observation.read_bytes())["copia"] is None
+    state = json.loads((disk / ".kbot-estado.json").read_text(encoding="utf-8"))
+    assert state["completa_pendiente"] is True
+    blocker.rmdir()
+    s.run()
+    assert point() is None
+    # A fingerprint of a file that the full check will not look at: it does not survive it.
+    cache_path = disk / ".kbot-huellas.json"
+    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    cache["copias/caliente-20261101T004000Z/volcado.age"] = {"sello": "1:1", "sha256": "0" * 64}
+    cache_path.write_text(json.dumps(cache), encoding="utf-8")
+
+    ordinary = visit()
+    assert ordinary.returncode == 0, ordinary.stdout + ordinary.stderr
+    assert "guardar sus huellas" in ordinary.stdout, ordinary.stdout
+    assert json.loads(observation.read_bytes())["copia"] is None
+    s.run()
+    assert point() is None
+    state = json.loads((disk / ".kbot-estado.json").read_text(encoding="utf-8"))
+    assert state["completa_pendiente"] is False
+    cache = json.loads((disk / ".kbot-huellas.json").read_text(encoding="utf-8"))
+    key = f"copias/{hot.path.name}/volcado.age"
+    assert cache[key]["sha256"] == durable_sha(dump)  # the fingerprint of the bytes as they are
+    assert "copias/caliente-20261101T004000Z/volcado.age" not in cache
+
+    later = visit()
+    assert later.returncode == 0, later.stdout + later.stderr
+    s.run()
+    assert point() is None
+
+
+def durable_sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()

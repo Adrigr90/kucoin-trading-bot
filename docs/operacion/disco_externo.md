@@ -90,6 +90,8 @@ Claude guarda la línea pública en el repositorio (`deploy/etc/kbot/kbot_sync.p
 
 **Una vez al mes** el guion comprueba también, byte a byte, todo lo que ya estaba verificado. Esa visita tarda más. Puedes forzarla cuando quieras con `-Completa`.
 
+Si esa comprobación completa se corta o falla antes de terminar, la visita siguiente la repite entera, con el aviso «la última comprobación completa no terminó de guardar sus huellas». No tienes que hacer nada.
+
 ## 5. Qué dice el resumen
 
 | Línea | Qué significa |

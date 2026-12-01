@@ -3,22 +3,31 @@ review): it puts back, one at a time, bugs the reviews found, and checks that th
 catch each one.
 
 Each mutant of the verifier or of the model of the PC is measured twice, apart, each on a
-clean Hypothesis database: by the fixed traces (``test_trace_*``) and by the random search
-alone (``TestExternalDisk``). The two mutants of the real script are measured by its own
-test, which runs it whole with Windows PowerShell 5.1 or PowerShell 7. A mutant of the
+clean Hypothesis database: by the fixed tests of the model (its traces, ``test_trace_*``,
+and the tests of its rules) and by the random search alone (``TestExternalDisk``), which
+``--repeat`` runs several times, each with its own random draws; the search catches a
+mutant only if every repetition does. The mutants of the real script are measured by its
+own test, which runs it whole with Windows PowerShell 5.1 or PowerShell 7. A mutant of the
 model of the PC never reaches the real script, and the other way round: each is measured
 where it lives.
+
+A measure catches a mutant only when a test fails (pytest ends with 1), and the line shows
+the rule that failed, also when Hypothesis reports several failures at once. Any other end
+(an error collecting the tests, an internal error, an interruption) measures nothing: it is
+shown as ERROR, and the tool then ends with 2.
 
 Usage, from the repository root (it restores every file it touches, also when stopped with
 Ctrl+C; never while another test is running on the same checkout)::
 
-    python -m tools.mutantes_externo [--examples N] [--only TEXT ...] [--how trazas,azar,guion]
+    python -m tools.mutantes_externo [--examples N] [--repeat N] [--only TEXT ...]
+                                     [--how fijas,azar,guion]
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -124,10 +133,55 @@ MUTANTS = (
         "        secuencia = $(if ($ContadorFiable) { $Secuencia } else { $null })\n",
         "        secuencia = $Secuencia\n",
     ),
+    Mutant(
+        "E4C3-32, model of the PC: a full check left unfinished is not repeated",
+        MODEL,
+        "            or pending_full\n",
+        "",
+    ),
+    Mutant(
+        "E4C3-32, model of the PC: a full check keeps the older fingerprints",
+        MODEL,
+        "        return {k: v for k, v in self.cache.items()"
+        " if not self.full or k in self.computed}\n",
+        "        return dict(self.cache)\n",
+    ),
+    Mutant(
+        "E4C3-32, real script: a full check left unfinished is not repeated",
+        SCRIPT,
+        "$TodoEntero = $Completa -or $Ilegible -or $CompletaPendiente -or",
+        "$TodoEntero = $Completa -or $Ilegible -or",
+    ),
+    Mutant(
+        "E4C3-32, real script: a full check keeps the older fingerprints",
+        SCRIPT,
+        "if ($TodoEntero) {\n    $Guardar = @{}\n",
+        "if ($false) {\n    $Guardar = @{}\n",
+    ),
 )
 
 
-def _caught(selection: list[str], examples: int) -> tuple[bool, str]:
+RULE = re.compile(r"AssertionError: (R\d+: .*)")
+# A test that expects one rule to fail (pytest.raises) and meets another shows it this way.
+OTHER = re.compile(r"Actual message: ['\"](R\d+: .*?)(?:\\n|['\"]\s*$)")
+
+
+def _detail(stdout: str) -> str:
+    """The rule that failed, also inside a group of failures or in a test that expected
+    another rule; else the first error line."""
+    for line in stdout.splitlines():
+        found = RULE.search(line)
+        if found:
+            return found.group(1).strip()[:150]
+        found = OTHER.search(line)
+        if found:
+            return f"{found.group(1).strip()[:110]} (en una prueba que esperaba otra regla)"
+    return next(
+        (line[1:].strip()[:150] for line in stdout.splitlines() if line.startswith("E  ")), ""
+    )
+
+
+def _measure(selection: list[str], examples: int) -> tuple[str, str]:
     shutil.rmtree(REPO / ".hypothesis", ignore_errors=True)  # no example of another mutant
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", KBOT_MODEL_EXAMPLES=str(examples))
     done = subprocess.run(
@@ -138,21 +192,22 @@ def _caught(selection: list[str], examples: int) -> tuple[bool, str]:
         env=env,
         check=False,
     )
-    detail = next(
-        (line[1:].strip()[:150] for line in done.stdout.splitlines() if line.startswith("E  ")),
-        "",
-    )
-    return done.returncode != 0, detail
+    outcome = {0: "ESCAPA", 1: "CAZADO"}.get(done.returncode, "ERROR")
+    detail = _detail(done.stdout)
+    if outcome == "ERROR":
+        detail = f"pytest terminó con {done.returncode}: {detail}"
+    return outcome, detail
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--examples", type=int, default=300)
+    parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--only", nargs="*", default=[])
-    parser.add_argument("--how", default="trazas,azar,guion")
+    parser.add_argument("--how", default="fijas,azar,guion")
     args = parser.parse_args(argv)
     hows = set(args.how.split(","))
-    escaped = 0  # mutants that no measure catches
+    escaped = errors = 0  # mutants that no measure catches; measures that measured nothing
     for mutant in MUTANTS:
         if args.only and not any(o in mutant.label for o in args.only):
             continue
@@ -167,21 +222,30 @@ def main(argv: list[str] | None = None) -> int:
                 runs = {"guion": [SCRIPT_TEST]}
             else:
                 runs = {
-                    "trazas": [MODEL_TEST, "-k", "trace"],
+                    "fijas": [MODEL_TEST, "-k", "not TestExternalDisk"],
                     "azar": [MODEL_TEST, "-k", "TestExternalDisk"],
                 }
             measured = caught_by_any = False
             for how, selection in runs.items():
                 if how not in hows:
                     continue
-                hit, detail = _caught(selection, args.examples)
-                measured, caught_by_any = True, caught_by_any or hit
-                print(
-                    f"{'CAZADO' if hit else 'ESCAPA'}  {how:6} {mutant.label}  {detail}", flush=True
-                )
+                times = args.repeat if how == "azar" else 1
+                outcomes = []
+                for n in range(times):
+                    outcome, detail = _measure(selection, args.examples)
+                    outcomes.append(outcome)
+                    where = how if times == 1 else f"{how} {n + 1}/{times}"
+                    print(f"{outcome}  {where:8} {mutant.label}  {detail}", flush=True)
+                if "ERROR" in outcomes:
+                    errors += 1
+                    continue
+                measured = True
+                caught_by_any = caught_by_any or all(o == "CAZADO" for o in outcomes)
             escaped += measured and not caught_by_any
         finally:
             mutant.path.write_bytes(original)
+    if errors:
+        return 2
     return 1 if escaped else 0
 
 

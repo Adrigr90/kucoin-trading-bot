@@ -6,11 +6,13 @@ Para el propietario. Estos pasos se hacen en el PC, en una ventana de PowerShell
 
 ## Lo que necesitas
 
-- **Un pen drive de 128 GB**, o un disco externo. Con los tamaños de hoy da para algo más de un año: se llenan de 69 a 87 GB al año.
-- **Formateado en NTFS.**
+- **Un pen drive de 128 GB**, o un disco duro externo (USB). Con los tamaños de hoy, 128 GB dan para algo más de un año: se llenan de 69 a 87 GB al año.
+- **En NTFS.** El disco no tiene que ser solo para esto: el guion usa únicamente su carpeta (`E:\kbot`) y no toca nada más.
 - **Conectarlo al menos una vez por semana** y ejecutar el guion.
 
 ## 1. Preparar el pen drive (una sola vez)
+
+**Si el disco ya está en NTFS, sáltate este apartado: no hace falta formatearlo,** aunque tenga otras cosas. Para saberlo: Explorador de archivos → Este equipo → clic derecho sobre la unidad → **Propiedades** → **Sistema de archivos**. Así se hizo en la instalación, con un disco duro USB (`docs/operacion/externo_2026-12-02.md`).
 
 **Formatear borra todo lo que tenga el pen drive.** Si tiene algo tuyo, cópialo antes a otro sitio.
 
@@ -99,14 +101,14 @@ Si esa comprobación completa se corta o falla antes de terminar, la visita sigu
 | `Descargado y comprobado: N archivos` | Lo nuevo que ha llegado al pen drive. Cada archivo se comprueba con su huella SHA-256 antes de dejarlo en su sitio |
 | `Recibos enviados: N de generación` | Las generaciones que el guion ha comprobado sobre el pen drive y ha comunicado al servidor |
 | `Desafíos respondidos: N` | Las preguntas del servidor que ha respondido con los bytes del pen drive |
-| `Punto recuperable del disco: caliente-… (hace X h Y min)` | La copia de la base más reciente que el pen drive tiene completa, con todo lo que necesita para restaurarse. **Su antigüedad es lo que perderías** si se perdieran a la vez el servidor y el cubo |
+| `Punto recuperable del disco: caliente-… (hace X h Y min)` | La copia de la base más reciente que el pen drive tiene completa, con todo lo que necesita para restaurarse. **Su antigüedad es lo que perderías** si se perdieran a la vez el servidor y el cubo. El disco guarda solo la primera copia de cada día (UTC), así que justo después de una visita tiene entre unos minutos y 24 horas |
 | `Espacio libre en el disco` | Lo que queda en el pen drive |
 | `AVISO: …` | Algo que conviene saber pero no es un fallo. Por ejemplo, una copia que aún no se puede usar porque le falta una pieza, o un punto recuperable de más de 7 días |
 | `ERROR: …` | Algo ha fallado. El guion termina con código 1 |
 
 **Si sale un `ERROR`,** vuelve a ejecutar el guion: lo que no coincidió no se guarda y se descarga de nuevo. Si se repite, pásame el resumen.
 
-**Si pone `Permission denied (publickey)`,** falta cargar la clave: haz el `ssh-add` del paso 4.1.
+**Si pone `Permission denied (publickey)`,** falta cargar la clave: haz el `ssh-add` del paso 4.1. También pasa si lanzas el guion desde otra consola que no sea PowerShell, como Git Bash: su `sftp` no usa el agente de Windows.
 
 ## 6. Si cambias de pen drive
 

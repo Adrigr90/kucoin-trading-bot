@@ -371,11 +371,13 @@ def _included(conn: psycopg.Connection, manifest: Mapping[str, Any]) -> None:
             raise StepFailed(5, f"{qualified} is in the manifest but not restored")
         schema, name = qualified.split(".", 1)
         parent = relations[qualified]
-        if schema == "market" and parent in archiver.TABLES and name.startswith(f"{parent}_p"):
-            day = datetime.strptime(name[len(parent) + 2 :], "%Y%m%d").date()
-            found = archiver.day_fingerprint(conn, archiver.describe(conn, parent), day)
-        else:
-            found = local._relation_fingerprint(conn, schema, name)
+        # Both read with a server cursor, which needs a transaction block.
+        with conn.transaction():
+            if schema == "market" and parent in archiver.TABLES and name.startswith(f"{parent}_p"):
+                day = datetime.strptime(name[len(parent) + 2 :], "%Y%m%d").date()
+                found = archiver.day_fingerprint(conn, archiver.describe(conn, parent), day)
+            else:
+                found = local._relation_fingerprint(conn, schema, name)
         if (found.rows, found.hexdigest()) != (int(entry["filas"]), entry["huella"]):
             raise StepFailed(5, f"{qualified} does not match the manifest")
 

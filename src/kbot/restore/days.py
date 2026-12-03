@@ -79,7 +79,10 @@ def fingerprint(conn: psycopg.Connection, table: str, day: date) -> Loaded:
     """Rows and canonical fingerprint of one day of a table, with the function that the copy
     uses for the manifest of a daily partition and the archive for ``archive_files``
     (``archiver.day_fingerprint``), so the three are compared with the same reading."""
-    found = archiver.day_fingerprint(conn, archiver.describe(conn, table), day)
+    # It reads with a server cursor, which needs a transaction block: one of its own on a
+    # connection in autocommit, or a savepoint inside the caller's transaction.
+    with conn.transaction():
+        found = archiver.day_fingerprint(conn, archiver.describe(conn, table), day)
     return Loaded(partition(table, day), found.rows, found.hexdigest())
 
 

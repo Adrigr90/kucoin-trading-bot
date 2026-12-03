@@ -65,7 +65,8 @@ if [[ ! -e "$image" ]]; then
   # prepared aside and published by a rename: a cut leaves no image, never half of one.
   rm -f "$image.tmp"
   fallocate -l "${image_size:-4G}" "$image.tmp"  # the size is a variable only for the CI
-  mkfs.ext4 -q -F -L kbot-restauracion "$image.tmp"
+  # nodiscard: mkfs.ext4 would otherwise punch the allocated blocks out of the file again.
+  mkfs.ext4 -q -F -E nodiscard -L kbot-restore "$image.tmp"
   sync "$image.tmp"
   mv "$image.tmp" "$image"
 elif ! mountpoint -q "$chroot/restauracion"; then

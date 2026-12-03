@@ -1,8 +1,10 @@
 """The life of a request of the integral restore, as ``root`` (02 §13.1, point 4, E4c-4a,
 point 4; E4C4-03 and E4C4-04).
 
-The PC uploads into ``subidas/<id>/`` and publishes ``pedido.json`` at once, by renaming it.
-For each request, in the order of its identifier:
+The PC uploads everything, ``pedido.json`` included, into ``subidas/<id>.parcial/``, and
+publishes the request at once by renaming that directory to ``subidas/<id>/``. The rename
+happens in ``subidas/`` itself, which is what the ``.path`` unit watches: inotify does not see
+a rename inside a subdirectory. For each request, in the order of its identifier:
 
 1. **it is taken:** its state ``tomado`` is written durably in ``pedidos/<id>.json`` and
    ``subidas/<id>/`` is renamed to ``tomados/<id>/``, in the same image. The rename is atomic,
@@ -17,7 +19,8 @@ For each request, in the order of its identifier:
 
 ``sanitize`` runs at every boot and every hour: a state that is not terminal without a run
 under way becomes ``cortada``, every residue goes, and a confirmed result not yet published is
-published. A run that was cut is never resumed: the PC makes a new request."""
+published. A run that was cut is never resumed: the PC makes a new request. The rehearsal
+(``tipo: ensayo``) keeps its states here too, but nothing of it is published for the PC."""
 
 from __future__ import annotations
 
@@ -68,6 +71,15 @@ class Paths:
     @property
     def inputs(self) -> Path:
         return self.restore / "entrada"
+
+    @property
+    def isolated(self) -> Path:
+        """The only directory ``kbot_restore`` writes: its cluster, its socket, its work."""
+        return self.restore / "aislado"
+
+    @property
+    def lock(self) -> Path:
+        return self.restore / "candado"
 
 
 def _sync(path: Path) -> None:
@@ -134,7 +146,7 @@ def take(paths: Paths, request_id: str) -> bool:
     if state(paths, request_id) is not None:
         shutil.rmtree(source, ignore_errors=True)
         return False
-    set_state(paths, request_id, "tomado")
+    set_state(paths, request_id, "tomado", tipo="integral")
     source.rename(paths.taken / request_id)
     _sync(paths.uploads)
     _sync(paths.taken)
@@ -183,26 +195,38 @@ def sanitize(paths: Paths, running: bool, now: datetime | None = None) -> list[s
             if (paths.taken / request_id).exists() or (paths.inputs / request_id).exists():
                 clean(paths, request_id)
                 done.append(f"{request_id}: cleaned")
-            if current.get("confirmado") and not current.get("publicado"):
-                publish(paths, request_id)
-                done.append(f"{request_id}: published")
-            elif current.get("estado") == "cortada" and not current.get("publicado"):
+            for_the_pc = current.get("tipo") != "ensayo"
+            if current.get("confirmado"):
+                if for_the_pc and not current.get("publicado"):
+                    publish(paths, request_id)
+                    done.append(f"{request_id}: published")
+            elif current.get("estado") == "cortada":
                 write_durably(
                     paths.results / f"{request_id}.json",
-                    {"formato": "kbot-restauracion-1", "estado": "cortada", "id": request_id},
+                    {
+                        "formato": "kbot-restauracion-1",
+                        "estado": "cortada",
+                        "id": request_id,
+                        "tipo": current.get("tipo"),
+                    },
                 )
                 set_state_flag(paths, request_id, confirmado=True)
-                publish(paths, request_id)
-                done.append(f"{request_id}: published as cut")
+                if for_the_pc:
+                    publish(paths, request_id)
+                done.append(f"{request_id}: confirmed as cut")
     if not running and paths.inputs.is_dir():
         for leftover in paths.inputs.iterdir():
             shutil.rmtree(leftover, ignore_errors=True)
             done.append(f"{leftover.name}: input removed")
     if paths.uploads.is_dir():
+        waiting = set(pending(paths))
         for entry in paths.uploads.iterdir():
-            age = now - datetime.fromtimestamp(entry.stat().st_mtime, UTC)
-            if not (entry / inputs.REQUEST).exists() and age > STALE:
-                shutil.rmtree(entry, ignore_errors=True)
+            age = now - datetime.fromtimestamp(entry.lstat().st_mtime, UTC)
+            if entry.name not in waiting and age > STALE:
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
                 done.append(f"{entry.name}: stale upload removed")
     return done
 

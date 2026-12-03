@@ -32,20 +32,22 @@ def paths(tmp_path: Path) -> Paths:
 
 
 def _upload(paths: Paths, request_id: str, published: bool = True) -> Path:
-    directory = paths.uploads / request_id
+    """As the PC: everything into ``<id>.parcial/``, then that directory renamed at once."""
+    directory = paths.uploads / f"{request_id}.parcial"
     directory.mkdir()
     (directory / "caliente.volcado").write_bytes(b"plain")
-    if published:
-        (directory / "pedido.json").write_text("{}", encoding="utf-8")
-    else:
-        (directory / "pedido.json.parcial").write_text("{}", encoding="utf-8")
-    return directory
+    (directory / "pedido.json").write_text("{}", encoding="utf-8")
+    if not published:
+        return directory
+    return directory.rename(paths.uploads / request_id)
 
 
 def test_only_a_published_request_is_pending(paths: Paths) -> None:
     _upload(paths, ID)
     _upload(paths, OTHER, published=False)  # still uploading: not yet a request
     (paths.uploads / "otra-cosa").mkdir()
+    without = paths.uploads / "20261204T101700Z-00000000"
+    without.mkdir()  # a published directory without its request is not one either
     assert pedidos.pending(paths) == [ID]
 
 
@@ -131,13 +133,35 @@ def test_a_run_cut_in_the_middle_becomes_cortada_and_is_never_resumed(paths: Pat
     assert pedidos.pending(paths) == []
 
 
-def test_an_old_upload_without_request_goes_and_a_recent_one_stays(paths: Paths) -> None:
+def test_an_old_upload_never_published_goes_and_a_recent_one_stays(paths: Paths) -> None:
     old = _upload(paths, ID, published=False)
     recent = _upload(paths, OTHER, published=False)
+    stray = paths.uploads / "suelto.txt"
+    stray.write_text("x", encoding="utf-8")
     stamp = (datetime.now(UTC) - timedelta(hours=25)).timestamp()
-    os.utime(old, (stamp, stamp))
+    for path in (old, stray):
+        os.utime(path, (stamp, stamp))
     pedidos.sanitize(paths, running=False)
-    assert not old.exists() and recent.exists()
+    assert not old.exists() and not stray.exists() and recent.exists()
+
+
+def test_an_old_published_request_is_left_for_the_unit(paths: Paths) -> None:
+    published = _upload(paths, ID)
+    stamp = (datetime.now(UTC) - timedelta(hours=25)).timestamp()
+    os.utime(published, (stamp, stamp))
+    pedidos.sanitize(paths, running=False)
+    assert pedidos.pending(paths) == [ID]
+
+
+def test_a_cut_rehearsal_is_confirmed_as_cut_and_never_published(paths: Paths) -> None:
+    rehearsal = "ensayo-20261205T040500Z"
+    pedidos.set_state(paths, rehearsal, "preparando", tipo="ensayo")
+    assert f"{rehearsal}: confirmed as cut" in pedidos.sanitize(paths, running=False)
+    assert pedidos.state(paths, rehearsal)["estado"] == "cortada"
+    kept = json.loads((paths.results / f"{rehearsal}.json").read_text(encoding="utf-8"))
+    assert kept["estado"] == "cortada" and kept["tipo"] == "ensayo"
+    assert not (paths.published / f"{rehearsal}.json").exists(), "the PC never sees it"
+    assert pedidos.sanitize(paths, running=False) == []
 
 
 def test_two_requests_are_taken_one_after_the_other_in_their_order(paths: Paths) -> None:

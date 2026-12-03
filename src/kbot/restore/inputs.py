@@ -20,12 +20,15 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 CHUNK = 1 << 20
+BINARY = getattr(os, "O_BINARY", 0)  # Windows, where the tests also run: never text mode
+READ = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | BINARY  # never through a link
+CHECK_EVERY = 64  # chunks: the free space is checked every 64 MiB copied
 MAX_DUMP = 4 << 30
 MAX_MANIFEST = 64 << 20
 MAX_REQUEST = 1 << 20
@@ -54,12 +57,15 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def private_copy(source: Path, target: Path, limit: int) -> str:
+def private_copy(
+    source: Path, target: Path, limit: int, check: Callable[[], None] | None = None
+) -> str:
     """Copies a regular file into ``target``, a new file that this process writes
     (``0640``), without following a link and refusing more than ``limit`` bytes. Returns
-    the SHA-256 of the copy, read back from it."""
+    the SHA-256 of the copy, read back from it. ``check`` runs every ``CHECK_EVERY`` chunks,
+    and what it raises removes the copy (the floor of the free space, E4C4-06)."""
     try:
-        descriptor = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        descriptor = os.open(source, READ)
     except OSError as error:
         raise Refused(f"{source.name}: cannot be read as a regular file ({error})") from None
     try:
@@ -68,13 +74,16 @@ def private_copy(source: Path, target: Path, limit: int) -> str:
             raise Refused(f"{source.name}: not a regular file")
         if status.st_size > limit:
             raise Refused(f"{source.name}: {status.st_size} bytes, over the limit of {limit}")
-        written = 0
-        out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+        written = chunks = 0
+        out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | BINARY, 0o640)
         try:
             while chunk := os.read(descriptor, CHUNK):
                 written += len(chunk)
                 if written > limit:
                     raise Refused(f"{source.name}: grew over the limit of {limit} bytes")
+                chunks += 1
+                if check is not None and chunks % CHECK_EVERY == 0:
+                    check()
                 os.write(out, chunk)
             os.fsync(out)
         finally:

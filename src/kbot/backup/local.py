@@ -87,6 +87,9 @@ DAY_PREFIX = "dia-"
 GLOBALS_PREFIX = "globales-"
 PREVIA_PREFIX = "previa-"
 COPY_PREFIXES = (HOT_PREFIX, DAY_PREFIX, GLOBALS_PREFIX, PREVIA_PREFIX)
+# The monthly rehearsal (E4c-4a, point 5): its own directory, never uploaded nor synced.
+REHEARSAL_DIR = Path("/srv/kbot/ensayo")
+REHEARSAL_PREFIX = "ensayo-"
 HOT_KEEP = 3  # the last three hourly copies, plus the last daily one (02 §13.1, point 4)
 GLOBALS_KEEP = 2
 PREVIA_KEEP = 2
@@ -641,12 +644,16 @@ def _database_copy(
     before_dump: Callable[[], None],
     omit: Mapping[date, dict[str, Any]],
     listing: str | None,
+    from_copies: dict[str, tuple[int, str, str]] | None = None,
 ) -> Copy:
     """A copy of the whole database from one snapshot, leaving out the data of the days of
-    ``omit``, whose copies the manifest fixes as its dependencies."""
+    ``omit``, whose copies the manifest fixes as its dependencies. The rows and fingerprints
+    of a sealed partition come from the day copies of ``directory``, unless ``from_copies``
+    gives them (the rehearsal, which reads them from the copies of production)."""
     keys = recipients(recipients_file)
     name = f"{prefix}{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
-    from_copies = _sealed_fingerprints(directory)
+    if from_copies is None:
+        from_copies = _sealed_fingerprints(directory)
     with _attempt(directory, name) as (temporary, final):
         plain = temporary / "volcado.dump"
         with _connect(dsn) as conn, conn.transaction():
@@ -750,6 +757,63 @@ def previa_copy(
         omit={},
         listing=None,
     )
+
+
+def _dependency(copy: Copy) -> dict[str, Any]:
+    """The identity of a day copy, as a hot copy fixes it for an excluded day."""
+    return {
+        "copia": copy.path.name,
+        "objeto": f"dia/{copy.path.name}/{DUMP}",
+        "sha256": copy.manifest["volcado"]["sha256_cifrado"],
+        "objeto_manifiesto": f"dia/{copy.path.name}/{MANIFEST}",
+        "sha256_manifiesto": sha256_file(copy.path / MANIFEST),
+        "verificada": None,  # a copy of the rehearsal is never in the bucket
+    }
+
+
+def rehearsal_copy(
+    directory: Path,
+    recipients_file: Path,
+    *,
+    now: datetime,
+    production: Path = BACKUP_DIR,
+    dsn: str = DSN,
+) -> tuple[Copy, Copy | None]:
+    """The copies of the monthly rehearsal (02 §13.1, point 4, E4c-4a, point 5), encrypted
+    only for the test identities of ``recipients_file`` and kept in ``directory``.
+
+    The hot copy of the rehearsal, made with the same code as the hourly one, leaves out every
+    sealed day that has a generation and a day copy in production, except the newest sealed
+    day, which it carries (the mandatory case). The rows and fingerprints of the days left out
+    come from the day copies of production, so they are not dumped again every month. The
+    newest day left out gets a day copy of its own, for the test identities, which the hot copy
+    fixes; the others come back from their Parquet."""
+    with _connect(dsn) as conn, conn.transaction():
+        sealed = [row[0] for row in conn.execute("SELECT day FROM market.archive_seals ORDER BY 1")]
+        generations = _newest_generations(conn, sealed)
+    copies = {date.fromisoformat(c.manifest["dia"]): c for c in published(production, DAY_PREFIX)}
+    candidates = [d for d in sealed[:-1] if d in generations and d in copies]
+    from_copies = _sealed_fingerprints(production)
+    omit = {day: _dependency(copies[day]) for day in candidates}
+    own: Copy | None = None
+    if candidates:
+        newest = candidates[-1]
+        own = sealed_day_copy(directory, recipients_file, newest, now=now, dsn=dsn)
+        omit[newest] = _dependency(own)
+        from_copies.update(_sealed_fingerprints(directory))
+    hot = _database_copy(
+        directory,
+        recipients_file,
+        REHEARSAL_PREFIX,
+        "ensayo",
+        now=now,
+        dsn=dsn,
+        before_dump=lambda: None,
+        omit=omit,
+        listing=None,
+        from_copies=from_copies,
+    )
+    return hot, own
 
 
 def sealed_day_copy(

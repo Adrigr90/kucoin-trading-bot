@@ -463,3 +463,60 @@ def test_a_parquet_file_that_is_not_the_archived_one_stops_the_restore_before_re
     assert result["estado"] == "fallida"
     assert result["error"]["paso"] == 3
     assert "depth_metrics is not the archived file" in result["error"]["mensaje"]
+
+
+@pytest.mark.skipif(not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18")
+def test_the_rehearsal_copy_restores_by_sample_and_ends_partial(
+    connect: Connect, partitions: Partitions, pghost: str, tmp_path: Path
+) -> None:
+    """The copies of the monthly rehearsal (E4c-4a, point 5): for test identities only, the
+    days with a generation and a day copy in production left out, the newest of them with a
+    day copy of its own, restored by sample with the ten steps: partial, never complete."""
+    identity, recipients = _identity(tmp_path)
+    production, rehearsal, archive = tmp_path / "copias", tmp_path / "ensayo", tmp_path / "archivo"
+    for directory in (production, rehearsal, archive):
+        directory.mkdir()
+    dsn = f"host={pghost} dbname=kbot user=kbot_backup"
+    first, second = date(2016, 6, 1), date(2016, 6, 2)
+    for day in (first, second):
+        _sealed_day(connect, partitions, day)
+    _archive(connect, archive, [first, second])
+    for day in (first, second):
+        local.sealed_day_copy(production, recipients, day, now=NOW, dsn=dsn)
+    hot, own = local.rehearsal_copy(rehearsal, recipients, now=NOW, production=production, dsn=dsn)
+    assert hot.path.name.startswith(local.REHEARSAL_PREFIX) and hot.manifest["clase"] == "ensayo"
+    assert own is not None and own.path.parent == rehearsal
+    left_out = {e["dia"]: e for e in hot.manifest["dias_excluidos"]}
+    assert {first.isoformat(), second.isoformat()} <= set(left_out)
+    newest = max(date.fromisoformat(d) for d in left_out)
+    assert (
+        left_out[newest.isoformat()]["copia_de_dia"]["sha256"]
+        == own.manifest["volcado"]["sha256_cifrado"]
+    ), "the hot copy fixes the day copy of the rehearsal"
+    inputs = steps.Inputs(
+        kind="ensayo",
+        hot=_plain(identity, hot, tmp_path / "ensayo.dump"),
+        manifest=hot.manifest,
+        roles_sql=ROLES,
+        catalog_json=CATALOG,
+        allowed_grants=policy_grants(),
+        day_copies={
+            newest: steps.DayCopy(_plain(identity, own, tmp_path / "dia.dump"), own.manifest)
+        },
+        parquet={
+            e["generacion"]: archive / f"market/{e['dia']}/g{e['generacion']}"
+            for e in left_out.values()
+            if e["generacion"] and (archive / f"market/{e['dia']}/g{e['generacion']}").is_dir()
+        },
+        sample=True,
+    )
+    cluster = _cluster(tmp_path, 5494)
+    work = tmp_path / "trabajo"
+    work.mkdir()
+    try:
+        result = steps.run(cluster, inputs, work, floor=0)
+    finally:
+        cluster.destroy()
+    assert result.get("error") is None, result.get("error")
+    assert result["estado"] == "parcial"
+    assert result["dias"][newest.isoformat()]["fuente"] == "copia_de_dia"

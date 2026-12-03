@@ -1,7 +1,15 @@
-"""Run the archive: ``python -m kbot.archive prepare|seal|archive`` (02 §3.9).
+"""Run the archive: ``python -m kbot.archive prepare|seal|verify|archive|check`` (02 §3.9).
 
 On the server (E4) a timer runs it as kbot_archive over the Unix socket with peer
 authentication; ``KBOT_ARCHIVE_DSN`` and ``--root`` change where it connects and writes.
+
+``check`` is part of the check of ``04_verificar.sh`` (E4C3-33, DC-03), which looks at the
+result of the last run of the unit itself. In UTC, it looks at:
+- the freshness: the newest archived day is at most ``--max-age-days`` old;
+- the completeness: no sealed day waits for its generation more than ``--max-pending-hours``
+  after its seal.
+
+An empty catalog is not taken as good. It exits 1 if anything fails.
 """
 
 from __future__ import annotations
@@ -9,7 +17,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -17,12 +25,54 @@ import psycopg
 from kbot.archive import archiver
 from kbot.db.roles import ARCHIVE, DATABASE, SOCKET_DIR
 
+# A day is sealed 72 h after it ends and archived in that same run: the newest archived day
+# is normally 4 or 5 days old, and a sealed day waits minutes, not hours (02 §3.9, format 3).
+MAX_AGE_DAYS = 5
+MAX_PENDING_HOURS = 6
 
-def main() -> int:
+
+def check(
+    connect: archiver.Connect, now: datetime, max_age_days: int, max_pending_hours: int
+) -> int:
+    """The freshness and the completeness of the archive, each printed on its own lines; 1 if
+    either fails. A line in capitals is a problem."""
+    with connect() as conn:
+        newest = archiver.newest_archived_day(conn)
+        pending = archiver.pending_days(conn)
+    problems = 0
+    if newest is None:
+        print("FRESHNESS: no day archived yet")
+        problems += 1
+    else:
+        age = (now.date() - newest).days
+        late = age > max_age_days
+        label = "FRESHNESS" if late else "freshness"
+        print(
+            f"{label}: newest archived day {newest.isoformat()}, {age} days old"
+            f" (at most {max_age_days})"
+        )
+        problems += late
+    if not pending:
+        print("completeness: no sealed day waits for its generation")
+    for day, sealed_at in pending:
+        waiting = now - sealed_at
+        late = waiting > timedelta(hours=max_pending_hours)
+        label = "COMPLETENESS" if late else "completeness"
+        print(
+            f"{label}: {day.isoformat()} sealed {waiting.total_seconds() / 3600:.1f} h ago and"
+            f" not archived (at most {max_pending_hours} h)"
+        )
+        problems += late
+    return 1 if problems else 0
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Historical archive of the market data")
-    parser.add_argument("step", choices=("prepare", "seal", "archive", "verify"))
+    parser.add_argument("step", choices=("prepare", "seal", "archive", "verify", "check"))
     parser.add_argument("--root", type=Path, default=Path("/var/lib/kbot/archive"))
-    arguments = parser.parse_args()
+    parser.add_argument("--max-age-days", type=int, default=MAX_AGE_DAYS)
+    parser.add_argument("--max-pending-hours", type=int, default=MAX_PENDING_HOURS)
+    arguments = parser.parse_args(argv)
     dsn = os.environ.get("KBOT_ARCHIVE_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user={ARCHIVE}")
 
     def connect() -> psycopg.Connection:
@@ -41,8 +91,18 @@ def main() -> int:
             print("PROBLEM", problem)
         print(f"archived days checked: {'problems found' if problems else 'all match'}")
         return 1 if problems else 0
+    elif arguments.step == "check":
+        return check(
+            connect, datetime.now(UTC), arguments.max_age_days, arguments.max_pending_hours
+        )
     else:
-        generations = archiver.archive_pending(connect, arguments.root)
+        try:
+            generations = archiver.archive_pending(connect, arguments.root)
+        except archiver.DaysNotArchived as failure:
+            print(f"generations published: {len(failure.published)}")
+            for day, error in failure.failed.items():
+                print("NOT ARCHIVED", day.isoformat(), error)
+            return 1
         if generations is None:
             print("another archiver is running")
             return 1

@@ -13,7 +13,13 @@ It runs as kbot_archive. Each step can be repeated safely:
   fingerprint). The directory is then renamed to its generation, and only then is the
   generation published, in one transaction, with its files and the state archivado_local.
   A run that stops before that leaves a directory that no generation names, and the next
-  run removes it.
+  run removes it. A day that fails is logged with its error, what it left is removed at
+  once, and the following days are still archived; the run then reports every day that
+  failed (E4C3-33). In the daily unit, ``verify`` runs before ``archive``, so what is
+  archived is checked every night even if a new day fails.
+
+The files are of format 3 (``parquet.FORMAT_VERSION``): every ``numeric`` as its exact text.
+Generations of formats 1 and 2 are never rewritten.
 
 Two archivers never work at once: a run holds a session advisory lock (``ARCHIVER_LOCK``) and
 gives up if another holds it. In E3 nothing leaves the server, nothing is left out of the
@@ -143,7 +149,8 @@ def describe(conn: psycopg.Connection, name: str) -> Table:
     return Table(
         name,
         TABLES[name],
-        tuple(parquet.Column(column, sql_type) for column, sql_type in columns),
+        # Format 3 (E4C3-33): every numeric goes to the file as its exact text.
+        tuple(parquet.Column(column, sql_type, numeric_text=True) for column, sql_type in columns),
         tuple(row[0] for row in key),
     )
 
@@ -350,8 +357,27 @@ def remove_orphans(conn: psycopg.Connection, root: Path) -> list[Path]:
     return removed
 
 
+class DaysNotArchived(Exception):
+    """Some sealed days could not be archived; every other pending day was (E4C3-33)."""
+
+    def __init__(self, published: list[uuid.UUID], failed: dict[date, str]) -> None:
+        self.published = published
+        self.failed = failed
+        detail = "; ".join(f"{day.isoformat()}: {error}" for day, error in failed.items())
+        super().__init__(f"days not archived: {detail}")
+
+
 def archive_pending(connect: Connect, root: Path) -> list[uuid.UUID] | None:
-    """Archives every sealed day without a generation. None if another archiver runs."""
+    """Archives every sealed day without a generation. None if another archiver runs.
+
+    A day that fails does not stop the others (E4C3-33), and nothing published is ever
+    removed (DC-04). An exception does not prove that nothing was published: a COMMIT may be
+    applied and its answer lost. So, with the lock's connection, the day is looked up first;
+    if it has a generation now, it counts as archived. Otherwise what was not published is
+    removed by identity (``remove_orphans``, which asks the database again). If the lookup or
+    the removal fails, the run stops there, without trying more days. Once every pending day
+    has been tried, ``DaysNotArchived`` names the days that failed and the generations that
+    were published. There is no cursor: every run tries again every pending day."""
     require_root(root)
     with connect() as lock:
         row = lock.execute("SELECT pg_try_advisory_lock(%s)", (ARCHIVER_LOCK,)).fetchone()
@@ -370,6 +396,62 @@ def archive_pending(connect: Connect, root: Path) -> list[uuid.UUID] | None:
                     " ORDER BY s.day"
                 ).fetchall()
             ]
-            return [archive_day(connect, root, day) for day in days]
+            published: list[uuid.UUID] = []
+            failed: dict[date, str] = {}
+            for day in days:
+                try:
+                    published.append(archive_day(connect, root, day))
+                except Exception as error:
+                    # Any failure of the day (DC-04): reconciled with the database before
+                    # anything else, and only then does the run go on with the next day.
+                    reason = f"{type(error).__name__}: {error}"
+                    # Either of these may raise: then the run stops here, removing nothing more.
+                    found = published_generation(lock, day)
+                    if found is not None:
+                        log.warning(
+                            "day_published_despite_an_error",
+                            day=day.isoformat(),
+                            generation=str(found),
+                            error=reason,
+                        )
+                        published.append(found)
+                        continue
+                    failed[day] = reason
+                    log.error("day_not_archived", day=day.isoformat(), error=reason)
+                    remove_orphans(lock, root)
+            if failed:
+                raise DaysNotArchived(published, failed)
+            return published
         finally:
             lock.execute("SELECT pg_advisory_unlock(%s)", (ARCHIVER_LOCK,))
+
+
+def published_generation(conn: psycopg.Connection, day: date) -> uuid.UUID | None:
+    """The latest published generation of a day, if it has one."""
+    row = conn.execute(
+        "SELECT generation_id FROM market.archive_generations WHERE day = %s"
+        " ORDER BY recorded_at DESC LIMIT 1",
+        (day,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def newest_archived_day(conn: psycopg.Connection) -> date | None:
+    """The newest day with a published generation (freshness, DC-03)."""
+    row = conn.execute("SELECT max(day) FROM market.archive_generations").fetchone()
+    return row[0] if row else None
+
+
+def pending_days(conn: psycopg.Connection) -> list[tuple[date, datetime]]:
+    """Every sealed day without a generation nor a retirement, with the moment of its seal
+    (completeness, DC-03): a day is archived in the same run that seals it."""
+    return [
+        (row[0], row[1])
+        for row in conn.execute(
+            "SELECT s.day, s.recorded_at FROM market.archive_seals s WHERE NOT EXISTS ("
+            "   SELECT 1 FROM market.archive_generations g WHERE g.day = s.day)"
+            " AND NOT EXISTS ("
+            "   SELECT 1 FROM market.archive_retirements r WHERE r.day = s.day)"
+            " ORDER BY s.day"
+        ).fetchall()
+    ]

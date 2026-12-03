@@ -50,7 +50,7 @@ from pglast.enums import ConstrType
 
 from kbot.archive.archiver import BATCH, TABLES
 from kbot.archive.canonical import json_text
-from kbot.archive.parquet import ARROW_TYPES, check_duckdb
+from kbot.archive.parquet import ARROW_TYPES, check_duckdb, checked_decimal, numeric_text
 from kbot.ingest.rows import PROGRESS
 
 MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0003_particiones.sql"
@@ -75,6 +75,9 @@ SQL_TYPES = {
     "jsonb": "jsonb",
     "date": "date",
 }
+# The decimal type a query converts a numeric to, and that of the typed lists of the books
+# (a variant of the measurement). In the files of the archive, a numeric is its exact text
+# (format 3, E4C3-33), converted only through ``checked_decimal``.
 NUMERIC = ARROW_TYPES["numeric"]
 BOOK_LEVEL = pa.struct([("price", NUMERIC), ("size", NUMERIC)])
 
@@ -237,6 +240,9 @@ def arrow_table(
     for i, column in enumerate(spec.columns):
         values = [row[i] for row in rows]
         arrow_type = ARROW_TYPES[column.sql_type]
+        if column.sql_type == "numeric":  # as the archive writes it: format 3
+            arrow_type = pa.string()
+            values = [numeric_text(v) for v in values]
         if typed_books and column.sql_type == "jsonb":
             arrow_type = pa.list_(BOOK_LEVEL)
             values = [
@@ -392,9 +398,17 @@ SERIES = (
     "SELECT slot_start, mid, spread FROM read_parquet(?)"
     " WHERE market = 'SPOT' AND symbol = ? AND depth = 5 ORDER BY slot_start"
 )
-UNIVERSE = (
-    "SELECT market, symbol, depth, count(*), avg(spread / mid) FROM read_parquet(?) GROUP BY ALL"
-)
+
+
+def universe(spread: str, mid: str) -> str:
+    """The whole universe aggregated, with ``spread`` and ``mid`` as the expressions that
+    ``checked_decimal`` returned for the files read: a numeric of format 3 is a text."""
+    return (
+        f"SELECT market, symbol, depth, count(*), avg({spread} / {mid})"  # noqa: S608
+        " FROM read_parquet(?) GROUP BY ALL"
+    )
+
+
 # DuckDB rounds a text with more decimals than the scale when it casts it, without an error
 # (review DC-01): the size is cast only if it is a plain decimal that fits the format. The
 # query takes nothing from outside but the digits of the format's decimal type.
@@ -441,11 +455,16 @@ def queries(out: Path, symbol: str, minutes: int) -> dict[str, tuple[float, floa
     # Each list of files as its queries read it, before the first query (DC-01 and DC-02).
     for together in (metrics, metrics * copies, snapshots, typed):
         check_duckdb(connection, together)
+    # The numerics the universe computes with, converted only if every value fits (format 3).
+    recorded = universe(*(checked_decimal(connection, metrics, c) for c in ("spread", "mid")))
+    repeated = universe(
+        *(checked_decimal(connection, metrics * copies, c) for c in ("spread", "mid"))
+    )
     return {
         "series, recorded": timed(connection, SERIES, metrics, symbol),
-        "universe, recorded": timed(connection, UNIVERSE, metrics),
+        "universe, recorded": timed(connection, recorded, metrics),
         f"series, {days}": timed(connection, SERIES, metrics * copies, symbol),
-        f"universe, {days}": timed(connection, UNIVERSE, metrics * copies),
+        f"universe, {days}": timed(connection, repeated, metrics * copies),
         "first bid size, JCS text": timed(connection, FIRST_BID_TEXT, snapshots),
         "first bid size, typed lists": timed(connection, FIRST_BID_TYPED, typed),
     }

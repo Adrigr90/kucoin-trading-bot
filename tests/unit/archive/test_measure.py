@@ -341,3 +341,33 @@ def test_metrics_missing_inside_the_recording_make_it_unproven(tmp_path: Path) -
     path.write_text("\n".join(rows[:gone] + rows[gone + 1 :]) + "\n", encoding="utf-8")
     with pytest.raises(Unproven, match="differ inside"):
         measure(recording, tmp_path / "out", unmarked=True)
+
+
+@pytest.mark.parametrize(
+    ("spread", "fits"),
+    [("1", True), ("0." + "0" * 24 + "1", False)],
+    ids=["it fits", "25 decimals"],
+)
+def test_the_universe_converts_the_text_of_format_3_only_if_it_fits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spread: str, fits: bool
+) -> None:
+    """Format 3 (E4C3-33): ``mid`` and ``spread`` are texts in the files, and the universe
+    divides them as decimals. It converts them through ``checked_decimal``, which refuses
+    before any query a value that the cast would round (DC-01)."""
+    for folder in ("zstd3/depth_metrics", "zstd3/depth_snapshots", "zstd3_typed/depth_snapshots"):
+        (tmp_path / folder).mkdir(parents=True)
+    pq.write_table(
+        pa.table({"mid": pa.array(["100.5"]), "spread": pa.array([spread])}),
+        tmp_path / "zstd3" / "depth_metrics" / "2026-11-10.parquet",
+    )
+    ran: list[str] = []
+    monkeypatch.setattr(measure_archive, "timed", lambda _connection, query, *_: ran.append(query))
+    one_copy = measure_archive.QUERY_DAYS * measure_archive.MINUTES_PER_DAY
+    if fits:
+        measure_archive.queries(tmp_path, "BTC-USDT", one_copy)
+        division = 'avg(CAST("spread" AS DECIMAL(38, 24)) / CAST("mid" AS DECIMAL(38, 24)))'
+        assert sum(division in query for query in ran) == 2
+    else:
+        with pytest.raises(ValueError, match="spread: 1 values do not fit"):
+            measure_archive.queries(tmp_path, "BTC-USDT", one_copy)
+        assert ran == [], "nothing is queried before every conversion is checked"

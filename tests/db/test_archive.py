@@ -1,9 +1,10 @@
-"""The archive of a sealed day, in PostgreSQL (02 §3.9, stage E3b).
+"""The archive of a sealed day, in PostgreSQL (02 §3.9, stage E3b; format 3, E4C3-33).
 
 A day with depth rows, flow minutes and a snapshot is sealed and archived as kbot_archive:
 one generation of twelve files, also the empty ones, each read back with the rows and the
 fingerprint it was written from. A run that stops before publishing leaves nothing
-published, and the next one removes what it left; two archivers never work at once.
+published, and the next one removes what it left; two archivers never work at once. A day
+that fails does not stop the next one, and its numerics go to the file as their exact text.
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ from pathlib import Path
 
 import duckdb
 import psycopg
-import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -223,48 +223,198 @@ def test_a_json_null_is_archived_as_json_null_and_never_as_a_missing_value(
     assert pq.read_table(path).column("bids").to_pylist() == ["null"]
 
 
-NEAR_TURNOVER = "7685.59829732743707761776"  # NEAR-USDT, 17 Nov 2026 12:25: 20 decimals
-SMALLEST_STEP = "1.000000000000000000000001"  # 24 decimals: 1.0 if read as a DOUBLE
+WS_TURNOVER = "11659.43858243174537602913322507056"  # WebSocket, 20 Nov 2026: 29 decimals
+NOTIONAL_30 = "0.123456789012345678901234567890"  # 30 decimals, with the scale of PostgreSQL
 
 
-def test_the_real_decimals_of_kucoin_are_archived_and_duckdb_reads_them_exactly(
+def test_the_real_decimals_are_archived_as_their_exact_text_and_read_back(
     connect: Connect, partitions: Partitions, tmp_path: Path
 ) -> None:
-    """Review DC-01, from PostgreSQL to the reader: format 2 archives what format 1 refused,
-    and DuckDB reads every file of the generation with each decimal as DECIMAL(38,24) and
-    all its digits. Each file is a table of its own, so each is its own reading (DC-02)."""
+    """Format 3 (E4C3-33), from PostgreSQL to the reader: the turnover of 29 decimals that
+    stopped the archive, and a notional of 30, go to the file as the text PostgreSQL holds,
+    with its scale. The generation is published with the fingerprint of its rows. DuckDB
+    reads the text as it is, and the checked conversion gives back every digit, or refuses
+    before computing (DC-01). Each file is a table of its own, so each is its own reading."""
     day = date(2018, 1, 10)
-    sealed_day(connect, partitions, day, notional=(NEAR_TURNOVER, SMALLEST_STEP))
+    sealed_day(connect, partitions, day, notional=(WS_TURNOVER, NOTIONAL_30))
     generation = archiver.archive_day(lambda: connect("kbot_archive"), tmp_path, day)
     folder = tmp_path / "market" / day.isoformat() / f"g{generation}"
-    query = "SELECT bid_notional, ask_notional, typeof(bid_notional) FROM read_parquet(?)"
+    metrics = folder / "depth_metrics.parquet"
+    query = "SELECT bid_notional, ask_notional, typeof(bid_notional), mid FROM read_parquet(?)"
     with duckdb.connect() as reader:
         for path in sorted(folder.glob("*.parquet")):
             parquet.check_duckdb(reader, [path])
-        rows = reader.sql(query, params=[str(folder / "depth_metrics.parquet")]).fetchall()
-    assert rows == [(Decimal(NEAR_TURNOVER), Decimal(SMALLEST_STEP), "DECIMAL(38,24)")]
+        rows = reader.sql(query, params=[str(metrics)]).fetchall()
+        exact = parquet.checked_decimal(reader, [metrics], "bid_notional", 38, 30)
+        converted = reader.sql(
+            f"SELECT {exact} FROM read_parquet(?)",
+            params=[str(metrics)],
+        ).fetchall()
+        with pytest.raises(ValueError, match="1 values do not fit"):
+            parquet.checked_decimal(reader, [metrics], "bid_notional", 38, 24)
+    assert rows == [(WS_TURNOVER, NOTIONAL_30, "VARCHAR", "100.5")]
+    assert converted == [(Decimal(WS_TURNOVER),)]
+    assert pq.read_schema(metrics).metadata[b"kbot.format"] == b"3"
+    with connect("kbot_archive") as archive:
+        version = archive.execute(
+            "SELECT format_version FROM market.archive_generations WHERE generation_id = %s",
+            (generation,),
+        ).fetchone()
+    assert version == ("3",)
 
 
-def test_a_value_that_does_not_fit_stops_the_day_before_publishing(
+def test_a_day_that_fails_does_not_stop_the_next_one(
     connect: Connect, partitions: Partitions, tmp_path: Path
 ) -> None:
-    """Review DC-01: 25 decimals do not fit in format 2. The write fails and never rounds:
-    no generation is published, the row stays exact in the database, and every run fails
-    the same way until the format changes."""
-    day = date(2018, 2, 10)
-    wider = "1." + "0" * 24 + "1"
-    sealed_day(connect, partitions, day, notional=(wider, "303"))
+    """E4C3-33: archive stopped at the first day that failed, and nine nights went by. Now a
+    day that cannot be archived is reported, leaves nothing in the root, and the following
+    day is archived anyway. Every run tries it again; once its cause is gone, it goes too."""
+    first, second = date(2018, 2, 10), date(2018, 2, 11)
+    for day in (first, second):
+        sealed_day(connect, partitions, day)
+    blocker = tmp_path / "market" / first.isoformat()
+    blocker.parent.mkdir(parents=True)
+    blocker.write_text("not a directory", encoding="utf-8")  # the first day has no room
+
+    def archive() -> psycopg.Connection:
+        return connect("kbot_archive")
+
     for _ in range(2):
-        with pytest.raises(pa.ArrowInvalid):
-            archiver.archive_day(lambda: connect("kbot_archive"), tmp_path, day)
-    assert generations(connect, day) == []
+        with pytest.raises(archiver.DaysNotArchived) as failure:
+            archiver.archive_pending(archive, tmp_path)
+        assert list(failure.value.failed) == [first]
+        assert generations(connect, first) == []
+    assert [state for _, state in generations(connect, second)] == ["archivado_local"]
+    assert sorted(p.name for p in (tmp_path / "market").iterdir()) == [
+        first.isoformat(),
+        second.isoformat(),
+    ]
+    assert [p.name for p in (tmp_path / "market" / second.isoformat()).iterdir()] == [
+        f"g{generation}" for generation, _ in generations(connect, second)
+    ], "nothing left half done next to the published generation"
+    blocker.unlink()
+    published = archiver.archive_pending(archive, tmp_path)
+    assert published is not None and len(published) == 1
+    assert [state for _, state in generations(connect, first)] == ["archivado_local"]
+    with archive() as conn:
+        assert archiver.newest_archived_day(conn) == second
+
+
+def published_files(connect: Connect, root: Path, day: date) -> dict[str, str]:
+    """The files of the generations of a day, as the catalog names them, with their SHA-256
+    on the disk now."""
     with connect("kbot_archive") as archive:
         rows = archive.execute(
-            "SELECT bid_notional FROM market.depth_metrics WHERE symbol = %s"
-            " AND slot_start >= %s AND slot_start < %s",
-            (SYMBOL, midnight(day), midnight(day) + timedelta(days=1)),
+            "SELECT f.path FROM market.archive_files f"
+            " JOIN market.archive_generations g USING (generation_id) WHERE g.day = %s",
+            (day,),
         ).fetchall()
-    assert rows == [(Decimal(wider),)]
+    return {name: parquet.sha256(root / name) for (name,) in rows}
+
+
+def the_real_archive_day_but(monkeypatch: pytest.MonkeyPatch, day: date, cut: str) -> None:
+    """``archive_day`` as it is, except for ``day``, cut at ``cut`` (DC-04)."""
+    real_day = archiver.archive_day
+    real_sync = parquet.sync
+
+    def cut_short(connect: archiver.Connect, root: Path, this: date, **kwargs: object) -> object:
+        if this != day:
+            return real_day(connect, root, this)
+        if cut == "before the rename":
+
+            def sync(target: Path) -> None:
+                if target.name.startswith(".g"):
+                    raise OSError(errno.EIO, "input/output error")
+                real_sync(target)
+
+            monkeypatch.setattr(parquet, "sync", sync)
+            try:
+                return real_day(connect, root, this)
+            finally:
+                monkeypatch.setattr(parquet, "sync", real_sync)
+        if cut == "after the rename":
+
+            def stop() -> None:
+                raise RuntimeError("the process stops before the COMMIT")
+
+            return real_day(connect, root, this, before_publish=stop)
+        if cut == "after the COMMIT":
+            real_day(connect, root, this)
+            raise psycopg.OperationalError("the answer of the COMMIT was lost")
+        raise AssertionError(cut)
+
+    monkeypatch.setattr(archiver, "archive_day", cut_short)
+
+
+@pytest.mark.parametrize("cut", ["before the rename", "after the rename", "after the COMMIT"])
+def test_a_day_cut_anywhere_never_loses_what_is_published_and_the_next_goes_on(
+    connect: Connect,
+    partitions: Partitions,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cut: str,
+) -> None:
+    """DC-04: a generation already archived, a day cut at one moment of its publication and
+    the day after it. The generation of before keeps every file, byte for byte; the day cut
+    is published only if its COMMIT was applied, and then counts as archived even though its
+    answer was lost; otherwise nothing of it is left, and the next run archives it. The day
+    after is archived in the same run."""
+    before, cut_day, after = date(2018, 3, 10), date(2018, 3, 11), date(2018, 3, 12)
+    sealed_day(connect, partitions, before)
+
+    def archive() -> psycopg.Connection:
+        return connect("kbot_archive")
+
+    assert archiver.archive_pending(archive, tmp_path)
+    kept = published_files(connect, tmp_path, before)
+    assert len(kept) == len(archiver.TABLES)
+    for day in (cut_day, after):
+        sealed_day(connect, partitions, day)
+    the_real_archive_day_but(monkeypatch, cut_day, cut)
+    if cut == "after the COMMIT":
+        published = archiver.archive_pending(archive, tmp_path)
+        assert published is not None and len(published) == 2, "the cut day counts as archived"
+        assert [state for _, state in generations(connect, cut_day)] == ["archivado_local"]
+        assert len(published_files(connect, tmp_path, cut_day)) == len(archiver.TABLES)
+    else:
+        with pytest.raises(archiver.DaysNotArchived) as failure:
+            archiver.archive_pending(archive, tmp_path)
+        assert list(failure.value.failed) == [cut_day]
+        assert generations(connect, cut_day) == []
+        assert list((tmp_path / "market" / cut_day.isoformat()).iterdir()) == []
+    assert [state for _, state in generations(connect, after)] == ["archivado_local"]
+    assert published_files(connect, tmp_path, before) == kept, "what was published is intact"
+    monkeypatch.undo()
+    assert archiver.archive_pending(archive, tmp_path) is not None
+    assert len(generations(connect, cut_day)) == 1, "the next run archives it, once"
+    assert published_files(connect, tmp_path, before) == kept
+
+
+def test_a_reconciliation_that_cannot_ask_the_database_stops_without_removing(
+    connect: Connect, partitions: Partitions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DC-04: when a day fails and the database cannot say whether it was published, the run
+    stops there. It tries no more days and removes nothing: the directory of the day cut
+    after its rename is still there for the next run to reconcile."""
+    first, second = date(2018, 4, 10), date(2018, 4, 11)
+    for day in (first, second):
+        sealed_day(connect, partitions, day)
+    the_real_archive_day_but(monkeypatch, first, "after the rename")
+
+    def unreachable(_conn: psycopg.Connection, _day: date) -> None:
+        raise psycopg.OperationalError("the database cannot be reached")
+
+    monkeypatch.setattr(archiver, "published_generation", unreachable)
+    with pytest.raises(psycopg.OperationalError, match="cannot be reached"):
+        archiver.archive_pending(lambda: connect("kbot_archive"), tmp_path)
+    left = list((tmp_path / "market" / first.isoformat()).iterdir())
+    assert len(left) == 1 and left[0].name.startswith("g"), "nothing removed"
+    assert generations(connect, second) == [], "no more days tried"
+    monkeypatch.undo()
+    assert archiver.archive_pending(lambda: connect("kbot_archive"), tmp_path) is not None
+    assert not left[0].exists(), "the next run reconciles it by identity"
+    for day in (first, second):
+        assert [state for _, state in generations(connect, day)] == ["archivado_local"]
 
 
 def test_an_archive_root_that_does_not_exist_is_refused_before_anything(

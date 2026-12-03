@@ -324,6 +324,27 @@ def test_the_external_disk_units_mount_read_only_and_the_verifier_reads_only_cop
     assert "must_fail as kbot_sync ls /srv/kbot/subidas" in install
 
 
+def test_the_daily_archive_verifies_before_archiving_and_04_checks_it() -> None:
+    """E4C3-33: ``verify`` goes before ``archive``, so what is archived is checked every night
+    even when a new day fails; ``04_verificar.sh`` checks the last run of the unit and that
+    the newest archived day is at most 5 days old, as kbot_archive. ``06_externo.sh``
+    installs the unit again, so its new order reaches the server."""
+    unit = (DEPLOY / "systemd" / "kbot-archive-daily.service").read_text(encoding="utf-8")
+    steps = [
+        line.split(" -m kbot.archive ")[1].split()[0]
+        for line in unit.splitlines()
+        if line.startswith("ExecStart=")
+    ]
+    assert steps == ["prepare", "seal", "verify", "archive"]
+    verify = (DEPLOY / "install" / "04_verificar.sh").read_text(encoding="utf-8")
+    assert "systemctl show -p Result --value kbot-archive-daily.service" in verify
+    assert 'if [[ "$result" == "success" ]]; then' in verify
+    assert 'sudo -u kbot_archive "$python" -m kbot.archive check || ok=1' in verify
+    assert "archive_daily\n" in verify.split('check "the daily archive', 1)[1]
+    external = (DEPLOY / "install" / "06_externo.sh").read_text(encoding="utf-8")
+    assert "kbot-archive-daily.service kbot-archive-prepare.service)" in external
+
+
 def test_metadata_guard_is_valid_nftables_and_manages_only_its_table() -> None:
     guard = DEPLOY / "etc" / "kbot" / "metadata-guard.nft"
     text = guard.read_text(encoding="utf-8")

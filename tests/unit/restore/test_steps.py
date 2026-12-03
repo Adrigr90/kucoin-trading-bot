@@ -1,0 +1,117 @@
+"""The parts of the ten steps that need no database (02 §13.1, point 4, E4c-4a, point 3)."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from kbot.ops import pgcheck
+from kbot.restore import steps
+from kbot.restore.steps import StepFailed
+
+ROLES = Path(__file__).resolve().parents[3] / "sql" / "roles.sql"
+
+
+def _attribute_rows() -> list[tuple]:
+    """The rows of ATTRIBUTES_QUERY of a cluster made exactly by roles.sql."""
+    return [
+        (name, login, limit, True, False, config)
+        for name, (login, limit, config) in pgcheck.EXPECTED_ATTRIBUTES.items()
+    ]
+
+
+def test_the_database_part_of_roles_sql_creates_kbot_with_its_rights() -> None:
+    part = steps.database_sql(ROLES.read_text(encoding="utf-8"))
+    assert part.startswith("CREATE DATABASE kbot OWNER kbot_owner;")
+    assert "REVOKE ALL ON DATABASE kbot FROM PUBLIC;" in part
+    assert "CREATE ROLE" not in part, "the roles come from the copy of the global objects"
+
+
+def test_a_roles_sql_without_the_database_is_refused() -> None:
+    with pytest.raises(ValueError, match="does not create the database"):
+        steps.database_sql("CREATE ROLE x;")
+
+
+def test_the_isolated_policy_admits_its_bootstrap_superuser_and_nothing_more() -> None:
+    rows = [*_attribute_rows(), ("kbot_restore", True, -1, True, True, [])]
+    assert steps.isolated_role_problems(rows, "kbot_restore", []) == []
+    # the check of production, with the same rows, keeps rejecting it (E4C4-05)
+    production = pgcheck.attribute_problems(rows)
+    assert "kbot_restore has a superuser-like attribute" in production
+    assert "unexpected role: kbot_restore" in production
+
+
+def test_the_isolated_policy_admits_postgres_only_as_production_has_it() -> None:
+    rows = [*_attribute_rows(), ("kbot_restore", True, -1, True, True, [])]
+    assert steps.isolated_role_problems(rows, "kbot_restore", [("postgres", True, True)]) == []
+    assert steps.isolated_role_problems(rows, "kbot_restore", [("postgres", False, True)]) == [
+        "postgres has not the attributes of production"
+    ]
+
+
+def test_the_isolated_policy_still_finds_any_other_power() -> None:
+    rows = _attribute_rows()
+    rows[0] = (rows[0][0], rows[0][1], rows[0][2], True, True, rows[0][5])  # a powerful owner
+    rows.append(("kbot_restore", True, -1, True, True, []))
+    problems = steps.isolated_role_problems(rows, "kbot_restore", [("intruso", True, True)])
+    assert f"{rows[0][0]} has a superuser-like attribute" in problems
+    assert "unexpected role in the isolated cluster: intruso" in problems
+
+
+def test_the_isolated_policy_needs_its_bootstrap_superuser() -> None:
+    problems = steps.isolated_role_problems(_attribute_rows(), "kbot_restore", [])
+    assert problems == ["the bootstrap superuser kbot_restore is missing"]
+
+
+def _excluded(days: list[str], generations: dict[str, str | None]) -> list[dict]:
+    return [{"dia": d, "generacion": generations.get(d), "copia_de_dia": None} for d in days]
+
+
+def test_the_sample_takes_the_newest_the_oldest_with_data_each_format_and_the_copies() -> None:
+    names = ["2026-10-19", "2026-10-20", "2026-11-17", "2026-11-18", "2026-11-28", "2026-11-29"]
+    generations = {d: f"g{i}" for i, d in enumerate(names)}
+    formats = {"g0": "1", "g1": "1", "g2": "2", "g3": "2", "g4": "3", "g5": "3"}
+    chosen = steps.choose_sample(
+        _excluded(names, generations),
+        with_rows={date(2026, 11, 17), date(2026, 11, 18), date(2026, 11, 28), date(2026, 11, 29)},
+        formats=formats,
+        delivered={date(2026, 10, 20)},
+    )
+    assert chosen == {
+        date(2026, 11, 29),  # the two newest
+        date(2026, 11, 28),
+        date(2026, 11, 17),  # the oldest with data
+        date(2026, 11, 18),  # the newest of format 2
+        date(2026, 10, 20),  # the newest of format 1, and a delivered day copy
+    }
+
+
+def test_a_day_without_generation_is_in_the_sample_only_by_position_or_its_copy() -> None:
+    names = ["2026-11-20", "2026-11-21", "2026-11-22"]
+    chosen = steps.choose_sample(
+        _excluded(names, {}), with_rows=set(), formats={}, delivered={date(2026, 11, 20)}
+    )
+    assert chosen == {date(2026, 11, 20), date(2026, 11, 21), date(2026, 11, 22)}
+
+
+def test_the_seals_are_dropped_and_added_with_their_names_and_not_valid() -> None:
+    drop = steps._seal_sql(date(2026, 11, 29), add=False)
+    add = steps._seal_sql(date(2026, 11, 29), add=True)
+    assert drop.count("DROP CONSTRAINT") == 12 and add.count("CHECK (false) NOT VALID") == 12
+    assert (
+        'ALTER TABLE market."candles_p20261129" ADD CONSTRAINT "candles_p20261129_sellada"'
+        " CHECK (false) NOT VALID;" in add
+    )
+
+
+def test_a_step_that_fails_is_recorded_with_its_number() -> None:
+    result: dict = {"pasos": []}
+    with pytest.raises(StepFailed) as raised, steps._step(result, 4, "catalogo"):
+        raise KeyError("x")
+    assert raised.value.step == 4
+    assert result["pasos"][0]["estado"] == "fallido"
+    with steps._step(result, 5, "huellas"):
+        pass
+    assert result["pasos"][1]["estado"] == "bien"

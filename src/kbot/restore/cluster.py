@@ -125,6 +125,18 @@ class Cluster:
         if self.running():
             self._run(["pg_ctl", "stop", "-D", str(self.data), "-m", "fast", "-w", "-t", "300"])
 
+    def stop_quietly(self) -> None:
+        """Stops it at the end of a run, whatever happened; an error here hides nothing,
+        because the cleaning of ``root`` removes the cluster anyway."""
+        with contextlib.suppress(ClusterError, OSError):
+            self.stop()
+
+    def halt(self) -> None:
+        """Stops it at once, from the space guard: the step under way fails (E4C4-06)."""
+        with contextlib.suppress(ClusterError, OSError):
+            if self.running():
+                self._run(["pg_ctl", "stop", "-D", str(self.data), "-m", "immediate", "-w"])
+
     def size(self) -> int:
         """Bytes of the cluster on disk, for the factors of the space estimate."""
         return sum(p.stat().st_size for p in self.data.rglob("*") if p.is_file())

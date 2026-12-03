@@ -347,12 +347,16 @@ def _days(
 
 
 def _relations(conn: psycopg.Connection) -> list[tuple[str, str, str | None]]:
+    """Every table of the schemas that a copy reads, with its parent, as the copy lists them
+    (``local.table_fingerprints``)."""
     return conn.execute(
-        "SELECT n.nspname, c.relname, p.relname FROM pg_catalog.pg_class c"
-        " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
-        " LEFT JOIN pg_catalog.pg_inherits h ON h.inhrelid = c.oid"
-        " LEFT JOIN pg_catalog.pg_class p ON p.oid = h.inhparent"
-        " WHERE n.nspname IN ('config', 'market', 'trading', 'public') AND c.relkind = 'r'"
+        local._over_user_schemas(
+            "SELECT n.nspname, c.relname, p.relname FROM pg_catalog.pg_class c"
+            " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+            " LEFT JOIN pg_catalog.pg_inherits h ON h.inhrelid = c.oid"
+            " LEFT JOIN pg_catalog.pg_class p ON p.oid = h.inhparent"
+            " WHERE {schemas} AND c.relkind = 'r'"
+        )
     ).fetchall()
 
 
@@ -446,7 +450,7 @@ def _step(result: dict[str, Any], number: int, name: str) -> Iterator[None]:
     result["pasos"].append(entry)
 
 
-def run(cluster: Cluster, i: Inputs, work: Path) -> dict[str, Any]:
+def run(cluster: Cluster, i: Inputs, work: Path, floor: int = FLOOR) -> dict[str, Any]:
     """The ten steps, from a new cluster. It stops the cluster at the end but does not remove
     it: that is ``root``'s cleaning, after the confirmation (E4C4-04)."""
     manifest = i.manifest
@@ -470,7 +474,7 @@ def run(cluster: Cluster, i: Inputs, work: Path) -> dict[str, Any]:
         return psycopg.connect(cluster.dsn(dbname), autocommit=True)
 
     try:
-        with SpaceGuard(cluster) as guard:
+        with SpaceGuard(cluster, floor) as guard:
             with _step(result, 0, "cluster"):
                 cluster.create()
             with _step(result, 1, "roles"):

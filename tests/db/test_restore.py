@@ -4,6 +4,8 @@ loaded back from its Parquet with the fingerprints of its generation."""
 from __future__ import annotations
 
 import getpass
+import shutil
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -14,7 +16,8 @@ import pytest
 from psycopg import sql
 
 from kbot.archive import archiver
-from kbot.restore import days
+from kbot.backup import local
+from kbot.restore import days, steps
 from kbot.restore.cluster import BINDIR, Cluster
 
 pytestmark = pytest.mark.db
@@ -207,3 +210,227 @@ def test_the_isolated_cluster_has_no_tcp_one_rule_and_the_locale_of_production(
     finally:
         cluster.destroy()
     assert not cluster.data.exists() and not cluster.socket.exists()
+
+
+# The whole restore, with a real hot copy of the database of the CI (E4c-4a, point 8).
+
+NOW = datetime(2026, 11, 17, 10, 40, tzinfo=UTC)
+ROLES = Path(__file__).resolve().parents[2] / "sql" / "roles.sql"
+CATALOG = Path(__file__).resolve().parents[2] / "sql" / "security_definer_catalog.json"
+
+
+def _tool(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        pytest.fail(f"{name} is required by the restore tests (installed in the CI)")
+    return path
+
+
+def _identity(tmp_path: Path) -> tuple[Path, Path]:
+    """A throwaway identity and the recipients file of its public key, never the owner's."""
+    identity = tmp_path / "keys" / "test.txt"
+    identity.parent.mkdir()
+    subprocess.run([_tool("age-keygen"), "-o", str(identity)], check=True, capture_output=True)
+    public = next(
+        x.split(": ")[1]
+        for x in identity.read_text(encoding="utf-8").splitlines()
+        if x.startswith("# public key: ")
+    )
+    recipients = identity.parent / "recipients.txt"
+    recipients.write_text(public + "\n", encoding="utf-8")
+    return identity, recipients
+
+
+def _plain(identity: Path, copy: local.Copy, out: Path) -> Path:
+    subprocess.run(
+        [
+            _tool("age"),
+            "--decrypt",
+            "-i",
+            str(identity),
+            "-o",
+            str(out),
+            str(copy.path / local.DUMP),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return out
+
+
+def _dependency(copy: local.Copy) -> dict[str, str]:
+    return {
+        "copia": copy.path.name,
+        "objeto": f"dia/{copy.path.name}/volcado.age",
+        "sha256": copy.manifest["volcado"]["sha256_cifrado"],
+        "objeto_manifiesto": f"dia/{copy.path.name}/manifiesto.json",
+        "sha256_manifiesto": local.sha256_file(copy.path / local.MANIFEST),
+        "verificada": NOW.isoformat(),
+    }
+
+
+Case = Callable[[date], tuple[steps.Inputs, list[date]]]
+
+
+@pytest.fixture
+def restore_case(connect: Connect, partitions: Partitions, pghost: str, tmp_path: Path) -> Case:
+    """A hot copy that leaves out four sealed days from ``first``: two with a generation (one
+    to load from its Parquet, one from its day copy) and two sealed after the archive ran,
+    without a generation, that only their day copies can bring back (E4C4-01). Each test
+    takes days of its own, because a day is sealed once."""
+
+    def make(first: date) -> tuple[steps.Inputs, list[date]]:
+        return _case(connect, partitions, pghost, tmp_path, first)
+
+    return make
+
+
+def _archive(connect: Connect, root: Path, wanted: list[date]) -> None:
+    """Archives the pending days. A day that another test sealed and whose partitions it
+    already dropped fails, and does not concern this test; the days it wants must not."""
+    try:
+        archiver.archive_pending(lambda: connect("kbot_archive"), root)
+    except archiver.DaysNotArchived as error:
+        assert not set(error.failed) & set(wanted), error
+
+
+def _case(
+    connect: Connect, partitions: Partitions, pghost: str, tmp_path: Path, first: date
+) -> tuple[steps.Inputs, list[date]]:
+    identity, recipients = _identity(tmp_path)
+    copies, archive = tmp_path / "copias", tmp_path / "archivo"
+    copies.mkdir()
+    archive.mkdir()
+    dsn = f"host={pghost} dbname=kbot user=kbot_backup"
+    with_generation = [first, first + timedelta(days=1)]
+    without = [first + timedelta(days=2), first + timedelta(days=3)]
+    for day in with_generation:
+        _sealed_day(connect, partitions, day)
+    _archive(connect, archive, with_generation)
+    for day in without:
+        _sealed_day(connect, partitions, day)
+    day_copies = {
+        day: local.sealed_day_copy(copies, recipients, day, now=NOW, dsn=dsn)
+        for day in with_generation + without
+    }
+    hot = local.hot_copy(
+        copies,
+        recipients,
+        now=NOW,
+        dsn=dsn,
+        omit={day: _dependency(copy) for day, copy in day_copies.items()},
+        listing="L1",
+    )
+    # Archived only now, so that the hot copy pins no generation for them, and so that no
+    # day of this test stays pending for the next ones.
+    later = tmp_path / "archivo-despues"
+    later.mkdir()
+    _archive(connect, later, without)
+    generations = {
+        date.fromisoformat(e["dia"]): e["generacion"] for e in hot.manifest["dias_excluidos"]
+    }
+    assert [generations[d] is None for d in with_generation + without] == [False, False, True, True]
+    delivered = with_generation[1:] + without  # the first day comes back from its Parquet
+    inputs = steps.Inputs(
+        kind="ensayo",
+        hot=_plain(identity, hot, tmp_path / "hot.dump"),
+        manifest=hot.manifest,
+        roles_sql=ROLES,
+        catalog_json=CATALOG,
+        allowed_grants=policy_grants(),
+        day_copies={
+            day: steps.DayCopy(
+                _plain(identity, day_copies[day], tmp_path / f"{day}.dump"),
+                day_copies[day].manifest,
+            )
+            for day in delivered
+        },
+        parquet={
+            generations[day]: archive / f"market/{day.isoformat()}/g{generations[day]}"
+            for day in with_generation
+        },
+    )
+    return inputs, with_generation + without
+
+
+def policy_grants() -> list:
+    from tools.grant_policy import ALLOWED_GRANTS
+
+    return [(g.role, g.privilege, g.kind, g.target) for g in ALLOWED_GRANTS]
+
+
+def _cluster(tmp_path: Path, port: int) -> Cluster:
+    root = tmp_path / "restore"
+    root.mkdir()
+    return Cluster(root=root, superuser=getpass.getuser(), port=port)
+
+
+@pytest.mark.skipif(not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18")
+def test_a_hot_copy_restores_complete_from_parquet_and_from_its_day_copies(
+    restore_case: Case, tmp_path: Path
+) -> None:
+    inputs, case_days = restore_case(date(2016, 3, 1))
+    cluster = _cluster(tmp_path, 5497)
+    work = tmp_path / "trabajo"
+    work.mkdir()
+    try:
+        result = steps.run(cluster, inputs, work, floor=0)
+    finally:
+        cluster.destroy()
+    assert result.get("error") is None, result.get("error")
+    assert result["estado"] == "completa"
+    sources = {day: state.get("fuente") for day, state in result["dias"].items()}
+    assert sources == {
+        case_days[0].isoformat(): "parquet",
+        case_days[1].isoformat(): "copia_de_dia",
+        case_days[2].isoformat(): "copia_de_dia",
+        case_days[3].isoformat(): "copia_de_dia",
+    }
+    assert [s["estado"] for s in result["pasos"]] == ["bien"] * 9 + ["no_aplica"]
+
+
+@pytest.mark.skipif(not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18")
+def test_a_restore_by_sample_is_partial_and_never_complete(
+    restore_case: Case, tmp_path: Path
+) -> None:
+    inputs, case_days = restore_case(date(2016, 4, 1))
+    inputs.sample = True
+    inputs.day_copies.pop(case_days[2])  # a day without generation and without its copy
+    cluster = _cluster(tmp_path, 5496)
+    work = tmp_path / "trabajo"
+    work.mkdir()
+    try:
+        result = steps.run(cluster, inputs, work, floor=0)
+    finally:
+        cluster.destroy()
+    assert result.get("error") is None, result.get("error")
+    assert result["estado"] == "parcial"
+    assert result["dias"][case_days[2].isoformat()]["estado"] == "sin_comprobar"
+
+
+@pytest.mark.skipif(not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18")
+def test_a_parquet_file_that_is_not_the_archived_one_stops_the_restore_before_reading_it(
+    restore_case: Case, tmp_path: Path
+) -> None:
+    inputs, case_days = restore_case(date(2016, 5, 1))
+    entry = next(
+        e for e in inputs.manifest["dias_excluidos"] if e["dia"] == case_days[0].isoformat()
+    )
+    generation = entry["generacion"]
+    changed = tmp_path / "cambiado"
+    shutil.copytree(inputs.parquet[generation], changed)
+    target = changed / "depth_metrics.parquet"
+    data = bytearray(target.read_bytes())
+    data[-20] ^= 1  # one bit of the footer
+    target.write_bytes(bytes(data))
+    inputs.parquet[generation] = changed
+    cluster = _cluster(tmp_path, 5495)
+    work = tmp_path / "trabajo"
+    work.mkdir()
+    try:
+        result = steps.run(cluster, inputs, work, floor=0)
+    finally:
+        cluster.destroy()
+    assert result["estado"] == "fallida"
+    assert result["error"]["paso"] == 3
+    assert "depth_metrics is not the archived file" in result["error"]["mensaje"]

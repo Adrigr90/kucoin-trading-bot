@@ -372,8 +372,27 @@ def _cluster(tmp_path: Path, port: int) -> Cluster:
 
 
 @pytest.mark.skipif(not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18")
+def _catalog_rows(conn: psycopg.Connection) -> list[str]:
+    rows = []
+    for number, query in enumerate(local._CATALOG_QUERIES):
+        for row in conn.execute(local._over_user_schemas(query)).fetchall():
+            rows.append(f"{number} {list(row)}")
+    return rows
+
+
+def _catalog_difference(cluster: Cluster, main: psycopg.Connection) -> str:
+    """What differs between the catalog of the database of the CI and the restored one, to
+    tell why step 4 failed."""
+    cluster.start()
+    with psycopg.connect(cluster.dsn(), autocommit=True) as restored:
+        here, there = set(_catalog_rows(main)), set(_catalog_rows(restored))
+    lines = [f"- {r[:300]}" for r in sorted(here - there)[:15]]
+    lines += [f"+ {r[:300]}" for r in sorted(there - here)[:15]]
+    return "\n".join(lines) or "the same rows: the order or the encoding differs"
+
+
 def test_a_hot_copy_restores_complete_from_parquet_and_from_its_day_copies(
-    restore_case: Case, tmp_path: Path
+    restore_case: Case, connect: Connect, tmp_path: Path
 ) -> None:
     inputs, case_days = restore_case(date(2016, 3, 1))
     cluster = _cluster(tmp_path, 5497)
@@ -381,6 +400,10 @@ def test_a_hot_copy_restores_complete_from_parquet_and_from_its_day_copies(
     work.mkdir()
     try:
         result = steps.run(cluster, inputs, work, floor=0)
+        if result.get("error", {}).get("paso") == 4:
+            with connect("postgres") as main:
+                difference = _catalog_difference(cluster, main)
+            pytest.fail(f"the catalogs differ:\n{difference}")
     finally:
         cluster.destroy()
     assert result.get("error") is None, result.get("error")

@@ -12,15 +12,18 @@ a rename inside a subdirectory. For each request, in the order of its identifier
    of ``kbot_sync``. A request whose identifier already has a state is removed without
    touching that state;
 2. **it is prepared and restored** (``kbot.restore.inputs`` and ``kbot.restore.steps``);
-3. **it is confirmed:** the result and the terminal state are written durably. A terminal
-   state is never overwritten;
+3. **it is confirmed:** the result, kept private, and then the terminal state are written
+   durably, and only then is the result offered in ``resultados/`` to the readers of the
+   server (E4C4-13). A terminal state is never overwritten, nor an offered result changed;
 4. **it is cleaned:** its inputs, plain, go;
 5. **it is published** for the PC, after the cleaning.
 
-``sanitize`` runs at every boot and every hour: a state that is not terminal without a run
-under way becomes ``cortada``, every residue goes, and a confirmed result not yet published is
-published. A run that was cut is never resumed: the PC makes a new request. The rehearsal
-(``tipo: ensayo``) keeps its states here too, but nothing of it is published for the PC."""
+Whatever is offered or published was made durable again just before, with its terminal state
+(E4C4-10). ``sanitize`` runs at every boot and every hour: a state that is not terminal without
+a run under way becomes ``cortada``, every residue goes, and a confirmed result not yet offered
+or published is offered and published. A run that was cut is never resumed: the PC makes a new
+request. The rehearsal (``tipo: ensayo``) keeps its states here too, but nothing of it is
+published for the PC."""
 
 from __future__ import annotations
 
@@ -71,6 +74,11 @@ class Paths:
     @property
     def inputs(self) -> Path:
         return self.restore / "entrada"
+
+    def private_result(self, request_id: str) -> Path:
+        """Where a result waits for its terminal state, among the states (``root``, 0700),
+        where no reader looks (E4C4-13). Not ``.json``: it is not a state."""
+        return self.states / f"{request_id}.resultado"
 
     @property
     def isolated(self) -> Path:
@@ -154,12 +162,48 @@ def take(paths: Paths, request_id: str) -> bool:
 
 
 def confirm(paths: Paths, request_id: str, result: dict[str, Any]) -> None:
-    """Step 3: the result, then its terminal state, both durable."""
+    """Step 3: the result, kept private, then its terminal state, both durable; only then is
+    the result offered to the readers of the server (E4C4-13).
+
+    ``resultados/`` is what other code reads as final: E4c-4b, and the check of the
+    rehearsal. A result written there before its terminal state was confirmed could be read
+    as ``completa`` and turned into ``cortada`` after a cut. So the result waits in the private
+    directory of the states (``pedidos/<id>.resultado``), where no reader looks, until the
+    terminal state is durable."""
     estado = result.get("estado")
     if estado not in TERMINAL:
         raise ValueError(f"not a terminal state: {estado}")
-    write_durably(paths.results / f"{request_id}.json", result)
+    write_durably(paths.private_result(request_id), result)
     set_state(paths, request_id, estado, confirmado=True)
+    offer(paths, request_id)
+
+
+def _confirmed(paths: Paths, request_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The terminal, confirmed state and its private result, which must agree."""
+    current = state(paths, request_id)
+    if current is None or current.get("estado") not in TERMINAL or not current.get("confirmado"):
+        raise StateError(f"{request_id} is not confirmed")
+    result = json.loads(paths.private_result(request_id).read_text(encoding="utf-8"))
+    if result.get("estado") != current["estado"]:
+        raise StateError(f"{request_id}: its result is not its state")
+    return current, result
+
+
+def offer(paths: Paths, request_id: str) -> None:
+    """The confirmed result, for the readers of the server (``resultados/``): only from a
+    terminal state that it has just made durable again itself (E4C4-10), and never over a
+    result already offered, which no recovery changes (E4C4-13)."""
+    current, result = _confirmed(paths, request_id)
+    offered = paths.results / f"{request_id}.json"
+    if offered.exists():
+        if json.loads(offered.read_text(encoding="utf-8")) != result:
+            raise StateError(f"{request_id}: a result already offered never changes")
+    else:
+        write_durably(paths.private_result(request_id), result)
+        write_durably(paths.states / f"{request_id}.json", current)
+        write_durably(offered, result)
+    if not current.get("ofrecido"):
+        set_state_flag(paths, request_id, ofrecido=True)
 
 
 def clean(paths: Paths, request_id: str) -> None:
@@ -179,14 +223,10 @@ def publish(paths: Paths, request_id: str) -> None:
     it. So the result and its terminal state are written again, each one synced with its
     directory, before the result is published; if that fails, nothing is published, and the
     next sanitizing tries again."""
-    current = state(paths, request_id)
-    if current is None or current.get("estado") not in TERMINAL or not current.get("confirmado"):
-        raise StateError(f"{request_id} is not confirmed")
-    kept = paths.results / f"{request_id}.json"
-    result = json.loads(kept.read_text(encoding="utf-8"))
-    if result.get("estado") != current["estado"]:
-        raise StateError(f"{request_id}: its result is not its state")
-    write_durably(kept, result)
+    current, result = _confirmed(paths, request_id)
+    if not current.get("ofrecido"):
+        raise StateError(f"{request_id} is not offered yet")
+    write_durably(paths.private_result(request_id), result)
     write_durably(paths.states / f"{request_id}.json", current)
     write_durably(paths.published / f"{request_id}.json", result)
     set_state_flag(paths, request_id, publicado=True)
@@ -218,13 +258,10 @@ def sanitize(paths: Paths, running: bool, now: datetime | None = None) -> list[s
                 done.append(f"{request_id}: cleaned")
             for_the_pc = current.get("tipo") != "ensayo"
             try:
-                if current.get("confirmado"):
-                    if for_the_pc and not current.get("publicado"):
-                        publish(paths, request_id)
-                        done.append(f"{request_id}: published")
-                elif current.get("estado") == "cortada":
+                if not current.get("confirmado") and current.get("estado") == "cortada":
+                    # Over whatever result a cut left private, which nobody has read.
                     write_durably(
-                        paths.results / f"{request_id}.json",
+                        paths.private_result(request_id),
                         {
                             "formato": "kbot-restauracion-1",
                             "estado": "cortada",
@@ -233,12 +270,18 @@ def sanitize(paths: Paths, running: bool, now: datetime | None = None) -> list[s
                         },
                     )
                     set_state_flag(paths, request_id, confirmado=True)
-                    if for_the_pc:
-                        publish(paths, request_id)
+                    current = state(paths, request_id) or current
                     done.append(f"{request_id}: confirmed as cut")
+                if current.get("confirmado") and not current.get("ofrecido"):
+                    offer(paths, request_id)
+                    current = state(paths, request_id) or current
+                    done.append(f"{request_id}: offered")
+                if for_the_pc and current.get("ofrecido") and not current.get("publicado"):
+                    publish(paths, request_id)
+                    done.append(f"{request_id}: published")
             except OSError as error:
                 # Not durable yet: nothing of it is announced; the next sanitizing tries again.
-                done.append(f"{request_id}: not published, not durable yet ({error})")
+                done.append(f"{request_id}: not offered nor published, not durable yet ({error})")
     if not running and paths.inputs.is_dir():
         for leftover in paths.inputs.iterdir():
             shutil.rmtree(leftover, ignore_errors=True)

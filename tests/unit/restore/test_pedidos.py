@@ -174,19 +174,30 @@ def test_two_requests_are_taken_one_after_the_other_in_their_order(paths: Paths)
     assert sorted(p.name for p in paths.taken.iterdir()) == [ID, OTHER]
 
 
-def _failing_directory_sync(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
-    """The fsync of the directory of the states fails while ``on``: what was renamed there is
-    visible, but perhaps not on the disk (E4C4-10)."""
-    failing = {"on": True}
+def _failing_directory_sync(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, after: int = 0
+) -> dict[str, int]:
+    """The fsync of the directory of the states fails while ``on``, from the call after the
+    first ``after`` ones: what was renamed there is visible, but perhaps not on the disk
+    (E4C4-10). ``confirm`` syncs it twice: after the private result, after the state."""
+    failing = {"on": 1, "after": after, "calls": 0}
     real = pedidos._sync
 
     def sync(path: Path) -> None:
         if failing["on"] and path == paths.states:
-            raise OSError(errno.EIO, "fsync of the directory failed")
+            failing["calls"] += 1
+            if failing["calls"] > failing["after"]:
+                raise OSError(errno.EIO, "fsync of the directory failed")
         real(path)
 
     monkeypatch.setattr(pedidos, "_sync", sync)
     return failing
+
+
+def _offered(paths: Paths) -> str | None:
+    """What the readers of the server see as final (E4c-4b, the check of the rehearsal)."""
+    path = paths.results / f"{ID}.json"
+    return json.loads(path.read_text(encoding="utf-8"))["estado"] if path.exists() else None
 
 
 def _published_state(paths: Paths) -> str | None:
@@ -194,56 +205,102 @@ def _published_state(paths: Paths) -> str | None:
     return json.loads(path.read_text(encoding="utf-8"))["estado"] if path.exists() else None
 
 
-def test_a_terminal_state_not_yet_durable_is_not_published_and_a_cut_never_replaces_it(
+def _restoring(paths: Paths) -> bytes:
+    _upload(paths, ID)
+    pedidos.take(paths, ID)
+    pedidos.set_state(paths, ID, "restaurando")
+    return (paths.states / f"{ID}.json").read_bytes()  # durable
+
+
+def test_a_terminal_state_not_yet_durable_is_not_offered_and_a_cut_never_replaces_it(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """E4C4-10, the sequence of the review: the last fsync of the confirmation fails; a
     recovery sees ``completa`` while the disk still fails; the power goes, and the older
-    durable state comes back; the next recovery. Nothing was published before it was durable,
-    so what is published is ``cortada`` from the start, and it never changes."""
-    _upload(paths, ID)
-    pedidos.take(paths, ID)
-    pedidos.set_state(paths, ID, "restaurando")
-    durable = (paths.states / f"{ID}.json").read_bytes()
-    failing = _failing_directory_sync(paths, monkeypatch)
+    durable state comes back; the next recovery. Nothing was offered nor published before it
+    was durable, so what any reader sees is ``cortada`` from the start, and it never changes."""
+    durable = _restoring(paths)
+    failing = _failing_directory_sync(paths, monkeypatch, after=1)
     with pytest.raises(OSError):
         pedidos.confirm(paths, ID, {"estado": "completa"})
     assert pedidos.state(paths, ID)["estado"] == "completa", "visible, not durable"
+    assert _offered(paths) is None and _published_state(paths) is None
+    failing["after"] = failing["calls"]  # the disk still fails
     done = pedidos.sanitize(paths, running=False)
-    assert any("not published, not durable yet" in line for line in done), done
-    assert _published_state(paths) is None
+    assert any("not offered nor published, not durable yet" in line for line in done), done
+    assert _offered(paths) is None and _published_state(paths) is None
     (paths.states / f"{ID}.json").write_bytes(durable)  # the power went: the older one is back
-    failing["on"] = False
+    failing["on"] = 0
     pedidos.sanitize(paths, running=False)
-    assert _published_state(paths) == "cortada"
+    assert _offered(paths) == "cortada" and _published_state(paths) == "cortada"
     pedidos.sanitize(paths, running=False)
-    assert _published_state(paths) == "cortada"
+    assert _offered(paths) == "cortada" and _published_state(paths) == "cortada"
 
 
-def test_a_terminal_state_made_durable_by_the_recovery_is_published_and_kept(
+def test_a_terminal_state_made_durable_by_the_recovery_is_offered_published_and_kept(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _restoring(paths)
+    failing = _failing_directory_sync(paths, monkeypatch, after=1)
+    with pytest.raises(OSError):
+        pedidos.confirm(paths, ID, {"estado": "completa"})
+    failing["on"] = 0
+    done = pedidos.sanitize(paths, running=False)
+    assert f"{ID}: offered" in done and f"{ID}: published" in done, done
+    assert _offered(paths) == "completa" and _published_state(paths) == "completa"
+    assert pedidos.state(paths, ID)["publicado"] is True
+    assert pedidos.sanitize(paths, running=False) == []
+    assert _offered(paths) == "completa"
+
+
+class _Cut(BaseException):
+    """The server stops here."""
+
+
+def test_a_cut_between_the_result_and_its_state_offers_nothing_until_it_is_cut(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C4-13: the cut the review injected between the two writes of the confirmation. The
+    result waits private; no reader of the server, nor the PC, sees ``completa``; the recovery
+    offers ``cortada``, the only result anyone ever sees."""
+    _restoring(paths)
+    real = pedidos.set_state
+
+    def cut(paths_: Paths, request_id: str, estado: str, **extra: object) -> object:
+        if estado in pedidos.TERMINAL and extra.get("confirmado"):
+            raise _Cut
+        return real(paths_, request_id, estado, **extra)
+
+    monkeypatch.setattr(pedidos, "set_state", cut)
+    with pytest.raises(_Cut):
+        pedidos.confirm(paths, ID, {"estado": "completa"})
+    monkeypatch.setattr(pedidos, "set_state", real)
+    assert paths.private_result(ID).exists(), "the result waits where no reader looks"
+    assert _offered(paths) is None and _published_state(paths) is None
+    assert f"{ID}: cortada" in pedidos.sanitize(paths, running=False)
+    assert _offered(paths) == "cortada" and _published_state(paths) == "cortada"
+
+
+def test_an_offered_result_never_changes(paths: Paths) -> None:
+    _restoring(paths)
+    pedidos.confirm(paths, ID, {"estado": "completa"})
+    assert _offered(paths) == "completa"
+    paths.private_result(ID).write_text('{"estado": "completa", "otro": 1}', encoding="utf-8")
+    with pytest.raises(StateError):
+        pedidos.offer(paths, ID)
+    assert _offered(paths) == "completa"
+
+
+def test_only_a_confirmed_terminal_state_with_its_own_result_is_offered_or_published(
+    paths: Paths,
 ) -> None:
     _upload(paths, ID)
     pedidos.take(paths, ID)
-    pedidos.set_state(paths, ID, "restaurando")
-    failing = _failing_directory_sync(paths, monkeypatch)
-    with pytest.raises(OSError):
-        pedidos.confirm(paths, ID, {"estado": "completa"})
-    failing["on"] = False
-    assert f"{ID}: published" in pedidos.sanitize(paths, running=False)
-    assert _published_state(paths) == "completa"
-    assert pedidos.state(paths, ID)["publicado"] is True
-    assert pedidos.sanitize(paths, running=False) == []
-    assert _published_state(paths) == "completa"
-
-
-def test_only_a_confirmed_terminal_state_with_its_own_result_is_published(paths: Paths) -> None:
-    _upload(paths, ID)
-    pedidos.take(paths, ID)
-    with pytest.raises(StateError):
-        pedidos.publish(paths, ID)
+    for step in (pedidos.offer, pedidos.publish):
+        with pytest.raises(StateError):
+            step(paths, ID)
     pedidos.confirm(paths, ID, {"estado": "completa"})
-    (paths.results / f"{ID}.json").write_text('{"estado": "parcial"}', encoding="utf-8")
+    paths.private_result(ID).write_text('{"estado": "parcial"}', encoding="utf-8")
     with pytest.raises(StateError):
         pedidos.publish(paths, ID)
     assert _published_state(paths) is None

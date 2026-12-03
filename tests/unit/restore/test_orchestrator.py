@@ -289,6 +289,34 @@ def test_a_cut_in_the_middle_ends_cut_and_clean_at_the_next_recovery(world: Worl
     assert _left_plain(world, ID) == []
 
 
+def test_the_check_of_the_rehearsal_never_reads_a_result_not_yet_confirmed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C4-13, for the rehearsal: a cut between its result and its terminal state leaves the
+    result private; the check sees no rehearsal, and after the recovery, a cut one."""
+    paths = world.server.paths
+    rehearsal = "ensayo-20261205T040500Z"
+    pedidos.set_state(paths, rehearsal, "restaurando", tipo="ensayo")
+    real = pedidos.set_state
+
+    class Down(BaseException):
+        pass
+
+    def cut(paths_: pedidos.Paths, request_id: str, estado: str, **extra: object) -> object:
+        if extra.get("confirmado"):
+            raise Down
+        return real(paths_, request_id, estado, **extra)
+
+    monkeypatch.setattr(pedidos, "set_state", cut)
+    with pytest.raises(Down):
+        pedidos.confirm(paths, rehearsal, {"estado": "parcial", "id": rehearsal})
+    monkeypatch.setattr(pedidos, "set_state", real)
+    now = datetime(2026, 12, 6, tzinfo=UTC)
+    assert orchestrator.last_rehearsal(world.server, now) == ["no rehearsal has run yet"]
+    orchestrator.recover(world.server, FakeRunner(world))
+    assert "ended cortada" in orchestrator.last_rehearsal(world.server, now)[0]
+
+
 def _estimate_of(world: World) -> Estimate:
     """What the admission estimates for the default request of ``world``: the days of 2026-11-21
     and 2026-11-22 from their day copies, the other nine from their Parquet."""

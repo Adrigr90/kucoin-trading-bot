@@ -83,6 +83,8 @@ class Restore(RuleBasedStateMachine):
         self.counter = 0
         self.kinds: dict[str, str] = {}
         self.terminal: dict[str, tuple[str, list[Any]]] = {}  # its state and its history
+        self.offered: dict[str, str] = {}  # what the readers of the server have seen
+        self.seen: dict[str, str] = {}  # what the PC has seen
         self.violations: list[str] = []
         self.point = "none"
         self.copies = 0
@@ -162,8 +164,24 @@ class Restore(RuleBasedStateMachine):
             p.stem: json.loads(p.read_text(encoding="utf-8")) for p in paths.states.glob("*.json")
         }
 
+    def _readers_see_only_final(self) -> None:
+        """R3 for every reader (E4C4-13), also right after a cut: what is offered in
+        ``resultados/`` (E4c-4b, the check of the rehearsal) or published for the PC belongs
+        to a terminal, confirmed state with that same result, and once seen never changes."""
+        paths = self.world.server.paths
+        states = self._states()
+        for folder, seen in ((paths.results, self.offered), (paths.published, self.seen)):
+            for path in folder.glob("*.json"):
+                estado = json.loads(path.read_text(encoding="utf-8"))["estado"]
+                state = states.get(path.stem, {})
+                assert state.get("estado") == estado and state.get("confirmado"), (
+                    f"R3: {path.stem} is seen as {estado} with the state {state.get('estado')}"
+                )
+                assert seen.setdefault(path.stem, estado) == estado, f"R3: {path.stem} changed"
+
     def _quiet(self) -> None:
         """Nothing runs: R3, R4 and R2 over everything on the disk."""
+        self._readers_see_only_final()
         paths = self.world.server.paths
         for request_id, state in self._states().items():
             assert state["estado"] in pedidos.TERMINAL, f"R3: {request_id} is {state['estado']}"
@@ -237,6 +255,7 @@ class Restore(RuleBasedStateMachine):
             self.runner.claim = None
             self.point = "none"
         if cut:
+            self._readers_see_only_final()  # what a reader could see while the server was down
             orchestrator.recover(world.server, self.runner)  # the next boot
         self._quiet()
         if cut:
@@ -265,6 +284,7 @@ class Restore(RuleBasedStateMachine):
             result = orchestrator.rehearse(world.server, self.runner)
         except Cut:
             result = None
+            self._readers_see_only_final()
             orchestrator.recover(world.server, self.runner)
         finally:
             world.fills = False
@@ -365,6 +385,18 @@ def _an_identifier_taken_again(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pedidos, "take", take)
 
 
+def _offered_before_its_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The order before E4C4-13: the result in resultados/ before its terminal state."""
+
+    def confirm(paths: pedidos.Paths, request_id: str, result: dict) -> None:
+        pedidos.write_durably(paths.results / f"{request_id}.json", result)
+        pedidos.write_durably(paths.private_result(request_id), result)
+        pedidos.set_state(paths, request_id, result["estado"], confirmado=True)
+        pedidos.offer(paths, request_id)
+
+    monkeypatch.setattr(pedidos, "confirm", confirm)
+
+
 def _a_cut_left_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
     original = pedidos.sanitize
     monkeypatch.setattr(
@@ -405,6 +437,10 @@ MUTANTS: dict[str, tuple[Callable[[pytest.MonkeyPatch], None], list[Step]]] = {
         [GOOD, _serve(), ("publish_request", {"variant": "repeated"}), _serve()],
     ),
     "R3: a cut left as it is": (_a_cut_left_as_it_is, [GOOD, _serve("before the result")]),
+    "R3: a result offered before its state (E4C4-13)": (
+        _offered_before_its_state,
+        [GOOD, _serve("confirming")],
+    ),
 }
 
 

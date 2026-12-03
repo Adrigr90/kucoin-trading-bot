@@ -11,6 +11,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg import sql
 
 from kbot.archive import archiver
 from kbot.restore import days
@@ -74,6 +75,17 @@ def _sealed_day(connect: Connect, partitions: Partitions, day: date) -> None:
         assert archive.execute("SELECT market.seal_day(%s)", (day,)).fetchone() == (12,)
 
 
+def _empty_day(connect: Connect, day: date) -> None:
+    """The day as a restore finds it: its partitions exist, sealed and empty. A partition that
+    a foreign key points at cannot be truncated, so the rows go with DELETE, the tables that
+    reference before the referenced ones (a seal does not stop a DELETE)."""
+    with connect("postgres") as admin:
+        for table in reversed(days.LOAD_ORDER):
+            admin.execute(
+                sql.SQL("DELETE FROM market.{}").format(sql.Identifier(days.partition(table, day)))
+            )
+
+
 def test_the_load_order_puts_every_referenced_table_first(connect: Connect) -> None:
     with connect("postgres") as admin:
         edges = admin.execute(
@@ -110,14 +122,7 @@ def test_a_day_comes_back_from_its_parquet_with_its_fingerprints(
             ).fetchall()
         }
     assert sorted(expected) == sorted(archiver.TABLES)
-    # The day emptied as a restore finds it: the partitions exist, sealed and empty.
-    with connect("postgres", autocommit=False) as admin:
-        days.unseal(admin, day)
-        admin.execute(
-            "TRUNCATE " + ", ".join(f"market.{days.partition(t, day)}" for t in days.LOAD_ORDER)
-        )
-        days.reseal(admin, day)
-        admin.commit()
+    _empty_day(connect, day)
     with connect("postgres", autocommit=False) as admin:
         loaded = days.load_from_parquet(admin, day, {t: v[2] for t, v in expected.items()})
         admin.commit()
@@ -158,18 +163,25 @@ def test_a_loading_that_fails_leaves_the_day_as_it_was(
         )
     files = {t: tmp_path / p for t, p in paths.items()}
     files["candles"] = files["depth_metrics"]  # the wrong columns: the loading fails
+    _empty_day(connect, day)
     with connect("postgres", autocommit=False) as admin:
-        before = days.fingerprint(admin, days.partition("depth_metrics", day))
         with pytest.raises(ValueError, match="columns"):
             days.load_from_parquet(admin, day, files)
         admin.rollback()
-        after = days.fingerprint(admin, days.partition("depth_metrics", day))
+        rows = [
+            days.fingerprint(admin, days.partition(table, day)).rows for table in days.LOAD_ORDER
+        ]
         sealed = admin.execute(
             "SELECT count(*) FROM pg_catalog.pg_constraint WHERE conname LIKE %s",
             (f"%_p{day:%Y%m%d}_sellada",),
         ).fetchone()
-    assert after == before
-    assert sealed == (12,)
+    assert rows == [0] * 12, "the tables loaded before the failure went with the rollback"
+    assert sealed == (12,), "and the twelve seals are still there"
+    files["candles"] = tmp_path / paths["candles"]
+    with connect("postgres", autocommit=False) as admin:
+        loaded = days.load_from_parquet(admin, day, files)
+        admin.commit()
+    assert loaded["depth_metrics"].rows == 1, "a later loading with the right files works"
 
 
 @pytest.mark.skipif(not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18")

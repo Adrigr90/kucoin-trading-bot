@@ -82,6 +82,9 @@ REGISTER = "registro.jsonl"
 DUMP = "volcado.age"
 MANIFEST = "manifiesto.json"
 FORMAT = "kbot-copia-1"
+# The catalog fingerprint (step 4 of a restore): 2 since E4c-4a, when the constraints that
+# PostgreSQL derives from another one go by the name of that one.
+CATALOG_FORMAT = 2
 HOT_PREFIX = "caliente-"
 DAY_PREFIX = "dia-"
 GLOBALS_PREFIX = "globales-"
@@ -181,12 +184,23 @@ _CATALOG_QUERIES = (
     " LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum"
     " WHERE {schemas} AND c.relkind IN ('r', 'p') AND a.attnum > 0"
     " AND NOT a.attisdropped ORDER BY 1, 2, a.attnum",
-    "SELECT n.nspname, c.relname, k.conname, pg_catalog.pg_get_constraintdef(k.oid),"
+    # A constraint that PostgreSQL derives from another one (``conparentid``: the clone of a
+    # foreign key in each partition, and the entries for each partition that it references,
+    # named ``..._fkey_1``, ``..._fkey_2``...) goes by the name of the constraint it comes
+    # from. Their own names are numbered in the order the partitions were made, which a
+    # restore does not repeat (catalog format 2, E4c-4a).
+    "WITH RECURSIVE roots (oid, root) AS ("
+    " SELECT oid, oid FROM pg_catalog.pg_constraint WHERE conparentid = 0"
+    " UNION ALL SELECT k.oid, r.root FROM pg_catalog.pg_constraint k"
+    " JOIN roots r ON k.conparentid = r.oid)"
+    " SELECT n.nspname, c.relname, t.conname, pg_catalog.pg_get_constraintdef(k.oid),"
     " k.convalidated"
     " FROM pg_catalog.pg_constraint k"
+    " JOIN roots r ON r.oid = k.oid"
+    " JOIN pg_catalog.pg_constraint t ON t.oid = r.root"
     " JOIN pg_catalog.pg_class c ON c.oid = k.conrelid"
     " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
-    " WHERE {schemas} ORDER BY 1, 2, 3",
+    " WHERE {schemas} ORDER BY 1, 2, 3, 4",
     "SELECT n.nspname, c.relname, pg_catalog.pg_get_indexdef(c.oid)"
     " FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
     " WHERE {schemas} AND c.relkind IN ('i', 'I') ORDER BY 1, 2",
@@ -705,6 +719,7 @@ def _database_copy(
             "archivo": knowledge,
             "tablas": tables,
             "catalogo": catalog,
+            "formato_catalogo": CATALOG_FORMAT,
             "versiones": fixed,
             "destinatarios": keys,
             "volcado": _encrypt_and_drop(plain, temporary, recipients_file),
@@ -871,6 +886,7 @@ def sealed_day_copy(
             "instantanea": snapshot_at.astimezone(UTC).isoformat(),
             "particiones": partitions,
             "catalogo": catalog,
+            "formato_catalogo": CATALOG_FORMAT,
             "versiones": fixed,
             "destinatarios": keys,
             "volcado": _encrypt_and_drop(plain, temporary, recipients_file),

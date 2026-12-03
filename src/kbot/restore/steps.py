@@ -487,6 +487,10 @@ def run(cluster: Cluster, i: Inputs, work: Path, floor: int = FLOOR) -> dict[str
                 with _step(result, 3, "dias"):
                     result["dias"] = _days(cluster, conn, i, work, guard)
                 with _step(result, 4, "catalogo"):
+                    if manifest.get("formato_catalogo") != local.CATALOG_FORMAT:
+                        raise StepFailed(
+                            4, "a copy made before E4c-4a: its catalog cannot be compared"
+                        )
                     if local.catalog_fingerprint(conn) != manifest.get("catalogo"):
                         raise StepFailed(4, "the catalog is not the one of the manifest")
                 with _step(result, 5, "huellas"):

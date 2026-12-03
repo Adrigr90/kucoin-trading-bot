@@ -439,7 +439,7 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 - **Compresión:** zstd, con el nivel que dé la medición.
 - **Bibliotecas:** `pyarrow` para escribir y verificar, y DuckDB para las consultas de la medición. **Antes de calcular con DuckDB** se comprueban los archivos que cada consulta lee juntos, leídos como ella los lee (`read_parquet` con la misma lista, en su orden y sin opciones): cada decimal de cada archivo, también dentro de listas y estructuras, debe llegarle con su mismo tipo, y nada puede convertirse en decimal (`parquet.check_duckdb`); si no, falla sin calcular. DuckDB lee varios archivos con los tipos del primero, así que una consulta nunca junta archivos de los formatos 1 y 2: los 27 días del formato 1 están vacíos, y quien lea esos días los deja fuera o los lee aparte (DC-02). Un `CAST` de texto a decimal en DuckDB redondea en silencio, así que la medición solo convierte el texto de un libro si es un decimal que cabe en el formato, y con cualquier otro falla (DC-01).
 
-**Formato 3 del archivo: los decimales como texto exacto** [3 dic 2026; diseño de Claude en la rama `fase-2-formato3-diseno`. Revisado en `0f7fd9c`: APROBABLE CON CORRECCIONES DE DISEÑO, con el texto exacto aprobado y DC-03 a DC-05 corregidos abajo. **Pendiente de la segunda revisión**; mientras tanto rige el formato 2 de arriba]
+**Formato 3 del archivo: los decimales como texto exacto** [3 dic 2026; diseño de Claude en la rama `fase-2-formato3-diseno`. Revisado en `0f7fd9c`: APROBABLE CON CORRECCIONES DE DISEÑO, con el texto exacto aprobado y DC-03 a DC-05 corregidos abajo. La segunda revisión, en `4dbf9dc`, da DC-03 y DC-05 por RESUELTOS y deja DC-04 PARCIAL, por un `COMMIT` aún en curso; su residual está corregido abajo. **Pendiente de la tercera revisión**; mientras tanto rige el formato 2 de arriba]
 
 - **Lo que pasó.** `kbot-archive-daily` falla cada noche desde el 24 nov (E4C3-33, ALTO; §18, 2 y 3 dic; `docs/operacion/externo_2026-12-02.md`).
   - Se cumplió lo previsto en el punto 6: el valor que no cabe no se escribe, nada se borra de la base y cada ejecución vuelve a fallar hasta que cambie el formato.
@@ -480,12 +480,15 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
     Eso garantiza la conversión, no las operaciones posteriores: DuckDB documenta que la división de decimales es aproximada. La medición (`tools/measure_archive.py`) usa la conversión comprobada.
   - **`check_duckdb` sigue rechazando las mezclas.** Un archivo del formato 2 y otro del 3 en la misma lectura se rechazan en los dos órdenes, también si alguno está vacío. Los días de los formatos 1 y 2 se leen aparte.
 - **Los días ya archivados no se reescriben.** Siguen igual, con sus generaciones verificadas fuera (E4c-3): del 19 oct al 15 nov (formato 1, vacíos) y del 16 al 19 nov (formato 2; el 16, vacío). Tras la instalación, la primera ejecución archiva en el formato 3 todos los días sellados pendientes, del 20 nov en adelante.
-- **Un día que falla no detiene a los demás, y nada publicado se borra nunca (DC-04).** Un día pendiente es uno sellado sin generación ni retirada; no hay ningún cursor que pueda olvidar un hueco, y cada ejecución vuelve a intentar todos. `archive` los intenta en orden, con el candado del archivador durante toda la ejecución. Si un día falla, antes de seguir:
-  1. **Comprueba en la base, con la conexión del candado, si el día tiene ya una generación publicada.** Un `COMMIT` aplicado cuya respuesta se perdió llega como una excepción. Si la tiene, el día cuenta como archivado y su directorio se conserva.
-  2. **Retira lo que no se publicó, por identidad.** Es el mecanismo de los huérfanos: borra solo los directorios cuya generación no está en la base, que vuelve a consultar.
-  3. **Si la comprobación o la retirada fallan**, porque no se puede consultar la base o no se puede borrar, la ejecución se detiene sin intentar más días y sin borrar nada más.
+- **Un día que falla no detiene a los demás, y nada publicado se borra nunca (DC-04).** Un día pendiente es uno sellado sin generación ni retirada; no hay ningún cursor que pueda olvidar un hueco, y cada ejecución vuelve a intentar todos. `archive` los intenta en orden, con el candado del archivador durante toda la ejecución.
+  - **La generación se publica con la misma sesión que tiene el candado** (residual de DC-04). Las lecturas del día van en su propia conexión, pero la transacción que inserta la generación, sus archivos y su estado es la de la sesión del candado. Así, mientras esa sesión exista, nadie más publica ni limpia.
+  - **Si un día falla, antes de seguir:**
+    1. **Pregunta, con esa misma sesión, si el día tiene ya una generación publicada.** Su transacción ya ha terminado, así que la respuesta es definitiva. Un `COMMIT` aplicado cuya respuesta se perdió aparece aquí, y el día cuenta como archivado.
+    2. **Retira lo que no se publicó, por identidad.** Es el mecanismo de los huérfanos, con esa sesión.
+    3. **Si la sesión del candado se ha perdido, o la pregunta o la retirada fallan,** la ejecución se detiene sin limpiar nada más. Un `COMMIT` en curso podría confirmarse todavía: un `SELECT` no ve lo que aún no se ha confirmado, y perder la conexión no termina la transacción del servidor.
+  - **La limpieza de la ejecución siguiente** solo ocurre cuando esta consigue el candado. PostgreSQL suelta un candado de sesión solo cuando termina su proceso, y ese proceso no termina con una transacción a medias: antes, la confirma o la aborta. Conseguir el candado acredita, por tanto, que la publicación anterior está resuelta. Si se confirmó, se conserva y el día cuenta como archivado; si se abortó, sus archivos se retiran y el día se vuelve a archivar. Mientras tanto, la ejecución nueva no hace nada («another archiver is running»).
 
-  Así continúa tras cualquier fallo de un día, sea un dato, un archivo, un `fsync` o la publicación, siempre que se pueda reconciliar con la base. Al final termina con 1 si algún día falló, para que la unidad quede fallida.
+  Así continúa tras cualquier fallo de un día (un dato, un archivo, un `fsync` o la publicación), siempre que la sesión del candado pueda reconciliarlo. Al final termina con 1 si algún día falló, para que la unidad quede fallida.
 - **`verify` pasa delante de `archive`** en `kbot-archive-daily`: lo ya archivado se comprueba cada noche aunque falle un día nuevo. Si `verify` encuentra un problema, la unidad queda fallida y esa noche no se archiva. Los días esperan, sellados y sin generación, y lo detectan las comprobaciones de abajo.
 - **Tres comprobaciones separadas, para que no vuelva a pasar en silencio (DC-03).** Las fechas son UTC.
 
@@ -515,9 +518,14 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
      - La conversión comprobada acepta lo que cabe y rechaza lo que no, sin calcular.
   3. **Fallos de un día (DC-04), contra PostgreSQL:**
      - un fallo local (un dato que no se puede escribir, o un directorio que no se puede crear) y cortes antes y después del `rename`, del `fsync` y del `COMMIT`;
-     - un `COMMIT` aplicado cuya respuesta se pierde.
+     - un `COMMIT` aplicado cuya respuesta se pierde, con la sesión del candado viva.
 
-     En todos, el día siguiente se archiva. Lo publicado se conserva intacto, también las generaciones ya verificadas fuera. Lo no publicado se retira, y el reintento siguiente archiva el día. Si la reconciliación no puede consultar la base, la ejecución se detiene sin borrar nada publicado.
+     En todos, el día siguiente se archiva. Lo publicado se conserva intacto, también las generaciones ya verificadas fuera. Lo no publicado se retira, y el reintento siguiente archiva el día.
+
+     **El residual,** con la sesión del candado perdida en plena publicación: la ejecución se detiene sin borrar nada. Además, una sesión anterior que sigue con el candado y con la publicación pendiente, sin confirmar:
+     - la ejecución nueva no limpia nada mientras tanto;
+     - si la anterior confirma, la generación y sus archivos se conservan y el día cuenta como archivado;
+     - si aborta, sus archivos se retiran y el día se vuelve a archivar.
   4. **`check_duckdb`:** las mezclas de los formatos 1, 2 y 3 se rechazan en los dos órdenes, también con archivos vacíos, y el 3 solo se acepta.
   5. **`verify`** sobre una base con generaciones de los formatos 1, 2 y 3. Un fallo de `verify` deja la unidad fallida antes de archivar.
   6. **Las comprobaciones de `04_verificar.sh`,** cada una por separado: unidad fallida, último día de 5 y de 6 días, día sellado sin generación desde hace más y menos de 6 horas, y catálogo vacío.
@@ -534,7 +542,7 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 
   La noche siguiente se archivan los días pendientes y se mide cuánto tarda. Hasta entonces, la completitud de `04_verificar.sh` falla con esos días, como debe. Se vuelve a pasar después, o, con el permiso del propietario, se lanza antes `kbot-archive-daily` a mano. La siguiente visita del disco externo los lleva y los verifica.
 
-**Implementado en el formato 3** [3 dic 2026, rama `fase-2-formato3-codigo`, sobre el diseño de `4dbf9dc` y con `main`; **pendiente de revisión**; con él van E4C3-34 y E4C3-35, del guion del PC]. Aplica el diseño de arriba:
+**Implementado en el formato 3** [3 dic 2026, rama `fase-2-formato3-codigo`, sobre el diseño de `d6c041e` y con `main`; **pendiente de revisión**; con él van E4C3-34 y E4C3-35, del guion del PC]. Aplica el diseño de arriba:
 - **`kbot/archive/parquet.py`** (`FORMAT_VERSION` = `3`):
   - `Column.numeric_text` decide el texto; sin él, la columna sigue en `decimal128(38, 24)`, como escribe el histórico del PC;
   - `numeric_text` escribe el texto exacto con `format(valor, "f")` y rechaza lo que no es un `numeric` finito;
@@ -543,7 +551,8 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
   - `checked_decimal(conexión, archivos, columna, precisión, escala)` comprueba en la lectura efectiva que la columna es texto y cuenta con `regexp_full_match` los valores que no caben. Devuelve el `CAST` solo si no hay ninguno, y si no, falla sin calcular.
 - **`kbot/archive/archiver.py`:**
   - las columnas del archivo llevan `numeric_text`;
-  - `archive_pending` intenta todos los días pendientes. Tras un fallo, busca el día con la conexión del candado (`published_generation`): si quedó publicado, cuenta como archivado, y si no, `remove_orphans` retira por identidad lo no publicado. Si cualquiera de las dos cosas falla, la excepción detiene la ejecución. Al final, `DaysNotArchived` nombra los días fallidos;
+  - `archive_day(…, publisher=)` publica la generación, sus archivos y su estado en la transacción de la conexión que se le da. `archive_pending` le pasa la sesión del candado (residual de DC-04); en una llamada directa, la publicación va en una conexión propia;
+  - `archive_pending` intenta todos los días pendientes. Tras un fallo, la misma sesión del candado busca el día (`published_generation`): si quedó publicado, cuenta como archivado, y si no, `remove_orphans` retira por identidad lo no publicado. Si la sesión se ha perdido, o cualquiera de las dos cosas falla, la excepción detiene la ejecución sin limpiar. Al final, `DaysNotArchived` nombra los días fallidos;
   - `pending_days` y `newest_archived_day` sirven a la comprobación.
 - **`python -m kbot.archive`:**
   - `archive` termina con 1 y nombra cada día no archivado (`NOT ARCHIVED`);
@@ -564,9 +573,12 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
     - un día sin sitio para su directorio que no detiene al siguiente;
     - cortes antes y después del `rename` y tras un `COMMIT` aplicado con la respuesta perdida, conservando byte a byte lo ya publicado;
     - una reconciliación sin base, que se detiene sin borrar;
+    - la sesión del candado perdida en plena publicación, que se detiene sin borrar;
+    - una sesión anterior con el candado y la publicación pendiente: no se limpia nada mientras vive, y luego, si confirma, se conserva, y si aborta, se retira y se vuelve a archivar;
   - `tests/ci/test_deploy.py`: el orden de la unidad y la comprobación de `04_verificar.sh`;
   - `tests/unit/pc/test_sincronizar.py`, con Windows PowerShell 5.1 en el PC y `pwsh` en la CI:
     - el BOM y los acentos de un mensaje, escritos por el propio PowerShell en un archivo UTF-8. Sin BOM, las dos pruebas fallan con 5.1;
+    - ninguna variable del cuerpo del guion se llama como un parámetro. Las variables de PowerShell no distinguen mayúsculas, y la primera CI lo encontró: `$clave` pisaba a `$Clave`, y el `sftp` real recibía una fecha como clave;
     - el `sftp` de Git delante en el `PATH`, `-Sftp` respetado y la falta de OpenSSH;
     - un día que falta en medio, avisado hasta que se archiva;
     - los bordes de 6 y 7 días y de 4 y 5, y el índice vacío.
@@ -4010,4 +4022,6 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 3 dic 2026 | **El informe de la instalación de E4c-3, integrado en `main`** por Claude, con la delegación del propietario para esta noche («todo lo que necesite mi autorizacion de mergear o integrar al proyecto te lo transpaso a ti») | Claude |
 | 3 dic 2026 | **Revisión del diseño del formato 3 (commit `0f7fd9c`): APROBABLE CON CORRECCIONES DE DISEÑO.** Aprueba el texto exacto: los decimales por columna cubrirían lo visto, pero no un tipo común, y el respaldo textual complica a los lectores. No reescribe generaciones verificadas, conserva la escala con la huella normalizada y acepta el contrato de la conversión comprobada, ligado a la columna, al tipo y a la lectura efectiva. También acepta los umbrales y dejar fuera el histórico. DC-01 y DC-02 siguen cerrados. **DC-03** (MEDIO): con días independientes, un día intermedio pendiente no hace saltar el aviso del PC, porque los posteriores avanzan; hay que separar frescura, completitud y resultado. **DC-04** (MEDIO): una excepción no demuestra que una generación no esté publicada, porque un `COMMIT` puede aplicarse y perderse su respuesta; hay que reconciliar por identidad antes de borrar y detenerse si no se puede. **DC-05** (BAJO): que KuCoin use aritmética de 128 bits es una atribución sin fuente. Revisó la zona de cada uno y no ve más. **Verificación del revisor:** los 332 archivos del ZIP y quince sondas sintéticas con DuckDB 2.0.0 y PyArrow 26.0.0 | Revisor |
 | 3 dic 2026 | **DC-03 a DC-05, corregidos** (§3.9, «Formato 3 del archivo»). **DC-03:** tres comprobaciones separadas (resultado, frescura y completitud) en `04_verificar.sh`, y en el PC dos avisos: la frescura y los días que faltan entre el primero del índice y hoy menos 5; el catálogo vacío tampoco se da por bueno. **DC-04:** tras un día fallido, se consulta con la conexión del candado si el día quedó publicado y se retira por identidad lo no publicado; si eso no se puede, se detiene sin borrar nada publicado. **DC-05:** las 34 cifras son lo observado, y la aritmética de KuCoin, una inferencia. Las respuestas a las siete preguntas y las pruebas que pidió, incorporadas | Claude |
+| 3 dic 2026 | **Segunda revisión del diseño del formato 3 (commit `4dbf9dc`): APROBABLE CON CORRECCIONES DE DISEÑO.** DC-03 y DC-05, RESUELTOS. **DC-04, PARCIAL** (MEDIO): no encontrar la generación no demuestra que ya no pueda publicarse. Si la conexión que publica pierde su cliente en pleno `COMMIT`, la del candado puede no verla aún, borrar sus archivos y que el `COMMIT` se confirme después. Propone publicar con la sesión del candado, detenerse sin limpiar si se pierde y limpiar solo tras recuperar el candado, también en la ejecución siguiente. Revisó las transiciones relacionadas y no ve más; lo pendiente conserva el número DC-04. **Verificación del revisor:** los 332 archivos del ZIP y tres trazas con un modelo lógico, sin PostgreSQL real | Revisor |
+| 3 dic 2026 | **El residual de DC-04, corregido** (§3.9, «Formato 3 del archivo»). La generación se publica con la misma sesión que tiene el candado. Tras un fallo, esa sesión pregunta y limpia, y si se ha perdido, la ejecución se detiene sin limpiar. La ejecución siguiente solo limpia cuando consigue el candado, porque PostgreSQL no lo suelta hasta que termina el proceso, con su transacción resuelta. Pruebas: la sesión perdida en plena publicación, y una sesión anterior con el candado y la publicación pendiente, que confirma o aborta | Claude |
 | 3 dic 2026 | **Formato 3 programado, con E4C3-34 y E4C3-35** (§3.9, «Implementado en el formato 3»; rama `fase-2-formato3-codigo`, **pendiente de revisión**). El texto exacto con su escala y la conversión comprobada. Los días que fallan no detienen a los demás y se reconcilian por identidad antes de limpiar, y `verify` va antes que `archive`. `kbot.archive check` y la comprobación de `04_verificar.sh` miran el resultado, la frescura y la completitud. El guion del PC queda con BOM, prefiere el `sftp` de OpenSSH de Windows y avisa de la frescura, de los días que faltan y del índice vacío | Claude |

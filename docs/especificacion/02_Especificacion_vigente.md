@@ -585,6 +585,20 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
     - una reconciliación sin base, que se detiene sin borrar;
     - la sesión del candado perdida en plena publicación, que se detiene sin borrar;
     - una sesión anterior con el candado y la publicación pendiente: no se limpia nada mientras vive, y luego, si confirma, se conserva, y si aborta, se retira y se vuelve a archivar;
+  - **el modelo de DC-04** (`tests/unit/archive/test_archiver_model.py`), una máquina de Hypothesis que ejecuta los `archive_pending`, `published_generation` y `remove_orphans` reales sobre un directorio de verdad. La base falsa guarda lo que PostgreSQL guarda para ellos: las generaciones confirmadas, el candado de sesión que solo se suelta al terminar su proceso y la publicación en vuelo que el proceso confirma o aborta después. Las averías, una por ejecución: un corte antes o después del `rename`, un `COMMIT` aplicado con la respuesta perdida y la sesión perdida con el `COMMIT` en vuelo. Las reglas:
+    - **R1:** una generación confirmada conserva siempre sus archivos;
+    - **R2:** una ejecución con el candado y la sesión viva no deja nada que no sea una generación confirmada;
+    - **R3:** sin el candado, nada cambia;
+    - **R4:** un día tiene como mucho una generación confirmada;
+    - **R5:** con todo resuelto y sin averías, una ejecución lo archiva todo, sin nada más (al cerrar);
+    - **R6:** un día se da por no archivado solo si no tiene generación confirmada.
+
+    Una ejecución solo puede terminar de tres maneras: con lo archivado, con `DaysNotArchived` o con el error de la sesión perdida. Cualquier otra excepción falla. La herramienta `tools/mutantes_archivador.py` vuelve a poner, uno a uno, cinco fallos, y el modelo los caza todos con dos semillas, cada una con su base de Hypothesis limpia:
+    - M1, publicar con una conexión propia, el residual de DC-04 (R1);
+    - M2, no preguntar si el día quedó publicado (R6);
+    - M3, reconciliar con una conexión nueva (R1);
+    - M4, detenerse en el primer día que falla (una excepción no prevista);
+    - M5, no retirar los huérfanos al empezar (R5).
   - `tests/ci/test_deploy.py`: el orden de la unidad y la comprobación de `04_verificar.sh`;
   - `tests/unit/pc/test_sincronizar.py`, con Windows PowerShell 5.1 en el PC y `pwsh` en la CI:
     - el BOM y los acentos de un mensaje, escritos por el propio PowerShell en un archivo UTF-8. Sin BOM, las dos pruebas fallan con 5.1;

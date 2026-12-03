@@ -13,7 +13,7 @@
 - `/var/log/kbot-07_restauracion-v0.2.12-restauracion.log`
 - `/var/log/kbot-04_verificar-v0.2.12-restauracion.log`
 
-Cada cifra de este informe sale de esos registros, del diario de systemd, del resultado del ensayo (`/srv/kbot/restore/resultados/ensayo-20261203T210900Z.json`) o de lecturas hechas en el servidor para este informe, entre las 23:47 y las 23:52 UTC del 3 dic.
+Cada cifra de este informe sale de esos registros, del diario de systemd, del resultado del ensayo (`/srv/kbot/restore/resultados/ensayo-20261203T210900Z.json`) o de lecturas hechas en el servidor para este informe, entre las 23:47 y las 23:57 UTC del 3 dic.
 
 ## Orden y resultado
 

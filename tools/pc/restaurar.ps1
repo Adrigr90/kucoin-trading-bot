@@ -7,7 +7,11 @@
     Lo ejecuta el propietario con la tarjeta SD de las claves puesta en el PC. Entra por SFTP
     como kbot_sync, con la misma clave y el mismo known_hosts que sincronizar.ps1.
 
-    1. Borra lo que hubiera quedado en claro de una ejecución anterior cortada.
+    1. Comprueba la clave y borra lo que hubiera quedado en claro de una ejecución anterior
+       cortada. Solo trabaja en su propia carpeta, kbot-restauracion, dentro de -Carpeta (la
+       carpeta temporal de Windows si no se indica), y solo la borra si lleva su marca. Si
+       -Carpeta contiene la clave, o si ya hay una kbot-restauracion sin su marca, se detiene
+       sin tocar nada.
     2. Elige en copias/ la copia caliente más reciente, la de objetos globales más reciente,
        las copias de día de los días excluidos sin generación (sin ellas solo cabe una
        restauración parcial) y la del día excluido más reciente. Cada copia de día tiene que
@@ -56,9 +60,13 @@ if (-not $PSBoundParameters.ContainsKey('SftpWindows') -and $env:SystemRoot) {
 if (-not $PSBoundParameters.ContainsKey('Sftp') -and $SftpWindows -and (Test-Path -LiteralPath $SftpWindows -PathType Leaf)) {
     $Sftp = $SftpWindows
 }
-# The fixed folder of the plain files on the PC: what a cut run leaves there is found and
-# removed by the next one (E4C4-04).
-if (-not $Carpeta) { $Carpeta = Join-Path ([System.IO.Path]::GetTempPath()) 'kbot-restauracion' }
+# The work folder of the plain files on the PC (E4C4-04 and E4C4-12): always a subfolder of
+# the script's own, kbot-restauracion, inside -Carpeta (the temporary folder of Windows by
+# default), with a mark the script writes when it makes it. Only a folder with that mark is
+# ever removed; -Carpeta itself, and anything else in it, never.
+if (-not $Carpeta) { $Carpeta = [System.IO.Path]::GetTempPath() }
+$Trabajo = Join-Path $Carpeta 'kbot-restauracion'
+$MarcaTrabajo = '.kbot-restauracion'
 
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $Inv = [Globalization.CultureInfo]::InvariantCulture
@@ -139,13 +147,37 @@ function Read-Register([string]$Path) {
     return $entries
 }
 
-# --- 1. what a cut run left in plain, and the key on the SD ----------------------------------
-if (Test-Path -LiteralPath $Carpeta) {
-    Remove-Item -LiteralPath $Carpeta -Recurse -Force
-    Write-Host "Había restos de una restauración anterior cortada en $Carpeta, con copias en claro: borrados."
+function Test-Dentro([string]$Path, [string]$Folder) {
+    # Whether $Path is $Folder or anything inside it, by full paths. Without telling apart
+    # upper and lower case: on doubt, it refuses more, never less.
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $base = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\', '/')
+    return $full.Equals($base, [StringComparison]::OrdinalIgnoreCase) -or
+        $full.StartsWith($base + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
+        $full.StartsWith($base + '/', [StringComparison]::OrdinalIgnoreCase)
 }
+
+function Test-Nuestra([string]$Folder) {
+    # A folder of this script: a real folder (not a link) with the mark the script wrote.
+    $item = Get-Item -LiteralPath $Folder -Force
+    $link = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+    return $item.PSIsContainer -and -not $link -and (Test-Path -LiteralPath (Join-Path $Folder $MarcaTrabajo) -PathType Leaf)
+}
+
+# --- 1. the key on the SD, and what a cut run left in plain --------------------------------------
+# Nothing is removed before the key and the folders are checked (E4C4-12).
 if (-not (Test-Path -LiteralPath $Identidad -PathType Leaf)) {
     throw "No encuentro la clave $Identidad. ¿Está puesta la tarjeta SD?"
+}
+if (Test-Dentro $Identidad $Carpeta) {
+    throw "La carpeta de trabajo ($Carpeta) contiene la clave. Usa otra -Carpeta, fuera de la tarjeta SD: no toco nada."
+}
+if (Test-Path -LiteralPath $Trabajo) {
+    if (-not (Test-Nuestra $Trabajo)) {
+        throw "$Trabajo ya existe y no es de este guion (le falta su marca $MarcaTrabajo): no lo toco. Usa otra -Carpeta."
+    }
+    Remove-Item -LiteralPath $Trabajo -Recurse -Force
+    Write-Host "Había restos de una restauración anterior cortada en $Trabajo, con copias en claro: borrados."
 }
 $leida = Invoke-Native $AgeKeygen @('-y', $Identidad)
 $Publica = $leida.salida
@@ -159,12 +191,13 @@ $Pedido = [DateTime]::UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", $Inv) + '-' + (($b
 $Remota = "restauracion/subidas/$Pedido"
 $CopiasDia = New-Object System.Collections.Generic.List[string]
 
-New-Item -ItemType Directory -Path $Carpeta | Out-Null
+New-Item -ItemType Directory -Path $Trabajo -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $Trabajo $MarcaTrabajo), "kbot restaurar.ps1`n", $Utf8)
 try {
     # --- 2. which copies --------------------------------------------------------------------------
-    $meta = Join-Path $Carpeta 'meta'
-    $cifradas = Join-Path $Carpeta 'cifradas'
-    $subir = Join-Path $Carpeta 'subir'
+    $meta = Join-Path $Trabajo 'meta'
+    $cifradas = Join-Path $Trabajo 'cifradas'
+    $subir = Join-Path $Trabajo 'subir'
     foreach ($d in @($meta, $cifradas, $subir)) { New-Item -ItemType Directory -Path $d | Out-Null }
     Invoke-Sftp @(
         "get copias/registro.jsonl $(Quote $meta)/registro.jsonl",
@@ -283,9 +316,12 @@ try {
     Invoke-Sftp $comandos
 } finally {
     # --- 7. nothing in plain stays on the PC, whatever happened -------------------------------------
-    Remove-Item -LiteralPath $Carpeta -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $Carpeta) {
-        Write-Host "AVISO: no pude borrar $Carpeta; bórrala a mano, tiene copias en claro."
+    # Only the work folder, and only while it carries the mark of this script (E4C4-12).
+    if ((Test-Path -LiteralPath $Trabajo) -and (Test-Nuestra $Trabajo)) {
+        Remove-Item -LiteralPath $Trabajo -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $Trabajo) {
+        Write-Host "AVISO: no pude borrar $Trabajo; bórrala a mano, tiene copias en claro."
     } else {
         Write-Host 'Borrado del PC todo lo que estaba en claro.'
     }

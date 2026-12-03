@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import date
 from pathlib import Path
 
@@ -115,3 +116,113 @@ def test_a_step_that_fails_is_recorded_with_its_number() -> None:
     with steps._step(result, 5, "huellas"):
         pass
     assert result["pasos"][1]["estado"] == "bien"
+
+
+class _Cluster:
+    """A cluster that only records what is asked of it."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.data = root / "cluster"
+        self.superuser = "kbot_restore"
+        self.created = self.halted = False
+
+    def create(self) -> None:
+        self.created = True
+
+    def halt(self) -> None:
+        self.halted = True
+
+    def stop_quietly(self) -> None:
+        pass
+
+    def dsn(self, dbname: str = "kbot") -> str:
+        return f"dbname={dbname}"
+
+
+class _Connection:
+    def __enter__(self) -> _Connection:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+
+def _steps_without_a_database(
+    monkeypatch: pytest.MonkeyPatch, on_permissions: object = None
+) -> steps.Inputs:
+    """The ten steps with every step that needs PostgreSQL standing in, each one well."""
+    manifest = {"formato_catalogo": steps.local.CATALOG_FORMAT, "catalogo": "c", "tablas": {}}
+    monkeypatch.setattr(steps.psycopg, "connect", lambda *a, **k: _Connection())
+    monkeypatch.setattr(steps.local, "catalog_fingerprint", lambda conn: "c")
+    for name in ("_roles", "_dump", "_included", "_reconcile"):
+        monkeypatch.setattr(steps, name, lambda *a, **k: None)
+    monkeypatch.setattr(steps, "_days", lambda *a, **k: {})
+
+    def permissions(*arguments: object) -> None:
+        if callable(on_permissions):
+            on_permissions()
+
+    monkeypatch.setattr(steps, "_permissions", permissions)
+    return steps.Inputs(
+        kind="ensayo",
+        hot=Path("caliente.volcado"),
+        manifest=manifest,
+        roles_sql=ROLES,
+        catalog_json=ROLES,
+        allowed_grants=[],
+    )
+
+
+def test_without_the_floor_free_at_the_start_nothing_is_created(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """E4C4-09: the first check stops everything, the cluster included."""
+    inputs = _steps_without_a_database(monkeypatch)
+    cluster = _Cluster(tmp_path)
+    result = steps.run(cluster, inputs, tmp_path, floor=100, free=lambda path: 99)  # type: ignore[arg-type]
+    assert not cluster.created
+    assert result["estado"] == "fallida"
+    assert result["error"] == {
+        "paso": "espacio",
+        "mensaje": "the free space fell under 100 bytes",
+        "espacio": True,
+    }
+
+
+def test_the_floor_reached_after_the_last_check_is_never_a_success(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """E4C4-09: the free space falls while the last steps run; the run that went well in
+    every step is still fallida, and the cluster is stopped at once."""
+    free = {"bytes": 1000}
+    inputs = _steps_without_a_database(monkeypatch, lambda: free.update(bytes=10))
+    cluster = _Cluster(tmp_path)
+    result = steps.run(cluster, inputs, tmp_path, floor=100, free=lambda path: free["bytes"])  # type: ignore[arg-type]
+    assert cluster.created and cluster.halted
+    assert result["estado"] == "fallida" and result["error"]["espacio"] is True
+    assert [s["estado"] for s in result["pasos"]] == ["bien"] * 9 + ["no_aplica"]
+
+
+def test_a_breach_seen_only_by_the_watcher_counts(tmp_path: Path) -> None:
+    """The watcher marks it and stops the cluster; the next check raises."""
+    cluster = _Cluster(tmp_path)
+    free = {"bytes": 1000}
+    guard = steps.SpaceGuard(cluster, floor=100, interval=0.01, free=lambda path: free["bytes"])  # type: ignore[arg-type]
+    with guard:
+        free["bytes"] = 10
+        deadline = time.monotonic() + 5
+        while not guard.breached and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert guard.breached and cluster.halted
+    free["bytes"] = 1000  # the space comes back: the breach is not forgotten
+    with pytest.raises(StepFailed):
+        guard.check()
+
+
+def test_with_the_floor_free_all_along_the_run_ends_by_its_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    inputs = _steps_without_a_database(monkeypatch)
+    result = steps.run(_Cluster(tmp_path), inputs, tmp_path, floor=100, free=lambda path: 1000)  # type: ignore[arg-type]
+    assert result["estado"] == "completa" and "error" not in result

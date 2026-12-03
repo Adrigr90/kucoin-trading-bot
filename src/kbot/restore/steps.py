@@ -37,7 +37,7 @@ WATCH_SECONDS = 30
 
 
 class StepFailed(Exception):
-    def __init__(self, step: int, message: str) -> None:
+    def __init__(self, step: int | str, message: str) -> None:
         super().__init__(f"step {step}: {message}")
         self.step = step
         self.message = message
@@ -120,26 +120,45 @@ def choose_sample(
     return chosen
 
 
+def _free(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
 class SpaceGuard:
     """Watches the free space of the volume every ``interval`` seconds, and below ``floor``
-    stops the cluster at once, so the step under way fails (E4C4-06)."""
+    stops the cluster at once, so the step under way fails (E4C4-06). A breach is never only
+    noted (E4C4-09): ``check`` raises once it was seen, by itself or by the watcher, so it
+    stops everything before the cluster exists, before each day, and at the end of the steps,
+    where ``run`` checks again once the watcher has stopped."""
 
-    def __init__(self, cluster: Cluster, floor: int = FLOOR, interval: float = WATCH_SECONDS):
+    def __init__(
+        self,
+        cluster: Cluster,
+        floor: int = FLOOR,
+        interval: float = WATCH_SECONDS,
+        free: Callable[[Path], int] = _free,
+    ):
         self.cluster = cluster
         self.floor = floor
         self.interval = interval
+        self.free = free
         self.breached = False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._watch, daemon=True)
 
-    def check(self) -> None:
-        if shutil.disk_usage(self.cluster.root).free < self.floor:
+    def _measure(self) -> None:
+        if not self.breached and self.free(self.cluster.root) < self.floor:
             self.breached = True
             self.cluster.halt()
 
+    def check(self) -> None:
+        self._measure()
+        if self.breached:
+            raise StepFailed("espacio", f"the free space fell under {self.floor} bytes")
+
     def _watch(self) -> None:
         while not self._stop.wait(self.interval):
-            self.check()
+            self._measure()
 
     def __enter__(self) -> SpaceGuard:
         self.check()
@@ -328,8 +347,6 @@ def _days(
             report[day.isoformat()] = state
             continue
         guard.check()
-        if guard.breached:
-            raise StepFailed(3, "the free space fell under the floor")
         if day in i.day_copies:
             _load_day_copy(cluster, day, i.day_copies[day], work)
             state["fuente"] = "copia_de_dia"
@@ -452,9 +469,16 @@ def _step(result: dict[str, Any], number: int, name: str) -> Iterator[None]:
     result["pasos"].append(entry)
 
 
-def run(cluster: Cluster, i: Inputs, work: Path, floor: int = FLOOR) -> dict[str, Any]:
+def run(
+    cluster: Cluster,
+    i: Inputs,
+    work: Path,
+    floor: int = FLOOR,
+    free: Callable[[Path], int] = _free,
+) -> dict[str, Any]:
     """The ten steps, from a new cluster. It stops the cluster at the end but does not remove
-    it: that is ``root``'s cleaning, after the confirmation (E4C4-04)."""
+    it: that is ``root``'s cleaning, after the confirmation (E4C4-04). The free space under the
+    floor, seen at any moment, makes it ``fallida`` (E4C4-09)."""
     manifest = i.manifest
     result: dict[str, Any] = {
         "formato": RESULT_FORMAT,
@@ -475,8 +499,9 @@ def run(cluster: Cluster, i: Inputs, work: Path, floor: int = FLOOR) -> dict[str
     def connect(dbname: str) -> psycopg.Connection:
         return psycopg.connect(cluster.dsn(dbname), autocommit=True)
 
+    guard = SpaceGuard(cluster, floor, free=free)
     try:
-        with SpaceGuard(cluster, floor) as guard:
+        with guard:  # under the floor already: nothing is created (E4C4-09)
             with _step(result, 0, "cluster"):
                 cluster.create()
             with _step(result, 1, "roles"):
@@ -508,12 +533,14 @@ def run(cluster: Cluster, i: Inputs, work: Path, floor: int = FLOOR) -> dict[str
                         }
                     )
             result["pasos"].append({"paso": 9, "nombre": "servicios", "estado": "no_aplica"})
+            guard.check()  # what the watcher saw during the last steps counts too
+        guard.check()  # and what it saw before it stopped
         complete = all(s.get("estado") == "cargado" for s in result["dias"].values())
         result["estado"] = "completa" if complete and not i.sample else "parcial"
     except StepFailed as error:
         result["estado"] = "fallida"
         result["error"] = {"paso": error.step, "mensaje": error.message}
-        if "guard" in locals() and guard.breached:
+        if guard.breached:
             result["error"]["espacio"] = True
     finally:
         result["segundos"] = round(time.monotonic() - started, 3)  # step 10

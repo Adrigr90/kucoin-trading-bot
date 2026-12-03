@@ -171,8 +171,23 @@ def clean(paths: Paths, request_id: str) -> None:
 
 
 def publish(paths: Paths, request_id: str) -> None:
-    """Step 5: the confirmed result, for the PC, after the cleaning."""
-    result = json.loads((paths.results / f"{request_id}.json").read_text(encoding="utf-8"))
+    """Step 5: the confirmed result, for the PC, after the cleaning.
+
+    It announces only what it has just made durable itself (E4C4-10). A write whose last
+    ``fsync`` failed leaves its file visible but perhaps not on the disk, and a recovery that
+    published it could later see the older state come back, and publish another result over
+    it. So the result and its terminal state are written again, each one synced with its
+    directory, before the result is published; if that fails, nothing is published, and the
+    next sanitizing tries again."""
+    current = state(paths, request_id)
+    if current is None or current.get("estado") not in TERMINAL or not current.get("confirmado"):
+        raise StateError(f"{request_id} is not confirmed")
+    kept = paths.results / f"{request_id}.json"
+    result = json.loads(kept.read_text(encoding="utf-8"))
+    if result.get("estado") != current["estado"]:
+        raise StateError(f"{request_id}: its result is not its state")
+    write_durably(kept, result)
+    write_durably(paths.states / f"{request_id}.json", current)
     write_durably(paths.published / f"{request_id}.json", result)
     set_state_flag(paths, request_id, publicado=True)
 
@@ -189,33 +204,41 @@ def sanitize(paths: Paths, running: bool, now: datetime | None = None) -> list[s
     done = []
     for current in list(_states(paths)):
         request_id = current["id"]
-        if current.get("estado") not in TERMINAL and not running:
-            set_state(paths, request_id, "cortada")
-            current = state(paths, request_id) or current
-            done.append(f"{request_id}: cortada")
+        try:
+            if current.get("estado") not in TERMINAL and not running:
+                set_state(paths, request_id, "cortada")
+                current = state(paths, request_id) or current
+                done.append(f"{request_id}: cortada")
+        except OSError as error:
+            done.append(f"{request_id}: not marked cortada, not durable yet ({error})")
+            continue
         if current.get("estado") in TERMINAL:
             if (paths.taken / request_id).exists() or (paths.inputs / request_id).exists():
                 clean(paths, request_id)
                 done.append(f"{request_id}: cleaned")
             for_the_pc = current.get("tipo") != "ensayo"
-            if current.get("confirmado"):
-                if for_the_pc and not current.get("publicado"):
-                    publish(paths, request_id)
-                    done.append(f"{request_id}: published")
-            elif current.get("estado") == "cortada":
-                write_durably(
-                    paths.results / f"{request_id}.json",
-                    {
-                        "formato": "kbot-restauracion-1",
-                        "estado": "cortada",
-                        "id": request_id,
-                        "tipo": current.get("tipo"),
-                    },
-                )
-                set_state_flag(paths, request_id, confirmado=True)
-                if for_the_pc:
-                    publish(paths, request_id)
-                done.append(f"{request_id}: confirmed as cut")
+            try:
+                if current.get("confirmado"):
+                    if for_the_pc and not current.get("publicado"):
+                        publish(paths, request_id)
+                        done.append(f"{request_id}: published")
+                elif current.get("estado") == "cortada":
+                    write_durably(
+                        paths.results / f"{request_id}.json",
+                        {
+                            "formato": "kbot-restauracion-1",
+                            "estado": "cortada",
+                            "id": request_id,
+                            "tipo": current.get("tipo"),
+                        },
+                    )
+                    set_state_flag(paths, request_id, confirmado=True)
+                    if for_the_pc:
+                        publish(paths, request_id)
+                    done.append(f"{request_id}: confirmed as cut")
+            except OSError as error:
+                # Not durable yet: nothing of it is announced; the next sanitizing tries again.
+                done.append(f"{request_id}: not published, not durable yet ({error})")
     if not running and paths.inputs.is_dir():
         for leftover in paths.inputs.iterdir():
             shutil.rmtree(leftover, ignore_errors=True)

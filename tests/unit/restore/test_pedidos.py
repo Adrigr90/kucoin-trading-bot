@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -171,3 +172,78 @@ def test_two_requests_are_taken_one_after_the_other_in_their_order(paths: Paths)
     for request_id in pedidos.pending(paths):
         assert pedidos.take(paths, request_id)
     assert sorted(p.name for p in paths.taken.iterdir()) == [ID, OTHER]
+
+
+def _failing_directory_sync(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """The fsync of the directory of the states fails while ``on``: what was renamed there is
+    visible, but perhaps not on the disk (E4C4-10)."""
+    failing = {"on": True}
+    real = pedidos._sync
+
+    def sync(path: Path) -> None:
+        if failing["on"] and path == paths.states:
+            raise OSError(errno.EIO, "fsync of the directory failed")
+        real(path)
+
+    monkeypatch.setattr(pedidos, "_sync", sync)
+    return failing
+
+
+def _published_state(paths: Paths) -> str | None:
+    path = paths.published / f"{ID}.json"
+    return json.loads(path.read_text(encoding="utf-8"))["estado"] if path.exists() else None
+
+
+def test_a_terminal_state_not_yet_durable_is_not_published_and_a_cut_never_replaces_it(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C4-10, the sequence of the review: the last fsync of the confirmation fails; a
+    recovery sees ``completa`` while the disk still fails; the power goes, and the older
+    durable state comes back; the next recovery. Nothing was published before it was durable,
+    so what is published is ``cortada`` from the start, and it never changes."""
+    _upload(paths, ID)
+    pedidos.take(paths, ID)
+    pedidos.set_state(paths, ID, "restaurando")
+    durable = (paths.states / f"{ID}.json").read_bytes()
+    failing = _failing_directory_sync(paths, monkeypatch)
+    with pytest.raises(OSError):
+        pedidos.confirm(paths, ID, {"estado": "completa"})
+    assert pedidos.state(paths, ID)["estado"] == "completa", "visible, not durable"
+    done = pedidos.sanitize(paths, running=False)
+    assert any("not published, not durable yet" in line for line in done), done
+    assert _published_state(paths) is None
+    (paths.states / f"{ID}.json").write_bytes(durable)  # the power went: the older one is back
+    failing["on"] = False
+    pedidos.sanitize(paths, running=False)
+    assert _published_state(paths) == "cortada"
+    pedidos.sanitize(paths, running=False)
+    assert _published_state(paths) == "cortada"
+
+
+def test_a_terminal_state_made_durable_by_the_recovery_is_published_and_kept(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _upload(paths, ID)
+    pedidos.take(paths, ID)
+    pedidos.set_state(paths, ID, "restaurando")
+    failing = _failing_directory_sync(paths, monkeypatch)
+    with pytest.raises(OSError):
+        pedidos.confirm(paths, ID, {"estado": "completa"})
+    failing["on"] = False
+    assert f"{ID}: published" in pedidos.sanitize(paths, running=False)
+    assert _published_state(paths) == "completa"
+    assert pedidos.state(paths, ID)["publicado"] is True
+    assert pedidos.sanitize(paths, running=False) == []
+    assert _published_state(paths) == "completa"
+
+
+def test_only_a_confirmed_terminal_state_with_its_own_result_is_published(paths: Paths) -> None:
+    _upload(paths, ID)
+    pedidos.take(paths, ID)
+    with pytest.raises(StateError):
+        pedidos.publish(paths, ID)
+    pedidos.confirm(paths, ID, {"estado": "completa"})
+    (paths.results / f"{ID}.json").write_text('{"estado": "parcial"}', encoding="utf-8")
+    with pytest.raises(StateError):
+        pedidos.publish(paths, ID)
+    assert _published_state(paths) is None

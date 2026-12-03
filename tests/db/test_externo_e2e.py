@@ -640,4 +640,4 @@ def test_the_owner_restores_through_the_real_sftp_and_age(
     assert "grupo kbot_sync 0o640" in served.stdout, "the PC reads the result it is given"
     assert pc.returncode == 0, output
     assert "Resultado: completa" in output and "Borrado del PC" in output, output
-    assert not (tmp_path / "pc").exists()
+    assert not (tmp_path / "pc" / "kbot-restauracion").exists()

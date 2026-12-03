@@ -79,15 +79,18 @@ class Pc:
             str(_fake_age(self.tools, "age")),
             "-AgeKeygen",
             str(_fake_age(self.tools, "age-keygen")),
-            "-Carpeta",
-            str(self.folder),
             "-IntervaloSegundos",
             "1",
         ]
 
+    def _arguments(self, extra: tuple[str, ...]) -> list[str]:
+        """-Carpeta is the parent of the work folder, unless the test gives another one."""
+        given = "-Carpeta" in extra
+        return [*self.command, *(() if given else ("-Carpeta", str(self.folder.parent))), *extra]
+
     def start(self, *extra: str, **environment: str) -> subprocess.Popen[str]:
         return subprocess.Popen(
-            [*self.command, *extra],
+            self._arguments(extra),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -98,7 +101,7 @@ class Pc:
 
     def run(self, *extra: str, **environment: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [*self.command, *extra],
+            self._arguments(extra),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -130,6 +133,7 @@ def test_the_pc_publishes_a_request_that_the_server_restores_and_reads_its_resul
 ) -> None:
     pc = Pc(tmp_path, world)
     pc.folder.mkdir(parents=True)
+    (pc.folder / ".kbot-restauracion").write_text("kbot restaurar.ps1", encoding="utf-8")
     (pc.folder / "caliente.volcado").write_bytes(b"plain, left by a cut run")
     process = pc.start("-EsperaMinutos", "5")
     try:
@@ -201,6 +205,46 @@ def test_a_copy_that_does_not_match_its_register_is_never_used(
     done = pc.run()
     assert done.returncode != 0
     assert f"La copia cifrada {HOT} no coincide con su SHA-256" in done.stdout + done.stderr
+    assert pedidos.pending(world.server.paths) == []
+
+
+def _tree(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("where", ["the folder of the key", "a folder above the key"])
+def test_a_work_folder_that_holds_the_key_is_refused_and_nothing_is_touched(
+    tmp_path: Path, world: World, where: str
+) -> None:
+    """E4C4-12: -Carpeta pointing at the SD, or above it, removes nothing: neither the key
+    nor anything beside it, and not even a work folder of the script found there."""
+    pc = Pc(tmp_path, world)
+    (pc.sd / "otro.txt").write_text("de otra cosa", encoding="utf-8")
+    leftover = pc.sd / "kbot-restauracion"
+    leftover.mkdir()
+    (leftover / ".kbot-restauracion").write_text("kbot restaurar.ps1", encoding="utf-8")
+    before = _tree(tmp_path)
+    base = pc.sd if where == "the folder of the key" else tmp_path
+    done = pc.run("-Carpeta", str(base))
+    assert done.returncode != 0
+    assert "contiene la clave" in done.stdout + done.stderr, done.stdout + done.stderr
+    assert _tree(tmp_path) == before, "nothing removed nor written"
+    assert pedidos.pending(world.server.paths) == []
+
+
+def test_a_work_folder_that_is_not_of_the_script_is_left_as_it_is(
+    tmp_path: Path, world: World
+) -> None:
+    pc = Pc(tmp_path, world)
+    foreign = tmp_path / "ajena"
+    (foreign / "kbot-restauracion").mkdir(parents=True)
+    (foreign / "kbot-restauracion" / "mio.txt").write_text("de otra cosa", encoding="utf-8")
+    (foreign / "mas.txt").write_text("de otra cosa", encoding="utf-8")
+    before = _tree(foreign)
+    done = pc.run("-Carpeta", str(foreign))
+    assert done.returncode != 0
+    assert "no es de este guion" in done.stdout + done.stderr, done.stdout + done.stderr
+    assert _tree(foreign) == before
     assert pedidos.pending(world.server.paths) == []
 
 

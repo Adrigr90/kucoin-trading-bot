@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Copia al disco externo las copias y el archivo del servidor de kbot, comprueba cada
     archivo y responde a los desafíos del servidor (02 §13.1, punto 4, E4c-3).
@@ -8,7 +8,13 @@
     semana. Entra por SFTP como kbot_sync con su propia clave; el PC no tiene ninguna
     credencial de Oracle y el servidor ninguna del PC.
 
-    Funciona con Windows PowerShell 5.1 y con PowerShell 7, sin módulos externos.
+    Funciona con Windows PowerShell 5.1 y con PowerShell 7, sin módulos externos. Se guarda
+    en UTF-8 con BOM, porque PowerShell 5.1 lee un guion sin BOM con la página de códigos de
+    Windows y estropea los acentos de sus mensajes (E4C3-34).
+
+    Sin -Sftp, usa el sftp de OpenSSH de Windows si existe (-SftpWindows), que habla con el
+    agente de Windows donde está cargada la clave; el de Git, si va delante en el PATH, no
+    puede usarla (E4C3-35).
 
 .EXAMPLE
     .\sincronizar.ps1 -Destino E:\kbot -Inicializar     # la primera vez, con un disco vacío
@@ -24,12 +30,22 @@ param(
     [string]$Usuario = 'kbot_sync',
     [string]$KnownHosts = '',
     [string]$Sftp = 'sftp',
+    [string]$SftpWindows = '',
     [switch]$Inicializar,
     [switch]$Completa
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+
+# The sftp (E4C3-35): the one given with -Sftp; otherwise OpenSSH of Windows when it exists,
+# which talks to the agent of Windows; otherwise whatever the PATH finds.
+if (-not $PSBoundParameters.ContainsKey('SftpWindows') -and $env:SystemRoot) {
+    $SftpWindows = Join-Path $env:SystemRoot 'System32\OpenSSH\sftp.exe'
+}
+if (-not $PSBoundParameters.ContainsKey('Sftp') -and $SftpWindows -and (Test-Path -LiteralPath $SftpWindows -PathType Leaf)) {
+    $Sftp = $SftpWindows
+}
 
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $Errores = New-Object System.Collections.Generic.List[string]
@@ -216,6 +232,37 @@ Invoke-Sftp @(
     "-get copias/globales/registro.jsonl $(Quote $meta)/registro_globales.jsonl"
 )
 $indice = @(Read-Json (Join-Path $meta 'generaciones.json'))
+# The daily archive of the server (E4C3-33, DC-03), in UTC dates. Every day is sealed and
+# archived, also the empty ones, 4 or 5 days after it ends. Two checks: the freshness (the
+# newest archived day is at most 6 days old) and the completeness (every day from the first
+# of the index to today minus 5 has its generation, so a day that fails in the middle is
+# seen even while the later ones are archived). An empty index is not taken as good.
+$Inv = [Globalization.CultureInfo]::InvariantCulture
+$hoy = $Ahora.Date
+if ($indice.Count -eq 0) {
+    $Avisos.Add('el servidor aún no tiene ningún día archivado. Avisa a Claude')
+} else {
+    $diasArchivados = @{}
+    foreach ($g in $indice) { $diasArchivados[[string]$g.dia] = $true }
+    $ordenados = @($diasArchivados.Keys | Sort-Object)
+    $primero = [datetime]::ParseExact($ordenados[0], 'yyyy-MM-dd', $Inv)
+    $ultimo = [datetime]::ParseExact($ordenados[-1], 'yyyy-MM-dd', $Inv)
+    $edadArchivo = [int][math]::Floor(($hoy - $ultimo).TotalDays)
+    if ($edadArchivo -gt 6) {
+        $Avisos.Add("el archivo diario del servidor no avanza: su último día archivado es el $($ordenados[-1]), de hace $edadArchivo días. Avisa a Claude")
+    }
+    $faltan = New-Object System.Collections.Generic.List[string]
+    # (Variables of PowerShell ignore case: none of these names may be one of the parameters.)
+    for ($diaHorizonte = $primero; $diaHorizonte -le $hoy.AddDays(-5); $diaHorizonte = $diaHorizonte.AddDays(1)) {
+        $diaEsperado = $diaHorizonte.ToString('yyyy-MM-dd', $Inv)
+        if (-not $diasArchivados.ContainsKey($diaEsperado)) { $faltan.Add($diaEsperado) }
+    }
+    if ($faltan.Count -gt 0) {
+        $muestra = @($faltan | Select-Object -First 10) -join ', '
+        $resto = if ($faltan.Count -gt 10) { " y $($faltan.Count - 10) más" } else { '' }
+        $Avisos.Add("al archivo del servidor le faltan $($faltan.Count) días que ya debería tener: $muestra$resto. Avisa a Claude")
+    }
+}
 $procesados = Read-Json (Join-Path $meta 'procesados.json')
 # The number of this visit's observation of the recoverable point (E4C3-10 and E4C3-16),
 # never from the clock: above the last one the server accepted for this disk (discos.json),

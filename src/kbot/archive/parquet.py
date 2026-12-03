@@ -1,26 +1,35 @@
 """Parquet files of the archive (spec 02 §3.9): exact types, zstd, written and read back.
 
-``numeric`` is ``decimal128(38, 24)``: up to 24 decimals and 14 integer digits. A value that
-does not fit without losing digits makes the write fail (``pyarrow`` raises
-``ArrowInvalid``), it is never rounded. Moments are UTC microseconds, and ``jsonb`` is stored
-as its JCS text, so the content fingerprint of the file read back is the same as that of the
-rows read from PostgreSQL.
+Format 3 (3 December 2026, E4C3-33): in the archive, a ``numeric`` is its exact text, as
+PostgreSQL holds it: with its scale and without exponent (``1.50``, ``0.00000010``). Nothing
+limits its digits and nothing is rounded. Moments are UTC microseconds, and ``jsonb`` is
+stored as its JCS text, so the content fingerprint of the file read back is the same as that
+of the rows read from PostgreSQL: a numeric text is read back as a ``Decimal``, and anything
+but a finite decimal without exponent fails the reading.
 
-Format 2 (18 November 2026) widened the decimals from the ``decimal128(38, 18)`` of format 1:
-KuCoin sends Spot volumes and turnovers with up to 21 decimals, measured in the recorder's
-data (and up to 11 integer digits), which format 1 refused. It stays within a precision of 38
-because DuckDB, the reader of the archive, turns a wider decimal into a ``DOUBLE`` without
-an error and loses its digits (review DC-01); ``check_duckdb`` refuses such a reading before
-anything is computed. The files of both formats read back as the same exact decimals, but
-never in the same DuckDB reading, which takes the types of its first file (DC-02).
+Why: KuCoin sends WebSocket turnovers with up to 34 significant digits (29 decimals measured),
+the order book notionals that kbot computes already reach 24 decimals, and volumes 12 integer
+digits. No ``decimal128(38, s)`` holds them all, and DuckDB reads a wider decimal as a
+``DOUBLE``, losing digits (review DC-01). In DuckDB the text arrives as ``VARCHAR``; a reader
+that computes with it as a decimal converts it only through ``checked_decimal``, because a
+``CAST`` of a text to a decimal rounds without an error.
+
+Formats 1 and 2 (``decimal128(38, 18)`` and ``decimal128(38, 24)``) stay as they were written,
+and their files read back as the same exact decimals. A ``Column`` without ``numeric_text``
+keeps the ``decimal128(38, 24)`` of format 2: so writes the history of the PC
+(``kbot.history``), where a value that does not fit makes the write fail (``pyarrow`` raises
+``ArrowInvalid``), never rounded. Files of different formats never go together in one DuckDB
+reading, which takes the types of its first file (DC-02): ``check_duckdb`` refuses it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +38,12 @@ import pyarrow.parquet as pq
 
 from kbot.archive.canonical import Fingerprint
 
-FORMAT_VERSION = "2"
+FORMAT_VERSION = "3"
 COMPRESSION = "zstd"
 COMPRESSION_LEVEL = 3  # provisional until the measurement of point 66 (stage E3c)
+
+# A numeric of format 3: an optional minus, digits, and optionally a point and digits.
+_NUMERIC_TEXT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 
 ARROW_TYPES: dict[str, pa.DataType] = {
     "numeric": pa.decimal128(38, 24),
@@ -50,13 +62,43 @@ ARROW_TYPES: dict[str, pa.DataType] = {
 class Column:
     name: str
     sql_type: str  # as format_type() names it
+    numeric_text: bool = False  # format 3 of the archive: a numeric as its exact text
 
     @property
     def arrow_type(self) -> pa.DataType:
+        if self.numeric_text and self.sql_type == "numeric":
+            return pa.string()
         try:
             return ARROW_TYPES[self.sql_type]
         except KeyError:
             raise TypeError(f"{self.name}: no Parquet type for {self.sql_type}") from None
+
+    def values(self, data: list[Any]) -> list[Any]:
+        """The values of one column as the file stores them."""
+        if self.numeric_text and self.sql_type == "numeric":
+            return [numeric_text(v) for v in data]
+        return data
+
+
+def numeric_text(value: Any) -> str | None:
+    """A numeric as format 3 stores it: its exact text, with its scale and no exponent."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, Decimal | int):
+        raise TypeError(f"not a numeric: {value!r}")
+    number = Decimal(value)
+    if not number.is_finite():
+        raise ValueError(f"not a finite number: {number}")
+    return format(number, "f")
+
+
+def numeric_from_text(text: Any) -> Decimal | None:
+    """The numeric that a text of format 3 holds; anything else fails the reading."""
+    if text is None:
+        return None
+    if not isinstance(text, str) or not _NUMERIC_TEXT.fullmatch(text):
+        raise ValueError(f"not an exact decimal of the archive: {text!r}")
+    return Decimal(text)
 
 
 def schema(columns: Sequence[Column], metadata: dict[str, str]) -> pa.Schema:
@@ -84,7 +126,7 @@ def write(
             for row in rows:
                 fingerprint.add(row)
             arrays = [
-                pa.array([row[i] for row in rows], type=column.arrow_type)
+                pa.array(column.values([row[i] for row in rows]), type=column.arrow_type)
                 for i, column in enumerate(columns)
             ]
             writer.write_table(pa.Table.from_arrays(arrays, schema=target))
@@ -102,9 +144,21 @@ def read_fingerprint(path: Path, columns: Sequence[Column]) -> Fingerprint:
     names = [c.name for c in columns]
     if parquet.schema_arrow.names != names:
         raise ValueError(f"{path.name}: columns {parquet.schema_arrow.names}, expected {names}")
+    # A numeric stored as text (format 3) is read back as the Decimal it holds; one stored as
+    # a decimal (formats 1 and 2) already is one. The file's own type decides, not the column.
+    as_text = {
+        i
+        for i, column in enumerate(columns)
+        if column.sql_type == "numeric" and pa.types.is_string(parquet.schema_arrow.field(i).type)
+    }
     fingerprint = Fingerprint(names)
     for batch in parquet.iter_batches():
-        columns_data = [batch.column(i).to_pylist() for i in range(batch.num_columns)]
+        columns_data = [
+            [numeric_from_text(v) for v in batch.column(i).to_pylist()]
+            if i in as_text
+            else batch.column(i).to_pylist()
+            for i in range(batch.num_columns)
+        ]
         for row in zip(*columns_data, strict=True):
             fingerprint.add(row)
     return fingerprint
@@ -140,6 +194,48 @@ def check_duckdb(connection: Any, paths: Iterable[str | Path]) -> None:
         ]
         if changed:
             raise ValueError(f"{name}: {'; '.join(changed)}, so it would not be read exactly")
+
+
+def checked_decimal(
+    connection: Any,
+    paths: Iterable[str | Path],
+    column: str,
+    precision: int = 38,
+    scale: int = 24,
+) -> str:
+    """The DuckDB expression that turns a numeric of format 3 (its text) into
+    ``DECIMAL(precision, scale)``, for ``1 <= precision <= 38`` and ``0 <= scale <= precision``,
+    returned only once every value of ``column`` in the files that the query reads together is
+    known to fit: no more integer digits than ``precision - scale`` and no more decimals than
+    ``scale``. With no room for integer digits (``scale == precision``), only a ``0`` may
+    stand before the point (``0.125`` fits ``DECIMAL(3, 3)``, ``1`` does not; review DC-07).
+    The decimals are counted as written, trailing zeros too: the check never assumes that a
+    digit can be dropped. Otherwise this raises ``ValueError`` and nothing is computed,
+    because DuckDB rounds a text with more decimals when it casts it, without an error
+    (review DC-01). Run ``check_duckdb`` on the same list of files first, in the same order."""
+    if not (1 <= precision <= 38 and 0 <= scale <= precision):
+        raise ValueError(f"no DECIMAL({precision}, {scale}) to read the archive with")
+    names = [str(path) for path in paths]
+    quoted = '"' + column.replace('"', '""') + '"'
+    whole = precision - scale
+    integer = f"-?[0-9]{{1,{whole}}}" if whole else "-?0"
+    fits = integer + (f"([.][0-9]{{1,{scale}}})?" if scale else "")
+    relation = connection.sql(f"SELECT {quoted} FROM read_parquet(?)", params=[names])  # noqa: S608
+    kind = relation.limit(0).to_arrow_table().schema.field(0).type
+    if not (pa.types.is_string(kind) or pa.types.is_large_string(kind)):
+        raise ValueError(f"{column} is {kind} in this reading, not the text of format 3")
+    rows = connection.sql(
+        f"SELECT count(*) FROM read_parquet(?) WHERE {quoted} IS NOT NULL"  # noqa: S608
+        f" AND NOT regexp_full_match({quoted}, ?)",
+        params=[names, fits],
+    ).fetchall()
+    outside = int(rows[0][0]) if rows else 0
+    if outside:
+        raise ValueError(
+            f"{column}: {outside} values do not fit DECIMAL({precision}, {scale}),"
+            " and the cast would round them"
+        )
+    return f"CAST({quoted} AS DECIMAL({precision}, {scale}))"
 
 
 def _decimal(kind: pa.DataType | None) -> bool:

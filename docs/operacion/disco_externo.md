@@ -104,11 +104,12 @@ Si esa comprobación completa se corta o falla antes de terminar, la visita sigu
 | `Punto recuperable del disco: caliente-… (hace X h Y min)` | La copia de la base más reciente que el pen drive tiene completa, con todo lo que necesita para restaurarse. **Su antigüedad es lo que perderías** si se perdieran a la vez el servidor y el cubo. De las copias calientes del servidor, cada visita se lleva solo la primera del día UTC más reciente que haya; por eso, justo después de una visita normal, suele tener menos de un día (en la instalación, 22 h). Puede ser más antigua: por ejemplo, si el servidor no tenía una copia de ese día, o si a la última le falta alguna pieza que necesita, porque entonces el punto es la copia completa anterior que haya en el disco. Si tiene más de 7 días, sale un `AVISO`; si no hay ninguna completa, no hay punto y el `AVISO` dice «el disco aún no tiene ninguna copia caliente completa» |
 | `Espacio libre en el disco` | Lo que queda en el pen drive |
 | `AVISO: …` | Algo que conviene saber pero no es un fallo. Por ejemplo, una copia que aún no se puede usar porque le falta una pieza, o un punto recuperable de más de 7 días |
+| `AVISO: el archivo diario del servidor no avanza…` o `AVISO: al archivo del servidor le faltan N días…` | El servidor ha dejado de pasar sus días al archivo, o le falta alguno en medio. Es un fallo del servidor que hay que mirar: **pásame el resumen** |
 | `ERROR: …` | Algo ha fallado. El guion termina con código 1 |
 
 **Si sale un `ERROR`,** vuelve a ejecutar el guion: lo que no coincidió no se guarda y se descarga de nuevo. Si se repite, pásame el resumen.
 
-**Si pone `Permission denied (publickey)`,** falta cargar la clave: haz el `ssh-add` del paso 4.1. También pasa si lanzas el guion desde otra consola que no sea PowerShell, como Git Bash: su `sftp` no usa el agente de Windows.
+**Si pone `Permission denied (publickey)`,** falta cargar la clave: haz el `ssh-add` del paso 4.1. Desde el 3 dic el guion usa el `sftp` de Windows aunque lo lances desde otra consola, como Git Bash, cuyo `sftp` no usa el agente de Windows.
 
 ## 6. Si cambias de pen drive
 

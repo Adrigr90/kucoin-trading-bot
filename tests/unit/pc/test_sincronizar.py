@@ -8,10 +8,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
+import uuid
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -398,3 +401,225 @@ def test_a_full_check_that_cannot_save_its_cache_is_done_again(tmp_path: Path) -
 
 def durable_sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_script_is_saved_as_utf8_with_a_bom() -> None:
+    """E4C3-34: Windows PowerShell 5.1 reads a script without a BOM in the code page of
+    Windows, and every accent of its messages came out wrong ("sincronizaciÃ³n")."""
+    data = SCRIPT.read_bytes()
+    assert data.startswith(b"\xef\xbb\xbf"), "UTF-8 with a BOM"
+    assert data.count(b"\xef\xbb\xbf") == 1
+    data[3:].decode("utf-8")  # and the rest, UTF-8
+
+
+def test_its_messages_keep_their_accents(tmp_path: Path) -> None:
+    """E4C3-34, with the PowerShell that runs it (5.1 on the PC, 7 in the CI): the message of
+    a missing disk, written to a UTF-8 file by PowerShell itself so that no console code
+    page is in between, keeps its accents."""
+    out = tmp_path / "mensaje.txt"
+    command = (
+        f"try {{ & '{SCRIPT}' -Destino '{tmp_path / 'no-hay-disco'}' }}"
+        " catch { [IO.File]::WriteAllText("
+        f"'{out}', $_.Exception.Message, (New-Object System.Text.UTF8Encoding($false))) }}"
+    )
+    done = subprocess.run(
+        [
+            powershell(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ],
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+    assert out.exists(), done
+    assert out.read_text(encoding="utf-8").endswith("¿Está conectado el disco externo?")
+
+
+def decoy_sftp(folder: Path, marker: Path) -> Path:
+    """An sftp that must never be used: it leaves a mark and fails."""
+    folder.mkdir()
+    if sys.platform == "win32":
+        decoy = folder / "sftp.cmd"
+        decoy.write_text(f'@echo usado> "{marker}"\r\n@exit /b 1\r\n', encoding="utf-8")
+    else:
+        decoy = folder / "sftp"
+        decoy.write_text(f'#!/bin/sh\necho usado > "{marker}"\nexit 1\n', encoding="utf-8")
+        decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
+    return decoy
+
+
+def first_visit(
+    tmp_path: Path,
+    s: Setup,
+    *extra: str,
+    path_first: Path | None = None,
+    initialize: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """A visit to the disk of ``tmp_path``: the first one, with -Inicializar, unless
+    ``initialize`` is false."""
+    environment = dict(
+        os.environ,
+        FAKE_SFTP_COPIAS=str(s.copies),
+        FAKE_SFTP_ARCHIVO=str(s.root),
+        FAKE_SFTP_DESAFIOS=str(s.base / "publico"),
+        FAKE_SFTP_RECIBOS=str(s.receipts),
+        FAKE_SFTP_CUT_AT_RM="0",
+        FAKE_SFTP_CUT_AT_PUT="0",
+        FAKE_SFTP_FAIL_GET="",
+    )
+    if path_first is not None:
+        environment["PATH"] = str(path_first) + os.pathsep + environment["PATH"]
+    return subprocess.run(
+        [
+            powershell(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(SCRIPT),
+            "-Destino",
+            str(tmp_path / "disco"),
+            *(["-Inicializar"] if initialize else []),
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=300,
+        env=environment,
+    )
+
+
+def test_without_sftp_the_openssh_of_windows_goes_before_the_path(tmp_path: Path) -> None:
+    """E4C3-35: with Git's sftp first in the PATH, the script takes OpenSSH of Windows
+    (-SftpWindows, by default the sftp.exe of System32/OpenSSH under %SystemRoot%), the one
+    that talks to the agent of Windows."""
+    s = Setup(tmp_path / "servidor")
+    s.run()
+    marker = tmp_path / "usado.txt"
+    decoy_sftp(tmp_path / "git", marker)
+    preferred = fake_sftp(tmp_path)
+    done = first_visit(tmp_path, s, "-SftpWindows", str(preferred), path_first=tmp_path / "git")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not marker.exists(), "the sftp of the PATH was used"
+
+
+def test_an_sftp_given_is_used_even_with_openssh_of_windows(tmp_path: Path) -> None:
+    s = Setup(tmp_path / "servidor")
+    s.run()
+    marker = tmp_path / "usado.txt"
+    decoy = decoy_sftp(tmp_path / "openssh", marker)
+    done = first_visit(tmp_path, s, "-Sftp", str(fake_sftp(tmp_path)), "-SftpWindows", str(decoy))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not marker.exists(), "-Sftp was not respected"
+
+
+def test_without_openssh_of_windows_the_path_decides(tmp_path: Path) -> None:
+    s = Setup(tmp_path / "servidor")
+    s.run()
+    folder = tmp_path / "en-el-path"
+    folder.mkdir()
+    fake_sftp(folder)
+    missing = tmp_path / "no-existe" / "sftp.exe"
+    done = first_visit(tmp_path, s, "-SftpWindows", str(missing), path_first=folder)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def archive_of(tmp_path: Path, name: str, days: list[date]) -> Setup:
+    """A server whose archive has one generation for each of ``days``, and nothing else."""
+    s = Setup(tmp_path / name)
+    s.conn.generations.clear()
+    for number, day in enumerate(days, start=1):
+        s.add_generation(str(uuid.UUID(int=number)), day)
+    s.run()
+    return s
+
+
+def warnings_of(tmp_path: Path, name: str, days: list[date]) -> list[str]:
+    s = archive_of(tmp_path, name, days)
+    done = first_visit(tmp_path / name, s, "-Sftp", str(fake_sftp(tmp_path)))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return [line for line in done.stdout.splitlines() if line.startswith("AVISO:")]
+
+
+def today() -> date:
+    return datetime.now(UTC).date()
+
+
+def span(first: int, last: int) -> list[date]:
+    """The days from ``first`` to ``last`` days ago, both included."""
+    return [today() - timedelta(days=ago) for ago in range(first, last - 1, -1)]
+
+
+def test_a_day_missing_in_the_middle_is_warned_until_it_is_archived(tmp_path: Path) -> None:
+    """DC-03: the 20th fails while the 21st to the 29th are archived. The newest day is
+    recent, so only the completeness sees it; once the day is archived, the warning goes."""
+    gap = today() - timedelta(days=8)
+    days = [day for day in span(10, 4) if day != gap]
+    s = archive_of(tmp_path, "hueco", days)
+    sftp = str(fake_sftp(tmp_path))
+    first = first_visit(tmp_path / "hueco", s, "-Sftp", sftp)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "le faltan 1 d" in first.stdout and gap.isoformat() in first.stdout, first.stdout
+    assert "no avanza" not in first.stdout
+    s.add_generation(str(uuid.UUID(int=99)), gap)
+    s.run()
+    again = first_visit(tmp_path / "hueco", s, "-Sftp", sftp, initialize=False)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "le faltan" not in again.stdout and "no avanza" not in again.stdout, again.stdout
+
+
+@pytest.mark.parametrize(
+    ("newest", "stale", "missing"),
+    [
+        (5, False, 0),  # every day up to today minus 5: nothing to say
+        (4, False, 0),  # today minus 4 is not due yet, but it is already there
+        (6, False, 1),  # 6 days old is still fresh, but today minus 5 is missing
+        (7, True, 2),  # more than 6 days old: stale, and two days are missing
+    ],
+    ids=["up to today-5", "up to today-4", "6 days old", "7 days old"],
+)
+def test_the_borders_of_freshness_and_completeness(
+    tmp_path: Path, newest: int, stale: bool, missing: int
+) -> None:
+    warnings = warnings_of(tmp_path, "bordes", span(9, newest))
+    assert any("no avanza" in w for w in warnings) == stale, warnings
+    gaps = [w for w in warnings if "le faltan" in w]
+    if missing:
+        assert len(gaps) == 1 and f"le faltan {missing} d" in gaps[0], warnings
+    else:
+        assert gaps == [], warnings
+
+
+def test_an_empty_catalog_is_not_taken_as_good(tmp_path: Path) -> None:
+    warnings = warnings_of(tmp_path, "vacio", [])
+    assert any("no tiene ning" in w for w in warnings), warnings
+
+
+def test_no_variable_of_the_script_takes_the_name_of_a_parameter() -> None:
+    """Variables of PowerShell ignore case. A loop variable ``$clave`` once took the place of
+    the parameter ``$Clave``, and every sftp of the visit got a date as its key: the fake sftp
+    ignores the key, and only the real one of the CI saw it. No assignment in the body of the
+    script may use the name of a parameter, but for the two that the script fills itself."""
+    text = SCRIPT.read_text(encoding="utf-8-sig")
+    block = re.search(r"\nparam\((.*?)\n\)\n", text, flags=re.DOTALL)
+    assert block is not None
+    parameters = {name.lower() for name in re.findall(r"\$(\w+)", block.group(1))}
+    assert {"clave", "destino", "sftp", "sftpwindows"} <= parameters
+    body = text[block.end() :]
+    assigned = re.findall(
+        r"\$(\w+)\s*=(?!=)|foreach\s*\(\s*\$(\w+)\s+in\b|for\s*\(\s*\$(\w+)\s*=",
+        body,
+        flags=re.IGNORECASE,
+    )
+    names = {name.lower() for group in assigned for name in group if name}
+    filled_by_the_script = {"sftp", "sftpwindows"}  # E4C3-35
+    assert (names & parameters) - filled_by_the_script == set()

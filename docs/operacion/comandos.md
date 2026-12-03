@@ -35,6 +35,8 @@ Cada comando que Claude ejecuta en el servidor por SSH (respuesta P-E4-1) aparec
 | `systemctl show svc-ingest -p NRestarts` | Cuántas veces ha vuelto a arrancar systemd el grabador tras un fallo |
 | `sudo -u postgres psql -d kbot -c "SELECT market, cause, count(DISTINCT start_at) FROM market.data_gaps WHERE start_at > now() - interval '1 day' GROUP BY 1, 2"` | Cortes de las últimas 24 h por mercado y causa (solo lectura) |
 | `sudo systemctl enable --now kbot-archive-daily.timer svc-ingest` | Arranca el grabador y el archivo diario (al final de E4b, con PostgreSQL ya instalado) |
+| `sudo -u kbot_archive /opt/kbot/.venv/bin/python -m kbot.archive check` | El estado del archivo diario (E4C3-33). Muestra la frescura (el último día archivado, como mucho de 5 días) y la completitud (ningún día sellado espera su generación más de 6 h); lo que falla sale en mayúsculas. También lo hace `04_verificar.sh` |
+| `systemctl show -p Result kbot-archive-daily.service` y `sudo journalctl -u kbot-archive-daily -n 50` | Cómo terminó la última ejecución del archivo diario, y su registro: `NOT ARCHIVED` nombra cada día que no se pudo archivar y por qué |
 | `sudo systemctl stop svc-ingest` | Para el grabador |
 | `sudo reboot` | Reinicia el servidor. Solo lo decide el propietario (las actualizaciones nunca reinician solas) |
 

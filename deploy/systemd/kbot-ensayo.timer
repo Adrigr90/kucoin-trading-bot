@@ -1,0 +1,12 @@
+# kbot: the rehearsal of the restore on the 5th of each month at 04:05 UTC, far from the
+# minutes :40 to :55 and from 00:20 to 00:35 (02 §13.1, point 4; stage E4c-4a, point 5).
+[Unit]
+Description=kbot: monthly rehearsal of the restore
+
+[Timer]
+OnCalendar=*-*-05 04:05:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

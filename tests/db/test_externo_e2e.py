@@ -81,6 +81,17 @@ mount -o remount,bind,ro /srv/kbot/sftp/desafios
 mount -o loop,nodev,nosuid,noexec /srv/kbot/externo/recibos.img /srv/kbot/sftp/recibos
 chown kbot_sync:"$group" /srv/kbot/sftp/recibos
 chmod 2750 /srv/kbot/sftp/recibos
+# restauracion/ (E4c-4a), as 07_restauracion.sh leaves it, in a small image of its own.
+getent passwd kbot_restore >/dev/null ||
+  useradd --system --shell /usr/sbin/nologin --no-create-home kbot_restore
+truncate -s 64M /srv/kbot/externo/restauracion.img
+mkfs.ext4 -q -F /srv/kbot/externo/restauracion.img
+install -d -o root -g root -m 0755 /srv/kbot/sftp/restauracion
+mount -o loop,nodev,nosuid,noexec /srv/kbot/externo/restauracion.img /srv/kbot/sftp/restauracion
+chmod 0755 /srv/kbot/sftp/restauracion
+install -d -o kbot_sync -g kbot_sync -m 0700 /srv/kbot/sftp/restauracion/subidas
+install -d -o root -g kbot_restore -m 0750 /srv/kbot/sftp/restauracion/tomados
+install -d -o root -g kbot_sync -m 2750 /srv/kbot/sftp/restauracion/resultados
 install -o root -g root -m 0644 "$KEY" /etc/kbot/kbot_sync_authorized_keys
 install -d -o root -g root -m 0755 /run/sshd  # sshd's privilege separation
 cat > "$CONFIG" <<EOF
@@ -100,7 +111,7 @@ EOF
 TEARDOWN = r"""
 set +e
 [ -s "$PIDFILE" ] && kill "$(cat "$PIDFILE")"
-for view in copias archivo desafios recibos; do umount /srv/kbot/sftp/$view; done
+for view in copias archivo desafios recibos restauracion; do umount /srv/kbot/sftp/$view; done
 rm -rf /srv/kbot /etc/kbot/kbot_sync_authorized_keys
 true
 """
@@ -484,3 +495,149 @@ def test_two_visits_of_the_pc_verify_a_generation_through_the_real_sftp(
     )
     assert tunnel.returncode != 0  # no forwarding of any kind
     assert hashlib.sha256(b"day copy").hexdigest() == identity["sha256"]
+
+
+# E4c-4a, point 4: root takes and serves the request that the PC published through the real
+# sftp, with the real orchestrator: the ownership checks of kbot_sync, root's own copies, the
+# authentication against the register and the publication of the result for kbot_sync. Only
+# the ten steps are stood in for, by a restorer that answers ``completa`` as kbot_restore.
+SERVE_AS_ROOT = """
+import json, os, pwd, sys, time
+from pathlib import Path
+from kbot.restore import orchestrator, pedidos
+paths = pedidos.Paths(image=Path("/srv/kbot/sftp/restauracion"), restore=Path(sys.argv[1]))
+for directory in (paths.states, paths.results, paths.inputs, paths.isolated):
+    directory.mkdir(parents=True, exist_ok=True)
+server = orchestrator.Server(
+    paths=paths,
+    backups=Path("/srv/kbot/backups"),
+    globals_dir=Path("/srv/kbot/backups/globales"),
+    archive=Path(sys.argv[2]),
+    margin=0,  # the disk of the runner is not the volume of the server
+    floor=0,
+)
+restorer = pwd.getpwnam("kbot_restore")
+
+class Runner(orchestrator.Runner):
+    def restore(self, request_id):
+        plan = json.loads((paths.inputs / request_id / "plan.json").read_text())
+        print("dias", json.dumps(sorted(plan["copias_de_dia"])))
+        result = paths.isolated / f"{request_id}.json"
+        steps = [{"paso": n, "estado": "bien"} for n in range(9)]
+        result.write_text(json.dumps({
+            "formato": "kbot-restauracion-1",
+            "estado": "completa",
+            "dias": {"2015-05-02": {"estado": "cargado"}},
+            "pasos": steps + [{"paso": 9, "estado": "no_aplica"}],
+        }))
+        os.chown(result, restorer.pw_uid, restorer.pw_gid)
+        return 0
+
+    def stop_orphans(self):
+        pass
+
+deadline = time.monotonic() + 300
+while time.monotonic() < deadline:
+    waiting = pedidos.pending(paths)
+    if waiting:
+        print("servido", waiting[0], orchestrator.handle(server, Runner(), waiting[0]))
+        published = paths.published / f"{waiting[0]}.json"
+        print("grupo", published.group(), oct(published.stat().st_mode & 0o777))
+        break
+    time.sleep(0.5)
+else:
+    sys.exit("the PC published no request")
+"""
+
+
+def test_the_owner_restores_through_the_real_sftp_and_age(
+    server: dict[str, Path], tmp_path: Path
+) -> None:
+    from tests.unit.restore.world import dependency, make_copy
+
+    age, keygen = tool("age"), tool("age-keygen")
+    sd = tmp_path / "sd"
+    sd.mkdir()
+    publics = []
+    for name in ("clave_principal.txt", "clave_recuperacion.txt"):
+        made = subprocess.run([keygen, "-o", str(sd / name)], capture_output=True, text=True)
+        assert made.returncode == 0, made.stderr
+        publics.append(made.stderr.split("Public key: ")[1].strip())
+    recipients = tmp_path / "destinatarios.txt"
+    recipients.write_text("\n".join(publics) + "\n", encoding="utf-8")
+
+    def encrypt(plain: bytes) -> bytes:
+        source, target = tmp_path / "claro", tmp_path / "cifrado"
+        source.write_bytes(plain)
+        subprocess.run([age, "-R", str(recipients), "-o", str(target), str(source)], check=True)
+        return target.read_bytes()
+
+    backups = Path("/srv/kbot/backups")
+    (backups / "globales").mkdir()
+    make_copy(backups, "dia-2015-05-02", "dia_sellado", b"day copy", encrypt, dia="2015-05-02")
+    make_copy(
+        backups,
+        "caliente-20150503T004000Z",
+        "caliente",
+        b"hot copy",
+        encrypt,
+        instantanea="2015-05-03T00:40:01+00:00",
+        dias_excluidos=[
+            {
+                "dia": "2015-05-02",
+                "generacion": None,  # only its day copy brings it back (E4C4-01)
+                "copia_de_dia": dependency(backups, "dia-2015-05-02"),
+            }
+        ],
+    )
+    make_copy(backups / "globales", "globales-20150501T030000Z", "globales", b"roles", encrypt)
+    (tmp_path / "archivo").mkdir()
+    pc = subprocess.Popen(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(ROOT / "tools" / "pc" / "restaurar.ps1"),
+            "-Identidad",
+            str(sd / "clave_principal.txt"),
+            "-Clave",
+            str(server["key"]),
+            "-Servidor",
+            "127.0.0.1",
+            "-Puerto",
+            "2222",
+            "-KnownHosts",
+            str(server["known"]),
+            "-Carpeta",
+            str(tmp_path / "pc"),
+            "-IntervaloSegundos",
+            "1",
+            "-EsperaMinutos",
+            "5",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        served = as_root(
+            '"$PYTHON" -B -c "$CODE" "$RESTORE" "$ARCHIVE"',
+            {
+                "PYTHON": sys.executable,
+                "PYTHONPATH": str(ROOT),
+                "CODE": SERVE_AS_ROOT,
+                "RESTORE": str(tmp_path / "restore"),
+                "ARCHIVE": str(tmp_path / "archivo"),
+            },
+        )
+        output, _ = pc.communicate(timeout=300)
+    finally:
+        pc.kill()
+    assert served.returncode == 0, served.stdout + served.stderr + output
+    assert 'dias ["2015-05-02"]' in served.stdout, served.stdout
+    assert "completa" in served.stdout.split("servido", 1)[1], served.stdout
+    assert "grupo kbot_sync 0o640" in served.stdout, "the PC reads the result it is given"
+    assert pc.returncode == 0, output
+    assert "Resultado: completa" in output and "Borrado del PC" in output, output
+    assert not (tmp_path / "pc" / "kbot-restauracion").exists()

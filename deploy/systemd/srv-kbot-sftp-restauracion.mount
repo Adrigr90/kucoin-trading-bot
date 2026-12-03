@@ -1,0 +1,19 @@
+# kbot (02 §13.1, point 4; stage E4c-4a, point 4): restauracion/, the second place where
+# kbot_sync writes, is a file system of its own of 4 GiB (an ext4 image, allocated in full
+# when it is made), so a request of the PC can never fill the data volume. Inside it:
+# subidas/ (kbot_sync, 0700), the only place kbot_sync writes; tomados/ (root:kbot_restore,
+# 0750), the requests root has taken, out of reach of kbot_sync; resultados/
+# (root:kbot_sync, 2750, so each result root publishes keeps the group kbot_sync), what the
+# PC reads.
+[Unit]
+Description=kbot: restauracion/ in the SFTP chroot of kbot_sync (4 GiB of its own)
+RequiresMountsFor=/srv/kbot
+
+[Mount]
+What=/srv/kbot/restore/restauracion.img
+Where=/srv/kbot/sftp/restauracion
+Type=ext4
+Options=loop,nodev,nosuid,noexec
+
+[Install]
+WantedBy=multi-user.target

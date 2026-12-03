@@ -1,0 +1,62 @@
+# kbot: one restore in the isolated cluster, as kbot_restore (02 §13.1, point 4; stage
+# E4c-4a, points 1 and 3). root starts it, for a request of the PC (kbot-restaurar.service)
+# or for the monthly rehearsal (kbot-ensayo.service), once it has copied and authenticated
+# every input and written the plan in /srv/kbot/restore/entrada/%i/, and waits for it.
+# The instance "sonda" restores nothing: it probes this same isolation from inside it, for
+# 04_verificar.sh (E4C4-08).
+#
+# The isolation (R-E4-04): kbot_restore has no role in production and no group of the
+# services; besides, this unit hides the socket and the data of production, the copies, the
+# archive, the rehearsal and the states of root. The SFTP chroot is replaced by an empty
+# file system, and only the inputs of this run (tomados/%i, root's own copies) come back,
+# read-only: nothing else of the chroot, no other request. It has no network at all, and it
+# writes only its own directory (aislado/: the cluster, its socket, its result).
+# Its limits leave the machine to the recorder: 2 GB of memory, low weights of CPU and I/O.
+[Unit]
+Description=kbot: restore %i in the isolated cluster
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+
+[Service]
+Type=oneshot
+User=kbot_restore
+Group=kbot_restore
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.restore ejecutar %i
+TimeoutStartSec=5h
+MemoryMax=2G
+CPUWeight=10
+IOWeight=10
+Nice=10
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+ReadWritePaths=/srv/kbot/restore/aislado
+InaccessiblePaths=-/run/postgresql -/srv/kbot/postgresql -/srv/kbot/backups -/srv/kbot/archive
+InaccessiblePaths=-/srv/kbot/ensayo -/srv/kbot/subidas -/srv/kbot/externo
+InaccessiblePaths=-/srv/kbot/restore/pedidos -/srv/kbot/restore/resultados
+TemporaryFileSystem=/srv/kbot/sftp:ro
+BindReadOnlyPaths=-/srv/kbot/sftp/restauracion/tomados/%i
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

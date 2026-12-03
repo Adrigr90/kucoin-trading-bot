@@ -1,5 +1,5 @@
-"""``python -m kbot.backup run [--previa]|globals``: the local backups (02 §13.1, point 4;
-stages E4c-1 and E4c-2)."""
+"""``python -m kbot.backup run [--previa]|globals|ensayo``: the local backups (02 §13.1, point 4;
+stages E4c-1, E4c-2 and the rehearsal of E4c-4a)."""
 
 from __future__ import annotations
 
@@ -85,9 +85,25 @@ def run_globals(directory: Path, recipients_file: Path) -> None:
             log.info("copy_deleted", copy=deleted.name)
 
 
+def run_rehearsal(directory: Path, recipients_file: Path) -> None:
+    """The copies of the monthly rehearsal, for its test identities (E4c-4a, point 5). What a
+    previous rehearsal left goes first; the copies of this one are removed by root after the
+    restore."""
+    with _exclusive(directory):
+        for attempt in local.remove_attempts(directory):
+            log.info("attempt_removed", path=str(attempt))
+        hot, day = local.rehearsal_copy(directory, recipients_file, now=datetime.now(UTC))
+        log.info(
+            "rehearsal_copy_done",
+            copy=hot.path.name,
+            day_copy=day.path.name if day else None,
+            days_left_out=[d["dia"] for d in hot.manifest["dias_excluidos"]],
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="local backups of the database (stage E4c)")
-    parser.add_argument("command", choices=("run", "globals"))
+    parser.add_argument("command", choices=("run", "globals", "ensayo"))
     parser.add_argument("--recipients", type=Path, default=local.RECIPIENTS)
     parser.add_argument("--previa", action="store_true", help="the copy before an update")
     arguments = parser.parse_args(argv)
@@ -96,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
             run_previa(local.BACKUP_DIR, arguments.recipients)
         elif arguments.command == "run":
             run(local.BACKUP_DIR, arguments.recipients)
+        elif arguments.command == "ensayo":
+            run_rehearsal(local.REHEARSAL_DIR, arguments.recipients)
         else:
             run_globals(local.GLOBALS_DIR, arguments.recipients)
     except local.BackupError as error:

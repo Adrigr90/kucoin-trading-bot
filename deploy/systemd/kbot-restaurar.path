@@ -1,0 +1,16 @@
+# kbot: a request of the integral restore, published by the PC (02 §13.1, point 4; stage
+# E4c-4a, point 4). The PC uploads into subidas/<id>.parcial/ and publishes by renaming that
+# directory to subidas/<id>/: the rename happens in subidas/ itself, which is what this unit
+# watches (inotify does not see what changes inside a subdirectory), and a request still
+# uploading matches nothing. kbot-restaurar.service takes every request out of subidas/, so
+# the glob stops matching and the unit does not loop.
+[Unit]
+Description=kbot: a request of the integral restore in the SFTP chroot
+RequiresMountsFor=/srv/kbot/sftp/restauracion
+
+[Path]
+PathExistsGlob=/srv/kbot/sftp/restauracion/subidas/*/pedido.json
+Unit=kbot-restaurar.service
+
+[Install]
+WantedBy=paths.target

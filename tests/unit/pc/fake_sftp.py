@@ -1,12 +1,13 @@
 """A stand-in for the batch mode of OpenSSH's sftp, for the tests of tools/pc/sincronizar.ps1
 without a server: the four folders of the chroot of kbot_sync are local folders, named by
-the environment (FAKE_SFTP_COPIAS, FAKE_SFTP_ARCHIVO, FAKE_SFTP_DESAFIOS, FAKE_SFTP_RECIBOS).
+the environment (FAKE_SFTP_COPIAS, FAKE_SFTP_ARCHIVO, FAKE_SFTP_DESAFIOS, FAKE_SFTP_RECIBOS,
+and FAKE_SFTP_RESTAURACION for tools/pc/restaurar.ps1).
 
 Like sftp -b: each line is echoed as ``sftp> …``; a command that fails stops the batch with
 exit code 1, unless it starts with ``-``; a path outside the four folders does not exist,
 as in the chroot. Only what the script uses: get [-p], ls -1 (without the names that start
 with a dot, like sftp), rm (with ``*``), put and rename (which replaces its target, like the
-posix-rename of OpenSSH).
+posix-rename of OpenSSH, also of a directory), and mkdir.
 
 Like OpenSSH, put empties its target before writing any data. Two cuts of the connection
 (exit code 255), as a dropped network would:
@@ -28,7 +29,7 @@ import shutil
 import sys
 from pathlib import Path
 
-VIEWS = ("copias", "archivo", "desafios", "recibos")
+VIEWS = ("copias", "archivo", "desafios", "recibos", "restauracion")
 
 
 class Failed(Exception):
@@ -82,9 +83,11 @@ def run(line: str, cut_this_put: bool) -> None:
         shutil.copyfile(arguments[0], target)
     elif command == "rename":
         source, target = remote(arguments[0]), remote(arguments[1])
-        if not source.is_file():
+        if not source.exists():
             raise Failed(f'Couldn\'t rename file "{arguments[0]}": not found')
         os.replace(source, target)
+    elif command == "mkdir":
+        remote(arguments[0]).mkdir()
     elif command == "rm":
         matches = matching(remote(arguments[0]))
         if not matches:

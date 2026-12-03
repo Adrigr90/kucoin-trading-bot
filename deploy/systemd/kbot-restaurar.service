@@ -1,0 +1,49 @@
+# kbot: the requests of the integral restore, as root (02 §13.1, point 4; stage E4c-4a,
+# point 4). kbot-restaurar.path starts it when the PC publishes a request (it renames
+# subidas/<id>.parcial/ to subidas/<id>/). One request after the other, in the order of its
+# identifier, with the lock of the cluster: take, validate, root's own copies in the image,
+# authentication against the register of the copies, space admission, restore as
+# kbot_restore (kbot-restaurar-ejecutar@<id>.service), confirmation, cleaning, publication.
+# root only for what needs it: to read what kbot_sync uploaded and what kbot_backup and
+# kbot_archive keep, to give its copies to kbot_restore, and to start the restore unit. No
+# network at all.
+[Unit]
+Description=kbot: requests of the integral restore
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+RequiresMountsFor=/srv/kbot/sftp/restauracion
+After=kbot-restaurar-limpieza.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.restore pedidos
+TimeoutStartSec=12h
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/srv/kbot/restore /srv/kbot/sftp/restauracion -/srv/kbot/ensayo -/run/kbot-ensayo
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

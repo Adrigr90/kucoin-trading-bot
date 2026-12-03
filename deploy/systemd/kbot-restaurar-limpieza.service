@@ -1,0 +1,46 @@
+# kbot: the sanitizing of the restore, as root, at every boot and every hour (02 §13.1,
+# point 4; stage E4c-4a, point 4; E4C4-04). Without the lock of the cluster, a run is under
+# way and cleans after itself: nothing to do. With it, no run is under way: a restore unit
+# that a dead holder left is stopped, the clusters, the inputs and what a rehearsal left are
+# removed, a state that is not terminal becomes cortada, and a confirmed result not yet
+# published is published. A cut run is never resumed: the PC makes a new request.
+[Unit]
+Description=kbot: sanitizing of the restore (at boot and every hour)
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+RequiresMountsFor=/srv/kbot/sftp/restauracion
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.restore limpieza
+TimeoutStartSec=30min
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/srv/kbot/restore /srv/kbot/sftp/restauracion -/srv/kbot/ensayo -/run/kbot-ensayo
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

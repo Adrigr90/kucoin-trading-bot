@@ -51,6 +51,7 @@ def test_a_request_restores_complete_and_is_published_after_the_cleaning(world: 
     world.upload(ID)
     runner = FakeRunner(world)
     assert orchestrator.handle(world.server, runner, ID) == "completa"
+    assert runner.violations == []
     plan = runner.plans[0]
     assert plan["muestra"] is False and plan["tipo"] == "integral"
     assert sorted(plan["copias_de_dia"]) == ["2026-11-21", "2026-11-22"]

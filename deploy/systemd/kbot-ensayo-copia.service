@@ -1,0 +1,49 @@
+# kbot: the copy of the monthly rehearsal, as kbot_backup (02 §13.1, point 4; stage E4c-4a,
+# point 5). Only kbot-ensayo.service starts it, once the test identities are in
+# /run/kbot-ensayo. The same code as the hot copy (snapshot, manifest, register, age), but
+# encrypted only for the test keys and kept in /srv/kbot/ensayo with its own register:
+# never uploaded, never seen by the PC. Every sealed day with a generation and a day copy is
+# left out, except the newest sealed day, which it carries (the mandatory case); the newest
+# day left out gets a day copy of its own. No network at all, only the socket of PostgreSQL.
+[Unit]
+Description=kbot: copy of the monthly rehearsal of the restore
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=kbot_backup
+Group=kbot_backup
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.backup ensayo --recipients /run/kbot-ensayo/destinatarios.txt
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+ReadWritePaths=/srv/kbot/ensayo
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

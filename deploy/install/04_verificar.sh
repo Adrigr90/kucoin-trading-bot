@@ -61,6 +61,60 @@ archive_daily() {
 }
 check "the daily archive: result, freshness and completeness (E4C3-33)" archive_daily
 
+# The restore (E4c-4a, point 7). The isolation of kbot_restore, seen from its own unit
+# (E4C4-08) and from outside it; the probe needs a file of its own in tomados/sonda/, root's,
+# which goes at once: the only thing this script writes.
+restore_isolation() {
+  local probe=/srv/kbot/sftp/restauracion/tomados/sonda
+  local ok=0 invocation
+  install -d -o root -g kbot_restore -m 0750 "$probe"
+  install -o root -g kbot_restore -m 0640 /dev/null "$probe/prueba"
+  systemctl start kbot-restaurar-ejecutar@sonda.service || ok=1
+  rm -rf "$probe"
+  invocation="$(systemctl show -p InvocationID --value kbot-restaurar-ejecutar@sonda.service)"
+  journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" | grep -E '^(OK|FAIL) '
+  if [[ "$(id -nG kbot_restore)" != "kbot_restore" ]]; then
+    echo "FAIL kbot_restore belongs to other groups: $(id -nG kbot_restore)"
+    ok=1
+  fi
+  for path in /srv/kbot/postgresql /srv/kbot/backups /srv/kbot/archive /srv/kbot/ensayo; do
+    if sudo -u kbot_restore ls "$path" >/dev/null 2>&1; then
+      echo "FAIL kbot_restore reads $path"
+      ok=1
+    fi
+  done
+  if sudo -u kbot_restore psql -XAtqc 'SELECT 1' "host=/run/postgresql dbname=kbot" >/dev/null 2>&1; then
+    echo "FAIL kbot_restore connects to the database of production"
+    ok=1
+  fi
+  return "$ok"
+}
+check "the isolation of kbot_restore, from its own unit and outside it (E4c-4a)" restore_isolation
+check "the newest rehearsal of the restore ended parcial, less than 35 days ago (E4c-4a)" \
+  "$python" -m kbot.restore comprobar
+
+# kbot_sync writes in recibos/ and in restauracion/subidas/, and nowhere else of its chroot.
+sync_writes() {
+  local chroot=/srv/kbot/sftp ok=0 place
+  for place in recibos restauracion/subidas; do
+    if sudo -u kbot_sync touch "$chroot/$place/.prueba" 2>/dev/null; then
+      rm -f "$chroot/$place/.prueba"
+    else
+      echo "FAIL kbot_sync cannot write $place/"
+      ok=1
+    fi
+  done
+  for place in . copias archivo desafios restauracion restauracion/tomados restauracion/resultados; do
+    if sudo -u kbot_sync touch "$chroot/$place/.prueba" 2>/dev/null; then
+      rm -f "$chroot/$place/.prueba"
+      echo "FAIL kbot_sync writes $place/"
+      ok=1
+    fi
+  done
+  return "$ok"
+}
+check "kbot_sync writes only recibos/ and restauracion/subidas/ of its chroot (E4c-4a)" sync_writes
+
 if [[ $failures -gt 0 ]]; then
   echo "$failures checks failed" >&2
   exit 1

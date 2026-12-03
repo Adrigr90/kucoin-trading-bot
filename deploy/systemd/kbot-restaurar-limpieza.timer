@@ -1,0 +1,11 @@
+# kbot: the sanitizing of the restore every hour, at minute 10, far from the hot copy
+# (minute 40) and the upload (minute 55); the service also runs at every boot.
+[Unit]
+Description=kbot: sanitizing of the restore, every hour
+
+[Timer]
+OnCalendar=*-*-* *:10:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

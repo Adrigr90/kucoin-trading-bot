@@ -1,0 +1,52 @@
+# kbot: the monthly rehearsal of the restore, as root (02 §13.1, point 4; stage E4c-4a,
+# point 5). With the lock of the cluster: space admission; two new test identities in
+# /run/kbot-ensayo (its RuntimeDirectory, a tmpfs that goes when it ends and at every boot),
+# the private parts root's and 0600, the public ones readable by kbot_backup; the copy of
+# the rehearsal as kbot_backup (kbot-ensayo-copia.service), encrypted only for them;
+# decrypted by root into /srv/kbot/restore/entrada/<id>/ and authenticated against the
+# register of the rehearsal; restored by sample as kbot_restore; confirmed; then the keys,
+# the copies and the cluster go. It ends parcial when everything goes well, and fails
+# otherwise, so a failed rehearsal is an error in the journal and in 04_verificar.sh. It
+# never decrypts anything of the owner. No network at all.
+[Unit]
+Description=kbot: monthly rehearsal of the restore, with test keys
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+RequiresMountsFor=/srv/kbot/sftp/restauracion
+After=postgresql.service kbot-restaurar-limpieza.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.restore ensayo
+TimeoutStartSec=6h
+RuntimeDirectory=kbot-ensayo
+RuntimeDirectoryMode=0750
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/srv/kbot/restore /srv/kbot/sftp/restauracion /srv/kbot/ensayo
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

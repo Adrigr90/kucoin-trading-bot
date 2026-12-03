@@ -642,29 +642,27 @@ def _copy_identity(prepared: Prepared) -> dict[str, Any]:
     }
 
 
+def verdict(
+    request_id: str, prepared: Prepared, result: dict[str, Any] | None, code: int
+) -> dict[str, Any]:
+    """What root accepts of the result of ``kbot_restore``, which ran the SQL of a dump: a
+    known state, and never ``completa`` from a run by sample or from a unit that failed."""
+    if result is None:
+        message = f"the restore unit ended with {code} and left no result"
+        return _ended(request_id, prepared.kind, "fallida", "restauracion", message)
+    estado = result.get("estado")
+    if estado not in RESTORE_STATES:
+        return _ended(request_id, prepared.kind, "fallida", "restauracion", f"state {estado!r}")
+    if estado == "completa" and (prepared.sample or code != 0):
+        message = f"a result completa from a run by sample or that ended with {code}"
+        return _ended(request_id, prepared.kind, "fallida", "restauracion", message)
+    return result
+
+
 def _restore(server: Server, runner: Runner, request_id: str, prepared: Prepared) -> dict:
     _write_plan(server, request_id, prepared)
     code = runner.restore(request_id)
-    result = _restorer_result(server, request_id)
-    if result is None:
-        return _ended(
-            request_id,
-            prepared.kind,
-            "fallida",
-            "restauracion",
-            f"the restore unit ended with {code} and left no result",
-        )
-    estado = result.get("estado")
-    if estado not in RESTORE_STATES:
-        result = _ended(request_id, prepared.kind, "fallida", "restauracion", f"state {estado!r}")
-    elif estado == "completa" and (prepared.sample or code != 0):
-        result = _ended(
-            request_id,
-            prepared.kind,
-            "fallida",
-            "restauracion",
-            f"a result completa from a run by sample or that ended with {code}",
-        )
+    result = verdict(request_id, prepared, _restorer_result(server, request_id), code)
     loaded = result.get("parquet") if isinstance(result.get("parquet"), list) else []
     result.update(
         id=request_id,
@@ -701,11 +699,12 @@ def conclude(server: Server, request_id: str, result: dict[str, Any], publish: b
 def recover(server: Server, runner: Runner) -> list[str]:
     """With the lock held, no run is under way: whatever a cut left goes (E4C4-04)."""
     runner.stop_orphans()
-    done = pedidos.sanitize(server.paths, running=False)
-    done += [f"{name}: residue of the cluster removed" for name in _empty(server.paths.isolated)]
+    # What is plain and belongs to no request first: a result confirmed and not yet
+    # published is published by the sanitizing, which has to find nothing plain left.
+    done = [f"{name}: residue of the cluster removed" for name in _empty(server.paths.isolated)]
     left = _empty(server.rehearsal) + _empty(server.keys)
     done += [f"{name}: residue of a rehearsal removed" for name in left]
-    return done
+    return done + pedidos.sanitize(server.paths, running=False)
 
 
 # -- the three commands of root -------------------------------------------------------------
@@ -806,6 +805,14 @@ def serve(server: Server, runner: Runner) -> list[str]:
     return done
 
 
+def _rehearsal_id(server: Server, now: datetime) -> str:
+    """By the second it starts; a later second if a rehearsal already has that one."""
+    stamp = now.replace(microsecond=0)
+    while pedidos.state(server.paths, f"{local.REHEARSAL_PREFIX}{stamp:%Y%m%dT%H%M%SZ}"):
+        stamp += timedelta(seconds=1)
+    return f"{local.REHEARSAL_PREFIX}{stamp:%Y%m%dT%H%M%SZ}"
+
+
 def rehearse(server: Server, runner: Runner) -> dict[str, Any]:
     """``kbot-ensayo.service``: the monthly rehearsal, by sample, with test identities."""
     began_at = datetime.now(UTC)
@@ -813,7 +820,7 @@ def rehearse(server: Server, runner: Runner) -> dict[str, Any]:
     with locked(server.paths.lock, wait=True):
         waited = time.monotonic() - began
         recover(server, runner)
-        request_id = f"{local.REHEARSAL_PREFIX}{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+        request_id = _rehearsal_id(server, datetime.now(UTC))
         pedidos.set_state(server.paths, request_id, "preparando", tipo="ensayo")
         preparing = time.monotonic()
         prepared: Prepared | None = None

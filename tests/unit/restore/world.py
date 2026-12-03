@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -41,11 +42,19 @@ def encrypted(plain: bytes) -> bytes:
     return b"age:" + plain
 
 
-def make_copy(directory: Path, name: str, clase: str, plain: bytes, **extra: Any) -> str:
-    """A published copy and its entry of the register, as ``local._finish`` leaves them.
-    Returns the text of its manifest."""
+def make_copy(
+    directory: Path,
+    name: str,
+    clase: str,
+    plain: bytes,
+    encrypt: Callable[[bytes], bytes] = encrypted,
+    **extra: Any,
+) -> str:
+    """A published copy and its entry of the register, as ``local._finish`` leaves them;
+    ``encrypt`` stands for age, or is the real one. Returns the text of its manifest."""
     (directory / name).mkdir(parents=True)
-    (directory / name / local.DUMP).write_bytes(encrypted(plain))
+    cipher = encrypt(plain)
+    (directory / name / local.DUMP).write_bytes(cipher)
     manifest = {
         "formato": local.FORMAT,
         "nombre": name,
@@ -55,8 +64,8 @@ def make_copy(directory: Path, name: str, clase: str, plain: bytes, **extra: Any
             "archivo": local.DUMP,
             "sha256_claro": sha256(plain),
             "bytes_claro": len(plain),
-            "sha256_cifrado": sha256(encrypted(plain)),
-            "bytes_cifrado": len(encrypted(plain)),
+            "sha256_cifrado": sha256(cipher),
+            "bytes_cifrado": len(cipher),
         },
         **extra,
     }
@@ -67,7 +76,7 @@ def make_copy(directory: Path, name: str, clase: str, plain: bytes, **extra: Any
         "clase": clase,
         "creada": manifest["creada"],
         "sha256_claro": sha256(plain),
-        "sha256_cifrado": sha256(encrypted(plain)),
+        "sha256_cifrado": sha256(cipher),
         "sha256_manifiesto": sha256(text.encode()),
     }
     with (directory / local.REGISTER).open("a", encoding="utf-8", newline="\n") as handle:
@@ -88,11 +97,14 @@ def dependency(directory: Path, name: str) -> dict[str, Any]:
 
 
 class World:
-    def __init__(self, root: Path, free: int = 10**13) -> None:
+    def __init__(
+        self, root: Path, free: int = 10**13, tables: tuple[str, ...] = tuple(archiver.TABLES)
+    ) -> None:
         self.root = root
         self.free_bytes = free
         self.free_calls = 0
         self.fills = False  # the disk fills once the preparation writes on the volume
+        self.starved: set[str] = set()  # the runs that saw the free space under the floor
         paths = pedidos.Paths(image=root / "imagen", restore=root / "restore")
         self.server = Server(
             paths=paths,
@@ -122,7 +134,7 @@ class World:
         for day, generation in GENERATIONS.items():
             directory = self.server.archive / "market" / day / f"g{generation}"
             directory.mkdir(parents=True)
-            for table in archiver.TABLES:
+            for table in tables:
                 data = f"{day} {table} ".encode() * 40
                 (directory / f"{table}.parquet").write_bytes(data)
                 self.parquet[sha256(data)] = data
@@ -153,6 +165,7 @@ class World:
     def free(self, path: Path) -> int:
         self.free_calls += 1
         if self.fills and any(self.server.paths.inputs.iterdir()):
+            self.starved.update(p.name for p in self.server.paths.inputs.iterdir())
             return 0
         return self.free_bytes
 
@@ -236,7 +249,7 @@ class World:
                 manifests.add(entry["sha256_manifiesto"])
         return plains, manifests
 
-    def check_authenticated(self, plan: dict[str, Any]) -> None:
+    def authentication_problems(self, plan: dict[str, Any]) -> list[str]:
         plains, manifests = self.registered()
         dumps = [
             plan["caliente"]["volcado"],
@@ -246,38 +259,69 @@ class World:
             dumps.append(plan["globales"])
         listed = [plan["caliente"]["manifiesto"]]
         listed += [c["manifiesto"] for c in plan["copias_de_dia"].values()]
-        for path in map(Path, dumps + listed):
-            assert self.server.paths.uploads not in path.parents, f"R1: {path} of kbot_sync"
-        for dump in map(Path, dumps):
-            assert sha256(dump.read_bytes()) in plains, f"R1: {dump.name} not authenticated"
-        for manifest in map(Path, listed):
-            assert sha256(manifest.read_bytes()) in manifests, f"R1: {manifest.name}"
+        problems = [
+            f"R1: {path} is the file of kbot_sync"
+            for path in map(Path, dumps + listed)
+            if self.server.paths.uploads in path.parents
+        ]
+        problems += [
+            f"R1: {dump.name} is not a registered plain dump"
+            for dump in map(Path, dumps)
+            if sha256(dump.read_bytes()) not in plains
+        ]
+        problems += [
+            f"R1: {manifest.name} is not a registered manifest"
+            for manifest in map(Path, listed)
+            if sha256(manifest.read_bytes()) not in manifests
+        ]
         for directory in map(Path, plan["parquet"].values()):
-            for file in directory.iterdir():
-                assert sha256(file.read_bytes()) in self.parquet, f"R1: {file} not archived"
+            if self.server.paths.inputs not in directory.parents:
+                problems.append(f"R1: {directory} is not root's own copy")
+            problems += [
+                f"R1: {file} is not an archived file"
+                for file in directory.iterdir()
+                if sha256(file.read_bytes()) not in self.parquet
+            ]
+        return problems
+
+
+class Cut(BaseException):
+    """The server stops here: nothing of the process runs after it, not even ``except
+    Exception``. The next boot recovers (``orchestrator.recover``)."""
 
 
 class FakeRunner(Runner):
     """systemd, ``age`` and ``kbot_restore``, without them. ``claim`` is the state the
-    restorer writes (by default what the plan allows); ``no_result`` leaves none."""
+    restorer writes (by default what the plan allows); ``no_result`` leaves none; ``cut``
+    stops the server before or after the restorer writes its result. What breaks a rule is
+    kept in ``violations``: the orchestrator catches what the restore raises."""
 
     def __init__(self, world: World, claim: str | None = None, no_result: bool = False) -> None:
         self.world = world
         self.claim = claim
         self.no_result = no_result
+        self.cut: str | None = None
         self.restored: list[str] = []
+        self.completed: set[str] = set()  # the runs whose restorer said completa, by plan
         self.plans: list[dict[str, Any]] = []
+        self.violations: list[str] = []
         self.orphans_stopped = 0
 
     def restore(self, request_id: str) -> int:
         paths = self.world.server.paths
         plan = json.loads((paths.inputs / request_id / executor.PLAN).read_text(encoding="utf-8"))
-        self.world.check_authenticated(plan)
+        self.violations += self.world.authentication_problems(plan)
+        if request_id in self.world.starved:
+            self.violations.append(f"R5: {request_id} restored after the floor was reached")
+        if request_id in self.restored:
+            self.violations.append(f"R6: {request_id} restored twice")
         self.restored.append(request_id)
         self.plans.append(plan)
         cluster = paths.isolated / "cluster"
         cluster.mkdir(exist_ok=True)
         (cluster / "base").write_bytes(b"restored rows, plain")
+        if self.cut == "before the result":
+            raise Cut
         if self.no_result:
             return 1
         estado = self.claim or ("parcial" if plan["muestra"] else "completa")
@@ -289,6 +333,10 @@ class FakeRunner(Runner):
             "copia": {"nombre": "what kbot_restore says"},
         }
         (paths.isolated / f"{request_id}.json").write_text(json.dumps(result), encoding="utf-8")
+        if estado == "completa" and not plan["muestra"]:
+            self.completed.add(request_id)
+        if self.cut == "after the result":
+            raise Cut
         return 0
 
     def rehearsal_copy(self) -> int:

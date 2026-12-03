@@ -71,8 +71,15 @@ Cada comando que Claude ejecuta en el servidor por SSH (respuesta P-E4-1) aparec
 | `sudo cat /srv/kbot/externo/privado/estado.json` | El estado de la verificación: por disco, la última visita, la última sincronización sin errores y el punto recuperable (el RPO de la copia externa); por generación y disco, el último recibo y el desafío pendiente |
 | `sudo -u kbot_archive /opt/kbot/.venv/bin/python -m kbot.archive.externo retirar-disco <identificador>` | Retira un disco externo, con el permiso del propietario, para admitir otro (como mucho 2). Espera a que termine la verificación en curso |
 | `python -m tools.simular_copias --subida-caliente-cada 6` | En el PC, no en el servidor: la simulación del presupuesto del cubo (120 días por defecto) |
+| `sudo bash /opt/kbot/deploy/install/07_restauracion.sh` | E4c-4a, la restauración: prepara `/srv/kbot/restore`, `/srv/kbot/ensayo` y la imagen de 4 GiB de `restauracion/` del chroot, instala las unidades, comprueba lo que puede hacer cada usuario y el aislamiento de `kbot_restore` desde su propia unidad, y hace un primer ensayo. Se puede repetir |
+| `sudo systemctl start kbot-ensayo.service` | Hace ahora el ensayo de la restauración, con claves de prueba y por muestra (normalmente lo hace el temporizador, el día 5 de cada mes a las 04:05 UTC). Termina bien solo si el resultado es `parcial`, lo esperado de una muestra |
+| `sudo /opt/kbot/.venv/bin/python -m kbot.restore comprobar` | Comprueba que el último ensayo terminó `parcial` hace menos de 35 días (también lo hace `04_verificar.sh`) |
+| `sudo ls /srv/kbot/restore/resultados` y `sudo cat /srv/kbot/restore/resultados/<id>.json` | Los resultados confirmados de cada restauración (`<id>` de un pedido del PC o `ensayo-…`): el estado, cada paso, cada día y los tiempos |
+| `sudo journalctl -u kbot-restaurar -u 'kbot-restaurar-ejecutar@*' -u kbot-ensayo -n 50` | El registro de los pedidos, de las restauraciones y de los ensayos |
+| `sudo systemctl start kbot-restaurar-ejecutar@sonda.service` | Comprueba desde la unidad real que `kbot_restore` no ve producción, no tiene red y solo lee sus entradas. Necesita antes `tomados/sonda/prueba`, como en `04_verificar.sh` |
+| `powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\pc\restaurar.ps1 -Identidad F:\kbot_claves\age_principal.txt` | En el PC, con la tarjeta SD puesta: la restauración integral con la clave del propietario (`restauracion.md`) |
 
-Las copias solo se descifran con las claves privadas del propietario, que nunca están en el servidor.
+Las copias solo se descifran con las claves privadas del propietario, que nunca están en el servidor. El ensayo mensual usa claves de prueba que crea y borra él mismo.
 
 ## Lo que nunca se ejecuta
 

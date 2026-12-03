@@ -19,7 +19,6 @@ import psycopg
 from psycopg import sql
 
 from kbot.archive import archiver
-from kbot.backup import local
 from kbot.restore import parquet_load
 
 # The referenced tables before the ones that reference them: the reverse of the order of
@@ -76,11 +75,12 @@ def reseal(conn: psycopg.Connection, day: date) -> None:
         )
 
 
-def fingerprint(conn: psycopg.Connection, name: str) -> Loaded:
-    """The canonical fingerprint of a partition of ``market``, the same one a copy writes in
-    its manifest and the archive in ``archive_files``."""
-    found = local._relation_fingerprint(conn, "market", name)
-    return Loaded(name, found.rows, found.hexdigest())
+def fingerprint(conn: psycopg.Connection, table: str, day: date) -> Loaded:
+    """Rows and canonical fingerprint of one day of a table, with the function that the copy
+    uses for the manifest of a daily partition and the archive for ``archive_files``
+    (``archiver.day_fingerprint``), so the three are compared with the same reading."""
+    found = archiver.day_fingerprint(conn, archiver.describe(conn, table), day)
+    return Loaded(partition(table, day), found.rows, found.hexdigest())
 
 
 def load_from_parquet(
@@ -96,4 +96,4 @@ def load_from_parquet(
         described = archiver.describe(conn, table)
         parquet_load.load(conn, partition(table, day), described, files[table])
     reseal(conn, day)
-    return {table: fingerprint(conn, partition(table, day)) for table in LOAD_ORDER}
+    return {table: fingerprint(conn, table, day) for table in LOAD_ORDER}

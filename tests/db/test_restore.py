@@ -168,9 +168,7 @@ def test_a_loading_that_fails_leaves_the_day_as_it_was(
         with pytest.raises(ValueError, match="columns"):
             days.load_from_parquet(admin, day, files)
         admin.rollback()
-        rows = [
-            days.fingerprint(admin, days.partition(table, day)).rows for table in days.LOAD_ORDER
-        ]
+        rows = [days.fingerprint(admin, table, day).rows for table in days.LOAD_ORDER]
         sealed = admin.execute(
             "SELECT count(*) FROM pg_catalog.pg_constraint WHERE conname LIKE %s",
             (f"%_p{day:%Y%m%d}_sellada",),

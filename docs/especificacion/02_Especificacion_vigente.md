@@ -439,6 +439,70 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 - **Compresión:** zstd, con el nivel que dé la medición.
 - **Bibliotecas:** `pyarrow` para escribir y verificar, y DuckDB para las consultas de la medición. **Antes de calcular con DuckDB** se comprueban los archivos que cada consulta lee juntos, leídos como ella los lee (`read_parquet` con la misma lista, en su orden y sin opciones): cada decimal de cada archivo, también dentro de listas y estructuras, debe llegarle con su mismo tipo, y nada puede convertirse en decimal (`parquet.check_duckdb`); si no, falla sin calcular. DuckDB lee varios archivos con los tipos del primero, así que una consulta nunca junta archivos de los formatos 1 y 2: los 27 días del formato 1 están vacíos, y quien lea esos días los deja fuera o los lee aparte (DC-02). Un `CAST` de texto a decimal en DuckDB redondea en silencio, así que la medición solo convierte el texto de un libro si es un decimal que cabe en el formato, y con cualquier otro falla (DC-01).
 
+**Formato 3 del archivo: los decimales como texto exacto** [3 dic 2026; diseño de Claude en la rama `fase-2-formato3`, **pendiente de revisión**; mientras tanto rige el formato 2 de arriba]
+
+- **Lo que pasó.** `kbot-archive-daily` falla cada noche desde el 24 nov (§18, 2 dic; `docs/operacion/externo_2026-12-02.md`, hallazgo 1).
+  - Se cumplió lo previsto en el punto 6: el valor que no cabe no se escribe, nada se borra de la base y cada ejecución vuelve a fallar hasta que cambie el formato.
+  - El archivo se quedó en el 19 nov.
+  - Nadie lo vio en nueve noches: no hay avisos, y `04_verificar.sh` no mira esa unidad.
+- **Lo medido el 3 dic en la base del servidor.** Todas las filas de las columnas `numeric` de las doce tablas, solo lectura:
+
+  | Columnas | Decimales, máximo | Cifras enteras, máximo | Cifras significativas, máximo | Más de 24 decimales |
+  |---|---|---|---|---|
+  | Turnover del WebSocket (`candles.ws_turnover`, `ws_candles.turnover`) | 29 | 8 | **34** | 5 de unas 860.000 |
+  | Nocionales del libro (`depth_metrics.bid_notional`, `_10bps`, `_50bps`; los calcula kbot como precio por cantidad) | **24** | 8 | 30 | 0 |
+  | Volúmenes y cantidades (`volume`, `ws_volume`, `bid_quantity`) | 20 | **12** | 30 | 0 |
+  | Turnover REST (`candles.turnover`) | 20 | 8 | 27 | 0 |
+  | Precios (aperturas, cierres, mejores precios, `mid`) | 11 | 5 | 7 | 0 |
+
+  Las 34 cifras significativas del turnover del WebSocket son las de la aritmética decimal de 128 bits de KuCoin, así que un turnover menor que 1 puede traer más de 34 decimales. Los nocionales ya están en el límite: las cantidades llegan a 20 decimales y los precios a 10, así que pueden llegar a 30.
+- **Por qué no basta un decimal más ancho.**
+  - `decimal128` es el máximo que DuckDB lee exacto (DC-01), y en él caben 38 cifras en total. Los datos ya piden 12 cifras enteras y 29 decimales, que son 41.
+  - Ensanchar una columna deja a las demás al borde.
+  - `decimal256` lo lee DuckDB como `DOUBLE` (DC-01).
+- **El formato 3.** Cada columna `numeric` se guarda como **texto**: el decimal tal como lo tiene PostgreSQL, con su escala y sin exponente. Se escribe con `format(valor, "f")` sobre el `Decimal` que devuelve psycopg; por ejemplo, `1.50`, `0.00000010` o `11659.43858243174537602913322507056`.
+  - Es exacto por construcción y no tiene límite de cifras. `NaN` y los infinitos se rechazan, como hoy.
+  - No cambian las marcas de tiempo, el `jsonb` en JCS, los enteros ni zstd 3.
+  - El metadato `kbot.format` y `format_version` valen `3`. No hace falta migración: `format_version` es texto libre.
+  - **La huella no cambia.** Al releer, cada texto de una columna `numeric` se convierte en `Decimal` antes de la huella canónica. Un texto que no sea un decimal finito sin exponente hace fallar la verificación. La huella de un día del formato 3 es la de sus filas en la base, como en los formatos 1 y 2.
+  - **Tamaño.** Medido el 18 nov con datos reales, en bytes por fila con zstd 3: en las velas, 39,0 en texto frente a 67,3 en `decimal128(38, 24)`; en las métricas del libro, 76,3 frente a 118,2. En la ronda de código se vuelve a medir con un día real del servidor.
+  - **Restauración (E4c-4).** PostgreSQL convierte el texto en el mismo `numeric`, con su escala.
+- **Lectura.**
+  - **En Python,** `Decimal(texto)`, exacto.
+  - **En DuckDB, los decimales llegan como `VARCHAR`.** Un `CAST` de texto a `DECIMAL` redondea en silencio (DC-01). Por eso quien calcule en DuckDB convierte solo con una conversión comprobada (`parquet.checked_decimal`): antes de calcular, comprueba que ningún valor de la columna tiene más decimales ni más cifras enteras que el tipo pedido, y si no, falla sin calcular. La medición (`tools/measure_archive.py`) la usa.
+  - **`check_duckdb` sigue rechazando las mezclas.** Un archivo del formato 2 y otro del 3 en la misma lectura se rechazan en los dos órdenes, y los días de los formatos 1 y 2 se leen aparte.
+- **Los días ya archivados no se reescriben.** Siguen igual, con sus generaciones verificadas fuera (E4c-3): del 19 oct al 15 nov (formato 1, vacíos) y del 16 al 19 nov (formato 2; el 16, vacío). Tras la instalación, la primera ejecución archiva en el formato 3 todos los días sellados pendientes, del 20 nov en adelante.
+- **Un día que falla no detiene a los demás.**
+  - `archive` intenta cada día pendiente en orden. Si uno falla, lo registra con su error, borra lo que ese día dejó a medias y sigue con el siguiente; al final termina con 1 si alguno falló, para que la unidad quede fallida.
+  - En `kbot-archive-daily`, `verify` pasa delante de `archive`: así lo ya archivado se comprueba cada noche aunque falle un día nuevo.
+- **Para que no vuelva a pasar en silencio:**
+  - `04_verificar.sh` comprueba que la última ejecución de `kbot-archive-daily` terminó bien y que el último día archivado no tiene más de 5 días. Un día se sella 72 h después de terminar y se archiva esa noche, así que lo normal son 4 o 5 días.
+  - El guion semanal del PC escribe un `AVISO` si el día más reciente de `generaciones.json` tiene más de 6 días. Así el propietario lo ve en cada visita, sin canal nuevo. Los avisos en el momento llegan con E4d.
+- **Fuera de este cambio: el histórico del PC** (`kbot.history`, F3-E1). Sigue en `decimal128(38, 24)` con su propio formato (`kbot.history 1`). Sus velas REST llegan, como mucho, a 20 decimales y 12 cifras enteras, y una que no cupiera hace fallar la descarga sin escribir, nunca redondea. El tipo del archivo del servidor se separa del suyo, para que este cambio no lo toque.
+- **Pruebas de aceptación:**
+  1. Escribir y releer exactos, con su escala:
+     - los cinco valores reales de 25 a 29 decimales;
+     - un valor de 34 cifras significativas y otros de 12 y de 30 cifras enteras;
+     - uno de 40 decimales;
+     - negativos, cero, `-0`, ceros finales (`1.50`) y `NULL`.
+
+     `NaN` y los infinitos se rechazan. La huella del archivo es la de las filas.
+  2. Contra PostgreSQL en la CI: un día con el turnover real de 29 decimales y un nocional de 30 decimales se archiva en el formato 3.
+     - Sus doce archivos tienen la huella de sus filas.
+     - DuckDB lee los decimales como `VARCHAR`, con el texto exacto.
+     - La conversión comprobada acepta lo que cabe y rechaza lo que no, sin calcular.
+  3. Un día que falla, con un `NaN` puesto a propósito en una columna `numeric`, no impide archivar el siguiente. `archive` termina con 1, el día fallido no queda publicado ni deja nada a medias, y `verify` ya ha corrido antes.
+  4. `check_duckdb`: los formatos 2 y 3 juntos se rechazan en los dos órdenes, y el 3 solo se acepta.
+  5. `verify` sobre una base con generaciones de los formatos 1, 2 y 3.
+  6. Las comprobaciones nuevas de `04_verificar.sh`: unidad fallida, archivo viejo y todo bien.
+  7. El aviso del guion del PC, con Windows PowerShell 5.1 en el PC y `pwsh` en la CI.
+- **Instalación, con el permiso del propietario:**
+  - la etiqueta;
+  - `02_codigo.sh`, fuera de los minutos :40 a :50 y de la ventana del archivo, de 00:20 a 00:35 UTC;
+  - la unidad `kbot-archive-daily` reinstalada.
+
+  La noche siguiente se archivan los días pendientes y se mide cuánto tarda. La siguiente visita del disco externo los lleva y los verifica.
+
 **7. Funciones y roles** (decisión 1, con las condiciones de las dos revisiones)
 - **Tres funciones `SECURITY DEFINER` propiedad de `kbot_owner`:** `market.prepare_partitions()`, `market.seal_day(día)` y `market.retire_day(día)`.
 
@@ -3866,3 +3930,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 1 dic 2026 | **Decimoctava revisión del código de E4c-3 (commit `43fb39c`): APROBADO** técnicamente E4c-3 entero (código, guion y prueba). **E4C3-32, RESUELTO:** la completa queda pendiente hasta guardar sus huellas, el reintento ordinario repite la comprobación y mantiene descartada la copia corrupta, y el filtrado del caché evita recuperar huellas anteriores. Los cierres anteriores se mantienen. Revisó las transiciones alrededor y no ve más hallazgos. **Verificación del revisor:** los 330 archivos del ZIP, el diff y las secciones; 26 pruebas con 60 secuencias; la reproducción con Windows PowerShell 5.1 y SFTP simulado, y los dos cortes alrededor del guardado. Incorporó la rectificación sobre E4C3-11 y comprobó la contabilidad de la herramienta de mutaciones | Revisor |
 | 1 dic 2026 | **E4c-3 integrada en `main`** (`d1429cb`, con el visto bueno del propietario: «sí, intégralo») | Claude |
 | 2 dic 2026 | **E4c-3 instalada en el servidor** con `v0.2.10-externo` (§13.1, punto 4, «Implementado en E4c-3»; informe en `docs/operacion/externo_2026-12-02.md`). La clave pública de `kbot_sync`, generada por el propietario en el PC (`8d4dde8`). `02_codigo.sh` a las 22:50 UTC, con la primera copia previa real (982 MB, 7 min 32 s) y sin reiniciar el grabador. `06_externo.sh` y `04_verificar.sh`, en verde. El aislamiento de `kbot_sync`, comprobado desde la sesión SFTP real. Dos visitas con el disco duro USB del propietario (NTFS, sin formatear): 472 archivos comprobados en la primera, los 32 desafíos respondidos en la segunda, y las 32 generaciones del archivo (19 oct a 19 nov) en `verificado_fuera`. **Hallazgo previo, ajeno a E4c-3:** el archivo diario falla cada noche desde el 24 nov, porque el turnover del WebSocket trae a veces de 25 a 29 decimales y el formato 2 admite 24; no se ha perdido nada, pero el Parquet se quedó en el 19 nov. Su arreglo va en una etapa propia. Otros cuatro hallazgos de la instalación, menores: los acentos del guion en Windows PowerShell 5.1, el `sftp` de Git en el `PATH`, `lost+found` en `recibos/` y la guía | Claude |
+| 3 dic 2026 | **Diseño del formato 3 del archivo: los decimales como texto exacto** (§3.9, tras el punto 6; rama `fase-2-formato3`, **pendiente de revisión**). El archivo diario falla desde el 24 nov porque el turnover del WebSocket trae hasta 29 decimales y 34 cifras significativas. Medido en toda la base: los nocionales del libro ya llegan a 24 decimales y los volúmenes a 12 cifras enteras, así que ningún `decimal128(38, s)` sirve para todo, y DuckDB lee `decimal256` como `DOUBLE` (DC-01). Propuesta: `numeric` como el texto exacto de PostgreSQL, con su escala; la huella no cambia, y DuckDB solo convierte a decimal con una conversión comprobada. Los días de los formatos 1 y 2 no se reescriben. Además, un día que falla no detiene a los demás, `verify` corre antes que `archive`, `04_verificar.sh` comprueba el archivo diario y el guion del PC avisa si el archivo no avanza. El histórico del PC no cambia | Claude |

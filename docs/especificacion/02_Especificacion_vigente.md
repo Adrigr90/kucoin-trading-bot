@@ -3550,7 +3550,7 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
 
 **Decimoctava revisión del código de E4c-3 (1 dic 2026, `43fb39c`): APROBADO** técnicamente E4c-3 entero: el código, el guion y la prueba. E4C3-32, RESUELTO: la completa queda pendiente hasta guardar sus huellas; el reintento ordinario repite la comprobación y mantiene descartada la copia corrupta, y el filtrado del caché evita recuperar huellas anteriores de copias que la completa no examinó. Los cierres anteriores se mantienen. Sin hallazgos nuevos en el alcance revisado. La aprobación cubre el código: quedan el visto bueno del propietario, la integración en `main`, la instalación y sus comprobaciones reales (arriba, «Lo que queda para la instalación»). **Verificación del revisor:** los 330 archivos del ZIP, el diff y las secciones; 26 pruebas pasadas, con 60 secuencias; la reproducción del fallo original con Windows PowerShell 5.1 y SFTP simulado, y los dos cortes alrededor del guardado del caché y del estado. Incorporó la rectificación sobre E4C3-11 y comprobó la contabilidad de la herramienta de mutaciones y la coherencia de su salida literal; la campaña de tres repeticiones consta como evidencia aportada, sin repetirla entera.
 
-**E4c-4a: diseño de detalle de la restauración** [3 dic 2026; rama `fase-2-e4c4`, **pendiente de revisión**, antes del código]. Aplica el diseño aprobado de este punto 4 y precisa lo que aquel dejaba abierto:
+**E4c-4a: diseño de detalle de la restauración** [3 dic 2026; rama `fase-2-e4c4`. Primera revisión en `515c965`: APROBABLE CON CORRECCIONES DE DISEÑO, con E4C4-01 a E4C4-07 corregidos abajo; **pendiente de la segunda revisión**, antes del código]. Aplica el diseño aprobado de este punto 4 y precisa lo que aquel dejaba abierto:
 - el entorno de restauración aislado (R-E4-04);
 - la restauración en 10 pasos, por fases (E4-D02);
 - las dos pruebas distintas (E4-D05);
@@ -3584,20 +3584,25 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
   - corre con `ProtectSystem=strict`, `ReadWritePaths=/srv/kbot/restore` y `PrivateNetwork=yes`;
   - además, `InaccessiblePaths=` le oculta el socket y los datos de producción, las copias, el archivo y el chroot de `kbot_sync`, aunque sus permisos ya se lo impidan.
 - **Para no quitar recursos al grabador:** `MemoryMax=2G`, `CPUWeight=10` e `IOWeight=10`. El efecto real de los pesos sobre el volumen de Oracle se mide en la instalación.
-- **El espacio:**
-  - **Antes de empezar,** estima lo que ocupará: 12 veces los bytes de los Parquet que cargará, más 15 veces los bytes en claro de los volcados. Son factores de partida, por encima de lo medido (un día ocupa en PostgreSQL unas 10 veces su Parquet).
-  - **Si lo libre menos la estimación queda por debajo de 20 GB,** la restauración completa no empieza y se hace por muestra (punto 3).
-  - **Durante la carga,** si lo libre baja de 10 GB, se aborta y se borra el clúster. Producción no se toca.
+- **El espacio** (E4C4-06):
+  - **La admisión va antes de preparar nada:** antes de copiar, descifrar o hacer la copia del ensayo. Estima todo lo que la ejecución escribirá en el volumen:
+    - lo que escribe la preparación, con sus tamaños conocidos: los bytes en claro del registro, el tamaño en disco de cada Parquet y, en el ensayo, el de su copia;
+    - más el clúster: 12 veces los bytes de los Parquet que cargará y 15 veces los bytes en claro de los volcados. Son factores de partida, por encima de lo medido (un día ocupa en PostgreSQL unas 10 veces su Parquet).
+  - **Si lo libre menos la estimación queda por debajo de 20 GB,** no se prepara una completa. Se admite por muestra (punto 3) si cabe con el mismo margen, y si no, la ejecución no empieza.
+  - **Durante la preparación y la carga,** antes de cada copia, descifrado o día y cada 30 segundos mientras dura: si lo libre baja de 10 GB, se aborta, se borra lo escrito y se borra el clúster. Producción no se toca.
+  - **Lo que llega por SFTP no cuenta,** porque va en su propia imagen, de tamaño fijo (punto 4).
   - **Cada restauración anota** su tamaño final y los factores reales, para corregir los de partida.
 
 **2. Qué entra y cómo se autentica** (R-E4-04)
 - **Nada de lo que lee `kbot_restore` está en un sitio que otro usuario pueda cambiar después de comprobarlo.** Un paso previo, como `root`:
-  - copia cada entrada a `/srv/kbot/restore/entrada/<id>/` (`root:kbot_restore`, `0750`, y los archivos `0640`);
+  - hace **su propia copia** de cada entrada, en archivos nuevos que escribe él, en un sitio que solo `root` escribe y que `kbot_restore` lee (`root:kbot_restore`, `0750`, y los archivos `0640`):
+    - lo que llega del PC, dentro de la imagen de `restauracion/` (`tomados/<id>/`, punto 4);
+    - lo del ensayo y el Parquet, en `/srv/kbot/restore/entrada/<id>/`;
   - comprueba el SHA-256 **de esa copia**, la que se usará.
-- **Los volcados** (copia caliente, copia de día y objetos globales):
+- **Los volcados** (copia caliente, copias de día y objetos globales):
   - el SHA-256 en claro tiene que coincidir con el del registro (`registro.jsonl`, que solo escribe `kbot_backup`) para ese nombre de copia;
   - el manifiesto entregado tiene que coincidir con el `sha256_manifiesto` del registro;
-  - una copia de día, además, tiene que ser la que fija el manifiesto de la caliente: el SHA-256 de su volcado cifrado y el de su manifiesto, comprobados con su entrada del registro.
+  - **cada copia de día,** además, tiene que ser una de las que fija el manifiesto de la caliente: el SHA-256 de su volcado cifrado y el de su manifiesto, comprobados con su entrada del registro (E4C4-01).
 
   Cualquier diferencia detiene la restauración **antes de ejecutar SQL**.
 - **El Parquet de una generación:** los archivos los copia `root` desde `/srv/kbot/archive`. Su SHA-256, su tamaño, sus filas y su huella esperados no se leen de producción, sino **de la base restaurada**: `market.archive_files` va en la copia caliente autenticada, para la generación que fija su manifiesto. Un archivo distinto se rechaza **antes de leerlo**.
@@ -3608,7 +3613,12 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
    - en el ensayo, los de `sql/roles.sql` del código instalado, como en producción;
    - en la restauración integral, los objetos globales descifrados de la copia más reciente.
 
-   En los dos casos se comprueba después que los roles y sus atributos son los de `roles.sql`, con la misma comprobación que `pgcheck`.
+   Después se aplica **la política de roles del clúster aislado** (E4C4-05). Admite exactamente:
+   - los roles de `roles.sql`, con sus atributos;
+   - el superusuario de arranque, `kbot_restore`;
+   - en la integral, `postgres`, con los atributos de producción.
+
+   Cualquier otro rol o atributo es un fallo. La comprobación de producción (`pgcheck`) no cambia: allí `kbot_restore` sigue siendo un error.
 2. **`pg_restore --exit-on-error --single-transaction`** de la copia caliente en una base `kbot` nueva. Reconstruye vacías, con su sello `CHECK (false) NOT VALID`, las particiones de los días excluidos.
 3. **Los días excluidos.** Cada uno que se carga va en una transacción:
    - se quita el sello de sus doce particiones;
@@ -3616,18 +3626,22 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
    - se repone el mismo sello, con su nombre y `NOT VALID`;
    - se comparan las filas y la huella canónica de cada partición con las de `tablas` en el manifiesto de la caliente.
 
-   **Las fuentes:**
-   - **su copia de día,** si se entregó: `pg_restore --data-only` de sus doce particiones;
-   - **o el Parquet de la generación** que fija el manifiesto, que es la inversa del archivador: se lee cada archivo con su formato y se carga con `COPY` en la partición.
+   **La fuente de cada día la decide el manifiesto de la caliente** (E4C4-01):
+   - **si fija una generación,** su Parquet o su copia de día, si se entregó;
+   - **si no fija ninguna** (`generacion: null`, que E4c-2 permite y que ocurrió mientras el archivo estuvo parado), **solo su copia de día**, que entonces es obligatoria para una completa. Nunca se busca ni se inventa otra generación.
+
+   **Cómo se carga:**
+   - **desde la copia de día:** `pg_restore --data-only` de sus doce particiones;
+   - **desde el Parquet de la generación fijada,** que es la inversa del archivador: se lee cada archivo con su formato y se carga con `COPY` en la partición.
      - **Formato 3:** el texto exacto de PostgreSQL, con su escala.
      - **Formatos 1 y 2:** `decimal128(38, 18)` y `decimal128(38, 24)`. Su escala original no se guardó, así que se carga el valor normalizado; la huella, que normaliza, coincide igual.
 
-   **Completa o por muestra:**
-   - **la completa** carga todos los días excluidos;
-   - **por muestra** (si el espacio no da, punto 1, y siempre en el ensayo, punto 5) se cargan los dos días excluidos más recientes, el más antiguo con datos, uno de cada formato de Parquet presente y el de la copia de día entregada;
-   - de los demás días solo se comprueba el SHA-256 de sus archivos (punto 2), y quedan anotados como no cargados.
+   **Completa o parcial** (E4C4-02):
+   - **una completa** carga y comprueba todos los días excluidos;
+   - **una por muestra es un éxito parcial.** Va así si el espacio no da (punto 1), y siempre en el ensayo (punto 5). Carga y comprueba los dos días excluidos más recientes, el más antiguo con datos, uno de cada formato de Parquet presente y los de las copias de día entregadas;
+   - de los demás días solo comprueba lo que haya (el SHA-256 de sus archivos, punto 2), sin acreditar su restauración; y un día sin generación y sin copia de día entregada queda sin comprobar.
 
-   El resultado dice siempre qué modo fue.
+   El resultado dice siempre qué modo fue y cómo quedó cada día.
 4. **El catálogo y las restricciones,** al final y con todo cargado:
    - la huella del catálogo (`catalog_fingerprint`, la misma función que la copia) tiene que ser la del manifiesto;
    - las restricciones validadas siguen validadas, y los sellos, `NOT VALID`.
@@ -3637,7 +3651,7 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
 6. **Conciliación:** los registros del archivo restaurados cuadran con el manifiesto y con lo cargado:
    - `archive_seals` son los `dias_sellados`;
    - cada generación fijada existe, y es de su día;
-   - cada día cargado desde su copia de día tiene, partición a partición, las filas y la huella de `archive_files` de su generación.
+   - cada día cargado desde su copia de día, si tiene generación fijada, coincide partición a partición con las filas y la huella de `archive_files` de esa generación. Sin generación, se contrasta solo con los manifiestos autenticados: el de la caliente y el de la copia de día (E4C4-01).
 7. **Permisos:**
    - la comprobación de privilegios de `pgcheck`: exactamente la matriz de `tools/grant_policy.py`, ni más ni menos;
    - los atributos de los roles;
@@ -3646,40 +3660,70 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
    No se comprueban `pg_hba.conf` ni los ajustes, que son los del clúster aislado.
 8. **El Parquet cargado:** cada generación cargada es la que fija el manifiesto, archivo por archivo, por su SHA-256 y su huella.
 9. **Servicios aislados:** no aplica en la F2, que no tiene servicios de trading. Queda anotado así.
-10. **Tiempos:** de cada paso y del total, y el tamaño final del clúster, que da los factores del punto 1.
+10. **Tiempos** (E4C4-07):
+    - los de cada paso, la preparación y la espera en cola;
+    - el **total transcurrido**, desde que empieza el PC (o el ensayo) hasta la confirmación;
+    - el tamaño final del clúster, que da los factores del punto 1.
 
 - **El resultado** es un JSON (`kbot-restauracion-1`). Lleva:
-  - el tipo (ensayo o integral) y el modo (completa o por muestra);
+  - el tipo (ensayo o integral) y el estado: `completa`, `parcial`, `fallida`, `rechazada` (entradas sin autenticar) o `cortada` (interrumpida);
   - la copia restaurada y su identidad: el nombre, el `sha256_claro`, el `sha256_manifiesto` y la instantánea;
   - los destinatarios de su cifrado, es decir, las claves públicas del manifiesto, y en la integral la clave pública de la identidad que descifró;
-  - cada día con su fuente (`volcado`, `copia_de_dia`, `parquet` o `no_cargado`), su generación y su formato;
+  - **cada día** con lo que se hizo: `cargado` (con su fuente: `volcado`, `copia_de_dia` o `parquet`), `solo_archivos` o `sin_comprobar`; y con su generación, si la hay, y su formato;
   - el resultado de cada paso y los tiempos.
 
-  Se escribe en `/srv/kbot/restore/resultados/` (`kbot_restore:kbot_archive`, `2750`, y los archivos `0640`), de donde leerá E4c-4b. Una restauración que falla en cualquier paso deja un resultado `fallida`, con el paso y el error, nunca uno a medias.
+  **Qué acredita cada estado** (E4C4-02):
+  - **solo una integral `completa`** es la restauración integral y la demostración del RPO de F2-A11;
+  - **una `parcial`** demuestra las claves, la canalización y los días cargados, pero no acredita los demás ni cierra esa demostración;
+  - **E4c-4b solo contará** los días `cargado`.
+
+  Se escribe en `/srv/kbot/restore/resultados/` (`kbot_restore:kbot_archive`, `2750`, y los archivos `0640`), de donde leerá E4c-4b. Una ejecución que falla en cualquier paso deja `fallida`, con el paso y el error, nunca un resultado a medias.
 - **El DDL de los sellos** (quitar y reponer `CHECK (false) NOT VALID`) solo existe en `kbot.restore` y solo actúa sobre el clúster aislado. `sql_guard` sigue sin admitirlo en las migraciones.
 - **El caso obligatorio** (§13.1, punto 4) es una partición sellada incluida en la copia y otra excluida con Parquet, restauradas juntas, con sus filas y sus huellas y los sellos `NOT VALID` conservados. Lo cubren la CI y el ensayo real: en la copia del ensayo, el día sellado más reciente va incluido.
 
 **4. La restauración integral de un artefacto real** (E4-D05). La inicia el propietario.
 - **Lo único que hace el propietario en E4c-4a:** con la tarjeta SD de las claves en el PC, ejecuta `tools/pc/restaurar.ps1`.
 - **El guion del PC** (PowerShell 5.1 y 7; la misma conexión SFTP que `sincronizar.ps1`, con la clave de `kbot_sync` y el `known_hosts` fijado):
-  1. De `copias/` elige la copia caliente más reciente y la copia de objetos globales más reciente. Elige también la copia de día del día excluido más reciente cuya copia local es la que fija el manifiesto de la caliente, con el mismo SHA-256 cifrado: una copia de día rehecha con el mismo nombre se cifra distinto y no valdría.
-  2. Las descarga a una carpeta temporal del PC y comprueba el SHA-256 cifrado de cada una con su manifiesto.
-  3. Las descifra con `age -d -i <clave>`, leyendo la clave directamente de la SD. La clave nunca se copia ni sale del PC.
-  4. Comprueba el SHA-256 en claro con el manifiesto.
-  5. Sube los volcados en claro y los manifiestos a `restauracion/<id>/`, y al final `pedido.json`. El pedido lleva la copia pedida, los archivos con sus SHA-256, la clave pública de la identidad usada (`age-keygen -y`, declarada por el PC) y las horas de cada paso en el PC.
-  6. Borra del PC los volcados en claro.
-  7. Espera el resultado (`restauracion/<id>/resultado.json`) hasta 3 horas, mostrando el avance. Si se cierra antes, el servidor termina igual.
-- **`restauracion/` en el chroot** es el segundo directorio escribible por `kbot_sync` que preveía el diseño. Va en una imagen propia de 2 GiB, como la de `recibos/`, para que un pedido no pueda llenar el volumen. Un pedido que no cabe falla en la subida, sin efecto en el servidor.
-- **En el servidor:** una unidad `.path` vigila `restauracion/*/pedido.json` y arranca `kbot-restaurar.service`, de una en una. Como `root`:
-  1. valida el pedido: nombres de copia conocidos, una sola caliente, una sola de día de las que fija su manifiesto y una de globales. Lee sin seguir enlaces y solo archivos normales de `kbot_sync` dentro de su directorio, con un tamaño máximo para el pedido;
-  2. copia las entradas a `entrada/<id>/` y las autentica (punto 2);
-  3. arranca la restauración como `kbot_restore`, completa si el espacio da;
-  4. copia el resultado a `restauracion/<id>/resultado.json` para el PC;
-  5. borra las entradas en claro de los dos sitios.
+  1. **Antes de nada,** borra lo que hubiera quedado en claro de una ejecución anterior cortada, en su carpeta temporal fija del PC, y lo dice (E4C4-04).
+  2. **De `copias/` elige:**
+     - la copia caliente más reciente y la copia de objetos globales más reciente;
+     - **todas las copias de día de los días excluidos sin generación,** que una completa necesita (E4C4-01);
+     - y la del día excluido más reciente, para probar ese camino con la clave real.
 
-  Lo que lleva en `restauracion/` más de 24 horas sin pedido se borra.
-- **El ensayo y la integral usan el mismo clúster** y nunca corren a la vez: comparten un candado, y la que llega después espera.
-- **Lo que demuestra:** que una copia real, cifrada para las claves del propietario, se descifra con su clave y se restaura en el clúster aislado, comprobada paso a paso. **Sin la clave no hay volcado en claro que coincida con el registro, así que la prueba no puede darse por superada sin ella.**
+     Cada copia de día tiene que ser la que fija el manifiesto de la caliente, con el mismo SHA-256 cifrado: una rehecha con el mismo nombre se cifra distinto y no vale. Si falta alguna obligatoria, lo dice: el pedido solo podrá ser parcial.
+  3. Las descarga a esa carpeta y comprueba el SHA-256 cifrado de cada una con su manifiesto.
+  4. Las descifra con `age -d -i <clave>`, leyendo la clave directamente de la SD. La clave nunca se copia ni sale del PC.
+  5. Comprueba el SHA-256 en claro con el manifiesto.
+  6. **Sube** los volcados en claro y los manifiestos a `subidas/<id>/`, donde `<id>` es la hora UTC más un número al azar. Después escribe `pedido.json.parcial` y, ya cerrado todo, lo renombra a `pedido.json`: **el pedido se publica de una vez** (E4C4-03). Lleva:
+     - la copia pedida y los archivos con sus SHA-256;
+     - la clave pública de la identidad usada (`age-keygen -y`, declarada por el PC);
+     - las horas de cada paso en el PC.
+  7. Borra los volcados en claro del PC, también si algo falla, en un bloque que se ejecuta siempre.
+  8. Espera el resultado (`resultados/<id>.json`) hasta 3 horas, mostrando el avance. Si se cierra antes, el servidor termina igual.
+- **`restauracion/` en el chroot** es el segundo directorio escribible por `kbot_sync` que preveía el diseño. Va en una imagen propia de 4 GiB, como la de `recibos/`, para que un pedido no pueda llenar el volumen. Caben dos veces una copia caliente con unas 25 copias de día: lo subido y la copia que hace `root`. Un pedido que no cabe falla en la subida, sin efecto en el servidor. Dentro hay tres directorios:
+  - **`subidas/`** (`kbot_sync`, `0700`): lo único escribible por `kbot_sync`;
+  - **`tomados/`** (`root:kbot_restore`, `0750`): los pedidos que el servidor ya ha tomado, fuera del alcance de `kbot_sync`;
+  - **`resultados/`** (`root:kbot_sync`, `0750`, y los archivos `0640`): lo que lee el PC.
+- **El ciclo de un pedido en el servidor** (E4C4-03 y E4C4-04). Una unidad `.path` vigila `subidas/*/pedido.json`; un `pedido.json.parcial` no la dispara. Arranca `kbot-restaurar.service`, que atiende los pedidos de uno en uno, por orden de `<id>` y con el candado del clúster. Para cada uno, como `root`:
+  1. **Valida** el pedido: nombres de copia conocidos, una sola caliente, solo copias de día que fija su manifiesto y una de globales. Lee sin seguir enlaces, solo archivos normales de `kbot_sync` dentro de su directorio, y con un tamaño máximo para el pedido.
+  2. **Lo toma:**
+     - anota su estado, `tomado`, en `/srv/kbot/restore/pedidos/<id>.json`, de forma duradera (temporal, `fsync`, cambio de nombre y `fsync` del directorio);
+     - traslada `subidas/<id>/` a `tomados/<id>/`. El traslado es un cambio de nombre en la misma imagen: atómico, sin espacio de más, retira el pedido del conjunto que dispara la unidad y lo deja fuera del alcance de `kbot_sync`.
+
+     Un pedido con un `<id>` que ya tiene estado se borra de `subidas/` sin tocar ese estado. Uno que no valida también se toma, como `rechazada`, para que no vuelva a disparar, y sigue con la confirmación, la limpieza y la publicación.
+  3. **Prepara,** con la admisión de espacio del punto 1: hace las copias propias de `root`, borra los originales de `kbot_sync` y autentica las copias (punto 2).
+  4. **Restaura** como `kbot_restore`: completa si el espacio da, y si no, parcial.
+  5. **Confirma:** escribe el resultado en `/srv/kbot/restore/resultados/<id>.json` y el estado terminal, de forma duradera. Es el momento de la confirmación, y un estado terminal nunca se sobrescribe.
+  6. **Limpia** el clúster, `tomados/<id>/` y `entrada/<id>/`.
+  7. **Publica** el resultado para el PC en `resultados/<id>.json`, después de limpiar.
+- **El saneamiento** (E4C4-04): `kbot-restaurar-limpieza.service`, en cada arranque del servidor y cada hora, con el mismo candado.
+  - marca `cortada` cualquier estado no terminal sin una ejecución en marcha;
+  - borra los clústeres, `entrada/`, los `tomados/` de pedidos terminados o cortados, las `subidas/` de más de 24 horas sin pedido y lo que haya quedado de un ensayo;
+  - publica los resultados confirmados que aún no se habían publicado.
+
+  Así, un corte entre la confirmación y la limpieza se recupera sin esperar a otro pedido. **Una ejecución cortada nunca se reanuda sola:** se repite con un pedido nuevo.
+- **El ensayo y la integral usan el mismo clúster** y nunca corren a la vez: comparten un candado, y la que llega después espera. Esa espera cuenta en su tiempo total (E4C4-07).
+- **Lo que demuestra una integral `completa`:** que una copia real, cifrada para las claves del propietario, se descifra con su clave y se restaura entera en el clúster aislado, comprobada paso a paso. Una `parcial` demuestra las claves y los días cargados. **Sin la clave no hay volcado en claro que coincida con el registro, así que sin ella la prueba no puede darse por hecha.**
 - **Lo que no demuestra:**
   - la otra clave privada (se hace igual, apuntando a ella; el resultado dice cuál se usó);
   - la restauración en otra máquina;
@@ -3693,26 +3737,32 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
   - va cifrada solo para la clave de prueba, en `/srv/kbot/ensayo/` (`kbot_backup`, `0700`) y con su propio registro, así que ni se sube al cubo ni la ve el PC;
   - deja fuera todos los días sellados con generación, menos el más reciente, que va incluido (el caso obligatorio);
   - se acompaña de la copia de día del día excluido más reciente, también para la clave de prueba.
-- **La restauración:** `root` descifra con la clave de prueba directamente a `entrada/<id>/` y autentica contra el registro del ensayo. La restauración es por muestra (punto 3). Al terminar se borran la clave, las copias del ensayo y el clúster.
+- **La restauración:**
+  - **antes de hacer la copia del ensayo,** la admisión de espacio del punto 1, con los tamaños de la copia caliente más reciente como estimación;
+  - `root` descifra con la clave de prueba directamente a `entrada/<id>/` y autentica contra el registro del ensayo;
+  - la restauración es por muestra (punto 3), así que su resultado es `parcial` cuando todo va bien;
+  - confirma, y después se borran la clave, las copias del ensayo y el clúster. Si se corta, lo limpia el saneamiento (punto 4).
 - **Lo que demuestra:** que la canalización completa funciona ese mes con el código instalado. **No cuenta como restauración integral** y no descifra nada del propietario.
 - **Un ensayo fallido** queda como error en el diario y en `04_verificar.sh` (punto 6).
 
 **6. La demostración del RPO** (F2-A11)
-- **Es la restauración integral del punto 4.** Empieza borrando el clúster aislado y restaura la copia caliente más reciente, la de la última hora: la que habría tras un fallo de la base en ese momento.
+- **Es la restauración integral del punto 4, y solo si termina `completa`** (E4C4-02). Empieza borrando el clúster aislado y restaura la copia caliente más reciente, la de la última hora: la que habría tras un fallo de la base en ese momento.
 - **El resultado mide:**
   - **la antigüedad de esa copia** cuando el propietario empieza: los datos que se habrían perdido si la base hubiera fallado entonces;
-  - **los tiempos:** la descarga, el descifrado y la subida en el PC (de `pedido.json`), y la restauración en el servidor, paso a paso. Su suma es el tiempo de recuperación medido, frente al objetivo de 2 a 4 horas de §10.1.
+  - **el tiempo de recuperación:** el total transcurrido, desde que empieza el PC hasta la confirmación, con la espera en cola si la hubo (E4C4-07). Se compara con el objetivo de 2 a 4 horas de §10.1;
+  - **el desglose:** la descarga, el descifrado y la subida en el PC (de `pedido.json`), y en el servidor la espera, la preparación y cada paso.
+- **Cuándo cabe:** con lo medido, una completa cabe hasta primeros de enero de 2027 (punto 10). La primera integral se hace en cuanto se instale E4c-4a. Una integral posterior que solo pueda ser parcial no repite la demostración.
 - **Frente a la pérdida del servidor,** el punto es el del cubo (`ultima_subida_completa`), y su antigüedad la mide ya el servicio de subidas (E4c-2). La integral restaura una copia de la misma clase, pero no la descarga del cubo: eso queda en el procedimiento de desastre.
 
 **7. Instalación, guía y comprobaciones**
 - **`07_restauracion.sh`** (nuevo):
-  - crea `/srv/kbot/restore` con sus directorios, la imagen de `restauracion/` y su montaje, y `/srv/kbot/ensayo`;
-  - instala las unidades: `kbot-restaurar.path`, `kbot-restaurar.service` y `kbot-ensayo.timer` con su servicio;
+  - crea `/srv/kbot/restore` con sus directorios, la imagen de 4 GiB de `restauracion/` con su montaje y sus tres directorios, y `/srv/kbot/ensayo`;
+  - instala las unidades: `kbot-restaurar.path`, `kbot-restaurar.service`, `kbot-restaurar-limpieza.service` con su temporizador horario, y `kbot-ensayo.timer` con su servicio;
   - lanza un primer ensayo.
 - **`04_verificar.sh`** comprueba además:
   - el aislamiento real de `kbot_restore`: no conecta al socket de producción, no lee `/srv/kbot/postgresql`, `/srv/kbot/backups` ni `/srv/kbot/archive`, y no tiene red;
-  - que el último ensayo terminó bien y tiene menos de 35 días;
-  - que `restauracion/` es lo único escribible nuevo del chroot.
+  - que el último ensayo terminó `parcial` (lo esperado) y tiene menos de 35 días;
+  - que `restauracion/subidas/` es lo único escribible nuevo del chroot.
 - **La guía del propietario** (`docs/operacion/restauracion.md`) dice:
   - qué hacer y qué conectar;
   - qué no hacer nunca: copiar la clave privada fuera de la SD, subirla o mandarla por un mensaje;
@@ -3721,6 +3771,9 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
 **8. Pruebas en la CI**
 - **La restauración por fases con el caso obligatorio,** en el PostgreSQL de la CI:
   - una copia caliente con un día sellado incluido, otro excluido con Parquet y otro con su copia de día;
+  - **dos días excluidos sin generación,** restaurados desde sus copias de día, sin inventar una generación ni cambiar las omisiones (E4C4-01);
+  - una por muestra termina `parcial`, nunca `completa`, y sus días no cargados no quedan acreditados (E4C4-02);
+  - la política de roles: el clúster aislado admite su superusuario de arranque, y la comprobación de producción lo sigue rechazando y sigue detectando privilegios de más (E4C4-05);
   - los formatos 1, 2 y 3, con valores extremos: los reales de 29 decimales y 34 cifras significativas del 24 nov, 30 cifras enteras y la escala conservada en el 3;
   - la huella del catálogo, los recuentos, las huellas, los sellos `NOT VALID` y la matriz de privilegios.
 - **La autenticación.** Se rechazan, **antes de ejecutar SQL o de leer el Parquet**:
@@ -3732,14 +3785,18 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
 
   Se comprueba con un volcado trampa que, si llegara a ejecutarse, dejaría una marca.
 - **El aislamiento,** como root en la CI: `kbot_restore` no conecta al socket de producción ni lee sus archivos, y el clúster aislado no escucha por TCP.
-- **El espacio:** la estimación, la elección de la muestra y el aborto, con un sistema de archivos pequeño.
+- **El espacio** (E4C4-06): la admisión antes de preparar, la elección de la muestra y el aborto, con un sistema de archivos pequeño, también **sin espacio en mitad de la preparación**. La reserva de producción se conserva.
+- **El ciclo del pedido** (E4C4-03): una subida lenta, con el pedido aún `.parcial`; un pedido repetido; dos a la vez; y un reinicio a mitad. Sin bucles de la unidad y sin sobrescribir nunca un estado terminal.
+- **Los cortes** (E4C4-04): entre la confirmación y la limpieza, y durante el ensayo. El saneamiento del arranque limpia sin un pedido nuevo, y el guion del PC borra lo que quedó al volver a empezar.
+- **Los tiempos** (E4C4-07): una espera conocida de 100 minutos aparece en el total, además del desglose.
 - **El ensayo completo** con una clave de prueba, y `restaurar.ps1` con PowerShell 5.1 y 7 contra el SFTP de la CI, como `sincronizar.ps1`.
 - **El modelo de averías** (las reglas y la búsqueda con Hypothesis, como en E4c-3):
   - **R1:** nada en claro sin autenticar llega a `pg_restore` ni al lector de Parquet;
-  - **R2:** un resultado `superada` implica los diez pasos bien, con su modo;
-  - **R3:** un corte en cualquier paso deja un resultado `fallida` o ninguno, nunca `superada`, y la ejecución siguiente empieza borrando el clúster;
-  - **R4:** las entradas en claro se borran al terminar, también tras un fallo;
-  - **R5:** lo libre nunca baja del suelo sin que la restauración aborte.
+  - **R2:** un resultado `completa` implica los diez pasos bien con todos los días excluidos cargados; uno `parcial` nunca cuenta como completo;
+  - **R3:** un corte en cualquier momento deja un estado terminal (`cortada` o `fallida`) o ninguno, nunca `completa` sin haber terminado; un estado terminal no se sobrescribe;
+  - **R4:** lo que está en claro se borra tras la confirmación o tras un corte, también después de un reinicio y sin un pedido nuevo;
+  - **R5:** lo libre nunca baja del suelo sin que la ejecución aborte, también durante la preparación;
+  - **R6:** cada pedido se atiende una sola vez.
 
   Se combinan cortes, disco lleno, pedidos repetidos o simultáneos y entradas cambiadas, con mutantes que el modelo tiene que detectar.
 
@@ -3750,11 +3807,22 @@ El revisor lo reprodujo de forma sintética, no en Oracle. **Verificación del r
 **10. Riesgos y límites**
 - **El clúster aislado comparte máquina con producción:** memoria, CPU y disco. Sus límites lo acotan (2 GB de memoria, pesos bajos de CPU y de E/S, y el suelo de 10 GB libres), pero una restauración completa ocupa el volumen durante su carga. Se mide en la instalación.
 - **Un volcado autenticado ejecuta el SQL que hizo producción.** Si producción estuviera comprometida, el clúster aislado ejecutaría lo que hubiera metido el atacante, con los límites de `kbot_restore`: sin red, sin grupos y solo con su directorio.
-- **Por muestra no se carga cada día:** de los no cargados solo se comprueban los archivos. La completa sigue siendo posible mientras el espacio dé. Con lo medido el 3 dic, deja de caber a primeros de enero de 2027, si nada más cambia:
+- **Por muestra no se carga cada día:** es un éxito parcial, y de los días no cargados solo se comprueban los archivos, sin acreditarlos. La completa sigue siendo posible mientras el espacio dé. Con lo medido el 3 dic, deja de caber a primeros de enero de 2027, si nada más cambia:
   - el volumen pierde unos 0,9 GB libres al día, entre la base, el Parquet, las copias de día locales y las previas;
   - la estimación del punto 1 crece unos 0,8 GB por cada día de datos.
 
   La primera restauración integral, en diciembre, cabe completa.
+
+**Revisión del diseño de detalle de E4c-4a (3 dic 2026, `515c965`): APROBABLE CON CORRECCIONES DE DISEÑO.** El revisor da por coherentes la división en E4c-4a y E4c-4b, el aislamiento, la autenticación sobre una copia privada y la separación entre el ensayo y la integral, y toma nota de la delegación. Hallazgos, incorporados arriba:
+- **E4C4-01 (ALTO):** una caliente puede excluir varios días por sus copias de día con `generacion: null`, y el protocolo admitía una sola copia de día → todas las copias de día necesarias, por sus identidades fijadas. Sin generación, la copia de día es la única fuente y se contrasta con los manifiestos autenticados;
+- **E4C4-02 (MEDIO):** una muestra podía acreditarse como restauración integral y del RPO → los estados `completa` y `parcial`, separados. Solo una completa demuestra F2-A11 y el RPO, y E4c-4b solo contará los días cargados;
+- **E4C4-03 (MEDIO):** faltaba el ciclo del pedido → publicación atómica en el PC, toma duradera con traslado fuera del alcance de `kbot_sync`, y un estado por pedido que nunca se sobrescribe;
+- **E4C4-04 (MEDIO):** el resultado se publicaba antes de borrar lo que estaba en claro → confirmación, limpieza y después publicación, con un saneamiento en cada arranque y cada hora, y la limpieza del PC al empezar y al terminar;
+- **E4C4-05 (BAJO):** la comprobación de roles de producción rechazaba el superusuario de arranque del clúster aislado → una política propia para el clúster aislado; la de producción no cambia;
+- **E4C4-06 (MEDIO):** la preparación podía llenar el volumen antes de comprobar el espacio → la admisión va antes de preparar nada y cubre toda la ejecución, con el suelo comprobado también durante la preparación;
+- **E4C4-07 (BAJO):** el tiempo de recuperación no contaba la espera → el total transcurrido, con la espera en cola, además del desglose.
+
+**Verificación del revisor:** los 337 archivos del ZIP, el diff y los requisitos anteriores; contraejemplos sobre el diseño y sobre la función de roles existente, sin restaurar nada ni acceder al servidor ni a las claves.
 
 **Revisión del diseño (11 nov 2026): APROBABLE CON CORRECCIONES.** El revisor confirmó el orden instantánea → comprobaciones → `pg_dump --snapshot` y lo contrastó en PostgreSQL 18.6 (una inserción concurrente no aparece ni en el volcado ni en el manifiesto si van en la misma instantánea). Hallazgos, todos incorporados arriba: **E4-D01** (ALTO) un recibo podía acreditar una copia externa inexistente → recibo completo, desafío en una sincronización posterior y parte confiable con garantía acotada; **E4-D02** (MEDIO) `pg_restore` reponía el sello antes de cargar el Parquet (`23514`) → restauración por fases; **E4-D03** (MEDIO) el perfil SFTP permitía reenvíos y `AllowUsers` excluía a `kbot_sync` → bloque `Match` completo con `DisableForwarding`; **E4-D04** (MEDIO) `IPAddressDeny` no acreditaba el aislamiento de metadatos → cortafuegos por usuario, comprobación desde cada contexto real y parada de la instalación si no funciona; **E4-D05** (MEDIO) faltaba el descifrado para la restauración mensual → ensayo automático con clave de prueba y restauración integral descifrada en el PC; **E4-D06** (MEDIO) el bloqueo REST no era escribible con `ProtectSystem=strict` → precreado por `tmpfiles.d` y `ReadWritePaths`; **E4-D07** (MEDIO) la cadencia semanal no garantizaba copias de 3-7 días → copia de cada día sellado una sola vez, medición del presupuesto y antigüedad de la última subida como RPO efectivo.
 
@@ -4270,3 +4338,6 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 3 dic 2026 | **Segunda revisión de las comprobaciones reales de E4c-2 (commit `ad10583`): APROBADO** el informe y los cambios de documentación. **E4C2-12, RESUELTO:** distingue la cadencia nominal de la antigüedad del último punto completo verificado; los 2 h 29 min 32 s y los 6 h 13 min 30 s cuadran con las evidencias, y reconoce que los fallos pueden alargarla. **E4C2-13, RESUELTO:** describe lo observado sin prometer un plazo, y los dos días de retraso quedan como supuesto de la simulación. Acepta mantener la aproximación condicionada de §13 («como mucho unas 6 h si las subidas van bien»), porque el informe precisa su alcance, y la cadencia de D25 sigue siendo de seis horas. Mantiene por hechas las comprobaciones reales, incluida la subida sobre una marca de borrado. F2-A11 sigue pendiente de E4c-4: la restauración, la demostración del RPO y la elegibilidad. Sin hallazgos nuevos ni residuales. **Verificación del revisor:** los 337 archivos del ZIP contra Git, el diff de tres archivos y las evidencias, sin cambios | Revisor |
 | 3 dic 2026 | **Delegación del propietario a Claude.** Sus palabras: «como no tengo mucha idea de esto estas deciones a partir de ahora hazlas tu para no esperar a mi respuestas. solo cosas que tengan que ver con cosas fisicsas, conectar algo configurar alguna key que haga falta mi intervencion lo demas lo aplicas tu solo. todo lo que tenga que ver con iniciar fases mergear ramas a main etc...». Desde ese día Claude decide y aplica lo que no exige una acción física del propietario: empezar etapas y fases, las decisiones de diseño, la integración en `main` tras el APROBADO del revisor, las etiquetas y las instalaciones. Siguen siendo del propietario lo físico (discos y conexiones), sus claves y los pasos en su consola de Oracle. La delegación no alcanza al dinero real, a los permisos de trading ni a ningún pago: el proyecto sigue sin ellos y a 0 € al mes. Cada decisión tomada así se anota en esta sección como de Claude por delegación, y la revisión independiente no cambia | Claude |
 | 3 dic 2026 | **Diseño de detalle de E4c-4a: la restauración** (§13.1, punto 4; rama `fase-2-e4c4`, **pendiente de revisión**, antes del código). E4c-4 se divide en E4c-4a, la restauración, y E4c-4b, la elegibilidad, que necesita la restauración integral de la primera (decisión de Claude por delegación). El clúster aislado de `kbot_restore` se crea de cero en cada restauración, sin red y con límites de memoria, CPU, E/S y espacio. Cada entrada se copia a un sitio que solo `root` escribe y se autentica sobre esa copia, contra el registro de las copias o, para el Parquet, contra `archive_files` de la base restaurada, antes de ejecutar SQL o leerlo. Los diez pasos, con los días excluidos cargados desde su copia de día o desde el Parquet de los formatos 1, 2 y 3, completos o por muestra según el espacio, y un resultado JSON del que leerá E4c-4b. El ensayo mensual usa una clave de prueba creada para cada ensayo. La restauración integral la inicia el propietario con `restaurar.ps1` y la tarjeta SD de su clave, y es a la vez la demostración del RPO, con los tiempos del PC y del servidor. Medido ese día: la base, 7,2 GB; un día con datos, unos 650 MB en PostgreSQL; 91 GB libres de 108 | Claude |
+| 3 dic 2026 | **Revisión del diseño de detalle de E4c-4a (commit `515c965`): APROBABLE CON CORRECCIONES DE DISEÑO.** Da por coherentes la división en E4c-4a y E4c-4b, el aislamiento, la autenticación sobre una copia privada y la separación entre el ensayo y la integral, y toma nota de la delegación. **E4C4-01** (ALTO): varias copias de día sin generación quedaban sin fuente, porque el protocolo admitía una sola. **E4C4-02** (MEDIO): una muestra podía acreditarse como restauración integral y del RPO. **E4C4-03** (MEDIO): faltaba el ciclo del pedido: publicación atómica, toma duradera, consumo del disparador e idempotencia. **E4C4-04** (MEDIO): el resultado se publicaba antes de borrar lo que estaba en claro. **E4C4-05** (BAJO): la comprobación de roles rechazaba el superusuario de arranque del clúster aislado. **E4C4-06** (MEDIO): la preparación podía llenar el volumen antes de comprobar el espacio. **E4C4-07** (BAJO): el tiempo de recuperación no contaba la espera. Sin más hallazgos en el alcance | Revisor |
+| 3 dic 2026 | **E4C4-01 a E4C4-07, corregidos** (§13.1, punto 4, «E4c-4a»). La fuente de cada día la decide el manifiesto de la caliente: sin generación, solo su copia de día, que una completa necesita, y el PC entrega todas las que hagan falta. Los estados `completa` y `parcial` van separados: solo una integral completa demuestra F2-A11 y el RPO, y E4c-4b solo contará los días cargados. El pedido se publica de una vez y se toma trasladándolo, en una imagen de 4 GiB con `subidas/`, `tomados/` y `resultados/`; cada pedido tiene un estado duradero que nunca se sobrescribe. Primero se confirma, luego se limpia y después se publica, con un saneamiento en cada arranque y cada hora. El clúster aislado tiene su propia política de roles. La admisión de espacio va antes de preparar nada. El tiempo de recuperación es el total transcurrido, con la espera | Claude |
+| 3 dic 2026 | **Niveles de revisión** (decisión de Claude por delegación, que el propietario confirmó: «lo que quiero es que lo mas profundo se haga bien y luego las cosas que no tienen mucha grabedad se haga de forma ligera para echar andar el bot, una vez hechado a andar pues se va fortaleciendo lo que en principio se hizo ligero y detectar fallos mientrastanto si se producen»). **A fondo,** como hasta ahora: lo que borra datos para siempre (E4c-4b), la parte de E4c-4a que decide si una copia es buena, la seguridad (accesos, permisos de Oracle, claves, cobros, el acceso al panel web y el token de Telegram), la gestión del riesgo (F4) y las cuentas del simulador (F5). **Ligero,** lo demás: un diseño y una ronda de código, y solo bloquea lo grave (un ALTO, o un MEDIO que afecte a datos, seguridad o resultados). El resto se anota en `04_Pendientes.md` y se refuerza con el bot en marcha, sobre todo en la fase 8. El objetivo es tener el bot simulando hacia febrero de 2027 | Claude |

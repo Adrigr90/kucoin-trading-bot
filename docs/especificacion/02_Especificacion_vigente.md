@@ -548,7 +548,7 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
   - `numeric_text` escribe el texto exacto con `format(valor, "f")` y rechaza lo que no es un `numeric` finito;
   - `numeric_from_text` lo relee y rechaza todo lo que no sea `-?[0-9]+(\.[0-9]+)?`;
   - `read_fingerprint` convierte los textos según el tipo del propio archivo, así que relee igual los formatos 1, 2 y 3;
-  - `checked_decimal(conexión, archivos, columna, precisión, escala)` comprueba en la lectura efectiva que la columna es texto y cuenta con `regexp_full_match` los valores que no caben. Devuelve el `CAST` solo si no hay ninguno, y si no, falla sin calcular.
+  - `checked_decimal(conexión, archivos, columna, precisión, escala)`, para `1 ≤ precisión ≤ 38` y `0 ≤ escala ≤ precisión`, comprueba en la lectura efectiva que la columna es texto y cuenta con `regexp_full_match` los valores que no caben. Sin sitio para cifras enteras (escala igual a precisión), delante del punto solo puede ir un `0`: `0.125` cabe en `DECIMAL(3, 3)` y `1` no (DC-07). Los decimales se cuentan tal como están escritos, también los ceros finales. Devuelve el `CAST` solo si no hay ningún valor que no quepa, y si no, falla sin calcular.
 - **`kbot/archive/archiver.py`:**
   - las columnas del archivo llevan `numeric_text`;
   - `archive_day(…, publisher=)` publica la generación, sus archivos y su estado en la transacción de la conexión que se le da. `archive_pending` le pasa la sesión del candado (residual de DC-04); en una llamada directa, la publicación va en una conexión propia;
@@ -575,7 +575,7 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
   | Las ocho sin decimales | 23.786.221 B | 23.786.221 B | 1,00 |
   | **Total** | **94.604.318 B** | **68.986.322 B** | **0,73** |
 - **Pruebas:**
-  - `tests/unit/archive/test_parquet_files.py`: los textos exactos con su escala, también con el contexto de `Decimal` cambiado; los rechazos; la lectura de DuckDB; los límites de la conversión comprobada; y las mezclas de los formatos 1, 2 y 3 en los dos órdenes, con archivos vacíos;
+  - `tests/unit/archive/test_parquet_files.py`: los textos exactos con su escala, también con el contexto de `Decimal` cambiado; los rechazos; la lectura de DuckDB; los límites de la conversión comprobada (con `(3, 3)`, `(38, 38)`, la escala cero y los tipos inválidos, DC-07); y las mezclas de los formatos 1, 2 y 3 en los dos órdenes, con archivos vacíos;
   - `tests/unit/archive/test_main.py`: los bordes de `check` y los códigos de salida;
   - `tests/unit/archive/test_measure.py` y `tests/unit/history/test_store.py`: el histórico sigue en `decimal128(38, 24)`;
   - `tests/db/test_archive.py`, contra PostgreSQL:
@@ -591,14 +591,16 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
     - **R3:** sin el candado, nada cambia;
     - **R4:** un día tiene como mucho una generación confirmada;
     - **R5:** con todo resuelto y sin averías, una ejecución lo archiva todo, sin nada más (al cerrar);
-    - **R6:** un día se da por no archivado solo si no tiene generación confirmada.
+    - **R6:** un día se da por no archivado solo si no tiene generación confirmada;
+    - **R7** (DC-06): una ejecución con el candado y la sesión viva avanza. Archiva todos los días que estaban pendientes al empezar, salvo el que su avería dejó sin publicar; da por fallidos exactamente esos días, y notifica exactamente las generaciones que publicó.
 
-    Una ejecución solo puede terminar de tres maneras: con lo archivado, con `DaysNotArchived` o con el error de la sesión perdida. Cualquier otra excepción falla. La herramienta `tools/mutantes_archivador.py` vuelve a poner, uno a uno, cinco fallos, y el modelo los caza todos con dos semillas, cada una con su base de Hypothesis limpia:
+    Una ejecución solo puede terminar de tres maneras: con lo archivado, con `DaysNotArchived` o con el error de la sesión perdida. Cualquier otra excepción falla. La herramienta `tools/mutantes_archivador.py` vuelve a poner, uno a uno, seis fallos, y la búsqueda al azar del modelo los caza todos con dos semillas, cada una con su base de Hypothesis limpia; mide aparte las trazas fijas:
     - M1, publicar con una conexión propia, el residual de DC-04 (R1);
     - M2, no preguntar si el día quedó publicado (R6);
     - M3, reconciliar con una conexión nueva (R1);
     - M4, detenerse en el primer día que falla (una excepción no prevista);
-    - M5, no retirar los huérfanos al empezar (R5).
+    - M5, no retirar los huérfanos al empezar (R5);
+    - M6, reconciliar el día fallido y detenerse con un `DaysNotArchived` válido (R7, también en la traza fija `test_trace_dc06_*`, antes de la recuperación final; DC-06).
   - `tests/ci/test_deploy.py`: el orden de la unidad y la comprobación de `04_verificar.sh`;
   - `tests/unit/pc/test_sincronizar.py`, con Windows PowerShell 5.1 en el PC y `pwsh` en la CI:
     - el BOM y los acentos de un mensaje, escritos por el propio PowerShell en un archivo UTF-8. Sin BOM, las dos pruebas fallan con 5.1;
@@ -4050,3 +4052,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 3 dic 2026 | **El residual de DC-04, corregido** (§3.9, «Formato 3 del archivo»). La generación se publica con la misma sesión que tiene el candado. Tras un fallo, esa sesión pregunta y limpia, y si se ha perdido, la ejecución se detiene sin limpiar. La ejecución siguiente solo limpia cuando consigue el candado, porque PostgreSQL no lo suelta hasta que termina el proceso, con su transacción resuelta. Pruebas: la sesión perdida en plena publicación, y una sesión anterior con el candado y la publicación pendiente, que confirma o aborta | Claude |
 | 3 dic 2026 | **Tercera revisión del diseño del formato 3 (commit `d6c041e`): APROBADO.** DC-04, RESUELTO, con su residual: la publicación va en la sesión del candado, la reconciliación se hace con esa sesión y la transacción ya resuelta, perder la sesión detiene la limpieza, y la ejecución siguiente necesita el candado antes de conservar lo confirmado o retirar lo abortado. Los cierres de DC-01, DC-02, DC-03 y DC-05 se mantienen. Sin hallazgos nuevos ni residuales. Queda E4C3-33: el código, su instalación y la comprobación real del archivo. **Verificación del revisor:** los 332 archivos del ZIP contra Git, el diff y las secciones enteras | Revisor |
 | 3 dic 2026 | **Formato 3 programado, con E4C3-34 y E4C3-35** (§3.9, «Implementado en el formato 3»; rama `fase-2-formato3-codigo`, **pendiente de revisión**). El texto exacto con su escala y la conversión comprobada. Los días que fallan no detienen a los demás y se reconcilian por identidad antes de limpiar, y `verify` va antes que `archive`. `kbot.archive check` y la comprobación de `04_verificar.sh` miran el resultado, la frescura y la completitud. El guion del PC queda con BOM, prefiere el `sftp` de OpenSSH de Windows y avisa de la frescura, de los días que faltan y del índice vacío | Claude |
+| 3 dic 2026 | **Revisión del código del formato 3 (commit `25aaddb`): APROBABLE CON CORRECCIONES.** **E4C3-34 y E4C3-35, RESUELTOS:** el BOM y los mensajes correctos en PowerShell 5.1, y el OpenSSH de Windows con `-Sftp` respetado y el `PATH` como alternativa. DC-01 a DC-05 siguen cerrados, y la publicación y la reconciliación trasladan el diseño de DC-04. **DC-06** (MEDIO): el modelo no exigía que los días sanos avanzaran en la misma ejecución. Un mutante que reconcilia el día fallido, hace `break` y devuelve un `DaysNotArchived` válido escapaba con las dos semillas; el M4 de la herramienta lo cazaba solo como excepción no prevista. **DC-07** (BAJO): `checked_decimal` rechazaba una escala igual a la precisión, como `DECIMAL(3, 3)` para `0.125`. Revisó la zona de cada uno y no ve más. **Verificación del revisor:** los 335 archivos del ZIP, el diff y las secciones; 128 pruebas locales, también las del guion con PowerShell 5.1 | Revisor |
+| 3 dic 2026 | **DC-06 y DC-07, corregidos** (§3.9, «Implementado en el formato 3»). **DC-06:** la regla R7 del modelo exige, en cada ejecución con el candado y la sesión viva, que se archiven todos los días pendientes salvo el que falló, que los fallidos sean exactamente esos y que las generaciones notificadas sean las publicadas. Hay una traza fija de dos días, y el mutante M6 (el `break`) lo cazan la búsqueda al azar y la traza, antes de la recuperación final. **DC-07:** `checked_decimal` admite `1 ≤ precisión ≤ 38` y `0 ≤ escala ≤ precisión`; con escala igual a precisión, delante del punto solo va un `0`. Pruebas con `(3, 3)`, `(38, 38)`, la escala cero y los tipos inválidos | Claude |

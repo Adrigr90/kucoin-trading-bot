@@ -24,6 +24,11 @@ The rules:
 - **R5:** once every backend has settled and no fault is left, one run archives every sealed
   day, with exactly its directories (teardown).
 - **R6:** a day is reported as not archived only if it has no confirmed generation.
+- **R7** (review DC-06): a run that gets the lock and ends with its session alive moves on. It
+  archives every day that was pending when it started, but for the one whose fault left
+  nothing published. The days it reports as failed are exactly those, and the generations it
+  reports, exactly those it published. A run that stopped after the first failure would pass
+  R2, R5 and R6, and only this rule sees it before the final recovery.
 
 A run ends in one of three ways: with what it archived, with ``DaysNotArchived``, or with the
 error of a lost session. Any other exception fails the test.
@@ -213,11 +218,14 @@ class Archiver(RuleBasedStateMachine):
         self.sound = False
         archived = {d for d, _ in self.db.confirmed.values()}
         pending = [d for d in self.db.seals if d not in archived]
-        if fault != "none" and pending:
-            self.faults = {pending[choice % len(pending)]: fault}
+        target = pending[choice % len(pending)] if fault != "none" and pending else None
+        if target is not None:
+            self.faults = {target: fault}
         before = self.tree()
+        confirmed_before = set(self.db.confirmed)
         busy = self.db.lock is not None
         lost = False
+        failed: set[date] = set()
         try:
             result = archiver.archive_pending(self.connect, self.root)  # type: ignore[arg-type]
         except archiver.DaysNotArchived as failure:
@@ -225,7 +233,8 @@ class Archiver(RuleBasedStateMachine):
             assert not set(failure.failed) & archived, (
                 "R6: a day is reported not archived only without a confirmed generation"
             )
-            result = []
+            failed = set(failure.failed)
+            result = list(failure.published)
         except psycopg.OperationalError:
             lost = True  # the session of the lock is gone: nothing more was removed
             result = []
@@ -236,6 +245,20 @@ class Archiver(RuleBasedStateMachine):
         elif not lost:
             assert self.directories() == self.confirmed_directories(), (
                 "R2: what is not a confirmed generation is removed"
+            )
+            # R7 (DC-06): the run moves on. Every day pending when it started is archived in
+            # it, but for the one whose fault left nothing published; the days reported as
+            # failed are exactly those, and the generations reported, those it published.
+            cut = fault in ("before the rename", "after the rename")
+            left = {target} if cut and target is not None else set()
+            archived = {d for d, _ in self.db.confirmed.values()}
+            assert set(pending) - left <= archived, (
+                "R7: every healthy pending day is archived in the same run"
+            )
+            assert failed == left, "R7: the days reported as failed are exactly those that failed"
+            published = {str(g) for g in (result or [])}
+            assert published == set(self.db.confirmed) - confirmed_before, (
+                "R7: the generations reported are exactly those this run published"
             )
         self.sound = True
 
@@ -287,3 +310,17 @@ class Archiver(RuleBasedStateMachine):
 
 TestArchiver = Archiver.TestCase
 TestArchiver.settings = settings(max_examples=150, stateful_step_count=25, deadline=None)
+
+
+def test_trace_dc06_a_failed_day_does_not_hold_back_the_next() -> None:
+    """DC-06, as a fixed trace: the first of two pending days fails before its rename, and the
+    second is archived in that same run (R7), before any final recovery."""
+    machine = Archiver()
+    try:
+        machine.seal()
+        machine.seal()
+        machine.run(fault="before the rename", choice=0)
+        machine.r1_a_confirmed_generation_keeps_its_bytes()
+        machine.r4_one_confirmed_generation_per_day()
+    finally:
+        machine.teardown()

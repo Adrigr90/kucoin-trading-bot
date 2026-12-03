@@ -204,17 +204,22 @@ def checked_decimal(
     scale: int = 24,
 ) -> str:
     """The DuckDB expression that turns a numeric of format 3 (its text) into
-    ``DECIMAL(precision, scale)``, returned only once every value of ``column`` in the files
-    that the query reads together is known to fit: no more integer digits than
-    ``precision - scale`` and no more decimals than ``scale``. Otherwise this raises
-    ``ValueError`` and nothing is computed, because DuckDB rounds a text with more decimals
-    when it casts it, without an error (review DC-01). Run ``check_duckdb`` on the same list
-    of files first, in the same order."""
-    if not 0 <= scale < precision <= 38:
+    ``DECIMAL(precision, scale)``, for ``1 <= precision <= 38`` and ``0 <= scale <= precision``,
+    returned only once every value of ``column`` in the files that the query reads together is
+    known to fit: no more integer digits than ``precision - scale`` and no more decimals than
+    ``scale``. With no room for integer digits (``scale == precision``), only a ``0`` may
+    stand before the point (``0.125`` fits ``DECIMAL(3, 3)``, ``1`` does not; review DC-07).
+    The decimals are counted as written, trailing zeros too: the check never assumes that a
+    digit can be dropped. Otherwise this raises ``ValueError`` and nothing is computed,
+    because DuckDB rounds a text with more decimals when it casts it, without an error
+    (review DC-01). Run ``check_duckdb`` on the same list of files first, in the same order."""
+    if not (1 <= precision <= 38 and 0 <= scale <= precision):
         raise ValueError(f"no DECIMAL({precision}, {scale}) to read the archive with")
     names = [str(path) for path in paths]
     quoted = '"' + column.replace('"', '""') + '"'
-    fits = f"-?[0-9]{{1,{precision - scale}}}" + (f"([.][0-9]{{1,{scale}}})?" if scale else "")
+    whole = precision - scale
+    integer = f"-?[0-9]{{1,{whole}}}" if whole else "-?0"
+    fits = integer + (f"([.][0-9]{{1,{scale}}})?" if scale else "")
     relation = connection.sql(f"SELECT {quoted} FROM read_parquet(?)", params=[names])  # noqa: S608
     kind = relation.limit(0).to_arrow_table().schema.field(0).type
     if not (pa.types.is_string(kind) or pa.types.is_large_string(kind)):

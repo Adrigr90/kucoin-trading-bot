@@ -331,8 +331,59 @@ def test_the_checked_conversion_is_only_for_the_text_of_format_3(tmp_path: Path)
     parquet.write(path, (Column("turnover", "numeric"),), [[(Decimal("1.5"),)]], {})
     with duckdb.connect() as conn, pytest.raises(ValueError, match="not the text of format 3"):
         parquet.checked_decimal(conn, [path], "turnover")
-    with duckdb.connect() as conn, pytest.raises(ValueError, match="no DECIMAL"):
-        parquet.checked_decimal(conn, [path], "turnover", 38, 38)
+    for precision, scale in ((0, 0), (39, 10), (3, 4), (10, -1)):
+        with duckdb.connect() as conn, pytest.raises(ValueError, match="no DECIMAL"):
+            parquet.checked_decimal(conn, [path], "turnover", precision, scale)
+
+
+def converted(path: Path, column: str, precision: int, scale: int) -> list[object]:
+    with duckdb.connect() as conn:
+        parquet.check_duckdb(conn, [path])
+        expression = parquet.checked_decimal(conn, [path], column, precision, scale)
+        rows = conn.sql(f"SELECT {expression} FROM read_parquet(?)", params=[str(path)]).fetchall()
+    return [row[0] for row in rows]
+
+
+@pytest.mark.parametrize(
+    ("precision", "values"),
+    [
+        (3, ["0.125", "-0.125", "0", "0.5", None]),
+        (38, ["0." + "1234567890" * 3 + "1234567", "-0." + "0" * 37 + "1", "0", None]),
+    ],
+    ids=["DECIMAL(3, 3)", "DECIMAL(38, 38)"],
+)
+def test_a_scale_equal_to_the_precision_takes_the_fractions_that_fit(
+    tmp_path: Path, precision: int, values: list[str | None]
+) -> None:
+    """DC-07: with no room for integer digits, only a 0 may stand before the point, and the
+    fractions, the negatives, the zero and NULL come back exact."""
+    path = tmp_path / "x.parquet"
+    rows = [(None if v is None else Decimal(v),) for v in values]
+    parquet.write(path, TEXT_COLUMNS, [rows], {})
+    assert converted(path, "turnover", precision, precision) == [
+        None if v is None else Decimal(v) for v in values
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "precision", "scale"),
+    [("1", 3, 3), ("-1.5", 3, 3), ("0.1234", 3, 3), ("1.0", 38, 38), ("1.5", 10, 0)],
+    ids=["1 in (3, 3)", "-1.5 in (3, 3)", "4 decimals in (3, 3)", "1.0 in (38, 38)", "scale 0"],
+)
+def test_what_does_not_fit_a_small_type_is_refused(
+    tmp_path: Path, value: str, precision: int, scale: int
+) -> None:
+    path = tmp_path / "x.parquet"
+    parquet.write(path, TEXT_COLUMNS, [[(Decimal("0"),), (Decimal(value),)]], {})
+    with duckdb.connect() as conn, pytest.raises(ValueError, match="1 values do not fit"):
+        parquet.checked_decimal(conn, [path], "turnover", precision, scale)
+
+
+def test_scale_zero_takes_the_integers_that_fit(tmp_path: Path) -> None:
+    path = tmp_path / "x.parquet"
+    values = ["123", "-45", "0", "9999999999"]
+    parquet.write(path, TEXT_COLUMNS, [[(Decimal(v),) for v in values]], {})
+    assert converted(path, "turnover", 10, 0) == [Decimal(v) for v in values]
 
 
 @pytest.mark.parametrize("text_first", [False, True], ids=["format 2 first", "format 3 first"])

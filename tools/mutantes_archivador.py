@@ -1,12 +1,18 @@
-"""Mutation testing of the model of the archiver (02 §3.9, format 3, DC-04): it puts back,
-one at a time, the bugs that the rules R1 to R6 of ``tests/unit/archive/test_archiver_model.py``
-must catch, and checks that the model catches each one.
+"""Mutation testing of the model of the archiver (02 §3.9, format 3, DC-04 and DC-06): it puts
+back, one at a time, the bugs that the rules R1 to R7 of
+``tests/unit/archive/test_archiver_model.py`` must catch, and checks that the model catches
+each one.
 
-Each mutant of ``src/kbot/archive/archiver.py`` is measured by the random search of the
-model, once per seed, each on a clean Hypothesis database; it is caught only if every seed
-catches it. A measure catches a mutant only when a test fails (pytest ends with 1); any other
-end (an error collecting the tests, an internal error, an interruption) measures nothing, is
-shown as ERROR, and the tool then ends with 2.
+Each mutant of ``src/kbot/archive/archiver.py`` is measured twice, apart, each time on a
+clean Hypothesis database:
+- by the random search of the model (``TestArchiver``), once per seed; it catches the mutant
+  only if every seed does;
+- by the fixed traces (``test_trace_*``).
+
+A measure catches a mutant only when a test fails (pytest ends with 1), and the line shows the
+rule that failed. Any other end (an error collecting the tests, an internal error, an
+interruption) measures nothing: it is shown as ERROR, and the tool then ends with 2. The tool
+ends with 1 if the random search lets a mutant escape.
 
 Usage, from the repository root (it restores the file byte for byte, also when stopped with
 Ctrl+C; never while another test is running on the same checkout)::
@@ -54,7 +60,7 @@ MUTANTS: list[tuple[str, list[tuple[str, str]]]] = [
         ],
     ),
     (
-        "M4 se detiene en el primer día que falla (E4C3-33)",
+        "M4 deja escapar el error del primer día que falla (E4C3-33)",
         [
             (
                 "                except Exception as error:\n",
@@ -67,22 +73,21 @@ MUTANTS: list[tuple[str, list[tuple[str, str]]]] = [
         "M5 no retira los huérfanos al empezar",
         [("        try:\n            remove_orphans(lock, root)\n", "        try:\n")],
     ),
+    (
+        "M6 reconcilia el día fallido y se detiene, con un DaysNotArchived válido (DC-06)",
+        [(EXCEPT_REMOVAL, EXCEPT_REMOVAL + "                    break\n")],
+    ),
 ]
 
 
-def measure(seed: str) -> tuple[int, str]:
+def measure(selection: str, seed: str | None = None) -> tuple[int, str]:
     shutil.rmtree(REPO / ".hypothesis", ignore_errors=True)
+    command = [sys.executable, "-m", "pytest", MODEL, "-q", "-p", "no:cacheprovider"]
+    command += ["-k", selection]
+    if seed is not None:
+        command.append(f"--hypothesis-seed={seed}")
     done = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            MODEL,
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            f"--hypothesis-seed={seed}",
-        ],
+        command,
         cwd=REPO,
         capture_output=True,
         text=True,
@@ -92,12 +97,17 @@ def measure(seed: str) -> tuple[int, str]:
     )
     # The rule that failed is the message of the AssertionError, not a line of the context of
     # the traceback, which shows other rules near it.
-    failed = re.search(r"AssertionError: (R[1-6]: [^\n]*)", done.stdout)
+    failed = re.search(r"AssertionError: (R[1-7]: [^\n]*)", done.stdout)
     rule = failed.group(1) if failed else ""
     if not rule and done.returncode == 1:
-        unexpected = re.search(r"^E\s+(\w+(?:Error|Exception|Archived)\b[^\n]*)", done.stdout, re.M)
-        rule = f"excepción inesperada: {unexpected.group(1)}" if unexpected else ""
+        rule = "una excepción no prevista: el modelo solo admite tres finales de archive_pending"
     return done.returncode, rule
+
+
+def verdict(codes: list[int]) -> str:
+    if any(code not in (0, 1) for code in codes):
+        return "ERROR"
+    return "CAZADO" if all(code == 1 for code in codes) else "ESCAPA"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -115,16 +125,17 @@ def main(argv: list[str] | None = None) -> int:
             for old, new in replacements:
                 text = text.replace(old, new)
             TARGET.write_bytes(text.encode("utf-8"))
-            results = [measure(seed) for seed in args.seeds]
-            codes = [code for code, _ in results]
-            rule = next((r for _, r in results if r), "")
-            if any(code not in (0, 1) for code in codes):
-                errors += 1
-                print(f"ERROR    {label}: salidas {codes}")
-                continue
-            caught = all(code == 1 for code in codes)
-            escaped += not caught
-            print(f"{'CAZADO ' if caught else 'ESCAPA '}  {label}: salidas {codes}  {rule[:90]}")
+            search = [measure("TestArchiver", seed) for seed in args.seeds]
+            traces = measure("trace")
+            codes = [code for code, _ in search]
+            found = verdict(codes)
+            errors += found == "ERROR" or verdict([traces[0]]) == "ERROR"
+            escaped += found == "ESCAPA"
+            rule = next((r for _, r in search if r), "")
+            print(
+                f"{label}\n    azar: {found} (salidas {codes}) {rule[:90]}\n"
+                f"    trazas: {verdict([traces[0]])} {traces[1][:90]}"
+            )
     finally:
         TARGET.write_bytes(original)
         shutil.rmtree(REPO / ".hypothesis", ignore_errors=True)

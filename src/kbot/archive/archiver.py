@@ -206,8 +206,15 @@ def archive_day(
     day: date,
     *,
     before_publish: Callable[[], None] = lambda: None,
+    publisher: psycopg.Connection | None = None,
 ) -> uuid.UUID:
-    """Writes, verifies and publishes one generation of a sealed day."""
+    """Writes, verifies and publishes one generation of a sealed day.
+
+    ``publisher`` is the connection whose transaction publishes it: ``archive_pending``
+    passes the session that holds the archiver's lock (residual of DC-04), so that while that
+    session lives nobody else publishes or removes, and the next run removes nothing before
+    it gets the lock, that is, before this publication is settled. Without it (a direct call),
+    the publication goes in a connection of its own."""
     generation = uuid.uuid4()
     day_dir = root / "market" / day.isoformat()
     temporary = day_dir / f".g{generation}.tmp"
@@ -255,7 +262,24 @@ def archive_day(
     for directory in (day_dir, day_dir.parent, root):
         parquet.sync(directory)
     before_publish()
-    with connect() as conn, conn.transaction():
+    if publisher is None:
+        with connect() as conn:
+            _publish(conn, generation, day, snapshot_at, files)
+    else:
+        _publish(publisher, generation, day, snapshot_at, files)
+    log.info("day_archived", day=day.isoformat(), generation=str(generation))
+    return generation
+
+
+def _publish(
+    conn: psycopg.Connection,
+    generation: uuid.UUID,
+    day: date,
+    snapshot_at: object,
+    files: Sequence[ArchivedFile],
+) -> None:
+    """The generation, its files and its state archivado_local, in one transaction."""
+    with conn.transaction():
         conn.execute(
             "INSERT INTO market.archive_generations (generation_id, day, schema_version,"
             " format_version, snapshot_at) VALUES (%s, %s, %s, %s, %s)",
@@ -275,8 +299,6 @@ def archive_day(
             " VALUES (%s, 'archivado_local')",
             (generation,),
         )
-    log.info("day_archived", day=day.isoformat(), generation=str(generation))
-    return generation
 
 
 def verify(connect: Connect, days: Sequence[date] | None = None) -> list[str]:
@@ -371,13 +393,17 @@ def archive_pending(connect: Connect, root: Path) -> list[uuid.UUID] | None:
     """Archives every sealed day without a generation. None if another archiver runs.
 
     A day that fails does not stop the others (E4C3-33), and nothing published is ever
-    removed (DC-04). An exception does not prove that nothing was published: a COMMIT may be
-    applied and its answer lost. So, with the lock's connection, the day is looked up first;
-    if it has a generation now, it counts as archived. Otherwise what was not published is
-    removed by identity (``remove_orphans``, which asks the database again). If the lookup or
-    the removal fails, the run stops there, without trying more days. Once every pending day
-    has been tried, ``DaysNotArchived`` names the days that failed and the generations that
-    were published. There is no cursor: every run tries again every pending day."""
+    removed (DC-04). Every generation is published by the session that holds the lock, so
+    while it lives nobody else publishes or removes. An exception does not prove that nothing
+    was published: a COMMIT may be applied and its answer lost. So that same session looks the
+    day up first, and its answer is final because its own transaction is over: if the day has
+    a generation now, it counts as archived. Otherwise what was not published is removed by
+    identity (``remove_orphans``). If the session is lost, or the lookup or the removal fails,
+    the run stops there, removing nothing more: a COMMIT in flight could still be confirmed.
+    The next run removes nothing before it gets the lock, which PostgreSQL releases only when
+    the old session's process ends, with its transaction settled. Once every pending day has
+    been tried, ``DaysNotArchived`` names the days that failed and the generations that were
+    published. There is no cursor: every run tries again every pending day."""
     require_root(root)
     with connect() as lock:
         row = lock.execute("SELECT pg_try_advisory_lock(%s)", (ARCHIVER_LOCK,)).fetchone()
@@ -400,7 +426,8 @@ def archive_pending(connect: Connect, root: Path) -> list[uuid.UUID] | None:
             failed: dict[date, str] = {}
             for day in days:
                 try:
-                    published.append(archive_day(connect, root, day))
+                    # Published by the session of the lock (residual of DC-04).
+                    published.append(archive_day(connect, root, day, publisher=lock))
                 except Exception as error:
                     # Any failure of the day (DC-04): reconciled with the database before
                     # anything else, and only then does the run go on with the next day.

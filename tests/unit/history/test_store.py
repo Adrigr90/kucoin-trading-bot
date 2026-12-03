@@ -9,6 +9,8 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from kbot.history.coverage import Request, Window
@@ -234,3 +236,18 @@ def test_a_candle_outside_the_window_or_a_window_outside_the_day_is_refused(
             everything(),
             NOW,
         )
+
+
+def test_the_history_keeps_the_decimals_of_format_2(tmp_path: Path) -> None:
+    """Format 3 of the archive (E4C3-33) does not reach the history of the PC: its writing and
+    its reading are its own (``kbot.history 1``). Its day files still hold decimal128(38, 24),
+    with synthetic candles and without downloading anything again, and read back exactly."""
+
+    written = [candle(0), candle(1, "0.000000000000000001")]
+    write_day(tmp_path, "SPOT", "BTC-USDT", DAY, WHOLE, written, everything(), NOW)
+    target, _ = paths(tmp_path, "SPOT", "BTC-USDT", DAY)
+    schema = pq.read_schema(target)
+    numeric = [c.name for c in CANDLE_COLUMNS if c.sql_type == "numeric"]
+    assert numeric and all(schema.field(n).type == pa.decimal128(38, 24) for n in numeric)
+    assert not any(c.numeric_text for c in CANDLE_COLUMNS)
+    assert read_candles(tmp_path, "SPOT", "BTC-USDT", DAY) == written

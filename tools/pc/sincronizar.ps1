@@ -252,9 +252,10 @@ if ($indice.Count -eq 0) {
         $Avisos.Add("el archivo diario del servidor no avanza: su último día archivado es el $($ordenados[-1]), de hace $edadArchivo días. Avisa a Claude")
     }
     $faltan = New-Object System.Collections.Generic.List[string]
-    for ($d = $primero; $d -le $hoy.AddDays(-5); $d = $d.AddDays(1)) {
-        $clave = $d.ToString('yyyy-MM-dd', $Inv)
-        if (-not $diasArchivados.ContainsKey($clave)) { $faltan.Add($clave) }
+    # (Variables of PowerShell ignore case: none of these names may be one of the parameters.)
+    for ($diaHorizonte = $primero; $diaHorizonte -le $hoy.AddDays(-5); $diaHorizonte = $diaHorizonte.AddDays(1)) {
+        $diaEsperado = $diaHorizonte.ToString('yyyy-MM-dd', $Inv)
+        if (-not $diasArchivados.ContainsKey($diaEsperado)) { $faltan.Add($diaEsperado) }
     }
     if ($faltan.Count -gt 0) {
         $muestra = @($faltan | Select-Object -First 10) -join ', '

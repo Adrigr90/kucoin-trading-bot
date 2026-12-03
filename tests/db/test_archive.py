@@ -14,6 +14,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import psycopg
@@ -313,13 +314,14 @@ def published_files(connect: Connect, root: Path, day: date) -> dict[str, str]:
 
 
 def the_real_archive_day_but(monkeypatch: pytest.MonkeyPatch, day: date, cut: str) -> None:
-    """``archive_day`` as it is, except for ``day``, cut at ``cut`` (DC-04)."""
+    """``archive_day`` as it is, also with the lock's session as its publisher, except for
+    ``day``, cut at ``cut`` (DC-04)."""
     real_day = archiver.archive_day
     real_sync = parquet.sync
 
-    def cut_short(connect: archiver.Connect, root: Path, this: date, **kwargs: object) -> object:
+    def cut_short(connect: archiver.Connect, root: Path, this: date, **kwargs: Any) -> object:
         if this != day:
-            return real_day(connect, root, this)
+            return real_day(connect, root, this, **kwargs)
         if cut == "before the rename":
 
             def sync(target: Path) -> None:
@@ -329,7 +331,7 @@ def the_real_archive_day_but(monkeypatch: pytest.MonkeyPatch, day: date, cut: st
 
             monkeypatch.setattr(parquet, "sync", sync)
             try:
-                return real_day(connect, root, this)
+                return real_day(connect, root, this, **kwargs)
             finally:
                 monkeypatch.setattr(parquet, "sync", real_sync)
         if cut == "after the rename":
@@ -337,16 +339,27 @@ def the_real_archive_day_but(monkeypatch: pytest.MonkeyPatch, day: date, cut: st
             def stop() -> None:
                 raise RuntimeError("the process stops before the COMMIT")
 
-            return real_day(connect, root, this, before_publish=stop)
+            return real_day(connect, root, this, before_publish=stop, **kwargs)
         if cut == "after the COMMIT":
-            real_day(connect, root, this)
+            real_day(connect, root, this, **kwargs)
             raise psycopg.OperationalError("the answer of the COMMIT was lost")
+        if cut == "session lost":
+            publisher = kwargs["publisher"]
+
+            def lose() -> None:
+                publisher.close()  # the session of the lock, gone in the middle of it
+                raise psycopg.OperationalError("the connection was lost")
+
+            return real_day(connect, root, this, before_publish=lose, **kwargs)
         raise AssertionError(cut)
 
     monkeypatch.setattr(archiver, "archive_day", cut_short)
 
 
-@pytest.mark.parametrize("cut", ["before the rename", "after the rename", "after the COMMIT"])
+CUTS = ["before the rename", "after the rename", "after the COMMIT"]
+
+
+@pytest.mark.parametrize("cut", CUTS)
 def test_a_day_cut_anywhere_never_loses_what_is_published_and_the_next_goes_on(
     connect: Connect,
     partitions: Partitions,
@@ -359,7 +372,8 @@ def test_a_day_cut_anywhere_never_loses_what_is_published_and_the_next_goes_on(
     is published only if its COMMIT was applied, and then counts as archived even though its
     answer was lost; otherwise nothing of it is left, and the next run archives it. The day
     after is archived in the same run."""
-    before, cut_day, after = date(2018, 3, 10), date(2018, 3, 11), date(2018, 3, 12)
+    month = 3 + CUTS.index(cut)  # days of their own for every case
+    before, cut_day, after = (date(2021, month, d) for d in (10, 11, 12))
     sealed_day(connect, partitions, before)
 
     def archive() -> psycopg.Connection:
@@ -396,7 +410,7 @@ def test_a_reconciliation_that_cannot_ask_the_database_stops_without_removing(
     """DC-04: when a day fails and the database cannot say whether it was published, the run
     stops there. It tries no more days and removes nothing: the directory of the day cut
     after its rename is still there for the next run to reconcile."""
-    first, second = date(2018, 4, 10), date(2018, 4, 11)
+    first, second = date(2021, 7, 10), date(2021, 7, 11)
     for day in (first, second):
         sealed_day(connect, partitions, day)
     the_real_archive_day_but(monkeypatch, first, "after the rename")
@@ -415,6 +429,65 @@ def test_a_reconciliation_that_cannot_ask_the_database_stops_without_removing(
     assert not left[0].exists(), "the next run reconciles it by identity"
     for day in (first, second):
         assert [state for _, state in generations(connect, day)] == ["archivado_local"]
+
+
+def test_the_session_of_the_lock_lost_while_publishing_stops_without_removing(
+    connect: Connect, partitions: Partitions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Residual of DC-04: the generation is published by the session of the lock. If that
+    session is lost in the middle of it, nothing can say whether the publication will be
+    confirmed, so the run stops without removing anything. Once that session has ended, the
+    next run gets the lock, sees the publication settled and archives the day."""
+    first, second = date(2021, 10, 10), date(2021, 10, 11)
+    for day in (first, second):
+        sealed_day(connect, partitions, day)
+    the_real_archive_day_but(monkeypatch, first, "session lost")
+    with pytest.raises(psycopg.OperationalError):
+        archiver.archive_pending(lambda: connect("kbot_archive"), tmp_path)
+    left = list((tmp_path / "market" / first.isoformat()).iterdir())
+    assert len(left) == 1 and left[0].name.startswith("g"), "nothing removed"
+    assert generations(connect, first) == [] and generations(connect, second) == []
+    monkeypatch.undo()
+    assert archiver.archive_pending(lambda: connect("kbot_archive"), tmp_path) is not None
+    assert not left[0].exists()
+    for day in (first, second):
+        assert [state for _, state in generations(connect, day)] == ["archivado_local"]
+
+
+@pytest.mark.parametrize("outcome", ["commit", "rollback"])
+def test_a_publication_still_pending_in_the_session_of_the_lock_is_never_removed(
+    connect: Connect, partitions: Partitions, tmp_path: Path, outcome: str
+) -> None:
+    """Residual of DC-04: a previous run whose session still holds the lock, with the
+    generation of its day inserted and not confirmed yet. The new run removes nothing while
+    that session lives. Once it ends, its publication is settled: confirmed, the generation
+    and its files are kept and the day counts as archived; aborted, its files are removed and
+    the day is archived again."""
+    day = date(2021, 11 if outcome == "commit" else 12, 10)
+    sealed_day(connect, partitions, day)
+    old = connect("kbot_archive", autocommit=False)
+    try:
+        old.execute("SELECT pg_advisory_lock(%s)", (archiver.ARCHIVER_LOCK,))
+        pending = archiver.archive_day(
+            lambda: connect("kbot_archive"), tmp_path, day, publisher=old
+        )
+        folder = tmp_path / "market" / day.isoformat() / f"g{pending}"
+        assert folder.is_dir() and generations(connect, day) == [], "not confirmed yet"
+        assert archiver.archive_pending(lambda: connect("kbot_archive"), tmp_path) is None
+        assert folder.is_dir(), "nothing removed while the old session lives"
+        if outcome == "commit":
+            old.commit()
+        else:
+            old.rollback()
+    finally:
+        old.close()
+    published = archiver.archive_pending(lambda: connect("kbot_archive"), tmp_path)
+    ((generation, state),) = generations(connect, day)
+    assert state == "archivado_local"
+    if outcome == "commit":
+        assert generation == pending and folder.is_dir() and published == []
+    else:
+        assert generation != pending and not folder.exists() and published == [generation]
 
 
 def test_an_archive_root_that_does_not_exist_is_refused_before_anything(

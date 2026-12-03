@@ -534,6 +534,43 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 
   La noche siguiente se archivan los días pendientes y se mide cuánto tarda. Hasta entonces, la completitud de `04_verificar.sh` falla con esos días, como debe. Se vuelve a pasar después, o, con el permiso del propietario, se lanza antes `kbot-archive-daily` a mano. La siguiente visita del disco externo los lleva y los verifica.
 
+**Implementado en el formato 3** [3 dic 2026, rama `fase-2-formato3-codigo`, sobre el diseño de `4dbf9dc` y con `main`; **pendiente de revisión**; con él van E4C3-34 y E4C3-35, del guion del PC]. Aplica el diseño de arriba:
+- **`kbot/archive/parquet.py`** (`FORMAT_VERSION` = `3`):
+  - `Column.numeric_text` decide el texto; sin él, la columna sigue en `decimal128(38, 24)`, como escribe el histórico del PC;
+  - `numeric_text` escribe el texto exacto con `format(valor, "f")` y rechaza lo que no es un `numeric` finito;
+  - `numeric_from_text` lo relee y rechaza todo lo que no sea `-?[0-9]+(\.[0-9]+)?`;
+  - `read_fingerprint` convierte los textos según el tipo del propio archivo, así que relee igual los formatos 1, 2 y 3;
+  - `checked_decimal(conexión, archivos, columna, precisión, escala)` comprueba en la lectura efectiva que la columna es texto y cuenta con `regexp_full_match` los valores que no caben. Devuelve el `CAST` solo si no hay ninguno, y si no, falla sin calcular.
+- **`kbot/archive/archiver.py`:**
+  - las columnas del archivo llevan `numeric_text`;
+  - `archive_pending` intenta todos los días pendientes. Tras un fallo, busca el día con la conexión del candado (`published_generation`): si quedó publicado, cuenta como archivado, y si no, `remove_orphans` retira por identidad lo no publicado. Si cualquiera de las dos cosas falla, la excepción detiene la ejecución. Al final, `DaysNotArchived` nombra los días fallidos;
+  - `pending_days` y `newest_archived_day` sirven a la comprobación.
+- **`python -m kbot.archive`:**
+  - `archive` termina con 1 y nombra cada día no archivado (`NOT ARCHIVED`);
+  - el paso nuevo `check` imprime por separado la frescura (`--max-age-days`, 5) y la completitud (`--max-pending-hours`, 6), con el problema en mayúsculas, y falla con el catálogo vacío.
+- **`kbot-archive-daily`:** `prepare`, `seal`, `verify`, `archive`. `06_externo.sh` ya la reinstala.
+- **`04_verificar.sh`:** «the daily archive: result, freshness and completeness (E4C3-33)», con el `Result` de la unidad y `kbot.archive check` como `kbot_archive`.
+- **`tools/pc/sincronizar.ps1`:**
+  - en UTF-8 con BOM (E4C3-34);
+  - sin `-Sftp`, toma `-SftpWindows` (por defecto `%SystemRoot%\System32\OpenSSH\sftp.exe`) si existe, y si no, el `sftp` del `PATH` (E4C3-35);
+  - con el índice, avisa de la frescura (más de 6 días), de los días que faltan entre el primero y hoy menos 5 (los diez primeros y cuántos más) y del índice vacío.
+- **`tools/measure_archive.py`:** escribe los decimales como texto, igual que el archivo, y la consulta del universo convierte `spread` y `mid` con `checked_decimal` en cada lista de archivos.
+- **Pruebas:**
+  - `tests/unit/archive/test_parquet_files.py`: los textos exactos con su escala, también con el contexto de `Decimal` cambiado; los rechazos; la lectura de DuckDB; los límites de la conversión comprobada; y las mezclas de los formatos 1, 2 y 3 en los dos órdenes, con archivos vacíos;
+  - `tests/unit/archive/test_main.py`: los bordes de `check` y los códigos de salida;
+  - `tests/unit/archive/test_measure.py` y `tests/unit/history/test_store.py`: el histórico sigue en `decimal128(38, 24)`;
+  - `tests/db/test_archive.py`, contra PostgreSQL:
+    - el turnover real de 29 decimales y un nocional de 30;
+    - un día sin sitio para su directorio que no detiene al siguiente;
+    - cortes antes y después del `rename` y tras un `COMMIT` aplicado con la respuesta perdida, conservando byte a byte lo ya publicado;
+    - una reconciliación sin base, que se detiene sin borrar;
+  - `tests/ci/test_deploy.py`: el orden de la unidad y la comprobación de `04_verificar.sh`;
+  - `tests/unit/pc/test_sincronizar.py`, con Windows PowerShell 5.1 en el PC y `pwsh` en la CI:
+    - el BOM y los acentos de un mensaje, escritos por el propio PowerShell en un archivo UTF-8. Sin BOM, las dos pruebas fallan con 5.1;
+    - el `sftp` de Git delante en el `PATH`, `-Sftp` respetado y la falta de OpenSSH;
+    - un día que falta en medio, avisado hasta que se archiva;
+    - los bordes de 6 y 7 días y de 4 y 5, y el índice vacío.
+
 **7. Funciones y roles** (decisión 1, con las condiciones de las dos revisiones)
 - **Tres funciones `SECURITY DEFINER` propiedad de `kbot_owner`:** `market.prepare_partitions()`, `market.seal_day(día)` y `market.retire_day(día)`.
 
@@ -3973,3 +4010,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 3 dic 2026 | **El informe de la instalación de E4c-3, integrado en `main`** por Claude, con la delegación del propietario para esta noche («todo lo que necesite mi autorizacion de mergear o integrar al proyecto te lo transpaso a ti») | Claude |
 | 3 dic 2026 | **Revisión del diseño del formato 3 (commit `0f7fd9c`): APROBABLE CON CORRECCIONES DE DISEÑO.** Aprueba el texto exacto: los decimales por columna cubrirían lo visto, pero no un tipo común, y el respaldo textual complica a los lectores. No reescribe generaciones verificadas, conserva la escala con la huella normalizada y acepta el contrato de la conversión comprobada, ligado a la columna, al tipo y a la lectura efectiva. También acepta los umbrales y dejar fuera el histórico. DC-01 y DC-02 siguen cerrados. **DC-03** (MEDIO): con días independientes, un día intermedio pendiente no hace saltar el aviso del PC, porque los posteriores avanzan; hay que separar frescura, completitud y resultado. **DC-04** (MEDIO): una excepción no demuestra que una generación no esté publicada, porque un `COMMIT` puede aplicarse y perderse su respuesta; hay que reconciliar por identidad antes de borrar y detenerse si no se puede. **DC-05** (BAJO): que KuCoin use aritmética de 128 bits es una atribución sin fuente. Revisó la zona de cada uno y no ve más. **Verificación del revisor:** los 332 archivos del ZIP y quince sondas sintéticas con DuckDB 2.0.0 y PyArrow 26.0.0 | Revisor |
 | 3 dic 2026 | **DC-03 a DC-05, corregidos** (§3.9, «Formato 3 del archivo»). **DC-03:** tres comprobaciones separadas (resultado, frescura y completitud) en `04_verificar.sh`, y en el PC dos avisos: la frescura y los días que faltan entre el primero del índice y hoy menos 5; el catálogo vacío tampoco se da por bueno. **DC-04:** tras un día fallido, se consulta con la conexión del candado si el día quedó publicado y se retira por identidad lo no publicado; si eso no se puede, se detiene sin borrar nada publicado. **DC-05:** las 34 cifras son lo observado, y la aritmética de KuCoin, una inferencia. Las respuestas a las siete preguntas y las pruebas que pidió, incorporadas | Claude |
+| 3 dic 2026 | **Formato 3 programado, con E4C3-34 y E4C3-35** (§3.9, «Implementado en el formato 3»; rama `fase-2-formato3-codigo`, **pendiente de revisión**). El texto exacto con su escala y la conversión comprobada. Los días que fallan no detienen a los demás y se reconcilian por identidad antes de limpiar, y `verify` va antes que `archive`. `kbot.archive check` y la comprobación de `04_verificar.sh` miran el resultado, la frescura y la completitud. El guion del PC queda con BOM, prefiere el `sftp` de OpenSSH de Windows y avisa de la frescura, de los días que faltan y del índice vacío | Claude |

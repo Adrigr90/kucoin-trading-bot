@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -601,3 +602,24 @@ def test_the_borders_of_freshness_and_completeness(
 def test_an_empty_catalog_is_not_taken_as_good(tmp_path: Path) -> None:
     warnings = warnings_of(tmp_path, "vacio", [])
     assert any("no tiene ning" in w for w in warnings), warnings
+
+
+def test_no_variable_of_the_script_takes_the_name_of_a_parameter() -> None:
+    """Variables of PowerShell ignore case. A loop variable ``$clave`` once took the place of
+    the parameter ``$Clave``, and every sftp of the visit got a date as its key: the fake sftp
+    ignores the key, and only the real one of the CI saw it. No assignment in the body of the
+    script may use the name of a parameter, but for the two that the script fills itself."""
+    text = SCRIPT.read_text(encoding="utf-8-sig")
+    block = re.search(r"\nparam\((.*?)\n\)\n", text, flags=re.DOTALL)
+    assert block is not None
+    parameters = {name.lower() for name in re.findall(r"\$(\w+)", block.group(1))}
+    assert {"clave", "destino", "sftp", "sftpwindows"} <= parameters
+    body = text[block.end() :]
+    assigned = re.findall(
+        r"\$(\w+)\s*=(?!=)|foreach\s*\(\s*\$(\w+)\s+in\b|for\s*\(\s*\$(\w+)\s*=",
+        body,
+        flags=re.IGNORECASE,
+    )
+    names = {name.lower() for group in assigned for name in group if name}
+    filled_by_the_script = {"sftp", "sftpwindows"}  # E4C3-35
+    assert (names & parameters) - filled_by_the_script == set()

@@ -6,7 +6,7 @@ import errno
 import os
 import re
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import duckdb
@@ -355,3 +355,56 @@ def test_the_history_of_the_pc_keeps_decimal128() -> None:
     assert Column("turnover", "numeric", numeric_text=True).arrow_type == pa.string()
     assert Column("symbol", "text", numeric_text=True).arrow_type == pa.string()
     assert Column("rows", "bigint", numeric_text=True).arrow_type == pa.int64()
+
+
+def test_the_text_of_format_3_does_not_depend_on_the_decimal_context(tmp_path: Path) -> None:
+    """With a context of 3 digits, which would round any arithmetic, the text is still the
+    value with all its digits and its scale: nothing is computed with it."""
+    path = tmp_path / "x.parquet"
+    with localcontext() as context:
+        context.prec = 3
+        parquet.write(path, TEXT_COLUMNS, [[(Decimal(v),) for v in FORMAT_3]], {})
+        assert pq.read_table(path).column(0).to_pylist() == FORMAT_3
+        assert [parquet.numeric_from_text(v) for v in FORMAT_3] == [Decimal(v) for v in FORMAT_3]
+
+
+FORMAT_1 = pa.decimal128(38, 18)
+
+
+def format_file(path: Path, kind: str, empty: bool) -> Path:
+    """A file of one format, as the archive wrote it: format 1, 2 or 3."""
+    values = [] if empty else ["1.5"]
+    if kind == "1":
+        pq.write_table(
+            pa.table({"turnover": pa.array([Decimal(v) for v in values], FORMAT_1)}), path
+        )
+    elif kind == "2":
+        parquet.write(path, (Column("turnover", "numeric"),), [[(Decimal(v),) for v in values]], {})
+    else:
+        parquet.write(path, TEXT_COLUMNS, [[(Decimal(v),) for v in values]], {})
+    return path
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("1", "3"), ("3", "1"), ("2", "3"), ("3", "2")],
+    ids=["1 then 3", "3 then 1", "2 then 3", "3 then 2"],
+)
+@pytest.mark.parametrize("empty", ["first", "second", "neither"])
+def test_files_of_different_formats_are_never_read_together(
+    tmp_path: Path, first: str, second: str, empty: str
+) -> None:
+    """DC-02 for format 3: a mix of the formats 1, 2 and 3 is refused in either order, also
+    when one of the files is empty, before anything is computed."""
+    a = format_file(tmp_path / "a.parquet", first, empty == "first")
+    b = format_file(tmp_path / "b.parquet", second, empty == "second")
+    with duckdb.connect() as conn, pytest.raises(ValueError, match="would not be read exactly"):
+        parquet.check_duckdb(conn, [a, b])
+
+
+@pytest.mark.parametrize("empty", ["first", "second", "neither"])
+def test_files_of_format_3_are_read_together(tmp_path: Path, empty: str) -> None:
+    a = format_file(tmp_path / "a.parquet", "3", empty == "first")
+    b = format_file(tmp_path / "b.parquet", "3", empty == "second")
+    with duckdb.connect() as conn:
+        parquet.check_duckdb(conn, [a, b])

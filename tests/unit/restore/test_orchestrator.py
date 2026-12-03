@@ -175,6 +175,30 @@ def test_a_sample_is_never_complete_whatever_the_restorer_says(world: World) -> 
     assert "by sample" in _published(world, ID)["error"]["mensaje"]
 
 
+@pytest.mark.parametrize("lie", ["a day not loaded", "a step that failed", "no steps"])
+def test_root_takes_no_completa_without_every_day_loaded_and_every_step(
+    world: World, lie: str
+) -> None:
+    world.upload(ID)
+
+    class Lying(FakeRunner):
+        def restore(self, request_id: str) -> int:
+            code = super().restore(request_id)
+            path = self.world.server.paths.isolated / f"{request_id}.json"
+            result = json.loads(path.read_text(encoding="utf-8"))
+            if lie == "a day not loaded":
+                result["dias"]["2026-11-22"]["estado"] = "sin_comprobar"
+            elif lie == "a step that failed":
+                result["pasos"][5]["estado"] = "fallido"
+            else:
+                del result["pasos"]
+            path.write_text(json.dumps(result), encoding="utf-8")
+            return code
+
+    assert orchestrator.handle(world.server, Lying(world), ID) == "fallida"
+    assert "without every day loaded" in _published(world, ID)["error"]["mensaje"]
+
+
 def test_without_space_even_for_a_sample_nothing_is_prepared(world: World) -> None:
     world.upload(ID)
     world.free_bytes = world.server.margin  # less than any estimate on top of the margin

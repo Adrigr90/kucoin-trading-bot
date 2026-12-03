@@ -108,6 +108,10 @@ def _uid(user: str) -> int | None:
 
 
 def _own(path: Path, group: str, mode: int) -> None:
+    # chmod follows a link: a link here, where only root writes, would hand its mode to
+    # whatever it points at. kbot_sync cannot make one (its SFTP refuses links); never trusted.
+    if path.is_symlink():
+        raise Refused(f"{path.name}: a link where only root writes")
     if _as_root():
         import grp
 
@@ -656,6 +660,21 @@ def verdict(
     if estado == "completa" and (prepared.sample or code != 0):
         message = f"a result completa from a run by sample or that ended with {code}"
         return _ended(request_id, prepared.kind, "fallida", "restauracion", message)
+    if estado == "completa":
+        # Every excluded day of the authenticated manifest loaded, and every step well.
+        reported = result.get("dias") if isinstance(result.get("dias"), dict) else {}
+        missing = [
+            e["dia"]
+            for e in _excluded(prepared.manifest)
+            if not (
+                isinstance(reported.get(e["dia"]), dict)
+                and reported[e["dia"]].get("estado") == "cargado"
+            )
+        ]
+        passed = [s.get("estado") for s in result.get("pasos", []) if isinstance(s, dict)]
+        if missing or passed != ["bien"] * 9 + ["no_aplica"]:
+            message = f"a result completa without every day loaded ({missing}) or every step"
+            return _ended(request_id, prepared.kind, "fallida", "restauracion", message)
     return result
 
 

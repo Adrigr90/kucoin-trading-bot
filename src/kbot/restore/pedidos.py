@@ -165,6 +165,8 @@ def confirm(paths: Paths, request_id: str, result: dict[str, Any]) -> None:
 def clean(paths: Paths, request_id: str) -> None:
     """Step 4: the inputs of the request, plain, in the image and in the restore area."""
     for directory in (paths.taken / request_id, paths.inputs / request_id):
+        if directory.is_symlink():  # never followed: the link itself goes
+            directory.unlink()
         shutil.rmtree(directory, ignore_errors=True)
 
 

@@ -523,7 +523,13 @@ class Runner(orchestrator.Runner):
         plan = json.loads((paths.inputs / request_id / "plan.json").read_text())
         print("dias", json.dumps(sorted(plan["copias_de_dia"])))
         result = paths.isolated / f"{request_id}.json"
-        result.write_text(json.dumps({"formato": "kbot-restauracion-1", "estado": "completa"}))
+        steps = [{"paso": n, "estado": "bien"} for n in range(9)]
+        result.write_text(json.dumps({
+            "formato": "kbot-restauracion-1",
+            "estado": "completa",
+            "dias": {"2015-05-02": {"estado": "cargado"}},
+            "pasos": steps + [{"paso": 9, "estado": "no_aplica"}],
+        }))
         os.chown(result, restorer.pw_uid, restorer.pw_gid)
         return 0
 

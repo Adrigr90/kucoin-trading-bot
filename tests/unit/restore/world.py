@@ -325,12 +325,17 @@ class FakeRunner(Runner):
         if self.no_result:
             return 1
         estado = self.claim or ("parcial" if plan["muestra"] else "completa")
+        manifest = json.loads(Path(plan["caliente"]["manifiesto"]).read_text(encoding="utf-8"))
         result = {
             "formato": "kbot-restauracion-1",
             "estado": estado,
             "parquet": sorted(plan["parquet"]),
             "bytes_cluster": 4096,
             "copia": {"nombre": "what kbot_restore says"},
+            # What the ten steps report when they go well; by sample, it says so per day.
+            "dias": {e["dia"]: {"estado": "cargado"} for e in manifest["dias_excluidos"]},
+            "pasos": [{"paso": n, "estado": "bien"} for n in range(9)]
+            + [{"paso": 9, "estado": "no_aplica"}],
         }
         (paths.isolated / f"{request_id}.json").write_text(json.dumps(result), encoding="utf-8")
         if estado == "completa" and not plan["muestra"]:

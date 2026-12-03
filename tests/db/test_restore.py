@@ -227,18 +227,24 @@ def _tool(name: str) -> str:
 
 
 def _identity(tmp_path: Path) -> tuple[Path, Path]:
-    """A throwaway identity and the recipients file of its public key, never the owner's."""
-    identity = tmp_path / "keys" / "test.txt"
-    identity.parent.mkdir()
-    subprocess.run([_tool("age-keygen"), "-o", str(identity)], check=True, capture_output=True)
-    public = next(
-        x.split(": ")[1]
-        for x in identity.read_text(encoding="utf-8").splitlines()
-        if x.startswith("# public key: ")
-    )
-    recipients = identity.parent / "recipients.txt"
-    recipients.write_text(public + "\n", encoding="utf-8")
-    return identity, recipients
+    """Two throwaway identities, never the owner's, as every copy needs a principal and a
+    recovery recipient; the first one decrypts. Returns it and the recipients file."""
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    public = []
+    for name in ("principal", "recovery"):
+        identity = keys / f"{name}.txt"
+        subprocess.run([_tool("age-keygen"), "-o", str(identity)], check=True, capture_output=True)
+        public.append(
+            next(
+                x.split(": ")[1]
+                for x in identity.read_text(encoding="utf-8").splitlines()
+                if x.startswith("# public key: ")
+            )
+        )
+    recipients = keys / "recipients.txt"
+    recipients.write_text("\n".join(public) + "\n", encoding="utf-8")
+    return keys / "principal.txt", recipients
 
 
 def _plain(identity: Path, copy: local.Copy, out: Path) -> Path:

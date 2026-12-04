@@ -107,6 +107,14 @@ def test_07_and_04_check_what_each_identity_can_do() -> None:
     assert "kbot-restaurar-ejecutar@sonda.service" in verify
     assert '"$python" -m kbot.restore comprobar' in verify
     assert "restauracion/subidas" in verify and "restauracion/tomados" in verify
+    # What the probe and the rehearsal wrote, by their unit and the second they started:
+    # systemd unloads a finished instance that nothing references, with its InvocationID,
+    # and the filter by it showed nothing on the server (installation of 3 Dec 2026).
+    for script in (install, verify):
+        assert "_SYSTEMD_INVOCATION_ID" not in script
+        assert "_SYSTEMD_UNIT=kbot-restaurar-ejecutar@sonda.service" in script
+        assert '--since "@$since"' in script
+    assert "_SYSTEMD_UNIT=kbot-ensayo.service" in install
 
 
 # As root: the lines of 07_restauracion.sh that prepare the image of restauracion/, as for

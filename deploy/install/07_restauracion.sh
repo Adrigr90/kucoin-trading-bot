@@ -121,9 +121,12 @@ probe="$chroot/restauracion/tomados/sonda"
 install -d -o root -g kbot_restore -m 0750 "$probe"
 install -o root -g kbot_restore -m 0640 /dev/null "$probe/prueba"
 probed=0
+# What the probe wrote, by its unit and the second it started: systemd unloads a finished
+# instance that nothing references, and its InvocationID with it.
+since="$(date +%s)"
 systemctl start kbot-restaurar-ejecutar@sonda.service || probed=1
-invocation="$(systemctl show -p InvocationID --value kbot-restaurar-ejecutar@sonda.service)"
-journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" | grep -E '^(OK|FAIL) ' || true
+journalctl --no-pager -o cat _SYSTEMD_UNIT=kbot-restaurar-ejecutar@sonda.service \
+  --since "@$since" | grep -E '^(OK|FAIL) ' || true
 rm -rf "$probe"
 if [[ $probed -ne 0 ]]; then
   echo "the restore unit is not isolated as designed: stopping before any rehearsal" >&2
@@ -136,11 +139,11 @@ systemctl start kbot-restaurar-limpieza.service
 systemctl enable --now kbot-restaurar.path kbot-restaurar-limpieza.timer kbot-ensayo.timer
 systemctl list-timers kbot-restaurar-limpieza.timer kbot-ensayo.timer --no-pager
 
-step "a first rehearsal, by sample, with test keys (it takes minutes)"
+step "a first rehearsal, by sample, with test keys (it took an hour on 3 Dec 2026)"
 rehearsed=0
+since="$(date +%s)"
 systemctl start kbot-ensayo.service || rehearsed=1
-invocation="$(systemctl show -p InvocationID --value kbot-ensayo.service)"
-journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" | tail -n 5
+journalctl --no-pager -o cat _SYSTEMD_UNIT=kbot-ensayo.service --since "@$since" | tail -n 5
 "$python" -m kbot.restore comprobar || rehearsed=1
 if [[ $rehearsed -ne 0 ]]; then
   echo "the first rehearsal did not end parcial: see its result in $restore/resultados" >&2

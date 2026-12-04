@@ -11,8 +11,12 @@ compartment, and the SDK the instance principal. The policy gives that principal
 
 The rule of B30 stays: the memory according to Oracle, at least 25 %, never with artificial
 load. Oracle reclaims an idle instance only when CPU, network and memory are all below 20 %
-over 7 days, so the memory alone at 25 % is enough. The network is kept in bytes: Oracle
-does not document how it turns it into a percentage.
+over 7 days, so the memory alone at 25 % is enough. Whether it holds is decided minute by
+minute, not by a percentile (E4D-01): of the 10,080 minutes of the window, at least 95 % must
+have a value of at least 25 %, a minute without a value counts against, and no run of bad
+minutes may pass 6 hours. The 95th percentile, the mean and the extremes are kept as
+information. The network is kept in bytes: Oracle does not document how it turns it into a
+percentage.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import os
 import sys
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,11 +36,13 @@ from typing import Any
 DIRECTORY = Path("/var/lib/kbot-metricas")
 REGION = "eu-frankfurt-1"
 NAMESPACE = "oci_computeagent"
-METRICS = ("CpuUtilization", "MemoryUtilization", "NetworksBytesIn", "NetworksBytesOut")
+MEMORY = "MemoryUtilization"
+METRICS = ("CpuUtilization", MEMORY, "NetworksBytesIn", "NetworksBytesOut")
 WINDOW = timedelta(days=7)  # by the minute, Monitoring returns up to 7 days
 MINUTES = 7 * 24 * 60
-COVERAGE = 0.9  # the check: at least this share of the minutes of the memory
-MEMORY_FLOOR = 25.0  # the rule of B30, with margin over the 20 % of Oracle
+MEMORY_FLOOR = 25.0  # a good minute: at least this, with margin over the 20 % of Oracle
+GOOD_SHARE = 0.95  # of the minutes of the window
+LONGEST_BAD = 6 * 60  # minutes in a row without a good value, at most
 FRESH = timedelta(hours=36)
 KEEP_DAYS = 90
 METADATA = "http://169.254.169.254/opc/v2/instance/"
@@ -44,6 +50,9 @@ POLICY = (
     "Allow dynamic-group 'Default'/'kbot-servidor' to read metrics in tenancy "
     "where target.metrics.namespace='oci_computeagent'"
 )
+
+Point = tuple[datetime, float]
+Fetch = Callable[[str, str, datetime, datetime], list[list[Point]]]
 
 
 class MetricsError(Exception):
@@ -66,7 +75,8 @@ class Summary:
     maximo: float
 
 
-def summarize(values: list[float]) -> Summary | None:
+def summarize(points: list[Point]) -> Summary | None:
+    values = [value for _, value in points]
     if not values:
         return None
     return Summary(
@@ -75,6 +85,45 @@ def summarize(values: list[float]) -> Summary | None:
         media=sum(values) / len(values),
         minimo=min(values),
         maximo=max(values),
+    )
+
+
+@dataclass(frozen=True)
+class Sustained:
+    """The memory minute by minute over the window (E4D-01)."""
+
+    buenos: int  # with a value of at least the floor
+    bajos: int  # with a value under the floor
+    sin_dato: int  # without any value
+    tramo_malo_mas_largo: int  # minutes in a row that are low or without a value
+    cumple: bool
+
+
+def sustained(points: list[Point], start: datetime) -> Sustained:
+    """Each minute of the window that begins at ``start`` is good only with a value of at least
+    the floor: a minute without a value counts against, like a low one."""
+    values: dict[int, float] = {}
+    for instant, value in points:
+        slot = int((instant - start).total_seconds() // 60)
+        if 0 <= slot < MINUTES:
+            values[slot] = value
+    good = low = longest = run = 0
+    for slot in range(MINUTES):
+        value = values.get(slot)
+        if value is not None and value >= MEMORY_FLOOR:
+            good += 1
+            run = 0
+            continue
+        if value is not None:
+            low += 1
+        run += 1
+        longest = max(longest, run)
+    return Sustained(
+        buenos=good,
+        bajos=low,
+        sin_dato=MINUTES - good - low,
+        tramo_malo_mas_largo=longest,
+        cumple=good >= math.ceil(GOOD_SHARE * MINUTES) and longest <= LONGEST_BAD,
     )
 
 
@@ -91,11 +140,7 @@ def query(metric: str, instance: str) -> str:
     return f'{metric}[1m]{{resourceId = "{instance}"}}.mean()'
 
 
-Point = tuple[datetime, float]
-Fetch = Callable[[str, str, datetime, datetime], list[list[Point]]]
-
-
-def combine(metric: str, series: list[list[Point]]) -> list[float]:
+def combine(metric: str, series: list[list[Point]]) -> list[Point]:
     """One value per minute: the bytes of several series (one per network interface, if
     Oracle gives them apart) are added; a percentage is averaged."""
     minutes: dict[datetime, list[float]] = {}
@@ -104,19 +149,16 @@ def combine(metric: str, series: list[list[Point]]) -> list[float]:
             minutes.setdefault(instant, []).append(value)
     add = metric.startswith("NetworksBytes")
     return [
-        sum(values) if add else sum(values) / len(values) for _, values in sorted(minutes.items())
+        (instant, sum(values) if add else sum(values) / len(values))
+        for instant, values in sorted(minutes.items())
     ]
 
 
-def fetch(
-    fetcher: Fetch, compartment: str, instance: str, end: datetime
-) -> dict[str, Summary | None]:
-    """Each metric's minutes of the window that ends at ``end``, summarized."""
+def fetch(fetcher: Fetch, compartment: str, instance: str, end: datetime) -> dict[str, list[Point]]:
+    """Each metric's minutes of the window that ends at ``end``."""
     start = end - WINDOW
     return {
-        metric: summarize(
-            combine(metric, fetcher(compartment, query(metric, instance), start, end))
-        )
+        metric: combine(metric, fetcher(compartment, query(metric, instance), start, end))
         for metric in METRICS
     }
 
@@ -152,28 +194,34 @@ def oracle_client() -> Fetch:
     return call
 
 
-def _filename(day: date) -> str:
-    return f"{day.isoformat()}.json"
-
-
-def write(
-    directory: Path, read_at: datetime, instance: str, found: dict[str, Summary | None]
-) -> Path:
-    """The reading of the day, written to a temporary file, synced and renamed."""
-    record = {
+def record(read_at: datetime, instance: str, found: dict[str, list[Point]]) -> dict[str, Any]:
+    """What a reading keeps: each metric summarized, and the memory minute by minute."""
+    start = read_at - WINDOW
+    summaries = {name: summarize(points) for name, points in found.items()}
+    return {
         "leida": read_at.isoformat(),
-        "desde": (read_at - WINDOW).isoformat(),
+        "desde": start.isoformat(),
         "hasta": read_at.isoformat(),
         "instancia": instance,
         "minutos_de_la_ventana": MINUTES,
         "metricas": {
-            name: None if summary is None else summary.__dict__ for name, summary in found.items()
+            name: None if summary is None else asdict(summary)
+            for name, summary in summaries.items()
         },
+        "memoria_sostenida": asdict(sustained(found.get(MEMORY, []), start)),
     }
-    path = directory / _filename(read_at.date())
+
+
+def _filename(day: date) -> str:
+    return f"{day.isoformat()}.json"
+
+
+def write(directory: Path, reading: dict[str, Any]) -> Path:
+    """The reading of the day, written to a temporary file, synced and renamed."""
+    path = directory / _filename(datetime.fromisoformat(reading["leida"]).date())
     temporary = path.with_suffix(".tmp")
     with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(record, handle, indent=2, sort_keys=True)
+        json.dump(reading, handle, indent=2, sort_keys=True)
         handle.write("\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -204,32 +252,28 @@ def newest(directory: Path) -> dict[str, Any] | None:
         readings.append(path)
     if not readings:
         return None
-    record: dict[str, Any] = json.loads(max(readings).read_text(encoding="utf-8"))
-    return record
+    found: dict[str, Any] = json.loads(max(readings).read_text(encoding="utf-8"))
+    return found
 
 
 def check(directory: Path, now: datetime) -> list[str]:
-    """The problems the check of 04_verificar.sh reports."""
-    record = newest(directory)
-    if record is None:
+    """The problems the check of 04_verificar.sh reports: an old reading, or memory that was
+    not sustained over its 7 days."""
+    reading = newest(directory)
+    if reading is None:
         return [f"no reading of Oracle's metrics in {directory}"]
     problems = []
-    read_at = datetime.fromisoformat(record["leida"])
+    read_at = datetime.fromisoformat(reading["leida"])
     if now - read_at > FRESH:
         problems.append(f"the newest reading is from {read_at.isoformat()}, {now - read_at} ago")
-    memory = record["metricas"].get("MemoryUtilization")
-    if memory is None:
-        problems.append("the newest reading has no minute of MemoryUtilization")
-        return problems
-    if memory["minutos"] < COVERAGE * MINUTES:
+    memory = reading["memoria_sostenida"]
+    if not memory["cumple"]:
         problems.append(
-            f"MemoryUtilization covers {memory['minutos']} of the {MINUTES} minutes of 7 days "
-            f"(at least {COVERAGE:.0%})"
-        )
-    if memory["p95"] < MEMORY_FLOOR:
-        problems.append(
-            f"the 95th percentile of MemoryUtilization over 7 days is {memory['p95']:.1f} %, "
-            f"under {MEMORY_FLOOR:.0f} % (B30: never artificial load; D01 applies)"
+            f"{MEMORY} was not sustained over 7 days: {memory['buenos']} of {MINUTES} minutes "
+            f"at {MEMORY_FLOOR:.0f} % or more (at least {GOOD_SHARE:.0%}), {memory['bajos']} "
+            f"under it, {memory['sin_dato']} without a value, and the longest run of bad "
+            f"minutes {memory['tramo_malo_mas_largo']} (at most {LONGEST_BAD}). B30: never "
+            "artificial load; D01 applies"
         )
     return problems
 
@@ -241,8 +285,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("leer", help="read the last 7 days and write the reading of the day")
     commands.add_parser("comprobar", help="the check of 04_verificar.sh")
     arguments = parser.parse_args(argv)
-    now = datetime.now(UTC).replace(second=0, microsecond=0)
     if arguments.command == "leer":
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
         try:
             instance = metadata("id")
             compartment = metadata("compartmentId")
@@ -250,22 +294,27 @@ def main(argv: list[str] | None = None) -> int:
         except MetricsError as error:
             print(f"FAIL {error}", file=sys.stderr)
             return 1
-        path = write(arguments.dir, now, instance, found)
+        reading = record(now, instance, found)
+        path = write(arguments.dir, reading)
         prune(arguments.dir, now.date())
-        for name, summary in found.items():
+        for name, summary in reading["metricas"].items():
             text = (
                 "no data"
                 if summary is None
-                else (f"{summary.minutos} min, p95 {summary.p95:.2f}, media {summary.media:.2f}")
+                else (
+                    f"{summary['minutos']} min, p95 {summary['p95']:.2f}, "
+                    f"media {summary['media']:.2f}, mínimo {summary['minimo']:.2f}"
+                )
             )
             print(f"{name}: {text}")
+        print(f"memoria sostenida: {reading['memoria_sostenida']}")
         print(f"written: {path}")
         return 0
     problems = check(arguments.dir, datetime.now(UTC))
     for problem in problems:
         print(f"FAIL {problem}")
     if not problems:
-        print("OK   Oracle's memory of the instance, 95th percentile of 7 days, at least 25 %")
+        print("OK   Oracle's memory of the instance, sustained over 7 days at 25 % or more")
     return 1 if problems else 0
 
 

@@ -4,8 +4,8 @@ Para el propietario. Son dos pasos en la consola de Oracle, **una sola vez**, qu
 
 **Para qué sirven:**
 - Oracle puede recuperar una instancia gratuita que considere inactiva: si durante 7 días la CPU, la red y la memoria están las tres por debajo del 20 % (B30).
-- **El servidor leerá cada día las métricas que ve Oracle** de los últimos 7 días, y su comprobación avisa si la memoria baja del 25 %. Para eso necesita un permiso de solo lectura, que es el paso 1.
-- **La alarma** te escribe un correo si la memoria baja del 25 %, aunque el servidor esté parado. Es el paso 2.
+- **El servidor leerá cada día las métricas que ve Oracle** de los últimos 7 días, minuto a minuto, y su comprobación avisa si la memoria no se mantuvo al menos al 25 %. Un minuto sin dato cuenta en contra, así que también ve si el servidor estuvo parado. Para eso necesita un permiso de solo lectura, que es el paso 1.
+- **La alarma** te escribe un correo si la memoria baja del 25 % durante una hora seguida. Es el paso 2. **No avisa si el servidor se para**: entonces no hay datos, y la falta de datos no es un valor bajo.
 
 Nada de esto cuesta dinero: las lecturas y los correos están dentro de lo gratuito de Oracle.
 
@@ -42,7 +42,7 @@ Nada de esto cuesta dinero: las lecturas y los correos están dentro de lo gratu
 4. En **Trigger rule** (regla de disparo):
    - **Operator** (operador): **less than** (menor que);
    - **Value** (valor): `25`;
-   - **Trigger delay minutes** (retraso): `1440`, que es un día. Si la consola no admite tanto, pon el máximo que admita y dímelo.
+   - **Trigger delay minutes** (retraso): `60`, el máximo que admite una alarma.
 5. En **Define alarm notifications** (avisos), **Destination service**: **Notifications**. Pulsa **Create a topic** (crear un tema):
    - **Topic name** (nombre del tema): `kbot-avisos`;
    - **Subscription protocol** (protocolo): **Email** (correo);

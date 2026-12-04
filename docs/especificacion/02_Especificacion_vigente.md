@@ -1777,13 +1777,13 @@ Las referencias se guardan **exactas** y todo lo que las usa parte del valor exa
 
 #### 6.9.14 Casos de referencia nuevos
 
-Resueltos a mano y comprobados por un segundo camino independiente, con fracciones exactas de Python. Los parámetros son sintéticos, solo para la prueba, y no son los de D22: $s_{min}=0{,}0005$, $\kappa=2$ y $k_{ATR}=0{,}5$; libros con 5 unidades base en el primer nivel, sin impacto para estas cantidades; $E_{liq}=10.000$ y $R_{max}=50$.
+Resueltos a mano y comprobados por un segundo camino independiente, con fracciones exactas de Python. Los parámetros son sintéticos, solo para la prueba, y no son los de D22: $s_{min}=0{,}0005$, $\kappa=2$ y $k_{ATR}=0{,}48$; libros con 5 unidades base en el primer nivel, sin impacto para estas cantidades; $E_{liq}=10.000$ y $R_{max}=50$.
 
 | ID | Caso | Resultado |
 |---|---|---|
-| **RC17** | **Spot ETH-USDT, largo:** bid 2.999,9 y ask 3.000; stop 2.940; comisión 0,1 %; $ATR_{1m}$ 1,47; paso 0,0001 | $s_e$ = 0,000245; $s_x^{est}$ = 0,0005; $L_u$ = 68,145; **$Q$ = 0,7337**, porque 0,7338 daría 50,0048; $R_{plan}$ = 49,9979865 |
-| **RC18** | **Futures XBTUSDTM, largo:** $m$ = 0,001; bid 59.999,9 y ask 60.000; stop 59.100; comisión 0,06 %; $ATR_{1m}$ 29,55; $n_f$ = 3 y $\rho^{proy}$ = 0,0001; tramo 1 ($MMR$ 0,004) y $LFR^{mod}$ = 2 × 0,0006 = 0,0012, así que $r^{mod}$ = 0,0052; $b_d$ 0,001, $g$ 0,002 y $m_{safe}$ 0,1 | $s_e$ = 0,00024625; $s_x^{est}$ = 0,0005; $L_c$ = 1,033785; **$N$ = 48**; $R_{plan}$ = 49,62168; $P^{est}_{liq}$ = 18,0940… → **18,1**; barrera 19,91 → **20**; $P^{peor}_x$ = 58.893,15 → **58.893,1**; cumple |
-| **RC19** | **Futures XBTUSDTM, corto:** bid 60.000 y ask 60.000,1; stop 60.900; $ATR_{1m}$ 30,45; lo demás como RC18; $\rho_{sig}$ = +0,0001, que cobra el corto, y $q_{95}$ = 0,0001 | $s_e$ = 0,00025375; $\rho^{proy}$ = 0,0001, por $q_{95}$ sin signo; $L_c$ = 1,036485; **$N$ = 48**; $R_{plan}$ = 49,75128; $P^{est}_{liq}$ = 119.361,05… → **119.361**; barrera **107.424,9**; $P^{peor}_x$ = 61.113,15 → **61.113,2**; cumple |
+| **RC17** | **Spot ETH-USDT, largo:** bid 2.999,9 y ask 3.000; stop 2.940; comisión 0,1 %; $ATR_{1m}$ 1,53125; paso 0,0001 | $s_e$ = 0,000245; $s_x^{est}$ = 0,0005; $L_u$ = 68,145; **$Q$ = 0,7337**, porque 0,7338 daría 50,0048; $R_{plan}$ = 49,9979865 |
+| **RC18** | **Futures XBTUSDTM, largo:** $m$ = 0,001; bid 59.999,9 y ask 60.000; stop 59.100; comisión 0,06 %; $ATR_{1m}$ 30,78125; $n_f$ = 3 y $\rho^{proy}$ = 0,0001; tramo 1 ($MMR$ 0,004) y $LFR^{mod}$ = 2 × 0,0006 = 0,0012, así que $r^{mod}$ = 0,0052; $b_d$ 0,001, $g$ 0,002 y $m_{safe}$ 0,1 | $s_e$ = 0,00024625; $s_x^{est}$ = 0,0005; $L_c$ = 1,033785; **$N$ = 48**; $R_{plan}$ = 49,62168; $P^{est}_{liq}$ = 18,0940… → **18,1**; barrera 19,91 → **20**; $P^{peor}_x$ = 58.893,15 → **58.893,1**; cumple |
+| **RC19** | **Futures XBTUSDTM, corto:** bid 60.000 y ask 60.000,1; stop 60.900; $ATR_{1m}$ 31,71875; lo demás como RC18; $\rho_{sig}$ = +0,0001, que cobra el corto, y $q_{95}$ = 0,0001 | $s_e$ = 0,00025375; $\rho^{proy}$ = 0,0001, por $q_{95}$ sin signo; $L_c$ = 1,036485; **$N$ = 48**; $R_{plan}$ = 49,75128; $P^{est}_{liq}$ = 119.361,05… → **119.361**; barrera **107.424,9**; $P^{peor}_x$ = 61.113,15 → **61.113,2**; cumple |
 | **RC20** | **La condición falla solo por el slippage de estrés** (el ejemplo sintético de F4-AL-03, con la tasa de la condición dada como dato, $r$ = 0,0046): corto con $X$ = 0,5, entrada 100, margen 50, stop 180, $F^{proy}$ 0,45, $b_d$ 0,01, $g$ 0,02, $m_{safe}$ 0,01, tick 0,01 | $P^{est}_{liq}$ = 198,188… → 198,18; barrera 196,1982 → **196,19**. Con $s_x^{est}$ = 0,01, $P^{peor}_x$ = 187,2: **cumple**. Con 0,07, 198: **no cumple** |
 | **RC21** | **La cuantización de F4-AL-04 y F4E2-04** | $R_{plan}$ exacto = 0,43557977003949296496 → **0,435579770039492965**, cuantizado una vez desde su expresión exacta. Sumar el $C^{salida}$ ya cuantizado daría …966, y la regla lo prohíbe |
 | **RC22** | **El modelo de liquidación decide** (posición sintética a 50x, como el ejemplo oficial): $X$ = 1, entrada 30.000, margen 600, sin funding, $m_{safe}$ 0,001, tick 0,1; la peor salida empeora un 0,5 % el stop. Largo con stop 29.723,6; corto con stop 30.268,7 | **Largo:** $P^{peor}_x$ = 29.574,9. Con $r$ = 0,0046 (el $MMR+LFR$ del ejemplo oficial), $P_{liq}$ = 29.535,9 y la barrera 29.565,4359 → **29.565,5**: cumpliría. Con $r^{mod}$ = 0,0052, 29.553,7 y la barrera 29.583,2537 → **29.583,3**: **no cumple**. **Corto:** $P^{peor}_x$ = 30.420,1. Con 0,0046, 30.459,8 y la barrera 30.429,3402 → **30.429,3**: cumpliría. Con 0,0052, 30.441,7 y la barrera 30.411,2583 → **30.411,2**: **no cumple** |
@@ -1834,6 +1834,21 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **No decide** si una intención se aprueba, ni aplica D27, D13, D20 ni el rechazo de las ampliaciones. Tampoco mueve estados: todo eso es F4-E3.
 - **No fija** los valores de los parámetros: eso es F4-E4.
 - **No construye la foto** ni guarda nada: eso es la F5.
+
+#### 6.9.17 Implementado en F4-E2 [código del 4 dic 2026, rama `fase-4-e2`, **pendiente de revisión**; nivel a fondo]
+
+**Dónde:** `src/kbot/risk/`, con los módulos de §6.9.1, y las pruebas de §6.9.15 en `tests/unit/risk/`: 95 pruebas, con las propiedades de Hypothesis.
+
+**Precisiones de la implementación** (decisiones de Claude por delegación, para la revisión):
+- **Las entradas de los casos de referencia.** El ATR llega en coma flotante y entra por su valor binario exacto (§6.9.4). 1,47, 29,55 y 30,45 no son exactos en binario, y darían cifras distintas de las de §6.9.14. Por eso los casos usan $k_{ATR}$ = 0,48 con $ATR_{1m}$ = 1,53125, 30,78125 y 31,71875, que sí son exactos. Los productos $k_{ATR}\cdot ATR$ (0,735, 14,775 y 15,225) y todos los resultados son los mismos.
+- **El diferencial y el ATR que faltan:**
+  - una entrada necesita bid y ask frescos y un ATR; sin ellos, no hay cantidad;
+  - en una posición abierta, un diferencial que no es fresco o un ATR que falta se omiten, como un libro no válido, y actúa el suelo $s_{min}$. La traza lo marca (`diferencial_no_fresco`, `atr_ausente`).
+- **$L^{est}$ en Spot.** La peor salida es $P_s\,(1-(g+s_x^{est}))$, sin $b_d$, que es del mark de Futures. Por eso una entrada de Spot también necesita su $g_{1m}$. El slippage de estrés está en el precio de la peor salida, y a ese precio solo se añade la comisión, para no contarlo dos veces.
+- **Un precio de valoración de 0** (Spot más allá de $\tau_{indet}$) da un riesgo futuro igual al funding proyectado, 0 en Spot, sin evaluar el slippage, que dividiría por 0 (F4-AL-05).
+- **La comprobación de que la cantidad es la mayor.** La bisección devuelve `next_step_fits`: si la cantidad siguiente cabría. Las pruebas exigen que sea falso.
+- **$\tau_{pend}$** se cuenta en segundos enteros, hacia arriba.
+- **Los redondeos** de `kbot.core.decimal` siguen escribiendo su suceso en el registro del proceso, además de la traza.
 
 ## 7. Simulador
 
@@ -5292,3 +5307,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Tercera revisión del diseño de F4-E2 (commit `8934d10`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E2-03, F4E2-09, F4E2-10, F4E2-11 y F4E2-12, RESUELTOS. **F4E2-13** (MEDIO): la historia podía cubrir lo pendiente y no la ventana de $q_{95}$. **F4E2-14** (BAJO): una aceptación invertía el signo del funding contabilizado | Revisor |
 | 4 dic 2026 | **F4E2-13 y F4E2-14, corregidos** (§6.9.6). La ventana de $W_\rho$ se comprueba aparte: sin su historia, $\rho^{proy}=cap_{abs}$ con `ventana_sin_historia`, sin reducir nunca el denominador. Al contabilizar, el margen y el resultado cambian en $-\varphi_k$, con las cuatro combinaciones de dirección y signo | Claude |
 | 4 dic 2026 | **Cuarta revisión del diseño de F4-E2 (commit `22a0558`): APROBADO.** F4E2-13 y F4E2-14, RESUELTOS, y se mantienen los cierres de F4E2-01 a F4E2-12. El código se revisa aparte | Revisor |
+| 4 dic 2026 | **Código de F4-E2** (§6.9.17; rama `fase-4-e2`, pendiente de revisión; nivel a fondo): `kbot.risk` (foto, parámetros, cuantización y traza, costes y comisiones, funding, valoración, cantidad, modelo de liquidación, riesgo y capacidades, referencias, cierres y medidas) con 95 pruebas, entre ellas RC9 a RC13 y RC17 a RC22, la pureza y las propiedades. Los casos de referencia usan ATR exactos en binario, con los mismos resultados | Claude |

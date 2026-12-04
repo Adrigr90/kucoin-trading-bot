@@ -2798,6 +2798,113 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **Latencia (punto 90) y B14 a desde el servidor:** `tools/kucoin_latency.py`, con el cliente guardado de E1: p50 y p99 de 100 peticiones GET dentro del presupuesto, y las pruebas de contrato de E1 ejecutadas desde la región.
 - **Consumo (punto 83, F2-A12):** un temporizador cada 5 min anota CPU, memoria y disco de cada servicio (`systemd-cgtop`, cgroups) en `/var/log/kbot/consumo.csv`; las 72 h seguidas se evalúan en E5 con el grabador en marcha.
 
+**Diseño de detalle de E4d** [4 dic 2026, rama `fase-2-e4d`, **pendiente de revisión**, antes del código. Nivel ligero (§18, «Niveles de revisión»): no toca el guardián de metadatos, ni la base, ni las copias].
+
+**Cambia tres cosas del resumen de arriba,** por decisión de Claude con la delegación del propietario:
+- **La lectura de las métricas de Oracle la hace el servidor cada día,** no el propietario cada dos. Él solo hace dos pasos en la consola, una vez.
+- **La latencia se mide con dos rutas que ya están en la lista blanca.** No hay ruta de la hora del servidor, y no se añade ninguna.
+- **«Las pruebas de contrato desde la región»** son una grabación nueva hecha en el servidor y comprobada en el PC, porque el servidor no tiene las herramientas de desarrollo.
+
+**1. El consumo (punto 83, F2-A12)**
+- **La unidad:** `kbot-consumo.timer`, cada 5 minutos (`OnCalendar=*:0/5`), lanza `kbot-consumo.service`:
+  - `Type=oneshot`, con `DynamicUser=yes`: no hay usuario nuevo que comprobar, y el guardián de metadatos lo rechaza como a cualquier usuario no exento;
+  - sin red (`IPAddressDeny=any`), con la misma protección que las demás unidades, `MemoryMax=64M` y `Nice=10`;
+  - escribe solo en su `LogsDirectory=kbot`, que es `/var/log/kbot`.
+- **Qué lee.** Solo archivos legibles por cualquier usuario, así que no necesita privilegios:
+  - **de cada servicio de una lista fija,** si su cgroup existe en ese momento: `usage_usec` de `cpu.stat`, `memory.current` y `memory.peak`, en `/sys/fs/cgroup/system.slice/<unidad>/`. La lista: `svc-ingest`, `postgresql@18-main`, `kbot-backup`, `kbot-upload`, `kbot-archive-daily`, `kbot-archive-externo`, `kbot-ensayo`, `kbot-ensayo-copia`, el slice de `kbot-restaurar-ejecutar@` y el agente de Oracle (`snap.oracle-cloud-agent.oracle-cloud-agent`);
+  - **de la máquina:**
+    - los contadores de CPU de `/proc/stat`;
+    - `MemTotal`, `MemAvailable`, `Cached` y `Shmem` de `/proc/meminfo`;
+    - `/proc/loadavg`, y `some avg60` de `/proc/pressure/cpu`, `memory` e `io`;
+    - los sectores leídos y escritos del disco de `/srv/kbot`, de `/proc/diskstats`;
+    - los bytes de la interfaz de red que no es `lo`, de `/proc/net/dev`;
+    - el espacio libre de `/` y de `/srv/kbot` (`statvfs`).
+  - **Medido en el servidor el 4 dic:** el núcleo 7.0 tiene `memory.peak`, pero `svc-ingest` no tiene `io.stat`. Por eso la E/S se mide solo para la máquina.
+- **El formato:** CSV largo, una fila por medida: `instante,ambito,medida,valor`.
+  - El instante es el de la muestra, en UTC ISO 8601, y el valor es entero.
+  - Los contadores van tal cual: las diferencias las calcula el resumen.
+  - Hay un archivo por día UTC, `/var/log/kbot/consumo-AAAA-MM-DD.csv`.
+  - Cada muestra se añade de una vez y se sincroniza. El resumen ignora una última línea incompleta.
+- **La retención:** cada ejecución borra los archivos de más de 35 días. Ocuparán del orden de 1 MB al día: es una estimación de unas 40 filas de unos 60 bytes cada 5 minutos, y se mide al instalar.
+- **Lo que no ve:** un servicio que empieza y termina entre dos muestras. La CPU de cada ejecución ya la anota systemd en el diario («Consumed … CPU time»), y E5 la leerá de allí.
+- **El resumen:** `python -m kbot.ops consumo --desde … --hasta …`. Solo lee los CSV, y da por ámbito:
+  - la CPU media y la máxima entre muestras seguidas, en % de un núcleo, y la de la máquina;
+  - la memoria máxima y el pico;
+  - la presión;
+  - lo que creció lo ocupado en el disco.
+
+  Si un contador baja, porque el servicio se reinició, ese intervalo no cuenta: nunca da negativo. La evaluación de las 72 h es de E5.
+
+**2. La latencia (punto 90) y B14 a desde el servidor**
+- **La herramienta:** `tools/kucoin_latency.py`, con el cliente guardado de E1 (`KucoinRestClient`): solo GET, solo la lista blanca, sin claves y con su limitador.
+- **Qué mide:** dos rutas que ya están en la lista blanca:
+  - `uta.v2.kline` de Spot (`BTC-USDT`, velas de 1 minuto de la última hora, peso 3);
+  - `futures.mark_price` (`XBTUSDTM`, peso 3).
+- **Cómo:**
+  - 100 peticiones de cada ruta, en serie y con 1 s entre ellas: 300 de peso en unos 100 s por mercado;
+  - anota el mínimo de `gw-ratelimit-remaining` que vea, para mostrar el margen frente al presupuesto público;
+  - mide con `time.perf_counter_ns`, desde antes de enviar hasta leer la respuesta entera.
+- **Qué da, por ruta:**
+  - las respuestas correctas, y los errores con su código;
+  - p50, p90, p99 y el máximo, en milisegundos. Es el percentil de rango más cercano: con 100 respuestas, p99 es la 99.ª menor.
+
+  Las respuestas con error no cuentan en los percentiles y se listan aparte.
+- **Dónde:** en el servidor, como unidad transitoria (`systemd-run --wait --pipe`) con `DynamicUser=yes`, red y la misma protección. `/opt/kbot` es legible por cualquier usuario (comprobado el 4 dic). También desde el PC del propietario, como comparación desde Madrid, con la misma herramienta.
+- **B14 a desde Frankfurt:**
+  - `tools/record_kucoin.py --out <directorio temporal>` graba en el servidor, en la misma clase de unidad transitoria;
+  - lo grabado se copia al PC, y allí se pasan contra ello las pruebas de contrato. `tests/contract/conftest.py` acepta `KBOT_FIXTURES` para leer ese directorio;
+  - la grabación de Frankfurt no sustituye a la del repositorio.
+- No hace falta instalar nada para esto: `tools/` ya está en `/opt/kbot`.
+
+**3. La inactividad (B30, F2-A13)**
+- **El propietario, una vez, en la consola**, con una guía nueva paso a paso (`docs/operacion/metricas_oracle.md`):
+  1. **Añade a la política del grupo dinámico una sentencia de solo lectura** de las métricas de Compute:
+     `Allow dynamic-group 'Default'/'kbot-servidor' to read metrics in tenancy where target.metrics.namespace='oci_computeagent'`.
+     `read metrics` cubre `SummarizeMetricsData`, y `target.metrics.namespace` es una variable admitida para ese recurso [H: referencia de políticas de Monitoring de Oracle, leída el 4 dic].
+  2. **Crea la alarma por correo:** `MemoryUtilization[1h].mean() < 25`, con el retraso de disparo más largo que admita, hasta un día, y un tema de Notifications y su correo. La alarma avisa aunque el servidor esté parado. Los correos gratuitos son 1.000 al mes [H: recursos Always Free, leído el 4 dic].
+- **El servidor, cada día:**
+  - `kbot-metricas.timer`, a las 05:15 UTC, lanza `kbot-metricas.service` como `kbot_upload`. Es el único usuario de servicio al que el guardián deja llegar a los metadatos (E4-D04), así que el guardián no cambia;
+  - no tiene acceso a la base, y su red es la de `kbot-upload`;
+  - del servicio de metadatos lee el OCID de la instancia y el de su compartimento;
+  - con el firmante de la instancia, pide a Monitoring de Frankfurt (`SummarizeMetricsData`) los últimos 7 días, al minuto, de `CpuUtilization`, `MemoryUtilization`, `NetworksBytesIn` y `NetworksBytesOut` de esa instancia. Al minuto, Monitoring devuelve hasta 7 días [H: referencia de MQL, leída el 4 dic];
+  - calcula de cada métrica el percentil 95 (de rango más cercano), la media y cuántos minutos hay;
+  - lo escribe en `/var/lib/kbot-metricas/AAAA-MM-DD.json`, su `StateDirectory`, y conserva los de 90 días.
+  - **El coste:** unos 40.000 puntos leídos al día, frente a los mil millones al mes gratuitos [H: recursos Always Free].
+  - **La red no se pasa a %:** Oracle no documenta cómo la calcula [P, B30]. Se anotan los bytes.
+- **La regla no cambia:** la memoria según Oracle, al menos al 25 %, sin carga artificial; si no llega, D01.
+  - Se compara el percentil 95 de los 7 días.
+  - Oracle solo reclama si la CPU, la red y la memoria están las tres por debajo del 20 % (B30), así que la memoria al 25 % basta.
+- **F2-A13 queda demostrado** con la primera lectura que cubra 7 días con la memoria al menos al 25 %, y `04_verificar.sh` lo vigila cada día. El agente de Oracle corre desde que se creó la instancia, así que la primera lectura ya debería cubrir 7 días: se verá al instalar.
+- **La correlación con `/proc/meminfo`,** que aclara qué cuenta `MemoryUtilization` [P], la hace E5 con los dos registros: el de Oracle al minuto y el del consumo cada 5 minutos.
+- **Lo medido del lado del servidor** (4 dic, 00:03 UTC, `free -b`): 12,5 GB de memoria, 4,6 GB usados y 7,9 GB disponibles, un 37 % sin contar la caché. Lo que dé Oracle está por medir.
+
+**4. Comprobaciones nuevas de `04_verificar.sh`**
+- **El consumo:** la última muestra tiene menos de 15 minutos, y no hay archivos de más de 35 días.
+- **Las métricas:**
+  - la última lectura tiene menos de 36 horas;
+  - cubre al menos el 90 % de los 10.080 minutos de la memoria;
+  - y su percentil 95 es al menos el 25 %.
+
+**5. La instalación:** `08_operacion.sh`, nuevo.
+- Instala las dos unidades y sus temporizadores, y hace una muestra y una lectura.
+- La lectura necesita antes la sentencia de la política. Si aún no está, el guion lo dice y termina con error en ese paso.
+- La latencia y la grabación las lanza Claude a mano después, y van al informe de la instalación.
+
+**6. Pruebas en la CI**
+- **El muestreo,** sobre árboles falsos de `/sys/fs/cgroup` y `/proc`, con unidades que aparecen y desaparecen; el CSV, la última línea incompleta y la retención.
+- **El resumen:** la CPU a partir de los contadores, con un reinicio en medio que no da negativo.
+- **La latencia:** un cliente falso con tiempos fijos, los percentiles y los errores.
+- **Las métricas:** un cliente de Monitoring falso; el percentil 95, la cobertura y el archivo. Un error de permisos da un mensaje claro: falta la sentencia de la política.
+- **Las unidades,** con `systemd-analyze verify`, y los pasos de `08` y de `04`.
+
+**7. Quién hace qué**
+- **El propietario:** la sentencia de la política y la alarma, en la consola, con la guía.
+- **Claude:** el resto, y el informe de la instalación, con:
+  - la latencia desde Frankfurt y desde Madrid;
+  - B14 a desde Frankfurt;
+  - la primera lectura de las métricas;
+  - y las primeras 24 h de consumo.
+
 **6. Quién hace qué**
 - **El propietario, en la consola de Oracle, guiado paso a paso:** confirmar la cuota de A1 de su cuenta; crear la instancia y el volumen, la lista de seguridad con su IP, el grupo dinámico, la política, el cubo con su política de ciclo de vida y la alarma; generar las dos claves SSH en su PC (administrador y `kbot_sync`); guardar las claves privadas de `age` en el disco externo y en papel. Entrega a Claude: IP pública, OCID de la instancia y del compartimento, espacio de nombres y nombre del cubo. **Nunca entrega claves ni contraseñas.**
 - **Claude:** los guiones y unidades del repositorio, probados en la CI (sintaxis, `systemd-analyze verify`, copia y restauración por fases en el PostgreSQL de la CI con el caso obligatorio del paso 3, cifrado con `age`, recibos y desafíos, política de retención simulada), y su ejecución en el servidor según P-E4-1.
@@ -4448,3 +4555,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 3 dic 2026 | **Segunda revisión del código de E4c-4a (commit `be5994d`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E4C4-09, E4C4-10 y E4C4-12, RESUELTOS. **E4C4-13** (MEDIO): el resultado del servidor quedaba disponible en `resultados/` antes de confirmarse su estado terminal, y un corte entre las dos escrituras lo cambiaba de `completa` a `cortada` |
 | 3 dic 2026 | **E4C4-13, corregido** (§13.1, punto 4, «Implementado en E4c-4a»). El resultado espera en privado (`pedidos/<id>.resultado`), se escribe después el estado terminal, y solo entonces se ofrece en `resultados/`, tras volver a escribir los dos de forma duradera; un resultado ofrecido no cambia nunca. Con el corte inyectado entre las dos escrituras y el fallo de `fsync` como pruebas, también para el ensayo, y una regla más en el modelo de averías: ningún lector ve un resultado que no sea el de un estado terminal confirmado, ni ve cambiar uno |
 | 3 dic 2026 | **Tercera revisión del código de E4c-4a (commit `b2b0903`): APROBADO.** E4C4-13, RESUELTO. **E4C4-14** (BAJO, a pendientes, no bloquea): la oferta de un resultado que ya existía no se vuelve a sincronizar en el reintento, y si se perdiera tras un reinicio no se repondría; el estado terminal y el resultado privado se conservan. E4C4-11 sigue en pendientes. Quedan la instalación, la restauración integral con la clave del propietario (F2-A11) y E4c-4b |
+| 4 dic 2026 | **Diseño de detalle de E4d: operación y medición** (§13.1, punto 5; rama `fase-2-e4d`, **pendiente de revisión**, antes del código; nivel ligero). El consumo, cada 5 minutos y sin red, desde los cgroups y `/proc`. La latencia y B14 a desde Frankfurt, con dos rutas de la lista blanca y una grabación nueva comprobada en el PC. La inactividad: el servidor lee cada día de Monitoring 7 días al minuto de sus métricas, como `kbot_upload`, sin cambiar el guardián; el propietario solo añade una sentencia de solo lectura a la política y crea la alarma por correo. Sustituye la lectura del propietario cada dos días (decisión de Claude por delegación) | Claude |

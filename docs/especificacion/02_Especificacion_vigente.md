@@ -995,6 +995,17 @@ $$E_{mercado} = 10.000 + Res + \sum_A(q_A P^{obs}_A - spot\_cost_A) + \sum_{p\in
 
 **Estados:** especificado · validado mediante pruebas: 0 · implementado: 0.
 
+**Fase 4 (4 dic 2026).** Alcance **APROBADO** (`09_Fase4_Alcance.md` del paquete). **Decisiones de Claude por delegación** (P-F4-1 a P-F4-11; texto en `03`):
+- D27 = **B2**;
+- D13: alejar el stop, prohibido siempre;
+- D20: por activo base y dirección, con Spot y Futures juntos;
+- sin ampliaciones: la puerta las rechaza (§6.6 se conserva para cuando una ficha las pida);
+- D08: corte a las 00:00 UTC, sin cierres automáticos en el 2 % y petición al propietario en el 10 %;
+- D21: sin reducción automática, con el riesgo residual declarado;
+- D14 y D34: solo medidas hasta la F8; D15: sin filtros en la F4; D07: aceptada.
+
+D22 y D30 se fijan en F4-E4. Los apartados 6.1 a 6.7 conservan el texto de la Fase 0: donde dicen que una de estas decisiones está pendiente, rige la decisión, y los diseños de la F4, desde §6.8, la recogen en su lugar.
+
 | Hallazgo | Tema | Estado | Dónde |
 |---|---|---|---|
 | R01 | Pérdida diaria del 2 % y posiciones abiertas | **Resuelto.** El cierre automático adicional de posiciones queda **pendiente de decisión del propietario** (D08) | 6.5.2 |
@@ -4789,3 +4800,8 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Tercera revisión del código de E5 (commit `53ff93b`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E5-06, RESUELTO. E5-11, parcial: el diario se publicaba aunque `journalctl` fallara | Revisor |
 | 4 dic 2026 | **El diario, publicado solo entero** (E5-11): `copy_journal` propaga el fallo de `journalctl` y del filtro, probado con un `journalctl` simulado | Claude |
 | 4 dic 2026 | **Cuarta revisión del código de E5 (commit `18970ff`): APROBADO.** E5-06 a E5-13, resueltos. Quedan la extracción definitiva, el informe y las decisiones | Revisor |
+| 4 dic 2026 | **Alcance de la Fase 4** (`09_Fase4_Alcance.md` del paquete), a petición del propietario («sí, adelanta el diseño de la Fase 4»): la F4 como biblioteca pura con su contrato (la foto, la decisión y la evaluación sin intención); la capa transaccional, con el ledger, en la F5; cuatro etapas (verificaciones, cálculo, puerta y estados, calibración) y F4-A1 a F4-A12 | Claude |
+| 4 dic 2026 | **Primera revisión previa del alcance de la Fase 4: APROBABLE CON CORRECCIONES DE ALCANCE.** F4-AL-01: un límite puede saltar sin ninguna intención. F4-AL-02: la calibración no protegía las particiones reservadas. F4-AL-03: la justificación de D21 era incompleta. F4-AL-04: productos exactos de más de 18 decimales no se podían serializar. F4-AL-05 (BAJO): algunas propiedades tenían un dominio excesivo | Revisor |
+| 4 dic 2026 | **F4-AL-01 a F4-AL-05, corregidos** en el alcance: la evaluación sin intención con su estado siguiente y sus efectos; las ventanas autorizadas de la calibración (el desarrollo y lo grabado desde el 19 nov a las 22:10 UTC), con registro, huellas y un lector espía; la reevaluación de §6.3 con todas sus entradas y el riesgo residual de D21; las cuantizaciones de costes y magnitudes de riesgo; y las propiedades por dominio | Claude |
+| 4 dic 2026 | **Segunda revisión previa del alcance de la Fase 4: APROBADO.** F4-AL-01 a F4-AL-05, RESUELTOS, sin hallazgos nuevos | Revisor |
+| 4 dic 2026 | **Decisiones de la Fase 4** (Claude, por delegación; P-F4-1 a P-F4-11, texto en `03`, resumen en §6.0): D27 = B2; D13, D20, sin ampliaciones, D08, D21, D14, D34, D15 y D07. Empieza F4-E1 en la rama `fase-4-e1` | Claude |

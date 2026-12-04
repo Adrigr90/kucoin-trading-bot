@@ -22,6 +22,7 @@ percentage.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import os
@@ -127,6 +128,16 @@ def sustained(points: list[Point], start: datetime) -> Sustained:
     )
 
 
+def series(points: list[Point], start: datetime) -> list[float | None]:
+    """One slot per minute of the window, in order, with its value or None."""
+    slots: list[float | None] = [None] * MINUTES
+    for instant, value in points:
+        slot = int((instant - start).total_seconds() // 60)
+        if 0 <= slot < MINUTES:
+            slots[slot] = value
+    return slots
+
+
 def metadata(path: str, opener: Callable[..., Any] = urllib.request.urlopen) -> str:
     """One text value of the instance metadata (version 2, with its header)."""
     request = urllib.request.Request(  # noqa: S310 - the fixed link-local address
@@ -154,11 +165,25 @@ def combine(metric: str, series: list[list[Point]]) -> list[Point]:
     ]
 
 
+def per_minute(points: list[Point]) -> list[Point]:
+    """Oracle gives NetworksBytesIn and NetworksBytesOut as counters that only grow
+    (observed when E4d was installed: hundreds of GB). Each minute keeps what the counter
+    grew since the minute before; a pair that is not one minute apart, or where the
+    counter went down (a restart), gives nothing."""
+    return [
+        (after, value - before_value)
+        for (before, before_value), (after, value) in itertools.pairwise(points)
+        if after - before == timedelta(minutes=1) and value >= before_value
+    ]
+
+
 def fetch(fetcher: Fetch, compartment: str, instance: str, end: datetime) -> dict[str, list[Point]]:
     """Each metric's minutes of the window that ends at ``end``."""
     start = end - WINDOW
     return {
-        metric: combine(metric, fetcher(compartment, query(metric, instance), start, end))
+        metric: (per_minute if metric.startswith("NetworksBytes") else list)(
+            combine(metric, fetcher(compartment, query(metric, instance), start, end))
+        )
         for metric in METRICS
     }
 
@@ -209,6 +234,13 @@ def record(read_at: datetime, instance: str, found: dict[str, list[Point]]) -> d
             for name, summary in summaries.items()
         },
         "memoria_sostenida": asdict(sustained(found.get(MEMORY, []), start)),
+        # The series itself, for the correlation of E5 with /proc (E4D-03): one value per
+        # minute of the window from its start, None where Oracle gave none.
+        "serie_memoria": {
+            "desde": start.isoformat(),
+            "paso_s": 60,
+            "valores": series(found.get(MEMORY, []), start),
+        },
     }
 
 

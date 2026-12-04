@@ -65,16 +65,16 @@ Definiciones completas en `09_Fase4_Alcance.md` §6, en el paquete de contexto.
 | ID | Criterio | Pruebas | Estado |
 |---|---|---|---|
 | F4-A1 | B9 (a), B10, B11, B27, B28 y B29: cita oficial fechada, o no verificadas con su regla conservadora; la liquidación, con el modelo declarado de la simulación | `02` §6.8; `docs/kucoin/riesgo.md` | F4-E1: **APROBADO** en la cuarta revisión (`4e189cd`), con F4E1-01 a F4E1-05 resueltos. B27 (M2) y B11, cerradas; B9 (a), con el modelo declarado de la simulación; B10, B28 y B29, con sus reglas |
-| F4-A2 | Los límites salen de `config.risk_limits` con su huella; ninguno repetido en el código | — | Pendiente (F4-E2) |
-| F4-A3 | Tamaño de las entradas: casos de referencia, regla de la cantidad, nunca hacia arriba, $R_{plan}\le R_{max}$ cuantizado y bordes | — | Pendiente (F4-E2) |
+| F4-A2 | Los límites salen de `config.risk_limits` con su huella; ninguno repetido en el código | `tests/unit/risk/test_purity_and_properties.py` | F4-E2: **APROBADO** en `33dd2c4` (diseño en `22a0558`) |
+| F4-A3 | Tamaño de las entradas: casos de referencia, regla de la cantidad, nunca hacia arriba, $R_{plan}\le R_{max}$ cuantizado y bordes | `tests/unit/risk/test_reference_cases.py`, `test_purity_and_properties.py`, `test_missing_data_and_borders.py` | F4-E2: **APROBADO** en `33dd2c4` (diseño en `22a0558`) |
 | F4-A4 | Stop frente a liquidación: RC13, el corto oficial si existe, $\lambda$, la reevaluación con todas sus entradas, y la condición como separación de precios, no como orden de los sucesos (la traza del gap, en la F5) | — | Pendiente (F4-E2 y F4-E3) |
-| F4-A5 | Riesgo y valoración: RC10, RC11 y RC12, riesgo positivo con precio, valoración degradada sin inventar, sin doble conteo | — | Pendiente (F4-E2) |
+| F4-A5 | Riesgo y valoración: RC10, RC11 y RC12, riesgo positivo con precio, valoración degradada sin inventar, sin doble conteo | `tests/unit/risk/test_reference_cases.py`, `test_valuation_and_exposure.py` | F4-E2: **APROBADO** en `33dd2c4` (diseño en `22a0558`) |
 | F4-A6 | Límites del 2 % y del 10 % en su frontera, también sin intenciones; efectos, corte, heartbeat, recuperación y `HALT_DD` | — | Pendiente (F4-E3) |
 | F4-A7 | La puerta: cada motivo de rechazo, fail-closed, decisiones P-F4 y determinismo | — | Pendiente (F4-E3) |
 | F4-A8 | Modelo de averías: reglas tras cada paso y mutantes detectados | — | Pendiente (F4-E3) |
 | F4-A9 | Parámetros de D22 y D30 con informe, ventanas autorizadas, huellas, lector espía y cobertura de $b_d$ | — | Pendiente (F4-E4) |
-| F4-A10 | Biblioteca sin base, sin red y sin reloj | — | Pendiente (F4-E2) |
-| F4-A11 | Contrato con la F5 escrito; cuantizaciones declaradas y serialización canónica sin más redondeos | — | Pendiente (F4-E2 y F4-E3) |
+| F4-A10 | Biblioteca sin base, sin red y sin reloj | `tests/unit/risk/test_purity_and_properties.py` | F4-E2: **APROBADO** en `33dd2c4` (diseño en `22a0558`) |
+| F4-A11 | Contrato con la F5 escrito; cuantizaciones declaradas y serialización canónica sin más redondeos | `tests/unit/risk/test_quantize_and_form.py` | F4-E2: la foto, la cuantización y la traza, **APROBADAS** en `33dd2c4`; la decisión y la evaluación, en F4-E3 |
 | F4-A12 | Coste 0 € | — | Pendiente |
 
 Los resultados de la CI los comunica el propietario o los lee Claude en GitHub; el revisor independiente los contrasta con el código en cada revisión, pero no sustituyen a una auditoría de todos los puntos de parada posibles.

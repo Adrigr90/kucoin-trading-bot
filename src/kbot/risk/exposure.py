@@ -64,6 +64,7 @@ class OpenRisk:
     funding: ProjectedFunding
     quality: Quality
     flags: tuple[str, ...] = field(default=())
+    metadata_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,7 @@ def _open_risk(
             NO_FUNDING,
             "cota_inferior",
             ("no_determinable",),
+            metadata_version=instrument.metadata.version,
         )
     price = point.value
     fee = taker_fee(instrument, params)
@@ -140,6 +142,7 @@ def _open_risk(
             funding=projected,
             quality=quality,
             flags=tuple(flags),
+            metadata_version=instrument.metadata.version,
             **extra,
         )
 

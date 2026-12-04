@@ -92,6 +92,7 @@ class PositionValue:
     closing_cost: Decimal
     quality: Quality
     flags: tuple[str, ...] = field(default=())
+    metadata_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,7 @@ def value_account(
                 up18(cost, reason="c_est", trace=trace),
                 cost_quality,
                 cost_flags,
+                metadata_version=instrument.metadata.version,
             )
         )
 
@@ -227,6 +229,7 @@ def value_account(
                     Decimal(0),
                     "cota_inferior",
                     ("no_determinable",),
+                    metadata_version=instrument.metadata.version,
                 )
             )
             continue
@@ -248,6 +251,7 @@ def value_account(
                 up18(cost, reason="c_est", trace=trace),
                 cost_quality,
                 cost_flags,
+                metadata_version=instrument.metadata.version,
             )
         )
 

@@ -2,7 +2,7 @@
 
 **Para qué sirve:** cierra o acota B9 (a), B10, B11, B27, B28 y B29 de `04`, que el cálculo del riesgo necesita (`09_Fase4_Alcance.md` §4, F4-E1; criterio F4-A1). Las reglas que salen de aquí están en `02` §6.8.
 
-**Cómo se obtuvo:** el 4 de diciembre de 2026, leyendo las páginas oficiales de KuCoin desde el PC, y con los metadatos públicos que el cliente del bot grabó el 6 de noviembre de 2026 en `tests/fixtures/kucoin/` (etapa E1). No se usó ninguna clave ni ningún endpoint privado. El mismo día, tras la primera revisión, se corrigieron F4E1-01 y F4E1-02 con las fuentes S6 a S8, y tras la segunda, F4E1-01 y F4E1-03 con S9 a S11.
+**Cómo se obtuvo:** el 4 de diciembre de 2026, leyendo las páginas oficiales de KuCoin desde el PC, y con los metadatos públicos que el cliente del bot grabó el 6 de noviembre de 2026 en `tests/fixtures/kucoin/` (etapa E1). No se usó ninguna clave ni ningún endpoint privado. El mismo día, tras la primera revisión, se corrigieron F4E1-01 y F4E1-02 con las fuentes S6 a S8, y tras la segunda, F4E1-01 y F4E1-03 con S9 a S11, y tras la tercera, F4E1-04 y F4E1-05 con S12.
 - Las citas van en inglés, literales, entre comillas.
 - La fecha «Last updated» es la que muestra cada página.
 - Lo que no está citado literalmente lo dice expresamente.
@@ -24,6 +24,7 @@ Etiquetas: [H] hecho comprobado en la fuente oficial · [I] inferencia · [P] pe
 | S9 | https://www.kucoin.com/announcement/en-kucoin-s-supplemental-notice-on-the-optimization-of-the-isolated-margin-calculation-formula (suplemento a S6) | Publicado 2025/05/29 14:18:02 |
 | S10 | https://www.kucoin.com/announcement/en-adjustment-to-perpetual-contract-funding-fee-settlement-times-and-payment-rules (calendario del nuevo cobro del funding) | Publicado 2025/05/23 11:36:02 |
 | S11 | https://www.kucoin.com/announcement/en-kucoin-futures-to-adjust-the-max-leverage-and-risk-limits-for-the-nightusdt-and-wetusdt-perpetual-contracts-2025-12-12 (un cambio de tramos) | Publicado 2025/12/11 19:57:02 |
+| S12 | https://www.kucoin.com/announcement/adjust-risk-limit-2402-en (otro cambio de tramos) | Publicado 2024/02/19 17:38:08 |
 
 ## 1. B27 (M2): el signo del funding [H, cerrada]
 
@@ -83,7 +84,8 @@ S3: «Isolated Margin Mode: Funding fees are deducted from or credited to the is
   - XBTUSDTM, ETHUSDTM y SOLUSDTM están en su fase III: «Update Time: June 17, 2025 at 04:10 (UTC)».
   - **Desde entonces, el mantenimiento vigente es $V\,(MMR+LFR)$**, sin el funding. La fórmula de S6 con «Funding Rate» es la histórica.
 - **S11, un cambio de tramos** (https://www.kucoin.com/announcement/en-kucoin-futures-to-adjust-the-max-leverage-and-risk-limits-for-the-nightusdt-and-wetusdt-perpetual-contracts-2025-12-12, publicado 2025/12/11 19:57:02): «Please note that this adjustment will not affect your existing positions.» y «The new tiered rules will apply only to positions opened after the adjustment takes effect.»
-  - **A una posición la rige la tabla de tramos vigente cuando se abrió**, no la actual.
+  - **Lo acredita para ese ajuste, no como regla general** (F4E1-05). Otro anuncio, S12, dice para otro ajuste que la liquidación de las posiciones existentes se basa en su nivel de riesgo actual y que «the liquidation price will also change according to the changes in the maintenance margin rate».
+  - **Convención del modelo**, no un hecho general de KuCoin: a una posición la rige la tabla de tramos vigente cuando se abrió. La comparten la puerta, el simulador de la F5 y los informes.
 
 **No hay tasa ni cota oficial de $LFR$, y no se puede deducir una (F4E1-01).**
 - La primera regla, el mayor de dos valores conocidos, no demostraba que la tasa aplicable no fuera mayor.
@@ -93,15 +95,23 @@ S3: «Isolated Margin Mode: Funding fees are deducted from or credited to the is
   - igualaba `initialMargin` con $1/$`maxLeverage`, y no siempre coinciden: SOLUSDTM tiene `initialMargin` 0,014 con `maxLeverage` 75.
 
 **La regla: un modelo de liquidación declarado, el mismo en la puerta y en el simulador [P frente a KuCoin].**
-- **Qué se calcula:** la liquidación que usa la condición de `02` §6.3 es la del **modelo de la simulación**. No es una cota de la liquidación real de KuCoin. Con dinero ficticio, la liquidación que ocurre es la que simula la F5, con este mismo modelo. Así la condición garantiza, dentro de la simulación, que el stop llega antes que la liquidación simulada.
+- **Qué se calcula:** la liquidación que usa la condición de `02` §6.3 es la del **modelo de la simulación**. No es una cota de la liquidación real de KuCoin. Con dinero ficticio, la liquidación que ocurre es la que simula la F5, con este mismo modelo.
+- **Qué demuestra la condición, y qué no** (F4E1-04):
+  - Demuestra una **separación de precios bajo el estrés de esa evaluación**: la peor salida del stop ($b_d$, $g$ y $s_x^{est}$) queda del lado seguro de la liquidación de estrés del modelo, con el margen $m_{safe}$.
+  - **No garantiza el orden de los sucesos** ni que el stop se ejecute entero. La F5 comprueba la liquidación con el mark antes que el stop, con gaps, latencia y ejecuciones parciales (`02` §7). Un gap del mark que salta los dos precios liquida antes de que el stop pueda ejecutarse, y no se inventa una ejecución que no ocurrió.
+  - **Ejemplo del revisor** (sintético): corto con entrada 100, exposición 0,1, margen 10, $\lambda=1$, $MMR$ 0,004 y $LFR^{mod}$ 0,0012; stop 105, estrés del 3 %, $m_{safe}$ 1 % y funding proyectado 0,0105. La peor salida, 108,15, cumple frente a la barrera 196,87231, pero un mark de 210 anterior al last de 210 liquida antes del stop.
+- **Dos liquidaciones distintas:**
+  - $P_{liq}(M_{act})$, la del simulador de la F5, con el margen real de la posición;
+  - $P^{est}_{liq}(M_{act}-F^{proy})$, la del riesgo, con el colchón del funding proyectado.
+  Las dos usan $r^{mod}$.
 - **El modelo:** la fórmula oficial de S1 con $r^{mod}=MMR+LFR^{mod}$.
-  - El $MMR$ es el del tramo de B10, en la **versión de la tabla de tramos vigente al abrir la posición** (S11). Para una entrada, la vigente en `at`.
+  - El $MMR$ es el del tramo de B10, en la **versión de la tabla de tramos vigente al abrir la posición**, por la convención del modelo de S11. Para una entrada, la vigente en `at`.
   - Sin funding en el mantenimiento (S9).
   - $LFR^{mod}=\max\big(0{,}0006,\ (1+1/\lambda)\cdot takerFeeRate\big)$, que con $\lambda=1$ es el doble de la comisión de tomador: 0,0012 en XBTUSDTM. Recoge los dos únicos números oficiales: el 0,06 % de los ejemplos (S1, S2) y la «Bankruptcy Fee» de la fórmula anterior a mayo de 2025 (S6, «(1 + 1/Leverage) × Taker Fee Rate»). **Es una elección del modelo, no un hecho de KuCoin.**
 - **El colchón propio:** la liquidación de estrés resta del margen el funding proyectado, $M_{act}-F^{proy}$. Es un colchón del modelo, aparte del mantenimiento y del funding ya liquidado (B11), que reduce $M_{act}$ al contabilizarse.
 - **Sin dato, sin entrada:** sin la versión de la tabla que rige la posición, sin su tramo o sin `takerFeeRate`, la condición no es evaluable y cuenta como incumplida. La entrada se rechaza y la posición abierta da alerta.
 - **Lo que queda abierto:** B9 (a) sigue [P]. Antes de cualquier paso a dinero real (DM §11, «validación de controles de riesgo»), hay que verificar la liquidación real o no operar Futures con dinero real. Cada informe del simulador declara este modelo.
-- **F4-E2 lleva los casos:** un largo y un corto en los que la condición cambia entre la tasa del ejemplo oficial (0,0046) y la del modelo ($0{,}004+0{,}0012=0{,}0052$); una posición abierta con una tabla de tramos anterior; y la falta de cada dato.
+- **F4-E2 lleva los casos:** un largo y un corto en los que la condición cambia entre la tasa del ejemplo oficial (0,0046) y la del modelo ($0{,}004+0{,}0012=0{,}0052$); una posición abierta con una tabla de tramos anterior; la falta de cada dato; y el ejemplo de F4E1-04, en el que la condición se cumple. **La F5 lleva la traza del orden:** ese mismo ejemplo liquidado por un gap del mark antes del stop, y casos sin gap en los que el stop se ejecuta primero.
 
 **(b) El resto tras liquidar [P, F5]:** no se encontró. S1 solo dice que, si hace falta, «The Insurance Fund assumes the position at the bankruptcy price.» La devolución sigue desactivada (`02` §5.4).
 
@@ -151,7 +161,7 @@ Entonces $f_e=f_x$ es esa tasa, en la que coinciden dos fuentes oficiales para e
 | B28 (M3) | Abierta [P] | La fórmula literal falla para cortos; se mantiene la derivada, con $m_{safe}$ |
 | B9 (a) | No verificada [P], sin cota posible | Modelo de liquidación de la simulación, común a la puerta y a la F5: $MMR$ de la tabla vigente al abrir más $LFR^{mod}=\max(0{,}0006,\ (1+1/\lambda)\,takerFeeRate)$; verificar antes de dinero real |
 | B9 (b) | Pendiente [P], F5 | La devolución del resto sigue desactivada |
-| B10 | No verificada [P] | El MMR del tramo del mayor valor, apertura o actual, en la tabla vigente al abrir (S11) |
+| B10 | No verificada [P] | El MMR del tramo del mayor valor, apertura o actual, en la tabla vigente al abrir, como convención del modelo |
 | B29 | Verificada por par cuando coinciden dos fuentes [H] | Solo pares con coeficientes 1 y tasa de S8 igual a la de su clase en S7; los demás, sin entradas |
 | Intervalo del funding | Hecho nuevo [H] | Puede pasar a 1 hora; la regla de $n_f$, en F4-E2 |
 | Funding en el mantenimiento | Hecho [H] (S9, S10) | Retirado desde la nueva liquidación del funding de cada contrato (17 jun 2025 en XBTUSDTM, ETHUSDTM y SOLUSDTM) |

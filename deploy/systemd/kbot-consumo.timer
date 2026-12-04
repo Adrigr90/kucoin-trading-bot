@@ -1,0 +1,10 @@
+# kbot: the consumption of the server, every 5 minutes (E4d, point 83).
+[Unit]
+Description=kbot: the consumption of the server, every 5 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

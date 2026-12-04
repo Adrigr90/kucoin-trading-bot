@@ -72,6 +72,7 @@ def test_the_units_are_verified_only_when_everything_they_need_exists() -> None:
         "05_copias.sh",  # stage E4c, after the verification
         "06_externo.sh",  # stage E4c-3, the external disk
         "07_restauracion.sh",  # stage E4c-4a, the restore
+        "08_operacion.sh",  # stage E4d, the operation and its measures
     ]
     system = (DEPLOY / "install" / "01_sistema.sh").read_text(encoding="utf-8")
     verify = (DEPLOY / "install" / "04_verificar.sh").read_text(encoding="utf-8")

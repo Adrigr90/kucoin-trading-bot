@@ -1,0 +1,52 @@
+# kbot: Oracle's metrics of the instance, read once a day (02 §13.1, point 5; stage E4d; B30,
+# F2-A13). As kbot_upload, the only service user the metadata guard lets reach the instance
+# metadata (E4-D04), so the guard does not change: from there come the instance, its
+# compartment and the instance principal. The policy gives that principal only
+# "read metrics" on the namespace oci_computeagent. No access to the database; it writes
+# only its readings in /var/lib/kbot-metricas. Its network, as kbot-upload's: Oracle's public
+# endpoints and the metadata.
+[Unit]
+Description=kbot: Oracle's metrics of the instance, last 7 days
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+After=network-online.target kbot-metadata-guard.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=kbot_upload
+Group=kbot_upload
+StateDirectory=kbot-metricas
+StateDirectoryMode=0750
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.ops.metricas --dir /var/lib/kbot-metricas leer
+TimeoutStartSec=10min
+MemoryMax=512M
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+IPAddressAllow=169.254.169.254

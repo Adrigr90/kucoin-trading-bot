@@ -115,6 +115,13 @@ sync_writes() {
 }
 check "kbot_sync writes only recibos/ and restauracion/subidas/ of its chroot (E4c-4a)" sync_writes
 
+# The operation (E4d, 02 §13.1, point 5): the consumption every 5 minutes, and Oracle's
+# memory of the instance over 7 days (B30, F2-A13).
+check "the consumption of the server: a fresh sample, no file too old (E4d)" \
+  "$python" -m kbot.ops.consumo --dir /var/log/kbot comprobar
+check "Oracle's memory of the instance, 95th percentile of 7 days at least 25 % (E4d, B30)" \
+  "$python" -m kbot.ops.metricas --dir /var/lib/kbot-metricas comprobar
+
 if [[ $failures -gt 0 ]]; then
   echo "$failures checks failed" >&2
   exit 1

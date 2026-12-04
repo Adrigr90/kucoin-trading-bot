@@ -1,0 +1,45 @@
+# kbot: one sample of the consumption of the server (02 §13.1, point 5; stage E4d; point 83,
+# F2-A12). It reads only files any user can read (the cgroups of a list of units and /proc)
+# and appends them to /var/log/kbot/consumo-AAAA-MM-DD.csv. A dynamic user: no user of its
+# own to keep, no role in PostgreSQL, and the metadata guard rejects it as any user it does
+# not exempt. No network at all.
+[Unit]
+Description=kbot: one sample of the consumption of the server
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LogsDirectory=kbot
+LogsDirectoryMode=0750
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.ops.consumo --dir /var/log/kbot muestra
+TimeoutStartSec=2min
+MemoryMax=64M
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

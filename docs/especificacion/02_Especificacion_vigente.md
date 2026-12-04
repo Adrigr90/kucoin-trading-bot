@@ -4209,6 +4209,29 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **Segunda revisión del diseño de detalle de E5 (4 dic 2026, `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS: las fuentes bien identificadas, B8 abierta y las tolerancias provisionales con la sensibilidad separada de la validación; las distribuciones limitadas a los libros conservados, sin repetidos y con el sesgo declarado; el alcance de 23,5 h; y la cota del limitador separada del consumo medido. E5-05 sigue en pendientes. La aprobación cubre el diseño: quedan el código, la extracción, las medidas y la revisión del informe y de las decisiones.
 
+**Implementado en E5** [4 dic 2026, rama `fase-2-e5-codigo`, **pendiente de revisión**; nivel ligero]:
+- **Las correcciones de E4d** (punto 5):
+  - E4D-03: la lectura de Oracle guarda `serie_memoria`, un valor por minuto de la ventana, o nada;
+  - E4D-04: el resumen del consumo pondera cada intervalo por su duración (`weighted_mean`);
+  - la red de Oracle pasa a bytes por minuto (`per_minute`), sin pares que no estén a un minuto ni contadores que bajen.
+- **La extracción:** once consultas en `tools/e5/*.sql`, cada una un `COPY` de agregados de un día UTC, y `tools/e5/extraer.sh`.
+  - Las ejecuta como `postgres` con `default_transaction_read_only=on`, `statement_timeout=600s` y `work_mem=64MB`, y espera fuera de :40 a :55 y de 00:20 a 00:35.
+  - Copia también el diario del grabador (conexiones, cortes, pongs y errores de REST), el consumo de E4d, las lecturas de Oracle y el espacio de cada directorio.
+  - `libros_tiempos` cuenta una vez el libro que se repite en varios minutos (E5-02).
+- **El análisis:** `tools/medir_e5.py`, en el PC, escribe las cifras del informe en Markdown, cada tabla con la consulta de la que sale y sus límites al lado:
+  - los tiempos de los libros conservados (con rangos de percentiles diarios, sin mezclar días) y su secuencia;
+  - el canal de mark, los canales por minuto y las sesiones del diario;
+  - la correspondencia de los estados de 3.5;
+  - el cierre de las velas;
+  - las tolerancias por tramos, provisionales, con la prueba de sesgo, la cobertura y la sensibilidad;
+  - los bytes con su proyección;
+  - y la memoria de Oracle frente a la del servidor, sin la caché y con ella.
+- **Una extracción de prueba,** el 4 dic de 12:12 a 12:13 UTC, del 18 nov al 3 dic (16 días): 79 s y 108 MB, sin errores. La definitiva será después de las 72 h del consumo, con 19 días.
+- **Pruebas:**
+  - `tests/db/test_e5_sql.py`: cada consulta, en una transacción `READ ONLY` sobre el esquema de la CI, da su cabecera, y ninguna escribe;
+  - `tests/unit/test_medir_e5.py`: los tramos, el sesgo con signo, los ceros de H17, el reparto de días, la tabla de estados, las sesiones, el informe entero y la memoria emparejada por minuto;
+  - `tests/unit/ops/test_consumo.py` y `test_metricas.py`: las tres correcciones de E4d.
+
 ## 14. Fases y pruebas
 
 **Fases del DM:** 1 arquitectura · 2 datos · 3 indicadores y estrategias · 4 riesgo · 5 simulador · 6 noticias e IA · 7 Telegram y panel · 8 integración · 9 despliegue. Cada una con documentación, pruebas y aprobación.
@@ -4737,3 +4760,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Revisión del diseño de detalle de E5 (commit `557e9a4`): APROBABLE CON CORRECCIONES DE DISEÑO.** **E5-01 a E5-04** (MEDIOS, bloqueaban): `ws_volume` es la vela del WebSocket y no una suma de operaciones (B8); los libros conservados no dan la continuidad ni la latencia del flujo; 23,5 h no son 24 h (B31); `rest_error` no cuenta todos los reintentos (H13). **E5-05** (BAJO, a pendientes): el reparto de bytes por filas es aproximado | Revisor |
 | 4 dic 2026 | **E5-01 a E5-05, corregidos** (§13.2). E5 dice qué demuestra cada dato y deja abiertos, con lo medido, B8, la continuidad y la latencia del flujo de B1 y el punto 87, el enunciado literal de B31, el consumo medido de H13 y la validación de las tolerancias con pérdidas inyectadas, que queda provisional. Cerrarlos pide una captura independiente, que no es de esta etapa | Claude |
 | 4 dic 2026 | **Segunda revisión del diseño de detalle de E5 (commit `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS; E5-05 sigue en pendientes. Quedan el código, la extracción, las medidas, el informe y las decisiones | Revisor |
+| 4 dic 2026 | **Código de E5** (rama `fase-2-e5-codigo`, pendiente de revisión; nivel ligero): las correcciones de E4d (E4D-03, E4D-04 y la red de Oracle), las once consultas de solo lectura con su extracción, el análisis en el PC y la memoria de Oracle frente a la del servidor. Una extracción de prueba de 16 días tardó 79 s | Claude |

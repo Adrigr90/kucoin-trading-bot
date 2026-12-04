@@ -2,7 +2,7 @@
 
 Única tabla del proyecto que une cada criterio de aceptación con las pruebas que lo comprueban y su estado. Las definiciones completas están en el alcance de cada fase (`05_Fase1_Alcance.md` §4 y `07_Fase2_Alcance.md` §4, en el paquete de contexto); el detalle de cada revisión, en `07` §10 y en [`Informe_Fase1.md`](Informe_Fase1.md).
 
-**Identificadores por fase** (auditoría de E2, hallazgo E2-05, 8 de noviembre de 2026): **F1-A1 a F1-A10** para la Fase 1, **F2-A1 a F2-A15** para la Fase 2 y **F3-A1 a F3-A12** para la Fase 3 (`08_Fase3_Alcance.md` §5). Los criterios de la Fase 2 son de toda la fase, no de una etapa: E1 cerró F2-A2, F2-A3 y F2-A4, y E2 responde de F2-A1 y de F2-A5 a F2-A8.
+**Identificadores por fase** (auditoría de E2, hallazgo E2-05, 8 de noviembre de 2026): **F1-A1 a F1-A10** para la Fase 1, **F2-A1 a F2-A15** para la Fase 2 **F3-A1 a F3-A12** para la Fase 3 (`08_Fase3_Alcance.md` §5) y **F4-A1 a F4-A12** para la Fase 4 (`09_Fase4_Alcance.md` §6). Los criterios de la Fase 2 son de toda la fase, no de una etapa: E1 cerró F2-A2, F2-A3 y F2-A4, y E2 responde de F2-A1 y de F2-A5 a F2-A8.
 
 **Registros anteriores al 8 de noviembre de 2026** (registro de cambios de `02` y revisiones de E1 y E2) citan los criterios sin prefijo: «A#» es F1-A# en lo que se refiere a la Fase 1 y F2-A# en lo que se refiere a la Fase 2. Los nombres A2-01, A3-01 y A4-01 son hallazgos de la revisión de E1, no criterios.
 
@@ -57,5 +57,24 @@
 | F3-A10 | Señal única por su clave; `kbot_strategy` solo inserta señales; matriz de permisos exacta | `02` §1.3, §9 y §12.6 | F3-E5b: diseño de la migración `0004` (`trading.signals` y `config.strategy_versions`), de los permisos de `kbot_strategy` y de `svc-strategy`. Diseño **APROBADO** en `e2fa97d` (F3E5B-01 a F3E5B-04 resueltos). Programado en la migración `0004` y en `src/kbot/strategies/` (`recorded`, `service`, `__main__`), con las pruebas de §12.6.5 en `tests/db/test_signals.py`, `tests/unit/strategies/test_recorded.py` y `test_service.py`. **APROBADO** en la segunda revisión del código (`d169f17`): F3E5B-05 a F3E5B-07 resueltos. Sin desplegar: el despliegue y las versiones aprobadas son del propietario |
 | F3-A11 | Informe exploratorio de cada familia, que declara no ser la validación | `02` §12.5; `src/kbot/backtest/`; `tests/unit/backtest/test_partitions.py`, `test_reader.py`, `test_reservation.py`, `test_fees.py`, `test_report.py`, `test_explore.py` | F3-E5a: diseño de las particiones (la prueba, sellada en el código), del *walk-forward*, de los costes y del informe. Diseño **APROBADO** en `7eab2b4` (F3E5-01 a F3E5-04 resueltos). Programado con las pruebas de §12.5.6 y **APROBADO** en `2ba8e2f`, con los tres informes del desarrollo (rehechos con `3490a1c`, en `docs/informes/exploratorio/`): F3E5-05 a F3E5-07 resueltos, y las cifras de los 480 registros, contrastadas por el revisor. La observación de Futures está en §12.5.8. La validación no se ha consultado |
 | F3-A12 | Coste 0 €: sin servicios de pago; dependencias nuevas, solo libres | `pyproject.toml`, `uv.lock` | F3-E1: sin dependencias ni servicios nuevos; la descarga usa la API pública de KuCoin, sin claves. F3-E2: TA-Lib 0.8.3 (BSD) solo de desarrollo, con NumPy (BSD); el ejecutor `ubuntu-24.04-arm` es gratuito para repositorios públicos |
+
+## Fase 4: gestión del riesgo (alcance aprobado el 4 de diciembre de 2026)
+
+Definiciones completas en `09_Fase4_Alcance.md` §6, en el paquete de contexto.
+
+| ID | Criterio | Pruebas | Estado |
+|---|---|---|---|
+| F4-A1 | B9 (a), B10, B11, B27, B28 y B29: cita oficial fechada, o no verificadas con su regla conservadora; la liquidación, con el modelo declarado de la simulación | `02` §6.8; `docs/kucoin/riesgo.md` | F4-E1: **APROBADO** en la cuarta revisión (`4e189cd`), con F4E1-01 a F4E1-05 resueltos. B27 (M2) y B11, cerradas; B9 (a), con el modelo declarado de la simulación; B10, B28 y B29, con sus reglas |
+| F4-A2 | Los límites salen de `config.risk_limits` con su huella; ninguno repetido en el código | — | Pendiente (F4-E2) |
+| F4-A3 | Tamaño de las entradas: casos de referencia, regla de la cantidad, nunca hacia arriba, $R_{plan}\le R_{max}$ cuantizado y bordes | — | Pendiente (F4-E2) |
+| F4-A4 | Stop frente a liquidación: RC13, el corto oficial si existe, $\lambda$, la reevaluación con todas sus entradas, y la condición como separación de precios, no como orden de los sucesos (la traza del gap, en la F5) | — | Pendiente (F4-E2 y F4-E3) |
+| F4-A5 | Riesgo y valoración: RC10, RC11 y RC12, riesgo positivo con precio, valoración degradada sin inventar, sin doble conteo | — | Pendiente (F4-E2) |
+| F4-A6 | Límites del 2 % y del 10 % en su frontera, también sin intenciones; efectos, corte, heartbeat, recuperación y `HALT_DD` | — | Pendiente (F4-E3) |
+| F4-A7 | La puerta: cada motivo de rechazo, fail-closed, decisiones P-F4 y determinismo | — | Pendiente (F4-E3) |
+| F4-A8 | Modelo de averías: reglas tras cada paso y mutantes detectados | — | Pendiente (F4-E3) |
+| F4-A9 | Parámetros de D22 y D30 con informe, ventanas autorizadas, huellas, lector espía y cobertura de $b_d$ | — | Pendiente (F4-E4) |
+| F4-A10 | Biblioteca sin base, sin red y sin reloj | — | Pendiente (F4-E2) |
+| F4-A11 | Contrato con la F5 escrito; cuantizaciones declaradas y serialización canónica sin más redondeos | — | Pendiente (F4-E2 y F4-E3) |
+| F4-A12 | Coste 0 € | — | Pendiente |
 
 Los resultados de la CI los comunica el propietario o los lee Claude en GitHub; el revisor independiente los contrasta con el código en cada revisión, pero no sustituyen a una auditoría de todos los puntos de parada posibles.

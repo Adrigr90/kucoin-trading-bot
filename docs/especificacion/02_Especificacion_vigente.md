@@ -904,7 +904,7 @@ $$E_{mercado} = 10.000 + Res + \sum_A(q_A P^{obs}_A - spot\_cost_A) + \sum_{p\in
 |---|---|---|
 | Reserva, liberación, ejecución en Spot o Futures | Entre cuentas de activo | Transferencia (ΔRes = 0) |
 | Comisión $f$ | D `fees` / H `cash_reserved` o `cash_free` | Resultado |
-| Funding pagado o cobrado | Contra `futures_margin` [P: verificar si KuCoin lo liquida contra el margen o el saldo disponible] | Resultado |
+| Funding pagado o cobrado | Contra `futures_margin` [H: en margen aislado, contra el margen de la posición; B11, §6.8] | Resultado |
 | Venta Spot (ingreso $I$, coste $c$) | D `cash_free` $I$ / H `spot_cost` $c$ / ± `realized_pnl` $(I-c)$ | Realización |
 | Cierre Futures | D `cash_free` $(M_r+\pi)$ / H `futures_margin` $M_r$ / ± `realized_pnl` $\pi$ | Liberación más realización |
 | **Cierre con déficit** ($\pi<-M_r$) | D `realized_pnl` $|\pi|$ / H `futures_margin` $M_r$ / H `cash_free` (lo que haya) / H `deficit_simulado` (el resto) | Incidente crítico y **parada general**, reanudación manual [D32] |
@@ -995,6 +995,17 @@ $$E_{mercado} = 10.000 + Res + \sum_A(q_A P^{obs}_A - spot\_cost_A) + \sum_{p\in
 
 **Estados:** especificado · validado mediante pruebas: 0 · implementado: 0.
 
+**Fase 4 (4 dic 2026).** Alcance **APROBADO** (`09_Fase4_Alcance.md` del paquete). **Decisiones de Claude por delegación** (P-F4-1 a P-F4-11; texto en `03`):
+- D27 = **B2**;
+- D13: alejar el stop, prohibido siempre;
+- D20: por activo base y dirección, con Spot y Futures juntos;
+- sin ampliaciones: la puerta las rechaza (§6.6 se conserva para cuando una ficha las pida);
+- D08: corte a las 00:00 UTC, sin cierres automáticos en el 2 % y petición al propietario en el 10 %;
+- D21: sin reducción automática, con el riesgo residual declarado;
+- D14 y D34: solo medidas hasta la F8; D15: sin filtros en la F4; D07: aceptada.
+
+D22 y D30 se fijan en F4-E4. Los apartados 6.1 a 6.7 conservan el texto de la Fase 0: donde dicen que una de estas decisiones está pendiente, rige la decisión, y los diseños de la F4, desde §6.8, la recogen en su lugar.
+
 | Hallazgo | Tema | Estado | Dónde |
 |---|---|---|---|
 | R01 | Pérdida diaria del 2 % y posiciones abiertas | **Resuelto.** El cierre automático adicional de posiciones queda **pendiente de decisión del propietario** (D08) | 6.5.2 |
@@ -1046,7 +1057,7 @@ $$E_{mercado} = 10.000 + Res + \sum_A(q_A P^{obs}_A - spot\_cost_A) + \sum_{p\in
 | $P^{val}$ | Precio de valoración con el régimen de antigüedad de 5.2: bid en Spot, mark en Futures, o el precio prudente si está antiguo |
 | $P_e$ | Precio de entrada de referencia: ask si es larga, bid si es corta |
 | $P_s$ | Stop vigente de la posición |
-| $f_e$, $f_x$ | Tasas de comisión de entrada y de salida, como tomador, de la tabla de comisiones versionada del instrumento. Futures: `takerFeeRate` [H]. Spot: tarifa [P] pendiente de verificar |
+| $f_e$, $f_x$ | Tasas de comisión de entrada y de salida, como tomador, de la tabla de comisiones versionada del instrumento. Futures: `takerFeeRate` [H]. Spot: la regla de B29 en §6.8 [P] |
 | $s_e$, $s_x^{est}$ | Slippage estimado de entrada y slippage de salida de estrés (6.2.2) |
 | $M_{act}$ | Margen actual de la posición (5.3) |
 
@@ -1068,7 +1079,7 @@ $$C^{salida}(X,P)=X\cdot P\cdot\big(f_x+s_x^{est}\big)$$
 
 #### 6.2.3 Funding: flujo real y proyección (R03, R05)
 
-**Convención** [I: estándar de los contratos perpetuos; P: confirmar en la documentación de KuCoin]: una tasa $\rho>0$ significa que **los largos pagan** a los cortos.
+**Convención** [H: B27, §6.8]: una tasa $\rho>0$ significa que **los largos pagan** a los cortos.
 
 **Flujo real en la liquidación $k$.** Es el **único** sitio donde se aplica $d$ al funding:
 
@@ -1149,12 +1160,12 @@ Se usa el nocional al precio más alto entre la valoración y el stop, lo que es
 | Forma única | $P_{liq}=\dfrac{X\bar P-d\,M}{X\,\big(1-d\,(MMR+LFR)\big)}$ |
 
 - $X\bar P$ es el valor de apertura y $M$ el margen de la posición, es decir, $M_{act}$ (5.3).
-- $MMR$ es el del tramo aplicable (nivel 1, por $N_3$). $LFR$ es la tasa de comisión de liquidación [P: por contrato].
+- $MMR$ es el del tramo aplicable (nivel 1, por $N_3$), con la regla de B10 en §6.8 y la tabla de tramos vigente al abrir la posición. $LFR$ es la tasa de comisión de liquidación [P: sin valor ni cota oficial, B9 (a)]; el riesgo usa la $LFR^{mod}$ del modelo de liquidación de §6.8.
 - [H] La liquidación se dispara cuando la equity aislada llega al margen de mantenimiento, que se calcula sobre el mark desde el 22 de mayo de 2025.
 - **Derivación** [I]: la equity aislada es $M+dX(P-\bar P)$. Se iguala a $X\,P\,(MMR+LFR)$ y se despeja $P$. Con $d=+1$ se obtiene la fórmula oficial y su ejemplo (RC13: 29.535,9).
 - **Comprobación del corto** [I; P: confirmar con un ejemplo oficial de corto]: con los mismos datos que RC13 en corto ($X$ = 1, $\bar P$ = 30.000, $M$ = 600, MMR 0,4 %, LFR 0,06 %), el resultado es $30.600/1{,}0046\approx 30.459{,}9$.
 
-**Precio de liquidación de estrés** $P^{est}_{liq}$: la misma fórmula con $M = M_{act}-F^{proy}(X)$ (el margen que quedaría tras el funding proyectado) y el $MMR$ del tramo aplicable.
+**Precio de liquidación de estrés** $P^{est}_{liq}$: la misma fórmula, con el modelo de liquidación de la simulación de §6.8 ($MMR$ de la tabla vigente al abrir más $LFR^{mod}$, sin funding en el mantenimiento) y con $M = M_{act}-F^{proy}(X)$, el margen que quedaría tras el funding proyectado, como colchón propio del riesgo. No es una cota de la liquidación real de KuCoin (B9 a). La F5 simula la liquidación con el mismo $r^{mod}$ y el margen real, $P_{liq}(M_{act})$.
 
 **Peor precio de salida al dispararse el stop:**
 
@@ -1350,8 +1361,25 @@ Una ampliación es una **intención de entrada** sobre una posición existente. 
 | ID | Cuestión | Por qué no bloquea |
 |---|---|---|
 | M1 | Regla de elección de $\lambda$. Hoy es el menor $\lambda\in[1,2]$ que cumple 6.3, es decir, $\lambda=1$ en la práctica. Usar hasta 2x exigiría cambiar la regla | Es una cuestión de eficiencia del capital, no de seguridad: $\lambda=1$ es la opción más conservadora |
-| M2 | Convención de signo del funding en KuCoin ($\rho>0$: pagan los largos) [P] | Se verifica en la documentación antes de la F5. La proyección ya incluye $q_{95}$ sin signo |
-| M3 | La fórmula de liquidación de cortos es derivada [I] | No bloquea el cierre de la Fase 0. Se confirma con un ejemplo oficial **antes de la F4**, porque el módulo de riesgo usa la fórmula (`04` B28). La condición de 6.3 lleva además el margen $m_{safe}$ |
+| M2 | Convención de signo del funding en KuCoin ($\rho>0$: pagan los largos) | **Cerrada** el 4 dic 2026 [H] (B27, §6.8) |
+| M3 | La fórmula de liquidación de cortos es derivada [I] | No bloquea el cierre de la Fase 0. Se confirma con un ejemplo oficial **antes de la F4**, porque el módulo de riesgo usa la fórmula (`04` B28). La condición de 6.3 lleva además el margen $m_{safe}$. **F4-E1 (4 dic 2026):** sin ejemplo oficial de un corto en USDT, y la fórmula literal de KuCoin no sirve para cortos; se mantiene la derivada (§6.8) |
+
+### 6.8 Verificaciones de KuCoin (F4-E1) [4 dic 2026, rama `fase-4-e1`. Primera revisión en `503d683`: APROBABLE CON CORRECCIONES DOCUMENTALES, con F4E1-01 y F4E1-02. Segunda revisión en `ca3ad23`: F4E1-02 resuelto, F4E1-01 parcial y F4E1-03. Tercera revisión en `7467f21`: F4E1-01 y F4E1-03 resueltos con el modelo declarado, y F4E1-04 y F4E1-05. Cuarta revisión: **APROBADO** en `4e189cd`, con F4E1-01 a F4E1-05 resueltos; nivel a fondo (§18, «Niveles de revisión»)]
+
+**Evidencia:** `docs/kucoin/riesgo.md`, con las citas literales de las páginas oficiales, su fecha y los metadatos públicos grabados en E1. Sin claves ni endpoints privados. Cierra o acota B9 (a), B10, B11, B27, B28 y B29 de `04` (F4-A1).
+
+| Punto | Resultado | Regla que se aplica |
+|---|---|---|
+| **B27 (M2)**, signo del funding | **Cerrada** [H]: con la tasa positiva pagan los largos; «Funding Fee = Position Value × Funding Rate», al mark | §6.2.3 sin cambios; M2 cerrada (§6.7) |
+| **B11**, contra qué se liquida el funding | **Cerrada** [H]: en margen aislado, contra el margen de la posición | §5.3 y §5.4 sin cambios |
+| **B28 (M3)**, liquidación de un corto | **Abierta** [P]. No hay ejemplo oficial de un corto en USDT. La fórmula literal de KuCoin aplica `side` a las tasas pero no al margen, y para un corto da un precio **por debajo** de la entrada (29.265,4 con los datos de RC13), incompatible con su propio disparo por el mark | Se mantiene la fórmula derivada de §6.3 [I], que sale de la condición de disparo oficial (la equity aislada llega al margen de mantenimiento) y reproduce el ejemplo del largo; con $m_{safe}$. Es la del corto en el modelo de liquidación de la simulación (B9 a). Se vuelve a buscar el ejemplo al empezar la F5 |
+| **B9 (a)**, tasa $LFR$ | **No verificada** [P], y sin cota posible. Ninguna página da su valor ni un rango. Desde la nueva liquidación del funding de cada contrato (17 jun 2025 en XBTUSDTM, ETHUSDTM y SOLUSDTM), el mantenimiento es el valor al mark por $MMR+LFR$, sin el funding (suplemento del 29 may 2025, F4E1-03). La cota $IMR+2\,cap_{abs}$ se retira: sus premisas no están acreditadas (F4E1-01) | **Modelo de liquidación de la simulación**, el mismo en la puerta y en el simulador de la F5: la fórmula oficial con $MMR$ del tramo de B10 en la tabla vigente al abrir la posición, más $LFR^{mod}=\max(0{,}0006,\ (1+1/\lambda)\,takerFeeRate)$, que recoge los dos números oficiales (el ejemplo y la «Bankruptcy Fee» anterior a mayo de 2025) y es una elección del modelo. La condición de §6.3 demuestra una **separación de precios bajo el estrés evaluado** frente a la liquidación del modelo; no garantiza el orden de los sucesos: un gap del mark que salta los dos precios liquida antes que el stop en la F5 (§7, F4E1-04). Sin la tabla que rige la posición, su tramo o `takerFeeRate`, no es evaluable y cuenta como incumplida. Antes de cualquier dinero real (DM §11) hay que verificar la liquidación real o no operar Futures con dinero real |
+| **B9 (b)**, resto tras liquidar | Pendiente [P], F5 | La devolución sigue desactivada (§5.4) |
+| **B10**, valor que fija el tramo | **No verificada** [P]: una página dice el valor de apertura y otra, en el mismo artículo, el valor de la posición. Un cambio de tramos no afecta a las posiciones existentes: «The new tiered rules will apply only to positions opened after the adjustment takes effect» (anuncio del 11 dic 2025). Hay campos sin documentar (`k`, `m`, `f`, `mmrLimit`, `mmrLevConstant`), que no se usan. El anuncio del 11 dic 2025 lo acredita para ese ajuste, no como regla general: otro, del 19 feb 2024, dice que el precio de liquidación de las posiciones existentes cambia con el MMR (F4E1-05) | $MMR$ = el del tramo que corresponde al **mayor** de dos valores, el de apertura y el actual al mark [I], **en la versión de la tabla vigente cuando se abrió la posición**, como **convención del modelo**, compartida por la puerta, el simulador y los informes; para una entrada, la vigente en `at`. Tramos de `GET /api/v1/contracts/risk-limit/{symbol}` [H], versionados. Se reevalúa en cada evaluación; el tamaño sigue limitado al nivel 1 por $N_3$ |
+| **B29**, comisión de Spot como tomador | **Verificada por par** [H], cuando coinciden dos fuentes oficiales: la tabla VIP legible (VIP 0: clase A 0,1 %, B 0,2 %, C 0,3 %) y la `takerFeeRate` básica del par en «Get All Tickers», público. Ninguna fuente dice qué hace el coeficiente (F4E1-02) | El par tiene comisión solo si `takerCoefficient` y `takerFeeCoefficient` valen 1, su clase es A, B o C, y su `takerFeeRate` es la de VIP 0 de esa clase; entonces es esa tasa. En cualquier otro caso (coeficiente distinto de 1, dato ausente o no válido, clase desconocida, tasas que no coinciden) no admite entradas. Nunca el descuento de KCS (D33). La tabla, versionada en F4-E4 |
+| **Intervalo del funding** (hecho nuevo) | [H]: 8 h en los pares principales, 4 h en la mayoría, y KuCoin puede pasarlo temporalmente a 1 hora y ajustar el instante de la liquidación | **Para el diseño de F4-E2:** $n_f$ (§6.2.3) cuenta con el calendario publicado. F4-E2 fija una regla que siga siendo conservadora si el intervalo se acorta sin aviso conocido |
+
+**Regla común:** ninguna regla inventa un valor de KuCoin. Las marcadas [I] son conservadoras en el sentido de F4-AL-04 (más coste, liquidación más cerca o ninguna entrada) y se apoyan en datos oficiales o en metadatos públicos. Donde falta el dato, no hay entradas. **La única excepción declarada es la liquidación** (B9 a): no hay dato ni cota posible, y lo que se usa es un modelo de la simulación, común a la puerta y al simulador, que no se presenta como una cota de la liquidación real y se verifica antes de cualquier dinero real.
 
 ## 7. Simulador
 
@@ -4789,3 +4817,16 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Tercera revisión del código de E5 (commit `53ff93b`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E5-06, RESUELTO. E5-11, parcial: el diario se publicaba aunque `journalctl` fallara | Revisor |
 | 4 dic 2026 | **El diario, publicado solo entero** (E5-11): `copy_journal` propaga el fallo de `journalctl` y del filtro, probado con un `journalctl` simulado | Claude |
 | 4 dic 2026 | **Cuarta revisión del código de E5 (commit `18970ff`): APROBADO.** E5-06 a E5-13, resueltos. Quedan la extracción definitiva, el informe y las decisiones | Revisor |
+| 4 dic 2026 | **Alcance de la Fase 4** (`09_Fase4_Alcance.md` del paquete), a petición del propietario («sí, adelanta el diseño de la Fase 4»): la F4 como biblioteca pura con su contrato (la foto, la decisión y la evaluación sin intención); la capa transaccional, con el ledger, en la F5; cuatro etapas (verificaciones, cálculo, puerta y estados, calibración) y F4-A1 a F4-A12 | Claude |
+| 4 dic 2026 | **Primera revisión previa del alcance de la Fase 4: APROBABLE CON CORRECCIONES DE ALCANCE.** F4-AL-01: un límite puede saltar sin ninguna intención. F4-AL-02: la calibración no protegía las particiones reservadas. F4-AL-03: la justificación de D21 era incompleta. F4-AL-04: productos exactos de más de 18 decimales no se podían serializar. F4-AL-05 (BAJO): algunas propiedades tenían un dominio excesivo | Revisor |
+| 4 dic 2026 | **F4-AL-01 a F4-AL-05, corregidos** en el alcance: la evaluación sin intención con su estado siguiente y sus efectos; las ventanas autorizadas de la calibración (el desarrollo y lo grabado desde el 19 nov a las 22:10 UTC), con registro, huellas y un lector espía; la reevaluación de §6.3 con todas sus entradas y el riesgo residual de D21; las cuantizaciones de costes y magnitudes de riesgo; y las propiedades por dominio | Claude |
+| 4 dic 2026 | **Segunda revisión previa del alcance de la Fase 4: APROBADO.** F4-AL-01 a F4-AL-05, RESUELTOS, sin hallazgos nuevos | Revisor |
+| 4 dic 2026 | **Decisiones de la Fase 4** (Claude, por delegación; P-F4-1 a P-F4-11, texto en `03`, resumen en §6.0): D27 = B2; D13, D20, sin ampliaciones, D08, D21, D14, D34, D15 y D07. Empieza F4-E1 en la rama `fase-4-e1` | Claude |
+| 4 dic 2026 | **F4-E1, las verificaciones oficiales de KuCoin** (§6.8, `docs/kucoin/riesgo.md`; pendiente de revisión). B27 (M2) y B11, cerradas [H]: con la tasa positiva pagan los largos, y en margen aislado el funding va contra el margen de la posición. B28 sigue abierta: la fórmula literal de KuCoin da para un corto un precio por debajo de la entrada, y se mantiene la derivada. B9 (a), B10 y B29 no se pueden verificar del todo, y llevan una regla conservadora que no inventa valores. Hecho nuevo para F4-E2: el intervalo del funding puede pasar a 1 hora | Claude |
+| 4 dic 2026 | **Revisión de F4-E1 (commit `503d683`): APROBABLE CON CORRECCIONES DOCUMENTALES.** Acepta los cierres de B27 (M2) y B11 y el hecho del funding horario; B28 sigue abierta y B10 tiene dirección prudente. **F4E1-01** (MEDIO): $\max(takerFeeRate, 0{,}0006)$ no acredita una cota de $LFR$, ni $m_{safe}$ cubre esa incertidumbre. **F4E1-02** (MEDIO): la regla de Spot presuponía qué hace el coeficiente, que ninguna fuente explica | Revisor |
+| 4 dic 2026 | **F4E1-01 y F4E1-02, corregidos** (§6.3 y §6.8, `docs/kucoin/riesgo.md`). La liquidación de estrés ya no usa $LFR$: acota todo el requisito de mantenimiento con $r^{est}=IMR_{tramo}+2\,cap_{abs}$, a partir del anuncio de KuCoin de mayo de 2025 y de que una posición al apalancamiento máximo no nace liquidada [I]. En Spot, solo los pares con coeficientes 1 y con la tasa de «Get All Tickers» igual a la de su clase en la tabla VIP legible; los demás, sin entradas | Claude |
+| 4 dic 2026 | **Segunda revisión de F4-E1 (commit `ca3ad23`): APROBABLE CON CORRECCIONES DOCUMENTALES.** F4E1-02, RESUELTO. **F4E1-01** (MEDIO), parcial: la cota $IMR+2\,cap_{abs}$ depende de premisas no acreditadas, y una posición abierta antes de un cambio de tramos conserva sus condiciones. **F4E1-03** (MEDIO): el suplemento del 29 may 2025 retiró el funding del mantenimiento | Revisor |
+| 4 dic 2026 | **F4E1-01 y F4E1-03, corregidos** (§6.3 y §6.8, `docs/kucoin/riesgo.md`). No hay $LFR$ oficial ni una cota que se pueda deducir. La condición de §6.3 usa el **modelo de liquidación de la simulación**, el mismo que usará el simulador de la F5: $MMR$ de la tabla de tramos vigente al abrir, más $LFR^{mod}=\max(0{,}0006,\ (1+1/\lambda)\,takerFeeRate)$, sin funding en el mantenimiento. Garantiza el stop antes de la liquidación simulada, no de la real; B9 (a) sigue abierta y se verifica antes de cualquier dinero real | Claude |
+| 4 dic 2026 | **Tercera revisión de F4-E1 (commit `7467f21`): APROBABLE CON CORRECCIONES DOCUMENTALES.** Acepta el modelo de liquidación declarado para la simulación: F4E1-01 y F4E1-03, RESUELTOS. **F4E1-04** (MEDIO): compartir la fórmula no garantiza que el stop preceda a la liquidación simulada, porque un gap del mark puede saltar los dos precios. **F4E1-05** (BAJO): el anuncio de NIGHT y WET no demuestra que KuCoin congele siempre las tablas | Revisor |
+| 4 dic 2026 | **F4E1-04 y F4E1-05, corregidos** (§6.3 y §6.8, `docs/kucoin/riesgo.md`, F4-A1 y F4-A4 de `09`). La condición demuestra una separación de precios bajo el estrés evaluado, no el orden de los sucesos. Se distinguen $P_{liq}(M_{act})$, del simulador, y $P^{est}_{liq}(M_{act}-F^{proy})$, del riesgo. La traza del gap es una aceptación de la F5. La tabla de tramos vigente al abrir es una convención del modelo, no un hecho general | Claude |
+| 4 dic 2026 | **Cuarta revisión de F4-E1 (commit `4e189cd`): APROBADO** en su alcance documental. F4E1-04 y F4E1-05, RESUELTOS, y se mantienen los cierres de F4E1-01 a F4E1-03. La aprobación no verifica la $LFR$ real, B10 ni B28, ni aprueba código de la F4 o la F5 | Revisor |

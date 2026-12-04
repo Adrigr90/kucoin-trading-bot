@@ -1381,7 +1381,7 @@ Una ampliación es una **intención de entrada** sobre una posición existente. 
 
 **Regla común:** ninguna regla inventa un valor de KuCoin. Las marcadas [I] son conservadoras en el sentido de F4-AL-04 (más coste, liquidación más cerca o ninguna entrada) y se apoyan en datos oficiales o en metadatos públicos. Donde falta el dato, no hay entradas. **La única excepción declarada es la liquidación** (B9 a): no hay dato ni cota posible, y lo que se usa es un modelo de la simulación, común a la puerta y al simulador, que no se presenta como una cota de la liquidación real y se verifica antes de cualquier dinero real.
 
-### 6.9 El cálculo del riesgo (F4-E2) [diseño de detalle del 4 dic 2026, rama `fase-4-e2`. Primera revisión en `1e5db61`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E2-01 a F4E2-10 corregidos aquí. **Pendiente de la segunda revisión**; nivel a fondo (§18, «Niveles de revisión»)]
+### 6.9 El cálculo del riesgo (F4-E2) [diseño de detalle del 4 dic 2026, rama `fase-4-e2`. Primera revisión en `1e5db61`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E2-01 a F4E2-10. Segunda revisión en `99d909d`: siete resueltos, y los residuales de F4E2-03, F4E2-09 y F4E2-10 y los nuevos F4E2-11 y F4E2-12, corregidos aquí. **Pendiente de la tercera revisión**; nivel a fondo (§18, «Niveles de revisión»)]
 
 Desarrolla F4-E2 del alcance (`09` §4): el cálculo de §5.2 y §6.2 a §6.6 como biblioteca pura, con las reglas de §6.8. La puerta, los estados de riesgo y la evaluación sin intención son de F4-E3. Los valores de los parámetros son de F4-E4.
 
@@ -1431,14 +1431,14 @@ Desarrolla F4-E2 del alcance (`09` §4): el cálculo de §5.2 y §6.2 a §6.6 co
 
 | Tipo | Campos | Reglas |
 |---|---|---|
-| `Snapshot` | `at`; `account`; `spot_positions`; `futures_positions`; `dust`; `reservations`; `instruments`; `references`; `health` (F4-E3) | `at` es el instante de la foto. Cada posición, reserva y polvo nombra un instrumento presente en `instruments`. Como mucho una posición abierta por instrumento (§12.4.3), y ninguna reserva de entrada en un instrumento con posición (P-F4-5) |
+| `Snapshot` | `at`; `account`; `spot_positions`; `futures_positions`; `dust`; `reservations`; `instruments`; `references`; `health` (F4-E3) | `at` es el instante de la foto. Cada posición, reserva y polvo nombra un instrumento presente en `instruments`. Como mucho una posición abierta por instrumento (§12.4.3), y ninguna reserva de entrada en un instrumento con posición: ni ampliaciones (P-F4-5) ni restos de una entrada parcial, porque las entradas son de ejecución inmediata o cancelación (§6.9.8, F4E2-12) |
 | `Account` | `cash_free`, `deficit` (de `deficit_simulado`) | $cash\_free \ge 0$ y $deficit \ge 0$ |
 | `SpotPosition` | `position_id`, `family`, `symbol`, `q` (de `spot_qty`, incluido lo reservado para venta), `spot_cost`, `stop`, `stop_triggered_at` (o nulo), `opened_at`, `close_reserved` | $q>0$ con escala ≤ 18. **No tiene por qué ser múltiplo de `baseOrderStep`** (F4E2-06): una compra de 1 con una comisión de 0,001 en la moneda base deja 0,999 (§5.5). Solo las órdenes se cuantizan al paso. $spot\_cost>0$; $0 \le close\_reserved \le q$ |
-| `FuturesPosition` | `position_id`, `family`, `symbol`, `direction` ($\pm1$), `contracts` ($N_{ab}$), `entry_notional` ($K^F_{ab}$), `opening_value`, `margin` ($M_{act}$), `stop`, `stop_triggered_at`, `opened_at`, `booked_funding` (los $T_k$ ya contabilizados en esta posición; vacío si ninguno), `close_reserved`, `risk_tiers` (la tabla de tramos vigente al abrirla, con su identificador: la convención del modelo de §6.8) | $N_{ab}>0$ y entero; $K^F_{ab}>0$; $M_{act}$ puede ser negativo, como provisión de déficit (§5.2) |
+| `FuturesPosition` | `position_id`, `family`, `symbol`, `direction` ($\pm1$), `contracts` ($N_{ab}$), `entry_notional` ($K^F_{ab}$), `opening_value`, `margin` ($M_{act}$), `stop`, `stop_triggered_at`, `opened_at`, `funding_booked_through` (el instante hasta el que todas las liquidaciones esperadas de la posición están contabilizadas; `opened_at` si aún no hay ninguna: la F5 las contabiliza en orden cronológico, C25, y lo avanza en la misma transacción, F4E2-11), `close_reserved`, `risk_tiers` (la tabla de tramos vigente al abrirla, con su identificador: la convención del modelo de §6.8) | $N_{ab}>0$ y entero; $K^F_{ab}>0$; $M_{act}$ puede ser negativo, como provisión de déficit (§5.2) |
 | `Dust` | `asset`, `symbol` (el par que lo valora), `q_dust`, `dust_cost` | $q_{dust}>0$ |
 | `Reservation` | `reservation_id`, `kind` (`entrada` o `cierre`), `family`, `symbol`, `direction`, `exposure` ($X$ en unidades base: la cantidad aprobada, o la que queda por cerrar), `planned_risk` ($R^{res}$, el $R_{plan}$ de su decisión, ya cuantizado), `cash_reserved`, `expires_at` | $R^{res}>0$ y $X>0$ en las de entrada |
 | `Instrument` | `market`, `symbol`, `base_asset`, `metadata` (versión, pasos, ticks, mínimos y máximos, `multiplier`, la tabla de tramos vigente, comisiones y clase, `fundingRateCap` y `fundingRateFloor`), `quotes` (bid, ask, last y mark, cada uno con su instante de observación), `book` (válido o no, con sus niveles por lado), `atr_1m` (el valor en coma flotante del indicador y su instante), `hourly_closes` (los cierres de 1 hora de los 30 días anteriores a `at`, cada uno con su hora; una hora sin vela no está), `funding` | Un precio sin instante, o con el instante posterior a `at`, es un error de forma |
-| `Funding` (solo Futures) | `next_rate` ($\rho_{sig}$, su `fundingTime`, el instante en que se obtuvo y si lo aceptó el catálogo de C80); `settlements` (las liquidaciones **observadas del contrato** en la ventana $W_\rho$, cada una con su instante, su tasa y si fue aceptada); `calendar` (el calendario guardado: `fundingTime`, `currentGranularity`, `newGranularity`, `newGranularityStartTime` y su historia en la ventana, de la que salen los instantes esperados) | **Todo es del contrato, no de la cuenta:** nada depende de que la cuenta tuviera posición en cada liquidación (F4E2-07) |
+| `Funding` (solo Futures) | `next_rate` ($\rho_{sig}$, su `fundingTime`, el instante en que se obtuvo y si lo aceptó el catálogo de C80); `settlements` (las liquidaciones **observadas del contrato** en la ventana $W_\rho$, cada una con su instante, su tasa y si fue aceptada); `calendar` (el calendario guardado: `fundingTime`, `currentGranularity`, `newGranularity`, `newGranularityStartTime` y su historia completa desde `history_from`, de la que salen los instantes esperados. `history_from` llega hasta el menor de `at` − $W_\rho$ y el `funding_booked_through` de cada posición abierta del contrato; si no llega, §6.9.6) | **Todo es del contrato, no de la cuenta:** nada depende de que la cuenta tuviera posición en cada liquidación (F4E2-07) |
 | `References` | `cutoff_at`; `e0` y `peak`, cada uno como **decimal exacto**, sin redondear (el tipo persistible de §6.9.4); `peak_at` | Las fija F4-E3 con §6.9.11, y la F5 las guarda |
 
 **Lo que no está en la foto llega como argumento explícito** (F4E2-05): la intención (F4-E3), los parámetros (§6.9.3) y los límites. Nunca hay lecturas auxiliares ni valores por defecto.
@@ -1562,7 +1562,7 @@ Los importes operativos van en la forma canónica y separados de la traza. Las r
 - se toma por rango más cercano: el valor de rango $\lceil 0{,}95\,n\rceil$ de la lista ordenada de menor a mayor. Es uno de los valores observados y no necesita redondeo;
 - si no hay ninguna aceptada, no hay $q_{95}$ y $\rho^{proy}=cap_{abs}$.
 
-**Los instantes esperados** salen del calendario guardado del contrato y de su historia en la ventana.
+**Los instantes esperados** salen del calendario guardado del contrato y de su historia desde `history_from`.
 
 **La cobertura** es el número de liquidaciones aceptadas dividido entre el de instantes esperados en la ventana. Se compara con $c_{min}$ en enteros: aceptadas · 100 ≥ $c_{min}$ · esperadas, con $c_{min}$ en porcentaje.
 
@@ -1578,7 +1578,15 @@ Los importes operativos van en la forma canónica y separados de la traza. Las r
 **$n_f$** se calcula con los cuatro pasos de §6.2.3.
 - $t_{entrada}$ es `opened_at`, o `at` al dimensionar.
 - $T_{max}$ es el de la familia de la posición, de la reserva o de la intención.
-- **Los $T_k$ pasados sin contabilizar** son los instantes esperados entre `opened_at` y `at` que no están en `booked_funding` de esa posición. Al dimensionar no hay ninguno.
+- **Los $T_k$ pasados sin contabilizar** son los instantes esperados en $(funding\_booked\_through,\ at]$ de esa posición. Al dimensionar no hay ninguno.
+- **La historia tiene que cubrirlos (F4E2-11):** si `history_from` es posterior al `funding_booked_through` de una posición, faltan instantes que contar. Su $F^{proy}$ es `cota_inferior` (`historia_insuficiente`) y bloquea los aumentos de riesgo de la cuenta (§6.9.10).
+- **Sin doble conteo:** un $T_k$ contabilizado queda en o antes de `funding_booked_through`, y por tanto fuera de $n_f$, desde la misma transacción en que entra en el resultado (§6.2.3, paso 4).
+- **Pruebas:**
+  - una posición abierta antes del comienzo de $W_\rho$, con la historia que la cubre;
+  - un cambio de intervalo anterior a la ventana, contado con la granularidad de cada tramo;
+  - una liquidación antigua sin contabilizar, que cuenta en $n_f$;
+  - una historia que no llega: `historia_insuficiente` y el bloqueo, y su recuperación cuando llega;
+  - al contabilizar un $T_k$, $n_f$ baja exactamente en uno y el resultado sube en ese cargo, sin contarlo dos veces.
 
 **La detección de un intervalo cambiado (F4E2-07)** contrasta lo observado con la **secuencia esperada completa**, no con la diferencia entre dos observaciones:
 - **Hueco:** un instante esperado sin liquidación observada. Cuenta en la cobertura y no es un cambio.
@@ -1619,7 +1627,8 @@ $$cash\_free+\sum cash\_reserved+\sum_A q_A\,P^{obs}_A+\sum_A q_{dust,A}\,P^{obs
 
 **Pruebas:**
 - RC12 (+135, −68 y −30);
-- el caso de $E_{prudente}$ negativa, separado de uno con déficit registrado y de otro con una inconsistencia contable marcada en `health`.
+- el caso de $E_{prudente}$ negativa, separado de uno con déficit registrado y de otro con una inconsistencia contable marcada en `health`;
+- **RC9 (a), (b) y (c)** (F4E2-09): $E_{mercado}$ = 9.680 antes y después del cierre en las tres variantes, sin omitir el efectivo consumido ni restar dos veces el déficit (§5.2, H01).
 
 #### 6.9.8 La cantidad de una entrada (§6.2.5)
 
@@ -1646,11 +1655,17 @@ $$cash\_free+\sum cash\_reserved+\sum_A q_A\,P^{obs}_A+\sum_A q_{dust,A}\,P^{obs
 
 **$\lambda=1$ siempre** (M1). Con más apalancamiento, la liquidación solo se acerca (§6.3).
 
+**Ejecución inmediata o cancelación (F4E2-12).** Una entrada aprobada se ejecuta en un solo intento.
+- **En la primera ejecución, entera o parcial, la reserva se consume completa** en la misma transacción (C22): la parte ejecutada pasa a ser la posición y la no ejecutada se libera, con su dinero y su riesgo.
+- Así, una reserva de entrada nunca convive con la posición que origina (§6.9.2), y el dinero y el riesgo cuentan una sola vez.
+- Es compatible con la ejecución parcial de §7: lo que no se ejecuta en ese intento se cancela.
+- **La prueba de F4:** una sucesión de fotos, reserva de 10 → posición de 4 sin reserva. $R_{total}$ cuenta primero $R^{res}$ y después $R^{ab}$ de las 4, nunca los dos, y lo liberado de las 6 no cuenta en ninguna. Una foto con la reserva y la posición a la vez es un error de forma. La transacción misma es una aceptación de la F5.
+
 **Lo que devuelve:**
 - la cantidad, la condición que la limita y los valores de las cuatro;
 - $R_{plan}$ y **$L^{est}$, la pérdida de estrés** (F4E2-09): la pérdida si el stop se ejecuta a $P^{peor}_x$, con los costes de estrés y el funding proyectado.
   - Es la pérdida **bajo ese escenario**, no un máximo: un gap puede liquidar antes del stop (§6.8).
-  - El modelo no acota una pérdida máxima general. Solo se sabe que una posición Spot no pierde más que su coste, y que una de Futures, en la simulación, pierde como mucho su margen más el déficit que genere (D32).
+  - El modelo no acota una pérdida máxima general. Una posición Spot no pierde más que su coste. Una de Futures puede perder más que su margen aislado: lo que falta sale primero de `cash_free`, y el resto es déficit (§5.4 y D32), como en las tres variantes de RC9.
   - El informe separa $R_{plan}$, $L^{est}$ y la pérdida simulada. Es la $L_{max}$ de §6.2.5.
 
 #### 6.9.9 Stop frente a liquidación (§6.3)
@@ -1764,11 +1779,11 @@ Resueltos a mano y comprobados por un segundo camino independiente, con fraccion
 | ID | Caso | Resultado |
 |---|---|---|
 | **RC17** | **Spot ETH-USDT, largo:** bid 2.999,9 y ask 3.000; stop 2.940; comisión 0,1 %; $ATR_{1m}$ 1,47; paso 0,0001 | $s_e$ = 0,000245; $s_x^{est}$ = 0,0005; $L_u$ = 68,145; **$Q$ = 0,7337**, porque 0,7338 daría 50,0048; $R_{plan}$ = 49,9979865 |
-| **RC18** | **Futures XBTUSDTM, largo:** $m$ = 0,001; bid 59.999,9 y ask 60.000; stop 59.100; comisión 0,06 %; $ATR_{1m}$ 29,55; $n_f$ = 3 y $\rho^{proy}$ = 0,0001; tramo 1 ($MMR$ 0,004) y $LFR^{mod}$ = 2 × 0,0006 = 0,0012, así que $r^{mod}$ = 0,0052; $b_d$ 0,001, $g$ 0,002 y $m_{safe}$ 0,1 | $s_e$ = 0,00024625; $s_x^{est}$ = 0,0005; $L_c$ = 1,033785; **$N$ = 48**; $R_{plan}$ = 49,62168; $P^{est}_{liq}$ = 18,0940… → **18,1**; $P^{peor}_x$ = 58.893,15 → **58.893,1**; cumple |
-| **RC19** | **Futures XBTUSDTM, corto:** bid 60.000 y ask 60.000,1; stop 60.900; $ATR_{1m}$ 30,45; lo demás como RC18; $\rho_{sig}$ = +0,0001, que cobra el corto, y $q_{95}$ = 0,0001 | $s_e$ = 0,00025375; $\rho^{proy}$ = 0,0001, por $q_{95}$ sin signo; $L_c$ = 1,036485; **$N$ = 48**; $R_{plan}$ = 49,75128; $P^{est}_{liq}$ = 119.361,05… → **119.361**; $P^{peor}_x$ = 61.113,15 → **61.113,2**; cumple |
-| **RC20** | **La condición falla solo por el slippage de estrés** (el ejemplo sintético de F4-AL-03, con la tasa de la condición dada como dato, $r$ = 0,0046): corto con $X$ = 0,5, entrada 100, margen 50, stop 180, $F^{proy}$ 0,45, $b_d$ 0,01, $g$ 0,02, $m_{safe}$ 0,01, tick 0,01 | $P^{est}_{liq}$ = 198,188… → 198,18; barrera 196,1982. Con $s_x^{est}$ = 0,01, $P^{peor}_x$ = 187,2: **cumple**. Con 0,07, 198: **no cumple** |
+| **RC18** | **Futures XBTUSDTM, largo:** $m$ = 0,001; bid 59.999,9 y ask 60.000; stop 59.100; comisión 0,06 %; $ATR_{1m}$ 29,55; $n_f$ = 3 y $\rho^{proy}$ = 0,0001; tramo 1 ($MMR$ 0,004) y $LFR^{mod}$ = 2 × 0,0006 = 0,0012, así que $r^{mod}$ = 0,0052; $b_d$ 0,001, $g$ 0,002 y $m_{safe}$ 0,1 | $s_e$ = 0,00024625; $s_x^{est}$ = 0,0005; $L_c$ = 1,033785; **$N$ = 48**; $R_{plan}$ = 49,62168; $P^{est}_{liq}$ = 18,0940… → **18,1**; barrera 19,91 → **20**; $P^{peor}_x$ = 58.893,15 → **58.893,1**; cumple |
+| **RC19** | **Futures XBTUSDTM, corto:** bid 60.000 y ask 60.000,1; stop 60.900; $ATR_{1m}$ 30,45; lo demás como RC18; $\rho_{sig}$ = +0,0001, que cobra el corto, y $q_{95}$ = 0,0001 | $s_e$ = 0,00025375; $\rho^{proy}$ = 0,0001, por $q_{95}$ sin signo; $L_c$ = 1,036485; **$N$ = 48**; $R_{plan}$ = 49,75128; $P^{est}_{liq}$ = 119.361,05… → **119.361**; barrera **107.424,9**; $P^{peor}_x$ = 61.113,15 → **61.113,2**; cumple |
+| **RC20** | **La condición falla solo por el slippage de estrés** (el ejemplo sintético de F4-AL-03, con la tasa de la condición dada como dato, $r$ = 0,0046): corto con $X$ = 0,5, entrada 100, margen 50, stop 180, $F^{proy}$ 0,45, $b_d$ 0,01, $g$ 0,02, $m_{safe}$ 0,01, tick 0,01 | $P^{est}_{liq}$ = 198,188… → 198,18; barrera 196,1982 → **196,19**. Con $s_x^{est}$ = 0,01, $P^{peor}_x$ = 187,2: **cumple**. Con 0,07, 198: **no cumple** |
 | **RC21** | **La cuantización de F4-AL-04 y F4E2-04** | $R_{plan}$ exacto = 0,43557977003949296496 → **0,435579770039492965**, cuantizado una vez desde su expresión exacta. Sumar el $C^{salida}$ ya cuantizado daría …966, y la regla lo prohíbe |
-| **RC22** | **El modelo de liquidación decide** (posición sintética a 50x, como el ejemplo oficial): $X$ = 1, entrada 30.000, margen 600, sin funding, $m_{safe}$ 0,001, tick 0,1; la peor salida empeora un 0,5 % el stop. Largo con stop 29.723,6; corto con stop 30.268,7 | **Largo:** $P^{peor}_x$ = 29.574,9. Con $r$ = 0,0046 (el $MMR+LFR$ del ejemplo oficial), $P_{liq}$ = 29.535,9 y la barrera 29.565,4359: cumpliría. Con $r^{mod}$ = 0,0052, 29.553,7 y la barrera 29.583,2537: **no cumple**. **Corto:** $P^{peor}_x$ = 30.420,1. Con 0,0046, 30.459,8 y 30.429,3402: cumpliría. Con 0,0052, 30.441,7 y 30.411,2583: **no cumple** |
+| **RC22** | **El modelo de liquidación decide** (posición sintética a 50x, como el ejemplo oficial): $X$ = 1, entrada 30.000, margen 600, sin funding, $m_{safe}$ 0,001, tick 0,1; la peor salida empeora un 0,5 % el stop. Largo con stop 29.723,6; corto con stop 30.268,7 | **Largo:** $P^{peor}_x$ = 29.574,9. Con $r$ = 0,0046 (el $MMR+LFR$ del ejemplo oficial), $P_{liq}$ = 29.535,9 y la barrera 29.565,4359 → **29.565,5**: cumpliría. Con $r^{mod}$ = 0,0052, 29.553,7 y la barrera 29.583,2537 → **29.583,3**: **no cumple**. **Corto:** $P^{peor}_x$ = 30.420,1. Con 0,0046, 30.459,8 y la barrera 30.429,3402 → **30.429,3**: cumpliría. Con 0,0052, 30.441,7 y la barrera 30.411,2583 → **30.411,2**: **no cumple** |
 
 RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con $M$ = 600 da 29.535,9.
 
@@ -1778,14 +1793,16 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - los casos de referencia, exactos, con sus sucesos de redondeo;
 - cada fila de §6.9.4, con un caso en el borde del paso o del tick, a cada lado;
 - los motivos de cada resultado no evaluable: `parametro_ausente`, `tau_fuera_de_tabla`, `profundidad_insuficiente`, `calendario_cambiado`, `comision_no_verificada` y `no_evaluable`;
-- **el modelo de liquidación (§6.8):** RC22 en largo y en corto; el ejemplo de F4E1-04 (corto con entrada 100, exposición 0,1, margen 10, stop 105, estrés del 3 %, $m_{safe}$ 1 % y $F^{proy}$ 0,0105), que **cumple** la condición: la peor salida 108,15 frente a la barrera 196,87231 sin cuantizar, o 196,8714 con $P^{est}_{liq}$ al tick de 0,01. El orden de los sucesos es de la F5; una posición abierta con una tabla de tramos anterior, a la que rige la suya y no la actual; y la falta de la tabla, del tramo o de `takerFeeRate`, y $r^{mod}\ge1$, cada uno con `no_evaluable`;
+- **el modelo de liquidación (§6.8):** RC22 en largo y en corto; el ejemplo de F4E1-04 (corto con entrada 100, exposición 0,1, margen 10, stop 105, estrés del 3 %, $m_{safe}$ 1 % y $F^{proy}$ 0,0105), que **cumple** la condición: la peor salida 108,15 frente a la barrera operativa **196,87**, con $P^{est}_{liq}$ = 198,86 al tick de 0,01. El producto sin cuantizar, 196,87231, solo queda como diagnóstico. El orden de los sucesos es de la F5; una posición abierta con una tabla de tramos anterior, a la que rige la suya y no la actual; y la falta de la tabla, del tramo o de `takerFeeRate`, y $r^{mod}\ge1$, cada uno con `no_evaluable`;
 - **los casos de la primera revisión del diseño:**
   - la propagación de la calidad, con dos instrumentos, y su recuperación (§6.9.10);
   - la traza persistible y los ejemplos de cuantización (§6.9.4);
   - la foto estricta del contrato (§6.9.2);
   - el inventario de 0,999 y sus cierres (§6.9.12);
   - los dos falsos positivos del calendario, la transición anunciada y el acortamiento sin aviso con su recuperación (§6.9.6);
-  - la equity prudente negativa (§6.9.7);
+  - la equity prudente negativa y RC9 (§6.9.7);
+  - la historia del funding y su marca de contabilización (§6.9.6, F4E2-11);
+  - la entrada parcial que se consume completa (§6.9.8, F4E2-12);
   - las fronteras de las referencias (§6.9.11);
 - **la comisión de Spot de F4E1-02:** coeficientes de 0,5, 1 y 2 en cada una de las dos fuentes, un coeficiente ausente o no numérico, una clase D o ausente, y una tasa básica distinta de la de su clase. Solo el caso de los dos coeficientes en 1 y la tasa igual da comisión.
 
@@ -1798,7 +1815,7 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **Sin doble conteo (F4E2-10):** si el precio se mueve sin atravesar stops, con el libro, el ATR, el calendario del funding y la antigüedad de los precios fijos:
   - con las **expresiones exactas**, $PnL_{día}-R_{total}$ solo cambia por $F^{proy}$, a través de $P_{ref}$ (§6.4.3);
   - con los **valores cuantizados**, la diferencia respecto del exacto está acotada por $2\cdot10^{-18}$: una cuantización de la equity y otra del riesgo;
-  - el borde del revisor pasa: cantidad 0,123456789012345678, stop 100 y precio de 101 a 101,000000000000000001, con un cambio de $-10^{-18}$;
+  - **el borde del revisor**, con sus datos completos: una posición Spot de 0,123456789012345678, stop 100, $f_x+s_x^{est}$ = 0,0015, bid de 101 a 101,000000000000000001, sin más posiciones y con $E_0$ fijo de escala ≤ 18. $C^{salida}$ exacto = 0,0185185183518518517, y $E-R$ operativo = 12,327160382882715948 en los dos estados: **el cambio es 0**, dentro de la cota. Sin el coste intermedio cuantizado, que §6.9.4 prohíbe, ya no sale $-10^{-18}$;
   - un mutante que reste $U$ dos veces falla.
 - **Medidas sin efecto:** la correlación y la exposición por activo base no cambian ningún resultado.
 - **Cuantización:** todo importe operativo se serializa con `to_canonical`, y toda traza con sus tipos persistibles, sin error.
@@ -5267,3 +5284,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **F4-E1, integrada en `main`** (`682c3a1`) por Claude, por delegación. **Diseño de detalle de F4-E2, el cálculo del riesgo** (§6.9; rama `fase-4-e2`, pendiente de revisión; nivel a fondo): la biblioteca pura `kbot.risk`, la foto de riesgo, los parámetros, los puntos de cuantización con su sentido, los costes, el funding proyectado con la detección de un intervalo acortado, la valoración, la cantidad, el modelo de liquidación, el riesgo y las capacidades, las referencias de los límites, los cierres y las medidas sin efecto. Casos de referencia RC17 a RC22, comprobados con fracciones exactas | Claude |
 | 4 dic 2026 | **Primera revisión del diseño de F4-E2 (commit `1e5db61`): APROBABLE CON CORRECCIONES DE DISEÑO.** Acepta limitar las entradas a la profundidad visible y no proyectar el funding cada hora siempre. **F4E2-01** a **F4E2-08** (MEDIOS): las cotas inferiores autorizaban riesgo en otros instrumentos; la traza no se podía guardar; faltaban puntos de cuantización; no estaba fijado qué consume originales y qué cuantizados; el contrato no transportaba todo lo que consume; el inventario Spot no tiene por qué ser múltiplo del paso; el detector confundía huecos con cambios de intervalo; y una equity prudente negativa no es una inconsistencia. **F4E2-09** y **F4E2-10** (BAJOS): la pérdida de un escenario llamada máximo teórico, y la propiedad exacta del doble conteo frente a los redondeos | Revisor |
 | 4 dic 2026 | **F4E2-01 a F4E2-10, corregidos** (§6.9 y §6.2.5). La calidad `cota_inferior` se propaga a los agregados y bloquea todo aumento de riesgo de la cuenta. Hay una traza persistible con los originales exactos. Las primitivas cuantizadas se separan de las derivadas, que se cuantizan una vez desde su expresión exacta, y las referencias se guardan exactas. El contrato se completa: familia, dirección y exposición de las reservas, `tau_exec`, cierres horarios y el funding del contrato. El inventario Spot tiene la escala que tenga. La detección del calendario contrasta la secuencia esperada. La equity prudente negativa es `determinable`. $L^{est}$ es la pérdida de estrés. La propiedad del doble conteo es exacta, con una cota de redondeo | Claude |
+| 4 dic 2026 | **Segunda revisión del diseño de F4-E2 (commit `99d909d`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E2-01, F4E2-02, F4E2-04, F4E2-05, F4E2-06, F4E2-07 y F4E2-08, RESUELTOS. Residuales BAJOS de F4E2-03 (las barreras de los casos, sin cuantizar), F4E2-09 (la cota de Futures contradecía RC9) y F4E2-10 (el ejemplo daba ahora 0). **F4E2-11** (MEDIO): sin historia suficiente, el funding pendiente desde la apertura no se podía contar. **F4E2-12** (MEDIO): una entrada parcial dejaba una reserva que la foto prohibía | Revisor |
+| 4 dic 2026 | **Corregidos** (§6.9). F4E2-11: cada posición lleva `funding_booked_through`, la historia del calendario tiene que llegar hasta él, y si no llega, `historia_insuficiente` y el bloqueo. F4E2-12: las entradas son de ejecución inmediata o cancelación, y la reserva se consume completa en la primera ejecución. Las barreras operativas de RC18 a RC22 y del ejemplo de F4E1-04, al tick; la pérdida de Futures puede superar el margen, como en RC9; y el ejemplo del doble conteo, con sus datos y cambio 0 | Claude |

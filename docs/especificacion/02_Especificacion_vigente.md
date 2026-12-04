@@ -1877,7 +1877,7 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **F4E2-27:** el polvo solo se valora con su propio par: el activo base del instrumento tiene que ser el del polvo.
 - **F4E2-28:** `to_record` conserva las claves de los mapas, de modo que un `*_exact` anidado sigue siendo exacto, y escribe los instantes con el formato RFC 3339 del proyecto, que se lee de vuelta igual.
 
-### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`, **pendiente de revisión**; nivel a fondo (§18, «Niveles de revisión»)]
+### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13 corregidos aquí. **Pendiente de la segunda revisión**; nivel a fondo (§18, «Niveles de revisión»)]
 
 Desarrolla F4-E3 del alcance (`09` §4): las dos funciones puras del contrato con la F5 que faltan, con las decisiones P-F4 y el modelo de averías. Usa el cálculo de §6.9 sin repetirlo.
 
@@ -1887,10 +1887,13 @@ Desarrolla F4-E3 del alcance (`09` §4): las dos funciones puras del contrato co
 
 | Función | Entrada | Salida |
 |---|---|---|
-| `evaluar(foto, estado, acciones, parámetros, límites)` | La foto de §6.9.2, el estado de riesgo vigente (§6.10.2) y las acciones del propietario llegadas desde la última evaluación (§6.10.6) | La **evaluación**: el estado siguiente, los bloqueos activos con su motivo, las medidas del día y los **efectos** (§6.10.5) |
-| `decidir(foto, estado, intención, parámetros, límites)` | Lo mismo, más una intención (§6.10.4) | La **decisión**: `aprobada`, `reducida` o `rechazada`, con su registro completo, y la evaluación de esa misma foto |
+| `evaluar(foto, estado, acciones, parámetros, límites)` | La foto de §6.9.2; el estado de riesgo guardado, o su ausencia declarada (§6.10.2); y las acciones del propietario pendientes, en su orden (§6.10.6) | La **evaluación**: el estado siguiente, los bloqueos activos con su motivo, las medidas del día, el resultado de cada acción y los **efectos** (§6.10.5) |
+| `decidir(foto, estado, acciones, intención, parámetros, límites)` | Lo mismo, más una intención (§6.10.4) | La **evaluación** de esa foto y la **decisión** sobre la intención con el estado siguiente: `aprobada`, `reducida` o `rechazada`, con su registro completo |
 
-**`decidir` llama primero a `evaluar`** con la misma foto y decide con el estado que resulta. Así una intención nunca se decide con un estado más antiguo que su foto.
+**Un solo contrato (F4E3-13):**
+- `decidir` es exactamente `evaluar` con las mismas entradas, seguida de la decisión sobre el estado siguiente.
+- Las acciones se aplican una vez, dentro de la evaluación, y su resultado queda en ella.
+- El registro de `decidir` contiene la evaluación entera, y es el mismo que se obtiene evaluando y decidiendo después.
 
 **Quién las convoca (F5):**
 - `evaluar`, en cada foto de valoración, en el corte diario, al perder o recuperar el heartbeat del watchdog y al arrancar;
@@ -1898,36 +1901,50 @@ Desarrolla F4-E3 del alcance (`09` §4): las dos funciones puras del contrato co
 
 La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción. La F4 no guarda nada.
 
-#### 6.10.2 El estado de riesgo (la parte que persiste)
+#### 6.10.2 El estado de riesgo y su recuperación
 
-**Lo que persiste**, en un tipo inmutable `RiskState`, lo guarda la F5 y lo devuelve en la evaluación siguiente:
+**Lo que persiste**, en el tipo inmutable `RiskState`. Lo guarda la F5 y lo devuelve en la evaluación siguiente:
 
 | Campo | Qué es |
 |---|---|
 | `cutoff_at` | El último corte aplicado (00:00 UTC, D08) |
-| `e0`, `e0_at` | $E_0$ **exacto** del día y el instante de la foto de la que salió (§6.9.11) |
-| `peak`, `peak_at` | El pico exacto y su instante |
-| `last_market`, `last_market_at` | La última $E_{mercado}$ exacta de una valoración `determinable`. Sirve para fijar $E_0$ si la foto del corte no es determinable |
-| `daily_limit_until` | Si el 2 % diario está activo: el próximo corte, cuando se levanta. Si no, nulo |
-| `halt_dd_since` | Si `HALT_DD` está activo, desde cuándo. Solo lo levanta el propietario (§6.10.6) |
+| `e0_exact`, `e0_at`, `e0_degraded` | $E_0$ **exacto** del día, el instante de la foto de la que salió, y si se fijó con la convención degradada (§6.10.3). Nulos mientras está pendiente |
+| `peak_exact`, `peak_at`, `peak_floor_exact` | El pico exacto, su instante, y el suelo que aplica `next_peak`: el capital inicial, o el valor de un `reiniciar_pico` (F4E3-05) |
+| `daily_limit_until` | Si el 2 % diario está activo: el próximo corte, cuando se levanta |
+| `halt_dd_since` | Si `HALT_DD` está activo, desde cuándo. Solo lo levanta el propietario |
 | `general_stop_since` | Si la parada general está activa, desde cuándo. Solo la levanta el propietario |
-| `started` | Si la reconciliación del arranque ya se cumplió desde el último arranque (§4.2) |
-| `liquidation_alerts` | Las posiciones cuya condición de §6.3 ya no se cumplía en la evaluación anterior, para alertar solo al cambiar |
-| `version` | Un contador que sube en cada transición, para que los efectos sean idempotentes (§6.10.5) |
+| `pending_owner_request` | La petición de `HALT_DD` sin responder (§6.5.3) |
+| `run_id` | El `run_id` del proceso que hizo la última evaluación (§4.2) |
+| `active_blocks` | Los bloqueos de cuenta y de instrumento activos en la última evaluación, con su motivo (F4E3-02) |
+| `strategy_mode` | El modo efectivo de las estrategias (§6.10.5) |
+| `liquidation_failing` | Las posiciones cuya condición de §6.3 no se cumplía en la última evaluación |
+| `version` | Sube en cada transición (§6.10.5) |
 
-**El estado inicial** (el de una cuenta nueva, o el de un arranque sin estado guardado) tiene `started` falso, ningún límite activo, `peak` = el capital inicial de `RiskLimits` y $E_0$ sin fijar. Con $E_0$ sin fijar no hay entradas (`e0_pendiente`).
+**La serialización (F4E3-09):**
+- Los campos `*_exact` van con el texto decimal exacto de §6.9.4 (`to_record`) y **nunca se redondean al guardar**.
+- Los instantes van en el RFC 3339 del proyecto. Lo demás, en la forma canónica.
+- `RiskState` se lee de vuelta igual.
+- **La foto ya no lleva `References`:** las referencias solo viven en el estado. Se retira el campo de §6.9.2 para que no haya dos referencias vigentes.
 
-**Lo que no persiste** se recalcula en cada evaluación desde la foto: los bloqueos por condiciones (§6.10.3).
+**Cómo empieza `evaluar` (F4E3-01).** La F5 le pasa uno de tres casos:
+1. **El estado guardado,** leído y con su huella comprobada. Es el caso normal, también tras un reinicio. Los bloqueos persistentes siguen tal cual: **ningún reinicio levanta `limite_diario`, `HALT_DD`, la parada general ni la petición pendiente**.
+2. **`cuenta_nueva`,** solo si la F5 lo acredita en la foto (`Health.account_new`: el ledger tiene únicamente el asiento del capital inicial y no hay ninguna transición de riesgo en la auditoría). El estado inicial no tiene límites activos, tiene el pico y su suelo en el capital inicial de `RiskLimits`, y $E_0$ pendiente.
+3. **`estado_perdido`:** no hay estado guardado, o su huella no cuadra, en una cuenta que no es nueva.
+   - Rige el bloqueo `estado_no_fiable`, que impide toda entrada, con una alerta crítica y una petición al propietario.
+   - Solo lo levanta la acción `restablecer_estado` (§6.10.6), con el estado que la F5 reconstruye desde su auditoría (C01) y que el propietario aprueba.
+   - Mientras tanto, la evaluación sigue: mide, alerta y deja salir.
 
-**Lo que añade la foto** a `Health` (§6.9.2), todo de la F5:
-- `invariants_ok`: los triggers diferidos y las invariantes de §5;
-- `reconciled`: las condiciones de arranque de §4.2 (el ledger cuadra, todas las posiciones tienen stop, no hay reservas huérfanas);
-- `watchdog_heartbeat_at`;
-- `stops_watermark_at`: la marca de agua de supervisión de los stops del bróker (§4.2);
-- `limits_fingerprint`: la huella guardada de `config.risk_limits`;
-- `failed_risk_events`: los instrumentos con un evento de riesgo en la cola de fallidos (§4.1).
+**El arranque se rearma en cada proceso:**
+- Si el `run_id` de la foto (`Health.run_id`) no es el del estado, rige `arranque` hasta la primera evaluación de ese proceso con `reconciled` y los datos recientes (§4.2).
+- Además, **en cualquier momento**, `reconciled` falso bloquea (`no_reconciliado`).
 
-Ninguno tiene valor por defecto. Si falta, la foto no tiene forma.
+**Lo que añade la foto a `Health`.** Todo lo da la F5, sin valores por defecto:
+- `invariants_ok` y `reconciled`;
+- `account_new`;
+- `run_id`;
+- `watchdog_heartbeat_at` y `stops_watermark_at`, cada uno un instante UTC o nulo (ausencia explícita). **Uno posterior a `at` es un error de forma** (F4E3-10);
+- `limits_fingerprint`;
+- `failed_risk_events`.
 
 #### 6.10.3 Los bloqueos
 
@@ -1935,38 +1952,60 @@ Ninguno tiene valor por defecto. Si falta, la foto no tiene forma.
 
 | Bloqueo | Cuándo empieza | Cuándo termina |
 |---|---|---|
-| `arranque` | Al arrancar (`started` falso) | En la primera evaluación con `reconciled` y los datos recientes (§4.2) |
-| `limite_diario` | $L_{día}\ge$ `max_daily_loss_pct` % de $E_0$ | En el corte siguiente, solo él: los demás bloqueos siguen |
-| `halt_dd` | $DD\ge$ `max_drawdown_pct` % | Solo por la acción del propietario (§6.10.6) |
-| `parada_general` | `invariants_ok` falso o déficit > 0 (§5.4) | Solo por la acción del propietario, y con las dos condiciones ya resueltas |
+| `estado_no_fiable` | Estado perdido o con la huella rota | Por `restablecer_estado` |
+| `arranque` | Un `run_id` nuevo | En la primera evaluación del proceso con `reconciled` y datos recientes |
+| `no_reconciliado` | `reconciled` falso | Al volver a verdadero |
+| `limite_diario` | $L_{día}\ge$ `max_daily_loss_pct` % de $E_0$ | En el corte siguiente; solo él |
+| `halt_dd` | $DD\ge$ `max_drawdown_pct` % | Solo por `reanudar_tras_dd` (§6.10.6) |
+| `parada_general` | `invariants_ok` falso o déficit > 0 | Solo por `reanudar_parada`, con las dos condiciones ya resueltas |
 | `equity_no_determinable` / `equity_invalida` | Según §6.9.7 | Al volver a `determinable` |
 | `estimacion_incompleta` | Alguna estimación `cota_inferior` (§6.9.10) | Al desaparecer la causa |
-| `sin_watchdog` | `at` − `watchdog_heartbeat_at` > 60 s | Con un heartbeat de menos de 60 s |
-| `stops_sin_supervisar` | `at` − `stops_watermark_at` > $\tau_{ejec}$ | Al volver la marca de agua |
-| `limites_alterados` | `limits_fingerprint` distinta de la huella de `RiskLimits` | Al coincidir |
-| `e0_pendiente` | No hay $E_0$ del día | Al fijarse $E_0$ (§6.10.3, «El corte») |
+| `sin_watchdog` | `watchdog_heartbeat_at` nulo, o `at` − `watchdog_heartbeat_at` ≥ 60 s | Con un heartbeat de **menos** de 60 s (§4.2) |
+| `stops_sin_supervisar` | `stops_watermark_at` nulo, o `at` − `stops_watermark_at` ≥ $\tau_{ejec}$ | Con la marca de agua a menos de $\tau_{ejec}$ |
+| `limites_alterados` | `limits_fingerprint` distinta de la de `RiskLimits` | Al coincidir |
+| `e0_pendiente` | No hay $E_0$ del día | Al fijarse $E_0$ |
 | `foto_invalida` | La foto no tiene forma (`SnapshotError`) | Con la siguiente foto válida |
 
+**Los bordes de los dos plazos (F4E3-10)** no dejan hueco. Con 60 s menos 1 µs no hay bloqueo; con 60 s exactos y con 60 s más 1 µs, sí. La marca de agua sigue la misma regla con $\tau_{ejec}$.
+
 **Bloqueos de un instrumento.** Impiden las entradas en ese instrumento:
-- **Datos antiguos:** su precio de valoración no es fresco.
-- **Stop atravesado pendiente:** alguna posición suya tiene `stop_triggered_at`. Hay además una alerta si pasa de $\tau_{ejec}$.
-- **Evento de riesgo fallido:** el instrumento está en `failed_risk_events`.
-- **Calendario cambiado**, **profundidad insuficiente** o **comisión no verificada**, según §6.9.
+- **datos antiguos:** su precio de valoración no es fresco;
+- **stop atravesado pendiente:** alguna posición suya tiene `stop_triggered_at`. Hay además una alerta si pasa de $\tau_{ejec}$;
+- **evento de riesgo fallido:** el instrumento está en `failed_risk_events`;
+- **calendario cambiado**, **profundidad insuficiente** y **comisión no verificada**, según §6.9;
+- **ocupado** (F4E3-06): tiene una posición abierta o una **reserva de entrada vigente** (`expires_at` > `at`). Como mucho hay una entrada pendiente por instrumento, y nunca convive con una posición (§6.9.2, F4E2-12). La exclusión atómica la aplica la F5 en su transacción, con el bloqueo de la cuenta de §8.
 
 **Las salidas que solo reducen exposición nunca se bloquean:** los cierres reduce-only, acercar un stop y la ejecución de los stops (§0, principio 1).
 
-**El corte diario (D08):**
-- En la primera evaluación con `at` ≥ el corte siguiente a `cutoff_at`, se aplica el corte:
-  - $E_0$ es la **mayor** de dos $E_{mercado}$ exactas: la de esa foto, si es `determinable`, y la de `last_market`. Tomar la mayor es lo prudente, porque mide más pérdida.
-  - Si ninguna de las dos existe, $E_0$ queda sin fijar y rige `e0_pendiente` hasta la primera foto `determinable`.
-  - Se levanta `limite_diario`. `halt_dd` y la parada general no cambian.
-- Si la F5 no evaluó durante uno o más cortes, se aplica uno solo, el último: los días intermedios no tienen foto.
+**El corte diario (D08) y $E_0$ (F4E3-04):**
+- **El corte se aplica** en la primera evaluación con `at` ≥ el corte siguiente a `cutoff_at`. Se levanta `limite_diario`, y `HALT_DD` y la parada general no cambian. $E_0$ pasa a pendiente.
+- **$E_0$** es la $E_{mercado}$ exacta de la **primera foto `determinable` con `at` dentro de $[corte,\ corte+\tau_{max}]$**.
+  - `e0_at` guarda el instante.
+  - Si `e0_at` es posterior a `corte` + $\tau_{fresco}$, $E_0$ queda marcado `e0_degraded`. Es una **convención degradada declarada**: el día se reancla en `e0_at`, y la pérdida entre el corte y `e0_at` (como mucho $\tau_{max}$, 10 minutos nominales) **no la mide el límite diario**. Sí la mide el drawdown, que se calcula desde el pico.
+  - **Si no hay ninguna foto así,** $E_0$ sigue pendiente todo el día: no hay entradas hasta el corte siguiente. Nunca se usa una equity anterior al corte como si fuera la del corte.
+- **Varios cortes sin evaluar:** se aplica uno solo, el último, con la misma regla.
 
-**Las medidas** son las de §6.9.11, con el $E_0$ y el pico exactos del estado. El pico se actualiza en cada evaluación con `next_peak`.
+**El pico (F4E3-05):** `next_peak` usa como suelo `peak_floor_exact` en lugar del capital inicial.
+- El suelo es el capital inicial hasta que un `reiniciar_pico` lo sustituye por su valor. Así un reinicio no se deshace en la evaluación siguiente.
+- El pico, su suelo y el denominador de $DD$ son siempre > 0.
+
+**El orden dentro de una evaluación:**
+1. forma de la foto;
+2. estado: guardado, nuevo o perdido;
+3. corte;
+4. acciones del propietario, en su orden;
+5. valoración y riesgo (§6.9);
+6. pico;
+7. $E_0$ si está pendiente;
+8. medidas;
+9. límites y bloqueos;
+10. transiciones y efectos.
+
+**Las medidas** son las de §6.9.11, con el $E_0$ y el pico exactos del estado.
 
 #### 6.10.4 La decisión
 
-**La intención** es el contrato con `svc-strategy` y con el panel del propietario:
+**La intención** es el contrato con `svc-strategy` y con el panel del propietario. Es un modelo estricto, inmutable y sin valores por defecto (F4E3-11):
 
 | Campo | Regla |
 |---|---|
@@ -1974,161 +2013,236 @@ Ninguno tiene valor por defecto. Si falta, la foto no tiene forma.
 | `kind` | `entrada`, `acercar_stop`, `alejar_stop`, `cierre` o `ampliacion` |
 | `family`, `strategy_version` | De la señal (§12.6), en las entradas |
 | `signal_id` | El `correlation_id` (§1.2), en las de una estrategia |
-| `symbol`, `direction` | En las entradas |
-| `stop` | En las entradas: el stop de la ficha |
-| `position_id` | En los movimientos de stop, los cierres y las ampliaciones |
-| `new_stop` | En los movimientos de stop |
-| `quantity` | En los cierres: lo pedido |
-| `created_at` | No posterior a `at` |
+| `symbol`, `direction` | En las entradas: un instrumento de la foto y ±1, o +1 en Spot |
+| `stop` | En las entradas: decimal finito y > 0, con escala ≤ 18 |
+| `position_id` | En los movimientos de stop, los cierres y las ampliaciones: una posición de la foto |
+| `new_stop` | En los movimientos de stop: decimal finito y > 0 |
+| `quantity` | En los cierres: decimal finito y > 0, en las unidades de la posición |
+| `created_at` | UTC, no posterior a `at` |
 
-**Las comprobaciones, en este orden.** La primera que falla da el motivo del rechazo:
+**Una intención que no cumple su forma** se rechaza con `intencion_invalida` y su regla. No lanza ninguna excepción.
+
+**Los niveles que llegan en coma flotante** (los de la ficha de una señal, §12.6.1) los pasa `svc-strategy` por su valor binario exacto (`Decimal.from_float`).
+
+**El stop final se cuantiza al tick del instrumento en el sentido conservador, antes de decidir:**
+- el de una entrada o el nuevo de un movimiento, en un largo hacia abajo y en un corto hacia arriba;
+- el redondeo queda en la traza;
+- ese stop final es el que usan el movimiento, la cantidad y la condición de liquidación.
+
+**Las comprobaciones, en este orden.** La primera que falla da el motivo:
 
 1. **`entrada`:**
-   1. ningún bloqueo de la cuenta ni del instrumento (§6.10.3);
-   2. las estrategias no están en modo sombra ni suspendidas (§6.10.5);
-   3. **sin posición en el instrumento:** si la hay, es una ampliación (`ampliacion_no_admitida`, P-F4-5);
-   4. **D20, no promediar a la baja:** ninguna posición abierta con el mismo activo base y la misma dirección tiene $V_p<0$ (§5.6). $V_p=U-C^{est}$ se calcula con los importes exactos de §6.9.7;
-   5. **la cantidad de §6.9.8** con el presupuesto $\min(R_{max},\ Cap_{B2})$ (D27): si es $Cap_{B2}$ el que limita, la decisión es `reducida`; si no cabe ningún paso, `sin_capacidad_b2`;
-   6. **la condición de §6.3** con la cantidad final (§6.9.9).
-2. **`alejar_stop`:** siempre `rechazada` (`alejar_stop_prohibido`, D13).
-3. **`acercar_stop`:** `aprobada` si $d\,(new\_stop-stop)>0$, en cualquier estado. Si el stop nuevo queda al otro lado del precio, se dispara al instante y la traza lo marca (`stop_atravesado_al_mover`).
+   1. ningún bloqueo de la cuenta ni del instrumento, incluido `ocupado` (§6.10.3);
+   2. el modo de las estrategias es `normal`;
+   3. **D20, no promediar a la baja:** ninguna posición abierta con el mismo activo base y la misma dirección tiene $V_p<0$ (§5.6), con los importes exactos de §6.9.7;
+   4. **la cantidad, con B2 (D27, F4E3-07).** `size_entry` recibe un argumento nuevo, `budget`: el presupuesto efectivo, $\min(R_{max},\ Cap_{B2})$, los dos operativos (cuantizados hacia abajo). El registro conserva $R_{max}$, $Cap_{B2}$ y `budget`.
+      - Se calcula la cantidad con `budget` = $R_{max}$, $q_{DM}$, y con el presupuesto efectivo, $q_{B2}$. Son dos búsquedas completas, sin recortar en proporción, porque los costes dependen de la cantidad.
+      - Si $q_{B2}=q_{DM}>0$, `aprobada`, también cuando $Cap_{B2}=R_{max}$.
+      - Si $0<q_{B2}<q_{DM}$, `reducida`: B2 recortó la cantidad.
+      - Si $q_{B2}=0<q_{DM}$, `rechazada` por `sin_capacidad_b2`.
+      - Si $q_{DM}=0$, `rechazada` por el motivo de la propia cantidad (dinero, profundidad, mínimo…). B2 no es la causa.
+   5. **la condición de §6.3** con la cantidad final (§6.9.9).
+2. **`alejar_stop`:** siempre `rechazada` (`alejar_stop_prohibido`, D13). También lo es un `acercar_stop` cuyo stop final, ya cuantizado, no se acerca.
+3. **`acercar_stop`:** `aprobada` si el stop final cumple $d\,(new\_stop-stop)>0$, en cualquier estado.
+   - Si queda al otro lado del precio, se dispara al instante, y la traza lo marca (`stop_atravesado_al_mover`).
+   - El caso válido de un largo con entrada 100, precio 110 y stop de 90 a 105 se aprueba.
 4. **`cierre`:** la cantidad de §6.9.12, en cualquier estado. Con 0, `rechazada` (`nada_que_cerrar`). Si el stop de la posición está disparado, la decisión lo anota: la prioridad del stop la ejecuta la F5 (§6.6).
 5. **`ampliacion`:** siempre `rechazada` (`ampliacion_no_admitida`, P-F4-5).
 
 **El registro de una decisión** lleva:
 - la intención, el resultado y el motivo;
-- el `Sizing` completo, cuando lo hay;
+- el `Sizing` completo, o los dos ($q_{DM}$ y $q_{B2}$);
 - $R_{total}$, $Cap_{B1}$ y $Cap_{B2}$ antes y después;
 - las medidas sin efecto (D14, D34);
 - la comprobación de D20 con las posiciones que miró;
 - los bloqueos activos;
 - la caducidad de la reserva: `at` + `reservation_ttl`.
 
-Va con `to_record`, como todo §6.9 (F4-A11).
+Va con `to_record` (F4-A11).
 
-**Determinismo:** la misma foto, el mismo estado, la misma intención, los mismos parámetros y los mismos límites dan el mismo registro, byte a byte.
+**Determinismo:** las mismas entradas dan el mismo registro, byte a byte.
 
 #### 6.10.5 Los efectos
 
-**Los efectos** son instrucciones para la F5, no acciones de la F4. Cada uno lleva una clave de idempotencia: el código, la `version` del estado y el objeto.
+**Los efectos** son instrucciones para la F5, no acciones de la F4. **Cada uno tiene una identidad estable** (F4E3-03), y la F5 aplica cada identidad una sola vez:
 
-| Efecto | Cuándo |
-|---|---|
-| `cancelar_reservas` | Al empezar `limite_diario`, `halt_dd` o la parada general: todas las reservas de entrada sin ejecutar (§6.5.2) |
-| `caducar_reserva` | Por cada reserva de entrada con `expires_at` ≤ `at`. La F5 la caduca con su protocolo de §8 |
-| `modo_estrategias` | `sombra` con `limite_diario`, `suspendidas` con `halt_dd`, `detenidas` con la parada general, y `normal` sin ninguno de los tres |
-| `alerta` | En cada transición, con su nivel y sus datos. Las críticas son las de §6.5.4. Las alertas repetidas (por ejemplo, el recordatorio diario de `HALT_DD`) son de la F7 |
-| `peticion_propietario` | Al empezar `halt_dd`, con las tres opciones de §6.5.3: mantener, cerrar todo o cerrar una parte |
-| `alerta_liquidacion` | Al dejar de cumplirse la condición de §6.3 en una posición, y al volver a cumplirse (D21: sin reducción automática) |
+| Efecto | Cuándo | Identidad |
+|---|---|---|
+| `cancelar_reservas` | Al empezar `limite_diario`, `halt_dd` o la parada general: todas las reservas de entrada sin ejecutar (§6.5.2) | El bloqueo y el instante en que empezó |
+| `caducar_reserva` | **En cada evaluación** en que una reserva de entrada tiene `expires_at` ≤ `at` | La reserva y su `expires_at` |
+| `modo_estrategias` | Al cambiar el modo efectivo | El modo y la `version` |
+| `alerta` | Al aparecer o desaparecer cada bloqueo, según la diferencia con `active_blocks` | El bloqueo, el sentido y la `version` |
+| `peticion_propietario` | Al empezar `halt_dd`, con las tres opciones de §6.5.3; al perderse el estado | La causa y su instante |
+| `alerta_liquidacion` | Al dejar de cumplirse la condición de §6.3 en una posición, y al volver a cumplirse | La posición, el sentido y la `version` |
 
-**Un efecto sale solo en la transición**, no en cada evaluación. Reevaluar la misma foto con el estado que resultó no produce ningún efecto nuevo.
+**El modo efectivo** es uno solo, por precedencia (F4E3-02):
+- `detenidas`, con la parada general o el estado no fiable;
+- si no, `suspendidas`, con `halt_dd`;
+- si no, `sombra`, con `limite_diario`;
+- si no, `normal`.
+
+Levantar uno de esos bloqueos mientras quedan otros cambia el modo al siguiente de la lista, con un solo efecto.
+
+**Las transiciones** salen de comparar `active_blocks`, `strategy_mode` y `liquidation_failing` del estado anterior con los nuevos. La `version` sube cuando cambia cualquiera de ellos o un campo persistente.
+
+**La idempotencia (G12):**
+- reevaluar la misma foto con el estado que resultó no produce **ninguna identidad nueva**;
+- `caducar_reserva` se repite con su misma identidad mientras la reserva siga en la foto. La F5 la aplica una vez y retira la reserva, y la evaluación siguiente ya no la ve;
+- otra transición de la cuenta no cambia esa identidad.
 
 **Medidas del día en cada evaluación:** $L_{día}$, el exceso sobre el límite diario (§6.5.2), $DD$, $R_{total}$ y las capacidades, aunque no haya transición.
 
 #### 6.10.6 Las acciones del propietario
 
-Llegan a `evaluar` ya autenticadas y auditadas por la F5 y la F7, con segundo factor. La F4 solo comprueba si se pueden aplicar.
+Llegan a `evaluar` ya autenticadas y auditadas por la F5 y la F7, con segundo factor y con su identificador de auditoría. Se aplican en el orden de ese identificador, cada una sobre el estado que dejó la anterior.
 
 | Acción | Efecto | Condición |
 |---|---|---|
-| `reanudar_tras_dd` | Levanta `halt_dd` | $DD$ < `max_drawdown_pct` % en esa foto. Si no, `rechazada` (`dd_aun_activo`): con el pico vigente volvería a saltar en la misma evaluación |
-| `reiniciar_pico` | El pico pasa a ser la $E_{mercado}$ exacta de la foto | Valoración `determinable` y todos los precios frescos. Queda en el registro (§6.5.3) |
+| `reiniciar_pico` | El pico y su suelo pasan a ser la $E_{mercado}$ exacta de la foto | Valoración `determinable`, todos los precios frescos y $E_{mercado}>0$. Si no, `rechazada` (`pico_no_valido`) |
+| `reanudar_tras_dd` | Levanta `halt_dd` y la petición pendiente | $DD$ < `max_drawdown_pct` % con el pico vigente en ese punto del lote. Si no, `rechazada` (`dd_aun_activo`) |
 | `reanudar_parada` | Levanta la parada general | `invariants_ok` y déficit 0 |
+| `restablecer_estado` | Sustituye el estado perdido por el reconstruido que el propietario aprobó | Solo con `estado_no_fiable` activo. El estado reconstruido no puede tener menos bloqueos persistentes que la auditoría de la F5 |
 
-Cada acción aplicada o rechazada queda en la evaluación con su motivo.
+Un `reiniciar_pico` seguido de `reanudar_tras_dd` en el mismo lote reanuda si, con el pico ya reiniciado, $DD$ < 10 %.
+
+Cada acción, aplicada o rechazada, queda en la evaluación con su motivo.
 
 #### 6.10.7 La reevaluación de §6.3 en las posiciones abiertas
 
 **En cada evaluación**, para cada posición de Futures, se evalúa la condición de §6.9.9 con:
 - su $M_{act}$ y su $F^{proy}$;
-- su `risk_tiers`, la tabla que la rige;
-- el tramo de B10, por el mayor de dos valores, el de apertura y el actual;
+- **su** `risk_tiers`, la tabla congelada de la convención de §6.8 (una entrada usa la tabla vigente de los metadatos);
+- el tramo de B10;
 - su stop y los parámetros vigentes.
 
 **Si no se cumple o no es evaluable** (F4-AL-03):
-- hay alerta al cambiar (`alerta_liquidacion`);
-- se bloquea todo lo que aumente su riesgo. Ya lo está por P-F4-5 y D13.
+- hay una `alerta_liquidacion` al cambiar;
+- se bloquea todo lo que aumente su riesgo, que ya lo está por P-F4-5 y D13.
 
-No hay reducción automática (D21). La posición sigue con su stop.
+No hay reducción automática (D21).
 
 #### 6.10.8 Las reglas comprobables (el modelo de averías)
 
-Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada paso de la prueba de estados:
+Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada suceso de la prueba de estados. **Cada regla declara su dominio** (F4E3-08): los importes operativos son los cuantizados de §6.9.4, y los exactos son las expresiones exactas.
 
 | Regla | Qué exige |
 |---|---|
 | **G1** | Ninguna entrada se aprueba con un bloqueo activo de la cuenta o de su instrumento |
-| **G2** | Toda entrada aprobada o reducida cumple $R_{plan}\le\min(R_{max},Cap_{B2})$, y después de ella $R_{total}+R_{plan}\le0{,}02\,E_0+PnL_{día}$ |
-| **G3** | Toda entrada aprobada: stop del lado de la pérdida, sin posición previa en el instrumento, sin promediar a la baja (D20), cantidad ≥ mínimo y, en Futures, la condición de §6.3 cumplida |
+| **G2** | En toda entrada aprobada o reducida, $R_{plan}$ operativo ≤ `budget` operativo = $\min(R_{max},Cap_{B2})$ operativos. En el dominio exacto, por tanto, $R_{total}^{exacto}+R_{plan}\le 0{,}02\,E_0+PnL_{día}^{exacto}$, con los porcentajes de `RiskLimits` |
+| **G3** | Toda entrada aprobada: stop final del lado de la pérdida, instrumento no ocupado, sin promediar a la baja (D20), cantidad ≥ mínimo y, en Futures, la condición de §6.3 cumplida |
 | **G4** | Un cierre reduce-only válido o un acercamiento de stop nunca se rechaza por un bloqueo |
 | **G5** | Alejar un stop y ampliar se rechazan siempre |
-| **G6** | Si $L_{día}\ge$ 2 % de $E_0$, en esa misma evaluación empieza `limite_diario` y sale `cancelar_reservas`, **también sin ninguna intención** |
-| **G7** | Si $DD\ge$ 10 %, empieza `halt_dd` y no termina por cortes, reinicios ni recuperación del precio. Solo con `reanudar_tras_dd` y $DD$ < 10 % |
-| **G8** | `limite_diario` termina en el corte siguiente, y $E_0$ es la mayor de las dos $E_{mercado}$ de §6.10.3 |
-| **G9** | El pico nunca sube con precios antiguos ni con una valoración no `determinable`, y nunca baja salvo por `reiniciar_pico` |
-| **G10** | Con la equity no determinable o inválida, sin watchdog, con los stops sin supervisar, con los límites alterados, sin reconciliar, con $E_0$ pendiente o con una estimación incompleta, no hay entradas |
-| **G11** | La misma entrada da el mismo registro (determinismo) |
-| **G12** | Reevaluar la misma foto con el estado resultante no produce efectos nuevos (idempotencia) |
+| **G6** | Si $L_{día}\ge$ 2 % de $E_0$, en esa misma evaluación empiezan `limite_diario` y `cancelar_reservas`, **también sin ninguna intención** |
+| **G7** | `HALT_DD`, la parada general, `limite_diario` hasta su corte y la petición pendiente **sobreviven** a cortes, reinicios con estado, recuperación del precio y reparación de la causa. Solo los levanta su acción o su corte. Con el estado perdido, rige `estado_no_fiable` |
+| **G8** | `limite_diario` termina en el corte siguiente. $E_0$ sale de una foto `determinable` de $[corte, corte+\tau_{max}]$, o queda pendiente todo el día |
+| **G9** | El pico nunca sube con precios antiguos ni con una valoración no `determinable`; nunca baja salvo por `reiniciar_pico`, y un reinicio no se deshace en las evaluaciones siguientes |
+| **G10** | Con cualquiera de los bloqueos de cuenta de §6.10.3 activo, no hay entradas |
+| **G11** | Las mismas entradas dan el mismo registro (determinismo) |
+| **G12** | Reevaluar la misma foto con el estado resultante no produce identidades de efecto nuevas |
 | **G13** | Toda posición cuya condición de §6.3 cambia tiene su `alerta_liquidacion` en esa evaluación |
-| **G14** | Toda reserva de entrada caducada en `at` tiene su `caducar_reserva` y no cuenta en $R_{total}$ |
+| **G14** | Toda reserva de entrada caducada en `at` tiene su `caducar_reserva`, con la identidad de §6.10.5, y no cuenta en $R_{total}$ |
+| **G15** | **Admisibilidad positiva:** sin ningún bloqueo, una entrada con $q_{B2}>0$ se aprueba o se reduce, con esa cantidad y la causa que corresponda. No se rechaza |
+| **G16** | Los bloqueos devueltos son exactamente los esperados por el oráculo, en los dos sentidos: ninguno de más y ninguno de menos. Un bloqueo transitorio desaparece en la primera evaluación sin su causa |
+| **G17** | Como mucho una entrada pendiente por instrumento, y nunca junto a su posición |
 
 **La prueba de estados** (Hypothesis, `RuleBasedStateMachine`):
-- **El mundo** es un modelo propio de una cuenta: efectivo, posiciones con su stop y su margen, reservas, precios con su instante, el calendario del funding, el reloj, el watchdog, la marca de agua, la huella de los límites y la salud del ledger. A partir de él construye la foto en cada paso.
-- **Un oráculo escrito aparte** sigue $E_0$, el pico, $L_{día}$, $DD$ y los bloqueos esperados, con aritmética de fracciones exactas.
-- **Los pasos** (reglas de la máquina):
+- **El mundo** es un modelo propio de una cuenta: efectivo, posiciones con su stop, su margen y su tabla de tramos, reservas, precios con su instante, el calendario del funding, el reloj, el watchdog, la marca de agua, la huella de los límites, la salud del ledger, el `run_id` y el estado guardado. A partir de él construye la foto en cada paso.
+- **Un oráculo escrito aparte** sigue $E_0$, el pico y su suelo, $L_{día}$, $DD$, los bloqueos esperados y la decisión esperada de cada intención. Usa fracciones exactas y aplica los puntos de cuantización declarados donde la regla lo pide.
+  - **La cantidad esperada la calcula con `size_entry`,** que está aprobada (F4-E2).
+  - Lo que comprueba es la puerta: los bloqueos, el orden, B2 como presupuesto, D20, la ocupación y la causa.
+- **Los pasos:**
   - el precio sube, baja o salta un hueco, también a través de un stop;
   - el precio envejece;
-  - el reloj pasa un corte;
+  - el reloj pasa uno o varios cortes;
   - se ejecuta una entrada aprobada, entera o en parte (ejecución inmediata o cancelación);
   - un stop se dispara y se ejecuta, o queda pendiente;
   - se contabiliza una liquidación de funding;
-  - el watchdog o la marca de agua se pierden y vuelven;
-  - el ledger se vuelve inconsistente o aparece un déficit;
-  - la huella de los límites cambia;
+  - el watchdog o la marca de agua se pierden, se adelantan (un instante futuro, que es error de forma) y vuelven;
+  - el ledger se vuelve inconsistente o aparece un déficit, **y se repara**;
+  - la huella de los límites cambia y vuelve;
   - un parámetro falta o cambia de versión;
-  - el libro se queda sin profundidad;
+  - **los metadatos de un contrato cambian** (tabla de tramos, tope del funding, comisión), con las posiciones abiertas conservando su tabla;
+  - el libro se queda sin profundidad y vuelve;
   - el calendario cambia sin aviso;
-  - el proceso se reinicia: el estado guardado se recarga, o se pierde y se parte del inicial;
-  - una intención de cualquier tipo, también repetida;
-  - una acción del propietario;
+  - el proceso se reinicia con su estado, o con el estado perdido;
+  - una intención de cualquier tipo, también repetida o mal formada;
+  - una acción del propietario, también en lote;
   - **tramos sin intenciones:** varios pasos seguidos solo con precio, reloj y heartbeats (F4-AL-01).
-- **Las reglas G1 a G14** se comprueban tras cada paso, en el propio suceso: el registro de cada decisión y de cada evaluación.
-- **Los mutantes** que la prueba debe detectar, cada uno con su regla:
+- **Las reglas G1 a G17** se comprueban tras cada suceso, en el propio registro de cada decisión y de cada evaluación.
+- **Los mutantes** que la prueba debe detectar, cada uno con la regla que lo detecta:
 
-| Mutante | Regla que lo detecta |
+| Mutante | Regla |
 |---|---|
 | Aprobar entradas con `limite_diario` | G1 |
 | Saltarse el presupuesto $Cap_{B2}$ | G2 |
+| No mirar D20 | G3 |
+| Rechazar un cierre válido en `HALT_DD` | G4 |
 | Permitir una ampliación | G5 |
 | No cancelar las reservas al empezar `limite_diario` | G6 |
 | Levantar `halt_dd` en el corte | G7 |
-| $E_0$ desde la foto del corte aunque no sea `determinable` | G8 |
+| Partir del estado inicial al perder el estado | G7 |
+| $E_0$ desde una equity anterior al corte | G8 |
 | Pico con precios antiguos | G9 |
+| Deshacer `reiniciar_pico` con el capital inicial | G9 |
 | Ignorar el heartbeat del watchdog | G10 |
-| Repetir los efectos en cada evaluación | G12 |
+| Repetir los efectos de transición en cada evaluación | G12 |
+| Omitir la alerta de liquidación | G13 |
+| Omitir la caducidad | G14 |
+| Rechazar todas las entradas que no se reducen | G15 |
+| Omitir la parada general | G16 |
+| No levantar un bloqueo transitorio al desaparecer su causa | G16 |
+| Aprobar una segunda entrada con una reserva vigente | G17 |
 
-- **La medida de los mutantes** sigue la práctica del 1 dic: el alcance de cada uno se mide por trazas, y se repite la búsqueda aleatoria (`--repeat 3`). El informe da, para cada mutante, la regla que lo detecta y en cuántos ejemplos.
+- **La medida de los mutantes** sigue la práctica del 1 dic: el alcance de cada uno se mide por trazas, y la búsqueda aleatoria se repite (`--repeat 3`). El informe da, para cada mutante, la regla que lo detecta y en cuántos ejemplos.
 
 #### 6.10.9 Pruebas (F4-A4, F4-A6, F4-A7, F4-A8 y F4-A11)
 
 **Unitarias:**
-- **Cada motivo de rechazo,** con su caso: los once bloqueos de la cuenta y los del instrumento, sombra, `ampliacion_no_admitida`, `promediar_a_la_baja`, `sin_capacidad_b2`, `alejar_stop_prohibido`, `nada_que_cerrar`, `liquidacion_antes_que_el_stop` y `no_evaluable`.
-- **Una entrada `reducida` por $Cap_{B2}$,** con sus cifras.
-- **Las fronteras del 2 % y del 10 %,** a $\pm10^{-18}$, sin intenciones (F4-A6).
-- **El corte:**
-  - con la foto del corte determinable y sin ella;
-  - con $E_0$ desde `last_market`;
-  - con varios cortes sin evaluar.
-- **`reanudar_tras_dd`** con $DD$ ≥ 10 %, que se rechaza, y con $DD$ < 10 %, que se aplica. `reiniciar_pico` y `reanudar_parada`, con sus condiciones.
-- **La reevaluación de §6.3** con los casos de F4-A4: el slippage de estrés, la versión de los parámetros y la pérdida de un dato.
-- **Los efectos:** uno por transición, y ninguno al repetir.
+- **Cada motivo de rechazo,** con su caso: todos los bloqueos de la cuenta, los del instrumento, `ocupado`, el modo, `intencion_invalida`, `promediar_a_la_baja`, `sin_capacidad_b2`, `alejar_stop_prohibido`, `nada_que_cerrar`, `ampliacion_no_admitida`, `liquidacion_antes_que_el_stop` y `no_evaluable`.
+- **B2** (F4E3-07):
+  - B2 que limita (`reducida`), $R_{max}$ que limita, el empate, otra cota que limita antes que B2 y ningún paso por dinero o profundidad;
+  - en cada caso, el registro con $R_{max}$, $Cap_{B2}$, `budget` y la causa.
+- **G2:** el caso del revisor, que cumple B2 exactamente con los operativos, y un mutante que excede el presupuesto (F4E3-08).
+- **Las fronteras** del 2 % y del 10 % a $\pm10^{-18}$, sin intenciones, y las de 60 s y $\tau_{ejec}$ a ±1 µs (F4E3-10).
+- **El corte** (F4E3-04):
+  - la foto del corte determinable;
+  - una tardía dentro de $\tau_{max}$, degradada y con su procedencia;
+  - ninguna en la ventana, con el día bloqueado;
+  - varios cortes perdidos;
+  - dos caminos con la misma información anterior y distinta equity en el corte.
+- **La recuperación** (F4E3-01):
+  - `HALT_DD` con el precio ya recuperado, la parada general con la causa ya reparada y el 2 % activo;
+  - la recarga normal, el estado perdido (`estado_no_fiable`) y un arranque con `reconciled` falso;
+  - la cuenta nueva solo con `account_new`.
+- **El pico** (F4E3-05): un reinicio por debajo de 10.000 que no se deshace en varias evaluaciones, un pico cero o negativo rechazado, y el reinicio y la reanudación en un mismo lote.
+- **Las intenciones** (F4E3-11):
+  - un stop nuevo cero o negativo en un corto, NaN o infinito, un cierre negativo y una posición inexistente;
+  - un movimiento que se queda igual al cuantizarse;
+  - un nivel no exacto en binario;
+  - el largo de 90 a 105.
+- **La ocupación** (F4E3-06): dos intenciones con la misma reserva vigente, otra con la reserva caducada, la ejecución parcial y la cancelación.
+- **Los efectos** (F4E3-02 y F4E3-03):
+  - comienzo, permanencia y fin de cada bloqueo transitorio;
+  - los tres persistentes a la vez, levantados uno a uno;
+  - un solo efecto de modo por cambio;
+  - la caducidad con la equity no determinable, la foto repetida, otra transición y la retirada de la reserva.
+- **El contrato** (F4E3-13): `decidir` con acciones pendientes da lo mismo que evaluar y decidir después.
+- **La serialización del estado** (F4E3-09): con referencias de más de 18 decimales, ida y vuelta, el estado inicial pendiente y referencias tomadas de otra foto.
 
 **La prueba de estados de §6.10.8**, en la CI, con sus mutantes (F4-A8).
 
-#### 6.10.10 Qué no hace F4-E3
+#### 6.10.10 Qué cambia en la biblioteca de F4-E2
 
-- **No guarda nada:** ni el estado, ni las reservas, ni los efectos. Eso es la F5, en su transacción.
+Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisión de su código:
+- `size_entry` recibe `budget`, y el registro lo guarda junto a $R_{max}$ (F4E3-07);
+- `next_peak` recibe el suelo en lugar de usar siempre el capital inicial (F4E3-05);
+- la foto pierde `References` y gana los campos de `Health` de §6.10.2 (F4E3-09 y F4E3-10).
+
+#### 6.10.11 Qué no hace F4-E3
+
+- **No guarda nada:** ni el estado, ni las reservas, ni los efectos. Eso es la F5, en su transacción, con la exclusión de la ocupación.
 - **No autentica al propietario,** ni entrega alertas o peticiones. Eso es la F5 y la F7.
+- **No reconstruye el estado perdido:** lo reconstruye la F5 desde su auditoría, y lo aprueba el propietario.
 - **No ejecuta órdenes ni stops:** eso es el simulador de la F5.
 - **No fija los valores de los parámetros:** eso es F4-E4.
 
@@ -5598,3 +5712,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Corregido:** `OpenRisk` y `PositionValue` llevan `metadata_version`, con su prueba en `tests/unit/risk/test_code_review_3.py`; 125 pruebas | Claude |
 | 4 dic 2026 | **Cuarta revisión del código de F4-E2 (commit `33dd2c4`): APROBADO.** F4E2-23, RESUELTO, y se mantienen los cierres anteriores. **F4-E2 queda APROBADA**, con F4-A2, F4-A3, F4-A5 y F4-A10, y F4-A4 y F4-A11 en su parte de cálculo | Revisor |
 | 4 dic 2026 | **F4-E2, integrada en `main`** (`5526c6f`) por Claude, por delegación. **Diseño de detalle de F4-E3, la puerta y los estados de riesgo** (§6.10; rama `fase-4-e3`, pendiente de revisión; nivel a fondo): `evaluar` y `decidir`; el estado que persiste; los bloqueos de la cuenta y de cada instrumento; el corte con $E_0$ como la mayor de dos $E_{mercado}$; la decisión con D27 (B2) como presupuesto, D13, D20 y sin ampliaciones; los efectos idempotentes; las acciones del propietario; la reevaluación de §6.3; y las reglas G1 a G14 con su prueba de estados y sus mutantes | Claude |
+| 4 dic 2026 | **Primera revisión del diseño de F4-E3 (commit `42ce3dc`): APROBABLE CON CORRECCIONES DE DISEÑO.** Da por correcta la condición $DD$ < 10 % para reanudar. **F4E3-01** (ALTO): un arranque sin estado guardado podía borrar `HALT_DD`. **F4E3-02** a **F4E3-12** (MEDIOS): la memoria de transiciones y la precedencia de modos; la caducidad frente a la idempotencia; el corte degradado; el reinicio del pico; las entradas pendientes duplicadas; la interfaz de B2; el dominio de G2; la serialización del estado; el dominio temporal de `Health`; el dominio de las intenciones y del stop; y un modelo de averías incompleto. **F4E3-13** (BAJO): la firma de `decidir` | Revisor |
+| 4 dic 2026 | **F4E3-01 a F4E3-13, corregidos** (§6.10 reescrito). El estado: guardado, `cuenta_nueva` acreditada, o perdido con `estado_no_fiable` y `restablecer_estado`; el arranque se rearma por `run_id`; `active_blocks` y un modo efectivo con precedencia; efectos con identidad estable; las referencias solo en el estado, exactas. El corte: $E_0$ de una foto determinable de $[corte, corte+\tau_{max}]$, degradado y declarado si llega tarde, o pendiente todo el día; el suelo del pico tras reiniciarlo. La decisión: la ocupación por una reserva vigente; B2 como `budget` de `size_entry`, con dos búsquedas; G2 en su dominio; intenciones estrictas con el stop al tick; `decidir` con las acciones. El modelo de averías: G15 a G17 y 19 mutantes | Claude |

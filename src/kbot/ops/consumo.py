@@ -227,10 +227,14 @@ def prune(directory: Path, today: date, keep: int = KEEP_DAYS) -> list[Path]:
 
 
 def read(paths: Iterable[Path]) -> Iterator[Row]:
-    """The rows of the files, skipping the header and any line that does not parse: a crash
-    can leave the last one incomplete."""
+    """The rows of the files, skipping the header and any line that does not parse. A line
+    counts only with its newline: a crash can cut the last one anywhere, even in the middle of
+    a number, where what is left still parses (``1000`` cut to ``1``)."""
     for path in paths:
-        for line in path.read_text(encoding="ascii", errors="replace").splitlines():
+        for whole in path.read_text(encoding="ascii", errors="replace").splitlines(keepends=True):
+            if not whole.endswith("\n"):
+                continue
+            line = whole.rstrip("\r\n")
             parts = line.split(",")
             if len(parts) != 4 or line == HEADER.strip():
                 continue
@@ -253,6 +257,9 @@ class Scope:
     memoria_pico: int | None = None
     presion: dict[str, int] = field(default_factory=dict)
     muestras: int = 0
+    # The free space of each file system at the first and the last sample of the period.
+    libre_inicio: dict[str, int] = field(default_factory=dict)
+    libre_fin: dict[str, int] = field(default_factory=dict)
 
 
 def summarize(rows: Iterable[Row]) -> dict[str, Scope]:
@@ -276,6 +283,9 @@ def summarize(rows: Iterable[Row]) -> dict[str, Scope]:
                 scope.memoria_pico = max(value, scope.memoria_pico or 0)
             elif medida.startswith("presion_"):
                 scope.presion[medida] = max(value, scope.presion.get(medida, 0))
+            elif medida.startswith("libre_"):
+                scope.libre_inicio.setdefault(medida, value)
+                scope.libre_fin[medida] = value
         if (MACHINE, "memoria_total") in values:
             used = values[(MACHINE, "memoria_total")] - values[(MACHINE, "memoria_disponible")]
             scopes[MACHINE].memoria.append(used)
@@ -322,6 +332,13 @@ def report(scopes: dict[str, Scope], start: datetime, end: datetime) -> str:
                 for k, v in sorted(pressure.items())
             )
         )
+    machine = scopes.get(MACHINE, Scope())
+    grown = []
+    for key, end_free in sorted(machine.libre_fin.items()):
+        growth = (machine.libre_inicio[key] - end_free) / 2**20
+        grown.append(f"{key[len('libre_') : -len('_bytes')]} {growth:+.0f} MiB")
+    if grown:
+        lines.append("lo ocupado creció: " + ", ".join(grown))
     return "\n".join(lines) + "\n"
 
 

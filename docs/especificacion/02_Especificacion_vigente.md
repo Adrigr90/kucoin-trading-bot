@@ -2921,6 +2921,27 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 
 **Segunda revisión del diseño de detalle de E4d (4 dic 2026, `e7234f0`): APROBADO.** E4D-01, RESUELTO: al menos 9.576 de los 10.080 minutos buenos, los huecos en contra y ningún tramo malo de más de 360 minutos; el contraejemplo falla, y el revisor comprobó los dos lados de los límites del 95 % y de las 6 horas. El percentil 95 queda como información y `04` usa el mismo criterio. E4D-02 sigue en pendientes. La aprobación cubre el diseño: quedan el código, la instalación y las lecturas reales que demuestren F2-A13.
 
+**Implementado en E4d** [4 dic 2026, rama `fase-2-e4d-codigo`, **pendiente de revisión**; nivel ligero]:
+- **El consumo:** `src/kbot/ops/consumo.py`, con `python -m kbot.ops.consumo muestra`, `resumen --desde … --hasta …` y `comprobar`; `deploy/systemd/kbot-consumo.service` y su temporizador.
+  - Una línea del CSV solo cuenta con su salto de línea. Lo encontró la prueba de propiedades: un corte a mitad de un número deja otro número válido (`1000` cortado en `1`).
+  - El resumen da también lo que creció lo ocupado en `/` y en `/srv/kbot`: el espacio libre de la primera muestra del periodo menos el de la última.
+- **Las métricas de Oracle:** `src/kbot/ops/metricas.py`, con `python -m kbot.ops.metricas leer` y `comprobar`; `deploy/systemd/kbot-metricas.service` y su temporizador.
+  - La lectura guarda, de cada métrica, los minutos, el percentil 95, la media, el mínimo y el máximo; y de la memoria, `memoria_sostenida`: los minutos buenos, bajos y sin dato, el tramo malo más largo y si se cumple el criterio (E4D-01).
+  - Si Monitoring responde 401, 403 o 404, el error dice qué sentencia falta en la política.
+- **La latencia:** `tools/kucoin_latency.py`. Resuelve el nombre antes de empezar a contar y usa la primera dirección que dé el sistema. Probada desde el PC el 4 dic: por IPv6, sin errores.
+- **La instalación:** `deploy/install/08_operacion.sh`, y las dos comprobaciones nuevas de `04_verificar.sh`. La guía del propietario es `docs/operacion/metricas_oracle.md`, y las órdenes nuevas están en `docs/operacion/comandos.md`.
+- **Pruebas:**
+  - `tests/unit/ops/test_consumo.py`: la muestra sobre árboles falsos de `/proc` y de los cgroups, el CSV, la retención, el resumen con un reinicio y la comprobación;
+  - `tests/unit/ops/test_metricas.py`: el criterio de la memoria sostenida, con el contraejemplo del revisor y los dos lados de los límites del 95 % y de las 6 horas; los huecos, la lectura, la comprobación, la retención y los metadatos;
+  - `tests/unit/test_kucoin_latency.py`: las rondas, los percentiles y los errores, sin red;
+  - `tests/ci/test_deploy_operacion.py`: las unidades, el horario, `08` y `04`;
+  - `tests/unit/ops/test_e4d_propiedades.py`, con Hypothesis (el modelo de averías de esta etapa):
+    - la memoria sostenida coincide con una referencia escrita de otra forma, y un minuto sin dato nunca ayuda;
+    - un CSV cortado en cualquier byte se lee como un prefijo de lo escrito;
+    - la CPU del resumen nunca sale negativa, con contadores que se reinician;
+    - el crecimiento del disco es el libre del principio menos el del final.
+- **Falta:** la instalación, con los dos pasos del propietario en la consola antes; el informe con la latencia, B14 a y la primera lectura; y F2-A12, que se evalúa en E5.
+
 **6. Quién hace qué**
 - **El propietario, en la consola de Oracle, guiado paso a paso:** confirmar la cuota de A1 de su cuenta; crear la instancia y el volumen, la lista de seguridad con su IP, el grupo dinámico, la política, el cubo con su política de ciclo de vida y la alarma; generar las dos claves SSH en su PC (administrador y `kbot_sync`); guardar las claves privadas de `age` en el disco externo y en papel. Entrega a Claude: IP pública, OCID de la instancia y del compartimento, espacio de nombres y nombre del cubo. **Nunca entrega claves ni contraseñas.**
 - **Claude:** los guiones y unidades del repositorio, probados en la CI (sintaxis, `systemd-analyze verify`, copia y restauración por fases en el PostgreSQL de la CI con el caso obligatorio del paso 3, cifrado con `age`, recibos y desafíos, política de retención simulada), y su ejecución en el servidor según P-E4-1.
@@ -4577,3 +4598,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Revisión del diseño de detalle de E4d (commit `64250a4`): APROBABLE CON CORRECCIONES DE DISEÑO.** **E4D-01** (MEDIO, bloqueaba): el percentil 95 de la memoria no demuestra memoria sostenida (9.475 minutos al 19 % y 605 al 30 % dan 30 %). **E4D-02** (BAJO, a pendientes): la alarma no ve un servidor parado y su retraso admite como mucho una hora. Da por buenos el permiso de solo lectura, `kbot_upload` sin tocar el guardián y la latencia sin HTTP | Revisor |
 | 4 dic 2026 | **E4D-01 y E4D-02, corregidos** (§13.1, punto 5, «Diseño de detalle de E4d»). La memoria sostenida, con un criterio propio: el 95 % de los 10.080 minutos de la semana al menos al 25 %, un minuto sin dato cuenta en contra, y ningún tramo malo de más de 6 horas. La alarma, con 60 minutos de retraso y sin prometer que vea un servidor parado; su alarma de ausencia, a pendientes | Claude |
 | 4 dic 2026 | **Segunda revisión del diseño de detalle de E4d (commit `e7234f0`): APROBADO.** E4D-01, RESUELTO, con los dos lados de los límites del 95 % y de las 6 horas comprobados por el revisor. E4D-02 sigue en pendientes. Quedan el código, la instalación y F2-A13 con lecturas reales | Revisor |
+| 4 dic 2026 | **Código de E4d** (rama `fase-2-e4d-codigo`, pendiente de revisión; nivel ligero): el consumo, la lectura de las métricas de Oracle con la memoria sostenida, la latencia sin peticiones a la API, sus unidades, `08_operacion.sh`, las comprobaciones de `04` y la guía del propietario. La prueba de propiedades encontró que un CSV cortado a mitad de un número dejaba una fila falsa válida: ahora una línea solo cuenta con su salto de línea | Claude |

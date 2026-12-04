@@ -2802,8 +2802,8 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 
 **Cambia tres cosas del resumen de arriba,** por decisión de Claude con la delegación del propietario:
 - **La lectura de las métricas de Oracle la hace el servidor cada día,** no el propietario cada dos. Él solo hace dos pasos en la consola, una vez.
-- **La latencia se mide con dos rutas que ya están en la lista blanca.** No hay ruta de la hora del servidor, y no se añade ninguna.
-- **«Las pruebas de contrato desde la región»** son una grabación nueva hecha en el servidor y comprobada en el PC, porque el servidor no tiene las herramientas de desarrollo.
+- **La latencia se mide en la red, sin peticiones a la API.** En el servidor, el presupuesto REST de KuCoin es de un solo proceso, y lo tiene el grabador mientras corre (E4-D06): cualquier otro cliente REST recibe `RestBudgetInUse`. Medirla con el cliente de E1 exigiría parar el grabador.
+- **B14 a desde el servidor sale de lo que el grabador ya hace:** desde el 17 nov usa 8 de las 10 rutas de la lista blanca desde la IP de Oracle. Por la misma razón, no se graba nada nuevo en el servidor.
 
 **1. El consumo (punto 83, F2-A12)**
 - **La unidad:** `kbot-consumo.timer`, cada 5 minutos (`OnCalendar=*:0/5`), lanza `kbot-consumo.service`:
@@ -2811,7 +2811,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
   - sin red (`IPAddressDeny=any`), con la misma protección que las demás unidades, `MemoryMax=64M` y `Nice=10`;
   - escribe solo en su `LogsDirectory=kbot`, que es `/var/log/kbot`.
 - **Qué lee.** Solo archivos legibles por cualquier usuario, así que no necesita privilegios:
-  - **de cada servicio de una lista fija,** si su cgroup existe en ese momento: `usage_usec` de `cpu.stat`, `memory.current` y `memory.peak`, en `/sys/fs/cgroup/system.slice/<unidad>/`. La lista: `svc-ingest`, `postgresql@18-main`, `kbot-backup`, `kbot-upload`, `kbot-archive-daily`, `kbot-archive-externo`, `kbot-ensayo`, `kbot-ensayo-copia`, el slice de `kbot-restaurar-ejecutar@` y el agente de Oracle (`snap.oracle-cloud-agent.oracle-cloud-agent`);
+  - **de cada servicio de una lista fija,** si su cgroup existe en ese momento: `usage_usec` de `cpu.stat`, `memory.current` y `memory.peak`, en `/sys/fs/cgroup/system.slice/<unidad>/`. La lista: `svc-ingest`, el slice de PostgreSQL, `kbot-backup`, `kbot-backup-previa`, `kbot-backup-globals`, `kbot-upload`, `kbot-archive-daily`, `kbot-archive-externo`, `kbot-restaurar`, el slice de `kbot-restaurar-ejecutar@`, `kbot-ensayo`, `kbot-ensayo-copia`, `kbot-metricas` y el agente de Oracle (`snap.oracle-cloud-agent.oracle-cloud-agent`);
   - **de la máquina:**
     - los contadores de CPU de `/proc/stat`;
     - `MemTotal`, `MemAvailable`, `Cached` y `Shmem` de `/proc/meminfo`;
@@ -2827,7 +2827,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
   - Cada muestra se añade de una vez y se sincroniza. El resumen ignora una última línea incompleta.
 - **La retención:** cada ejecución borra los archivos de más de 35 días. Ocuparán del orden de 1 MB al día: es una estimación de unas 40 filas de unos 60 bytes cada 5 minutos, y se mide al instalar.
 - **Lo que no ve:** un servicio que empieza y termina entre dos muestras. La CPU de cada ejecución ya la anota systemd en el diario («Consumed … CPU time»), y E5 la leerá de allí.
-- **El resumen:** `python -m kbot.ops consumo --desde … --hasta …`. Solo lee los CSV, y da por ámbito:
+- **El resumen:** `python -m kbot.ops.consumo resumen --desde … --hasta …`. Solo lee los CSV, y da por ámbito:
   - la CPU media y la máxima entre muestras seguidas, en % de un núcleo, y la de la máquina;
   - la memoria máxima y el pico;
   - la presión;
@@ -2836,25 +2836,30 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
   Si un contador baja, porque el servicio se reinició, ese intervalo no cuenta: nunca da negativo. La evaluación de las 72 h es de E5.
 
 **2. La latencia (punto 90) y B14 a desde el servidor**
-- **La herramienta:** `tools/kucoin_latency.py`, con el cliente guardado de E1 (`KucoinRestClient`): solo GET, solo la lista blanca, sin claves y con su limitador.
-- **Qué mide:** dos rutas que ya están en la lista blanca:
-  - `uta.v2.kline` de Spot (`BTC-USDT`, velas de 1 minuto de la última hora, peso 3);
-  - `futures.mark_price` (`XBTUSDTM`, peso 3).
-- **Cómo:**
-  - 100 peticiones de cada ruta, en serie y con 1 s entre ellas: 300 de peso en unos 100 s por mercado;
-  - anota el mínimo de `gw-ratelimit-remaining` que vea, para mostrar el margen frente al presupuesto público;
-  - mide con `time.perf_counter_ns`, desde antes de enviar hasta leer la respuesta entera.
-- **Qué da, por ruta:**
-  - las respuestas correctas, y los errores con su código;
-  - p50, p90, p99 y el máximo, en milisegundos. Es el percentil de rango más cercano: con 100 respuestas, p99 es la 99.ª menor.
+- **La herramienta:** `tools/kucoin_latency.py`. No envía ninguna petición a la API, así que no gasta nada del presupuesto REST, que en el servidor es solo del grabador (E4-D06).
+- **Cómo mide,** en cada ronda y para cada host (`api.kucoin.com` y `api-futures.kucoin.com`):
+  1. resuelve el nombre, antes de empezar a contar;
+  2. abre una conexión TCP al puerto 443 y cuenta lo que tarda: es una ida y vuelta hasta el borde de la red de KuCoin;
+  3. completa el saludo TLS, comprobando el certificado, y lo cuenta aparte;
+  4. cierra, sin enviar ni un byte de HTTP.
 
-  Las respuestas con error no cuentan en los percentiles y se listan aparte.
-- **Dónde:** en el servidor, como unidad transitoria (`systemd-run --wait --pipe`) con `DynamicUser=yes`, red y la misma protección. `/opt/kbot` es legible por cualquier usuario (comprobado el 4 dic). También desde el PC del propietario, como comparación desde Madrid, con la misma herramienta.
-- **B14 a desde Frankfurt:**
-  - `tools/record_kucoin.py --out <directorio temporal>` graba en el servidor, en la misma clase de unidad transitoria;
-  - lo grabado se copia al PC, y allí se pasan contra ello las pruebas de contrato. `tests/contract/conftest.py` acepta `KBOT_FIXTURES` para leer ese directorio;
-  - la grabación de Frankfurt no sustituye a la del repositorio.
-- No hace falta instalar nada para esto: `tools/` ya está en `/opt/kbot`.
+  Usa `time.perf_counter_ns`, y la primera dirección que dé el sistema, IPv6 o IPv4. 100 rondas, una por segundo.
+- **Qué da, por host:**
+  - las rondas correctas, y las fallidas con su error;
+  - p50, p90, p99 y el máximo, en milisegundos, de la conexión y del saludo. Es el percentil de rango más cercano: con 100 rondas, p99 es la 99.ª menor;
+  - las direcciones usadas.
+
+  Las rondas fallidas no cuentan en los percentiles y se listan aparte.
+- **Lo que no mide:** el tiempo de KuCoin en responder a una petición. En el servidor solo se podría medir dentro del grabador, y E4d no lo cambia.
+- **Dónde:**
+  - en el servidor, como unidad transitoria (`systemd-run --wait --pipe`) con `DynamicUser=yes`, con red, sin las redes privadas ni la de los metadatos, y con la misma protección que las demás. `/opt/kbot` es legible por cualquier usuario (comprobado el 4 dic);
+  - y desde el PC del propietario, como comparación desde Madrid.
+  - Probada el 4 dic desde el PC con 3 rondas: funciona, por IPv6.
+- **B14 a desde el servidor:**
+  - **Las 8 rutas que usa el grabador** (`uta.v2.instrument`, `uta.v2.ticker`, `uta.v2.kline`, `uta.v2.funding`, `uta.v2.funding_history`, `futures.contracts`, `futures.risk_limit` y `futures.index`) responden desde la IP de Oracle desde el 17 nov. El informe lo muestra con lo que cada una dejó en la base, con consultas de solo lectura, y con los errores de REST del diario del grabador.
+  - **Las otras 2** (`uta.v2.trades` y `futures.mark_price`) siguen comprobadas solo desde el PC. Las comprobará el primer servicio que las use en el servidor.
+  - **Los canales de WebSocket** que graba el grabador también funcionan desde allí; se cuentan en el mismo informe.
+- No hace falta instalar nada para la latencia: `tools/` ya está en `/opt/kbot`.
 
 **3. La inactividad (B30, F2-A13)**
 - **El propietario, una vez, en la consola**, con una guía nueva paso a paso (`docs/operacion/metricas_oracle.md`):
@@ -2888,12 +2893,12 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 **5. La instalación:** `08_operacion.sh`, nuevo.
 - Instala las dos unidades y sus temporizadores, y hace una muestra y una lectura.
 - La lectura necesita antes la sentencia de la política. Si aún no está, el guion lo dice y termina con error en ese paso.
-- La latencia y la grabación las lanza Claude a mano después, y van al informe de la instalación.
+- La latencia la lanza Claude a mano después, y va al informe de la instalación con B14 a.
 
 **6. Pruebas en la CI**
 - **El muestreo,** sobre árboles falsos de `/sys/fs/cgroup` y `/proc`, con unidades que aparecen y desaparecen; el CSV, la última línea incompleta y la retención.
 - **El resumen:** la CPU a partir de los contadores, con un reinicio en medio que no da negativo.
-- **La latencia:** un cliente falso con tiempos fijos, los percentiles y los errores.
+- **La latencia:** rondas falsas con tiempos fijos, los percentiles y los errores, sin red.
 - **Las métricas:** un cliente de Monitoring falso; el percentil 95, la cobertura y el archivo. Un error de permisos da un mensaje claro: falta la sentencia de la política.
 - **Las unidades,** con `systemd-analyze verify`, y los pasos de `08` y de `04`.
 
@@ -2901,7 +2906,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **El propietario:** la sentencia de la política y la alarma, en la consola, con la guía.
 - **Claude:** el resto, y el informe de la instalación, con:
   - la latencia desde Frankfurt y desde Madrid;
-  - B14 a desde Frankfurt;
+  - B14 a desde el servidor, con las rutas y los canales del grabador;
   - la primera lectura de las métricas;
   - y las primeras 24 h de consumo.
 
@@ -4555,4 +4560,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 3 dic 2026 | **Segunda revisión del código de E4c-4a (commit `be5994d`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E4C4-09, E4C4-10 y E4C4-12, RESUELTOS. **E4C4-13** (MEDIO): el resultado del servidor quedaba disponible en `resultados/` antes de confirmarse su estado terminal, y un corte entre las dos escrituras lo cambiaba de `completa` a `cortada` |
 | 3 dic 2026 | **E4C4-13, corregido** (§13.1, punto 4, «Implementado en E4c-4a»). El resultado espera en privado (`pedidos/<id>.resultado`), se escribe después el estado terminal, y solo entonces se ofrece en `resultados/`, tras volver a escribir los dos de forma duradera; un resultado ofrecido no cambia nunca. Con el corte inyectado entre las dos escrituras y el fallo de `fsync` como pruebas, también para el ensayo, y una regla más en el modelo de averías: ningún lector ve un resultado que no sea el de un estado terminal confirmado, ni ve cambiar uno |
 | 3 dic 2026 | **Tercera revisión del código de E4c-4a (commit `b2b0903`): APROBADO.** E4C4-13, RESUELTO. **E4C4-14** (BAJO, a pendientes, no bloquea): la oferta de un resultado que ya existía no se vuelve a sincronizar en el reintento, y si se perdiera tras un reinicio no se repondría; el estado terminal y el resultado privado se conservan. E4C4-11 sigue en pendientes. Quedan la instalación, la restauración integral con la clave del propietario (F2-A11) y E4c-4b |
-| 4 dic 2026 | **Diseño de detalle de E4d: operación y medición** (§13.1, punto 5; rama `fase-2-e4d`, **pendiente de revisión**, antes del código; nivel ligero). El consumo, cada 5 minutos y sin red, desde los cgroups y `/proc`. La latencia y B14 a desde Frankfurt, con dos rutas de la lista blanca y una grabación nueva comprobada en el PC. La inactividad: el servidor lee cada día de Monitoring 7 días al minuto de sus métricas, como `kbot_upload`, sin cambiar el guardián; el propietario solo añade una sentencia de solo lectura a la política y crea la alarma por correo. Sustituye la lectura del propietario cada dos días (decisión de Claude por delegación) | Claude |
+| 4 dic 2026 | **Diseño de detalle de E4d: operación y medición** (§13.1, punto 5; rama `fase-2-e4d`, **pendiente de revisión**, antes del código; nivel ligero). El consumo, cada 5 minutos y sin red, desde los cgroups y `/proc`. La latencia en la red (TCP y TLS, sin peticiones a la API: el presupuesto REST del servidor es solo del grabador, E4-D06), y B14 a con las 8 rutas que el grabador ya usa desde Oracle. La inactividad: el servidor lee cada día de Monitoring 7 días al minuto de sus métricas, como `kbot_upload`, sin cambiar el guardián; el propietario solo añade una sentencia de solo lectura a la política y crea la alarma por correo. Sustituye la lectura del propietario cada dos días (decisión de Claude por delegación) | Claude |

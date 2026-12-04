@@ -4209,7 +4209,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **Segunda revisión del diseño de detalle de E5 (4 dic 2026, `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS: las fuentes bien identificadas, B8 abierta y las tolerancias provisionales con la sensibilidad separada de la validación; las distribuciones limitadas a los libros conservados, sin repetidos y con el sesgo declarado; el alcance de 23,5 h; y la cota del limitador separada del consumo medido. E5-05 sigue en pendientes. La aprobación cubre el diseño: quedan el código, la extracción, las medidas y la revisión del informe y de las decisiones.
 
-**Implementado en E5** [4 dic 2026, rama `fase-2-e5-codigo`; nivel ligero. Primera revisión del código en `dab3513`: APROBABLE CON CORRECCIONES, con E5-06 a E5-13 corregidos abajo. Segunda en `d33097c`: APROBABLE CON CORRECCIONES, con los residuales de E5-06 y E5-11 corregidos abajo. Tercera en `53ff93b`: E5-06 RESUELTO, y el residual de E5-11 en el diario, corregido abajo; **pendiente de la cuarta**]:
+**Implementado en E5** [4 dic 2026, rama `fase-2-e5-codigo`; nivel ligero. Primera revisión del código en `dab3513`: APROBABLE CON CORRECCIONES, con E5-06 a E5-13 corregidos abajo. Segunda en `d33097c`: APROBABLE CON CORRECCIONES, con los residuales de E5-06 y E5-11 corregidos abajo. Tercera en `53ff93b`: E5-06 RESUELTO, y el residual de E5-11 en el diario, corregido abajo. Cuarta: **APROBADO** en `18970ff`]:
 - **Las correcciones de E4d** (punto 5):
   - E4D-03: la lectura de Oracle guarda `serie_memoria`, un valor por minuto de la ventana, o nada;
   - E4D-04: el resumen del consumo pondera cada intervalo por su duración (`weighted_mean`);
@@ -4250,6 +4250,8 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 - **Verificación del revisor:** los 401 archivos del ZIP y el diff de siete, con sus reproducciones; no vio hallazgos nuevos.
 
 **Tercera revisión del código de E5 (4 dic 2026, `53ff93b`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E5-06, RESUELTO: el umbral exacto y el 0 % de cobertura se mantienen con contextos externos de 3, 28, 60 y 200 cifras. **E5-11, parcial (MEDIO, bloqueaba):** el diario se publicaba con `|| true` aunque `journalctl` fallara a mitad, y `medir_e5` aceptaba su prefijo. → `copy_journal` guarda la salida de `journalctl` y la publica solo si terminó bien; el filtro distingue «nada coincide» (1, una respuesta válida) de un fallo (2 o más). Probado con un `journalctl` simulado: un fallo tras tres líneas enteras y un fallo sin salida no publican nada; una lectura buena publica solo los sucesos (`tests/ci/test_e5_extraer.py`).
+
+**Cuarta revisión del código de E5 (4 dic 2026, `18970ff`): APROBADO.** E5-11, RESUELTO: los errores de lectura y de filtrado impiden publicar el diario, detienen al llamador y conservan uno anterior; sin sucesos sale un diario vacío, que el análisis rechaza. E5-06 a E5-13, resueltos. Quedan la extracción definitiva, el informe y las decisiones, en su propia ronda.
 
 ## 14. Fases y pruebas
 
@@ -4786,3 +4788,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Los residuales de E5-06 y E5-11, corregidos:** un contexto decimal propio que lanza ante cualquier redondeo; cada CSV publicado solo al terminar bien su consulta, y comprobado entero antes de usarlo | Claude |
 | 4 dic 2026 | **Tercera revisión del código de E5 (commit `53ff93b`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E5-06, RESUELTO. E5-11, parcial: el diario se publicaba aunque `journalctl` fallara | Revisor |
 | 4 dic 2026 | **El diario, publicado solo entero** (E5-11): `copy_journal` propaga el fallo de `journalctl` y del filtro, probado con un `journalctl` simulado | Claude |
+| 4 dic 2026 | **Cuarta revisión del código de E5 (commit `18970ff`): APROBADO.** E5-06 a E5-13, resueltos. Quedan la extracción definitiva, el informe y las decisiones | Revisor |

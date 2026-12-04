@@ -14,7 +14,10 @@ Para el propietario. Estos pasos se hacen en el PC, en una ventana de PowerShell
 - **La tarjeta SD** con `age_principal.txt` (la creaste en E4c-1, `docs/operacion/copias_claves_age.md`).
 - **`age` instalado en el PC.** Lo instalaste entonces con `winget`. Para comprobarlo: `age --version`.
 - **La clave de `kbot_sync`** cargada en el agente de Windows, como para el disco externo (`docs/operacion/disco_externo.md`, paso 4.1).
-- **Tiempo.** El guion espera el resultado hasta 3 horas. Puedes cerrar la ventana antes: el servidor termina igual. Cuánto tarda de verdad aún no se ha medido: lo medirá esta primera vez.
+- **Tiempo.** El guion espera el resultado hasta 3 horas, o lo que digas con `-EsperaMinutos`, por ejemplo `-EsperaMinutos 600` para 10 horas. Puedes cerrar la ventana antes: el servidor termina igual y el resultado queda allí.
+  - El ensayo del 3 dic, por muestra, tardó **1 hora** y cargó 5 de los 41 días.
+  - La completa hace lo mismo y además carga los otros días, así que tardará más. Cuánto, lo medirá esta primera vez.
+  - Evita la mañana del día 5 de cada mes: el ensayo mensual empieza a las 04:05 UTC y tu restauración esperaría a que termine.
 
 ## Los pasos
 

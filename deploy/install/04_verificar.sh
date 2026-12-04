@@ -66,13 +66,16 @@ check "the daily archive: result, freshness and completeness (E4C3-33)" archive_
 # which goes at once: the only thing this script writes.
 restore_isolation() {
   local probe=/srv/kbot/sftp/restauracion/tomados/sonda
-  local ok=0 invocation
+  local ok=0 since
   install -d -o root -g kbot_restore -m 0750 "$probe"
   install -o root -g kbot_restore -m 0640 /dev/null "$probe/prueba"
+  # What the probe wrote, by its unit and the second it started: systemd unloads a finished
+  # instance that nothing references, and its InvocationID with it.
+  since="$(date +%s)"
   systemctl start kbot-restaurar-ejecutar@sonda.service || ok=1
   rm -rf "$probe"
-  invocation="$(systemctl show -p InvocationID --value kbot-restaurar-ejecutar@sonda.service)"
-  journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" | grep -E '^(OK|FAIL) '
+  journalctl --no-pager -o cat _SYSTEMD_UNIT=kbot-restaurar-ejecutar@sonda.service \
+    --since "@$since" | grep -E '^(OK|FAIL) '
   if [[ "$(id -nG kbot_restore)" != "kbot_restore" ]]; then
     echo "FAIL kbot_restore belongs to other groups: $(id -nG kbot_restore)"
     ok=1

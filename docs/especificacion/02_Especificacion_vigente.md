@@ -1835,7 +1835,7 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **No fija** los valores de los parámetros: eso es F4-E4.
 - **No construye la foto** ni guarda nada: eso es la F5.
 
-#### 6.9.17 Implementado en F4-E2 [código del 4 dic 2026, rama `fase-4-e2`. Primera revisión del código en `7388fd7`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E2-15 a F4E2-25. Segunda revisión en `d5559d4`: ocho resueltos, con los residuales de F4E2-16, F4E2-23 y F4E2-24 y los nuevos F4E2-26 a F4E2-28. Tercera revisión en `98ef9b6`: todos resueltos salvo un residual BAJO de F4E2-23, corregido aquí. **Pendiente de la cuarta revisión**; nivel a fondo]
+#### 6.9.17 Implementado en F4-E2 [código del 4 dic 2026, rama `fase-4-e2`. Primera revisión del código en `7388fd7`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E2-15 a F4E2-25. Segunda revisión en `d5559d4`: ocho resueltos, con los residuales de F4E2-16, F4E2-23 y F4E2-24 y los nuevos F4E2-26 a F4E2-28. Tercera revisión en `98ef9b6`: todos resueltos salvo un residual BAJO de F4E2-23. Cuarta revisión: **APROBADO** en `33dd2c4`, con F4E2-15 a F4E2-28 resueltos; nivel a fondo]
 
 **Dónde:** `src/kbot/risk/`, con los módulos de §6.9.1, y las pruebas de §6.9.15 en `tests/unit/risk/`: 95 pruebas, con las propiedades de Hypothesis.
 
@@ -5341,3 +5341,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Corregidos** (§6.9.17), con `tests/unit/risk/test_code_review_2.py`; 123 pruebas | Claude |
 | 4 dic 2026 | **Tercera revisión del código de F4-E2 (commit `98ef9b6`): APROBABLE CON CORRECCIONES DE CÓDIGO.** F4E2-16, F4E2-24 y F4E2-26 a F4E2-28, RESUELTOS. **F4E2-23** (BAJO), residual: la versión de los metadatos faltaba en los registros de las posiciones abiertas | Revisor |
 | 4 dic 2026 | **Corregido:** `OpenRisk` y `PositionValue` llevan `metadata_version`, con su prueba en `tests/unit/risk/test_code_review_3.py`; 125 pruebas | Claude |
+| 4 dic 2026 | **Cuarta revisión del código de F4-E2 (commit `33dd2c4`): APROBADO.** F4E2-23, RESUELTO, y se mantienen los cierres anteriores. **F4-E2 queda APROBADA**, con F4-A2, F4-A3, F4-A5 y F4-A10, y F4-A4 y F4-A11 en su parte de cálculo | Revisor |

@@ -1,6 +1,6 @@
 # Instalación de E4c-4a, la restauración, 3 de diciembre de 2026
 
-**Revisión:** pendiente.
+**Revisión: APROBADO** (4 dic 2026, commit `e0e9ee5`). E4C4-15, menor: este informe atribuía a `07_restauracion.sh` la creación del usuario `kbot_restore`, que da de alta `01_sistema.sh`; corregido al integrar.
 
 **El código:** aprobado por el revisor el 3 dic en `b2b0903`, sobre el diseño aprobado en `b659329` (`02` §13.1, punto 4, «Implementado en E4c-4a»).
 
@@ -20,7 +20,7 @@ Cada cifra de este informe sale de esos registros, del diario de systemd, del re
 | Paso | Resultado |
 |---|---|
 | `02_codigo.sh v0.2.12-restauracion` | Correcto (`exit=0`), de 20:58 a 21:08 UTC. Hizo su copia previa (`previa-20261203T205817Z`) y solo reinstaló el propio proyecto |
-| `07_restauracion.sh` | Correcto (`exit=0`), de 21:08 a 22:09 UTC. Creó el usuario, la zona de restauración y la imagen, instaló las unidades, comprobó lo que no pueden hacer `kbot_sync` y `kbot_restore`, la sonda de aislamiento y un primer ensayo |
+| `07_restauracion.sh` | Correcto (`exit=0`), de 21:08 a 22:09 UTC. Comprobó el usuario `kbot_restore`, que ya existía (lo da de alta `01_sistema.sh`), creó la zona de restauración y la imagen, instaló las unidades, comprobó lo que no pueden hacer `kbot_sync` y `kbot_restore`, la sonda de aislamiento y un primer ensayo |
 | `04_verificar.sh` | **«All checks passed.»**, a las 22:09 UTC, con las tres comprobaciones nuevas de E4c-4a en verde |
 
 **El grabador no se reinició:** `svc-ingest` sigue con el mismo proceso (PID 210946), arrancado a las 06:18:22 UTC del 3 dic, antes de la instalación, y con 0 reinicios. Entre las 20:55 y las 22:15 UTC no tuvo ningún corte ni parada, y 4 pongs de más de 1 s. En las casi 2 horas anteriores, de 19:00 a 20:55, fueron 0 cortes y 3 pongs lentos.

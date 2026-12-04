@@ -1877,7 +1877,7 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **F4E2-27:** el polvo solo se valora con su propio par: el activo base del instrumento tiene que ser el del polvo.
 - **F4E2-28:** `to_record` conserva las claves de los mapas, de modo que un `*_exact` anidado sigue siendo exacto, y escribe los instantes con el formato RFC 3339 del proyecto, que se lee de vuelta igual.
 
-### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13. Segunda revisión en `50402e1`: diez resueltos, con los residuales de F4E3-04, F4E3-07 y F4E3-11 y los nuevos F4E3-14 y F4E3-15. Tercera revisión en `fc1ee46`: todos resueltos salvo un residual BAJO de F4E3-14, corregido aquí. **Pendiente de la cuarta revisión**; nivel a fondo (§18, «Niveles de revisión»)]
+### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13. Segunda revisión en `50402e1`: diez resueltos, con los residuales de F4E3-04, F4E3-07 y F4E3-11 y los nuevos F4E3-14 y F4E3-15. Tercera revisión en `fc1ee46`: todos resueltos salvo un residual BAJO de F4E3-14. Cuarta revisión: **APROBADO** en `5162a44`, con F4E3-01 a F4E3-15 resueltos; nivel a fondo (§18, «Niveles de revisión»)]
 
 Desarrolla F4-E3 del alcance (`09` §4): las dos funciones puras del contrato con la F5 que faltan, con las decisiones P-F4 y el modelo de averías. Usa el cálculo de §6.9 sin repetirlo.
 
@@ -5733,3 +5733,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Corregidos** (§6.10): $E_0$ con `e_market_exact` y el riesgo residual del reanclaje sin atribuirlo al drawdown; los candidatos de la búsqueda separados de la condición de §6.3; la fuente exacta del stop y su validación tras el tick; el drawdown separado de las medidas del día; y G15 como la decisión esperada del oráculo, en los dos sentidos | Claude |
 | 4 dic 2026 | **Tercera revisión del diseño de F4-E3 (commit `fc1ee46`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E3-04, F4E3-07, F4E3-11 y F4E3-15, RESUELTOS. **F4E3-14** (BAJO), residual: con el estado perdido no hay pico fiable para el drawdown | Revisor |
 | 4 dic 2026 | **Corregido** (§6.10.3): el drawdown exige un pico fiable; con el estado perdido es nulo y `no_evaluable`, y vuelve con el pico del estado restablecido, con sus pruebas | Claude |
+| 5 dic 2026 | **Cuarta revisión del diseño de F4-E3 (commit `5162a44`): APROBADO.** F4E3-14, RESUELTO, y se mantienen los cierres de F4E3-01 a F4E3-15. El código y sus pruebas se revisan aparte | Revisor |

@@ -1381,6 +1381,365 @@ Una ampliación es una **intención de entrada** sobre una posición existente. 
 
 **Regla común:** ninguna regla inventa un valor de KuCoin. Las marcadas [I] son conservadoras en el sentido de F4-AL-04 (más coste, liquidación más cerca o ninguna entrada) y se apoyan en datos oficiales o en metadatos públicos. Donde falta el dato, no hay entradas. **La única excepción declarada es la liquidación** (B9 a): no hay dato ni cota posible, y lo que se usa es un modelo de la simulación, común a la puerta y al simulador, que no se presenta como una cota de la liquidación real y se verifica antes de cualquier dinero real.
 
+### 6.9 El cálculo del riesgo (F4-E2) [diseño de detalle del 4 dic 2026, rama `fase-4-e2`, **pendiente de revisión**; nivel a fondo (§18, «Niveles de revisión»)]
+
+Desarrolla F4-E2 del alcance (`09` §4): el cálculo de §5.2 y §6.2 a §6.6 como biblioteca pura, con las reglas de §6.8. La puerta, los estados de riesgo y la evaluación sin intención son de F4-E3. Los valores de los parámetros son de F4-E4.
+
+#### 6.9.1 La biblioteca
+
+**Dónde vive:** el paquete `kbot.risk` (`src/kbot/risk/`). Sus módulos:
+
+| Módulo | Qué calcula |
+|---|---|
+| `snapshot` | Los tipos de la foto de riesgo (§6.9.2) y su validación |
+| `params` | El tipo del conjunto de parámetros y su huella (§6.9.3) |
+| `quantize` | Los puntos de cuantización y el cociente dirigido (§6.9.4) |
+| `costs` | $s^{mod}$, $s_e$, $s_x^{est}$ y $C^{salida}$ (§6.9.5) |
+| `funding` | $q_{95}$, la cobertura, $\rho^{proy}$, $n_f$ y $F^{proy}$ (§6.9.6) |
+| `valuation` | $P^{val}$, la equity de mercado y la prudente con su estado, $C^{est}$ y $E_{liq}$ (§6.9.7) |
+| `sizing` | La cantidad de una entrada en Spot y en Futures (§6.9.8) |
+| `liquidation` | El tramo, $r^{mod}$, $P^{est}_{liq}$, $P^{peor}_x$ y la condición de §6.3 (§6.9.9) |
+| `exposure` | $R^{ab}$, $R_{total}$ y las capacidades B1, B2 y C (§6.9.10) |
+| `references` | $E_0$, el pico, $PnL_{día}$, $L_{día}$ y el drawdown (§6.9.11) |
+| `closes` | La cantidad de un cierre reduce-only (§6.9.12) |
+| `measures` | Los acoplamientos de la correlación y la exposición por activo base, sin efecto (§6.9.13) |
+
+**Pureza (F4-A10):**
+- Ningún módulo importa `kbot.db`, `psycopg`, `socket`, `ssl`, `http`, `urllib`, `httpx`, `asyncio`, `subprocess` ni `os`, y ninguno llama a `datetime.now`, `datetime.utcnow`, `date.today`, `time.time`, `time.monotonic` ni `time.perf_counter`.
+- El instante es siempre un argumento: el campo `at` de la foto.
+- Una prueba recorre el árbol sintáctico de cada módulo del paquete y falla ante cualquiera de esas importaciones o llamadas. Otra ejecuta los casos de referencia con `socket.socket` y el reloj sustituidos por funciones que lanzan un error.
+
+**Aritmética:**
+- Todo el paquete calcula dentro de `kbot.core.decimal.accounting()`: precisión 80, con `Inexact`, `FloatOperation` y las demás trampas activadas (§5.7).
+- Las sumas, restas y productos de valores de escala ≤ 18 son exactos. Un producto de tres factores tiene como mucho 54 decimales, y con importes de hasta $10^{12}$ ocupa menos de 80 cifras.
+- **Los únicos redondeos son los de §6.9.4.** Cada uno se hace con `kbot.core.decimal.quantize_to_step` o con el cociente dirigido, y queda como un `RoundingEvent` en el registro de lo que lo usa.
+
+**Resultados con traza:** cada función pública devuelve un valor inmutable con el resultado y sus componentes: $f_x$, $s_x^{est}$ y sus tres términos, $n_f$, $\rho^{proy}$, $\lambda$, $R_{plan}$, $L_{max}$, las cotas de la cantidad y la que decide. También devuelve los `RoundingEvent` y la huella de los parámetros. La decisión de F4-E3 los guarda tal cual (F4-A11).
+
+**Los límites** llegan como `kbot.limits.RiskLimits`, con su huella. El paquete no contiene ningún número del DM (F4-A2).
+- $R_{max}$ sale de `max_risk_per_trade_pct`, y la cota de $\lambda$ de `max_futures_leverage`.
+- El 2 % y el 10 % los usa F4-E3.
+- Una prueba da a la biblioteca otros límites (por ejemplo, 1 % por operación y 20.000 de capital) y comprueba que $R_{max}$, las capacidades y el pico cambian con ellos. Otra recorre el árbol sintáctico del paquete y falla si encuentra un `Decimal` construido con un valor del DM (`0.005`, `0.5`, `0.02`, `2`, `0.1`, `10`, `10000`).
+
+#### 6.9.2 La foto de riesgo (primera parte del contrato con la F5)
+
+**Forma de los tipos:**
+- Modelos de `pydantic` con `frozen=True`, `strict=True` y `extra="forbid"`, como `RiskLimits`.
+- Los importes son `Decimal` y se validan al construirse, igual que el formato canónico de §5.7: finitos, escala ≤ 18 y el signo que diga cada campo.
+- Los instantes son UTC con microsegundos.
+- **La F5 la construye desde el ledger y los datos de mercado en una sola lectura coherente.** La F4 la recibe hecha, comprueba su forma y no consulta nada más.
+
+| Tipo | Campos | Reglas |
+|---|---|---|
+| `Snapshot` | `at`; `account`; `spot_positions`; `futures_positions`; `dust`; `reservations`; `instruments`; `references`; `health` (F4-E3) | `at` es el instante de la foto. Cada posición, reserva y polvo nombra un instrumento presente en `instruments` |
+| `Account` | `cash_free`, `deficit` (de `deficit_simulado`) | $cash\_free \ge 0$ y $deficit \ge 0$ |
+| `SpotPosition` | `position_id`, `symbol`, `q` (de `spot_qty`, incluido lo reservado para venta), `spot_cost`, `stop`, `stop_triggered_at` (o nulo), `opened_at`, `close_reserved` | $q>0$ y múltiplo de `baseOrderStep`; $spot\_cost>0$; $0 \le close\_reserved \le q$ |
+| `FuturesPosition` | `position_id`, `symbol`, `direction` ($\pm1$), `contracts` ($N_{ab}$), `entry_notional` ($K^F_{ab}$), `opening_value`, `margin` ($M_{act}$), `stop`, `stop_triggered_at`, `opened_at`, `booked_funding` (los $T_k$ ya contabilizados), `close_reserved`, `risk_tiers` (la versión de la tabla de tramos vigente al abrirla, con su identificador: es la que la rige, §6.8) | $N_{ab}>0$, entero y múltiplo de `lotSize`; $K^F_{ab}>0$; $M_{act}$ puede ser negativo, como provisión de déficit (§5.2) |
+| `Dust` | `asset`, `symbol` (el par que lo valora), `q_dust`, `dust_cost` | $q_{dust}>0$ |
+| `Reservation` | `reservation_id`, `kind` (`entrada` o `cierre`), `symbol`, `planned_risk` ($R^{res}$, el $R_{plan}$ de su decisión), `cash_reserved`, `expires_at` | $R^{res}>0$ para las de entrada |
+| `Instrument` | `market`, `symbol`, `base_asset`, `metadata` (versión, pasos, ticks, mínimos y máximos, `multiplier`, tramos, comisiones y clase, `fundingRateCap` y `fundingRateFloor`, calendario del funding), `quotes` (bid, ask, last y mark, cada uno con su instante de observación), `book` (válido o no, con sus niveles por lado), `atr_1m` (valor e instante), `funding` | Un precio sin instante, o con el instante posterior a `at`, es un error de forma |
+| `Funding` (solo Futures) | `next_rate` ($\rho_{sig}$, su `fundingTime` y el instante en que se obtuvo, y si lo aceptó el catálogo de C80), `settlements` (las liquidaciones de la ventana $W_\rho$, cada una con su instante, su tasa y si fue aceptada), `expected` (los instantes esperados en la ventana, según el calendario guardado), `last_booked` (la última liquidación contabilizada en la cuenta) | — |
+| `References` | `cutoff_at`, `e0`, `peak`, `peak_at` | Las fija F4-E3 con las funciones de §6.9.11, y la F5 las guarda |
+
+**Errores de forma:**
+- Una foto que no cumple su forma no se evalúa: la función lanza `SnapshotError` con el campo y la regla.
+- F4-E3 trata ese error como un fallo que bloquea las entradas (fail-closed). No es un valor del cálculo.
+
+#### 6.9.3 Los parámetros
+
+`RiskParameters` es un conjunto inmutable. Su huella es el SHA-256 de su JSON canónico (`kbot.core.jcs`), como la de `RiskLimits`. Sus valores los fija F4-E4 (D22 y D30).
+
+| Campo | Qué es | Dónde se usa |
+|---|---|---|
+| `s_min`, `kappa`, `k_atr` | Suelo, multiplicador ($\kappa\ge1$) y peso del ATR del slippage de estrés | §6.9.5 |
+| `b_d[symbol]`, `g_1m[symbol]` | $b_d$ por contrato y lado ($d=\pm1$); $g$ del movimiento de 1 minuto por instrumento | §6.9.9 |
+| `m_safe` | Margen de seguridad frente a la liquidación | §6.9.9 |
+| `g_tau` | $g(\tau)$: una lista de puntos $(\tau_i, g_i)$ con $\tau$ y $g$ crecientes | §6.9.10 |
+| `g_val`, `g_cont`, `tau_fresh`, `tau_max`, `tau_indet` | Valoración prudente (§5.2) | §6.9.7 |
+| `w_rho`, `c_min`, `t_max[family]` | Ventana de $q_{95}$, cobertura mínima y horizonte del funding por familia (D30) | §6.9.6 |
+| `spot_fee_table` | La tabla versionada de comisiones de Spot (B29, §6.8): la tasa de tomador de VIP 0 de las clases A, B y C, y por par su `takerFeeRate` básica y sus dos coeficientes, con su fuente y su fecha | §6.9.5 |
+| `reservation_ttl` | La caducidad de una reserva (D07) | F4-E3 |
+
+Las tablas de tramos, `takerFeeRate` de Futures y $cap_{abs}$ no son parámetros: llegan en los metadatos versionados de cada instrumento, y la tabla que rige cada posición, con la posición (§6.9.2).
+
+**Lo que falta no se rellena:**
+- Si falta un parámetro del instrumento, la función lo dice (`parametro_ausente`, con su nombre) y no da valor.
+- F4-E3 rechaza la entrada.
+- Nunca hay valores por defecto (§6.2.2).
+
+**Forma escalonada de $g(\tau)$:** $g(\tau)=g_j$ con el menor $\tau_j \ge \tau$. Así nunca es menor que el valor del punto siguiente, y es no decreciente.
+- Si $\tau$ supera el último punto, el resultado es `tau_fuera_de_tabla`. El riesgo se informa con el último $g$ y la marca, y F4-E3 bloquea las entradas (§6.9.10).
+
+#### 6.9.4 Puntos de cuantización (F4-AL-04)
+
+**Regla:**
+- Cada magnitud se calcula exacta y se cuantiza **una sola vez**, en su punto, en el sentido que la hace más prudente.
+- Las comparaciones con los límites usan los valores ya cuantizados.
+- Lo que se serializa son esos valores, y no necesita ningún otro redondeo (§5.7).
+
+| Magnitud | Paso | Sentido | Por qué es el prudente |
+|---|---|---|---|
+| Cada término de $s^{mod}$ (cocientes) | $10^{-18}$ | Hacia arriba | Más coste |
+| $\kappa\,s^{mod}$ y $s_x^{est}$ | $10^{-18}$ | Hacia arriba (ya es exacto si $\kappa$ y $s^{mod}$ tienen escala ≤ 9) | Más coste |
+| El ATR, que llega en coma flotante | $10^{-18}$ | Hacia arriba, desde su valor binario exacto (`Decimal.from_float`) | Más coste |
+| $q_{95}$ | El valor de la muestra (sin redondeo) | — | Es uno de los valores observados |
+| $C^{salida}$, $C^{est}$, $F^{proy}$, $R^{ab}$, $R_{plan}$, $L_{max}$, $R^{res}$ y $R_{total}$ | $10^{-18}$ | Hacia arriba | Más riesgo |
+| $E_{mercado}$ y $E_{prudente}$ como valor actual, $E_{liq}$, $R_{max}$ y cada capacidad | $10^{-18}$ | Hacia abajo | Menos capital y menos capacidad |
+| $E_0$ y el pico, como referencias | $10^{-18}$ | Hacia arriba | Más pérdida diaria y más drawdown medidos |
+| $DD$ | $10^{-18}$ | Hacia arriba | Más drawdown |
+| La cantidad de una entrada | `baseOrderStep` o `lotSize` | Hacia abajo | Menos tamaño (§5.7) |
+| La cantidad de un cierre | `baseOrderStep` o `lotSize` | Hacia abajo | Nunca cierra más de lo abierto (§6.6) |
+| $P_{liq}$ y $P^{est}_{liq}$ | `tickSize` | Hacia la entrada: un largo, hacia arriba; un corto, hacia abajo | La liquidación, más cerca |
+| $P^{peor}_x$ | `tickSize` | Lejos del stop: un largo, hacia abajo; un corto, hacia arriba | Peor salida |
+| La barrera $P^{est}_{liq}(1+d\,m_{safe})$ | La misma de $P^{est}_{liq}$, sin nuevo redondeo si $m_{safe}$ tiene escala ≤ 9 | — | Producto exacto |
+
+**El cociente dirigido** (`kbot.risk.quantize.directed_quotient`) es la única división del paquete.
+- Divide dos decimales con aritmética entera exacta y redondea el cociente a un paso, con un sentido declarado.
+- Es como `kbot.core.decimal.quotient`, que solo admite `ROUND_HALF_EVEN` a escala 18.
+- Registra el `RoundingEvent` si el cociente no es exacto.
+
+**El caso de F4-AL-04 es una prueba:**
+- $R_{plan}$ exacto = `0.43557977003949296496`, con 20 decimales;
+- cuantizado hacia arriba = `0.435579770039492965`;
+- se serializa sin error y con su suceso registrado.
+
+#### 6.9.5 Coste de salida y slippage (§6.2.2)
+
+**Las tres partes de $s^{mod}(X)$, cada una con su precio de evaluación $P$** (el de la entrada en $s_e$; el del stop, o $P^{val}$ si está atravesado, en $s_x^{est}$):
+- $spread/(2P)$, con $spread = ask - bid$, los dos frescos;
+- $impacto(X)/P$, con $impacto(X)=|VWAP(X)-mejor|$, donde $VWAP(X)$ es el precio medio de recorrer el **libro válido** del lado que toca para $X$ unidades base (`market.depth_snapshots`, §3.3), y $mejor$ su primer nivel;
+- $k_{ATR}\,ATR_{1m}/P$.
+
+**El lado del libro:**
+- la entrada de un largo y la salida de un corto recorren los asks;
+- la salida de un largo y la entrada de un corto recorren los bids.
+
+**Sin libro válido**, el término del impacto se omite y actúa el suelo $s_{min}$ (§6.2.2).
+
+**Una cantidad mayor que la profundidad visible del lado que toca:**
+- **en una entrada, no es admisible:** la regla de la cantidad (§6.9.8) se queda por debajo;
+- **en una posición abierta**, el término se calcula con lo visible y la traza lleva `profundidad_insuficiente`. F4-E3 bloquea las entradas en ese instrumento.
+
+  Es una cota inferior del coste real de salir: lo cubren en parte $\kappa \ge 1$ y el suelo. Como ninguna entrada se dimensiona más allá del libro visible, solo llega a una posición si el libro se vacía después.
+
+**Monotonía:** el impacto no decrece con $X$, y el diferencial y el ATR no dependen de $X$. Por tanto $s^{mod}$ no decrece con $X$, que es lo que necesita la regla de la cantidad (§6.2.5).
+
+**Comisiones (§6.8):**
+- **Futures:** $f_e=f_x=$ `takerFeeRate` del contrato.
+- **Spot (F4E1-02):** el par tiene comisión solo si se cumplen cuatro condiciones:
+  - su `takerCoefficient` de la tabla vale exactamente 1;
+  - su `takerFeeCoefficient` de los metadatos vale exactamente 1;
+  - su clase es A, B o C;
+  - su `takerFeeRate` básica es igual a la tasa de tomador de VIP 0 de esa clase.
+
+  Entonces $f_e=f_x$ es esa tasa. En otro caso el resultado es `comision_no_verificada`, con el motivo, y no hay entradas.
+
+**El coste de salida** es $C^{salida}(X,P)=X\,P\,(f_x+s_x^{est})$, con $s_x^{est}=\max(s_{min},\,\kappa\,s^{mod}(X))$, cuantizado hacia arriba (§6.9.4).
+
+#### 6.9.6 Funding proyectado (§6.2.3)
+
+**$q_{95}$:**
+- es el percentil 95 de $|\rho|$ de las liquidaciones **aceptadas** de la ventana $[at-W_\rho,\ at)$;
+- se toma por rango más cercano: el valor de rango $\lceil 0{,}95\,n\rceil$ de la lista ordenada de menor a mayor. Es uno de los valores observados y no necesita redondeo;
+- si no hay ninguna aceptada, no hay $q_{95}$ y $\rho^{proy}=cap_{abs}$.
+
+**La cobertura** es el número de aceptadas dividido entre el de instantes esperados en la ventana según el calendario guardado. Se compara con $c_{min}$ en enteros: aceptadas · 100 ≥ $c_{min}$ · esperadas, con $c_{min}$ en porcentaje.
+
+**$cap_{abs}$** sale de los metadatos versionados del contrato (H15). Sin $cap_{abs}$ validado, no hay $\rho^{proy}$ y no hay entradas.
+
+**$\rho^{proy}$:**
+- se calcula como en §6.2.3, con $\rho_{sig}$ válida solo si la aceptó el catálogo de C80, su `fundingTime` es el siguiente $T_k$ pendiente y se obtuvo después de `last_booked`;
+- si no es válida, o la cobertura no llega a $c_{min}$, $\rho^{proy}=cap_{abs}$.
+
+**$n_f$** se calcula con los cuatro pasos de §6.2.3 y el calendario oficial guardado (`fundingTime`, `currentGranularity`, `newGranularity` y `newGranularityStartTime`).
+- $t_{entrada}$ es `opened_at`, o `at` al dimensionar.
+- $T_{max}$ es el de la familia de la intención o de la posición.
+
+**El intervalo que se acorta sin aviso (§6.8):**
+- **La detección:** si la diferencia entre dos instantes consecutivos de `settlements`, o entre `last_booked` y el `fundingTime` de $\rho_{sig}$, no coincide con la granularidad que el calendario daba para ese tramo, la traza lleva `calendario_cambiado`. F4-E3 bloquea las entradas en el contrato hasta que el calendario guardado lo recoja.
+- **Riesgo residual declarado:** mientras tanto, $n_f$ de las posiciones abiertas puede quedarse corto. El funding real siempre se contabiliza al liquidarse (F5), y la condición de §6.3 se reevalúa en cada evaluación.
+- **Por qué no se cuenta cada hora siempre:** con un intervalo de 1 hora, cada liquidación lleva su propio tope, y contarlas así multiplicaría por 8 la proyección de los contratos de 8 horas en todo momento, sin dato que lo justifique.
+
+**$F^{proy}(X)=n_f\,\rho^{proy}\,X\,P_{ref}$**, con $P_{ref}=\max(P^{val},P_s)$, o $\max(P_e,P_s)$ al dimensionar, y cuantizado hacia arriba. En Spot es 0.
+
+#### 6.9.7 Valoración y equity (§5.2)
+
+**El precio de cada instrumento** se toma por su antigüedad, `at` menos el instante de observación:
+- Spot, el bid;
+- Futures, el mark.
+
+Se aplica la tabla de §5.2 con $\tau_{fresco}$, $\tau_{max}$, $\tau_{indet}$, $g$ y $g_{cont}$ de los parámetros.
+
+**$E_{mercado}$**, en la forma directa de §5.2:
+
+$$cash\_free+\sum cash\_reserved+\sum_A q_A\,P^{obs}_A+\sum_A q_{dust,A}\,P^{obs}_A+\sum_p(M_{act,p}+U_p)-deficit$$
+
+$E_{prudente}$ es la misma suma con el precio de cada tramo de la tabla.
+
+**Estados:**
+- `determinable`: todo tiene valor;
+- `no_determinable`: algún corto de Futures pasa de $\tau_{indet}$, como dice la tabla;
+- `invalida`: la foto trae una inconsistencia contable, que la F5 marca en `health`, o el cálculo da $E_{prudente}<0$ sin déficit registrado.
+
+**Los costes de cerrar:** $C^{est}_p=C^{salida}(X_p,P^{val}_p)$, el coste estimado de cerrar al precio actual (§5.6). $E_{liq}=E_{prudente}-\sum_p C^{est}_p$, cuantizado hacia abajo, y $R_{max}=0{,}005\,E_{liq}$, también hacia abajo (§6.2.4).
+
+**RC12 es una prueba** de esta tabla: +135, −68 y −30.
+
+#### 6.9.8 La cantidad de una entrada (§6.2.5)
+
+**Requisito previo:** $d\,(P_e-P_s)>0$, con $P_e$ el ask de un largo y el bid de un corto, frescos.
+
+**La regla** (la cantidad que cumple todo, con los costes evaluados para ella misma): la cantidad es el **mayor múltiplo** del paso, `baseOrderStep` o `lotSize`, que cumple a la vez:
+1. $R_{plan}(X)\le R_{max}$, con $R_{plan}$ cuantizado hacia arriba:
+   - en Spot, $Q\,L_u(Q)$;
+   - en Futures, $N\,L_c(N)$, con $L_u$ y $L_c$ de §6.2.5 y los costes evaluados para esa cantidad;
+2. **el dinero:**
+   - en Spot, $Q\,P_e\,(1+f_e+s_e(Q))\le C_{disp}$;
+   - en Futures, $N\,m\,P_e\,(1/\lambda+f_e+s_e(N))\le M_{disp}$, con $\lambda=1$;
+3. **los máximos:**
+   - en Spot, $Q\le maxBaseOrderSize$;
+   - en Futures, $N\,m\,P_e\le maxRiskLimit_{nivel\,1}$ y $N\le maxOrderQty$;
+4. **la profundidad:** la cantidad no supera la profundidad visible del lado de la entrada ni la del de la salida (§6.9.5).
+
+**La búsqueda:**
+- Las cuatro condiciones son monótonas en la cantidad, porque los costes no decrecen con ella.
+- Por eso la búsqueda es una bisección sobre el número de pasos, desde 0 hasta la menor cota que no depende de los costes.
+- Da un resultado único, con productos y sin ninguna división salvo las de $s^{mod}$.
+
+**Por debajo del mínimo se rechaza:** `minBaseOrderSize` y `minFunds` en Spot, y un lote en Futures. Nunca se redondea hacia arriba.
+
+**$\lambda=1$ siempre** (M1). Con más apalancamiento, la liquidación solo se acerca (§6.3).
+
+**Lo que devuelve:**
+- la cantidad, la condición que la limita y los valores de las cuatro;
+- $R_{plan}$ y $L_{max}$, la pérdida máxima teórica: con $P_s$ a la peor salida de §6.3 y los costes de estrés, para que el informe la distinga de $R_{plan}$ (§6.2.5).
+
+#### 6.9.9 Stop frente a liquidación (§6.3)
+
+**El tramo (B10):** el MMR del tramo en el que cae el mayor de dos valores, `opening_value` y $N\,m\,P^{mark}$. Para una entrada, $N\,m\,P_e$. Los tramos salen de la tabla versionada de `risk-limit`.
+
+**El modelo de liquidación de la simulación (B9 a, §6.8):**
+- $r^{mod}=MMR+LFR^{mod}$, con el $MMR$ del tramo de B10 en la **tabla de tramos que rige la posición**, la vigente al abrirla, y $LFR^{mod}=\max(0{,}0006,\ (1+1/\lambda)\cdot takerFeeRate)$, con $\lambda=1$.
+- Sin funding en el mantenimiento (F4E1-03).
+- Es el mismo modelo con el que la F5 simulará las liquidaciones. No es una cota de la liquidación real de KuCoin.
+
+**Las fórmulas:**
+- **De estrés:** $P^{est}_{liq}=\dfrac{X\bar P-d\,(M-F^{proy}(X))}{X\,(1-d\,r^{mod})}$, con $M = M_{act}$ o el margen de la entrada. $F^{proy}$ es un colchón propio del modelo.
+- **Oficial** (§6.3, con $MMR+LFR$): solo para reproducir RC13, con el 0,06 % literal de su ejemplo.
+- **Peor salida:** $P^{peor}_x=P_s\,(1-d\,(b_d+g+s_x^{est}))$.
+- Todos se cuantizan al tick en su sentido (§6.9.4).
+
+**El denominador** $X\,(1-d\,r^{mod})$ tiene que ser positivo: en un largo, $r^{mod}<1$. Si no lo es, o si falta la tabla que rige la posición, su tramo o `takerFeeRate`, la condición no es evaluable y cuenta como incumplida.
+
+**La condición:** $d\,[P^{peor}_x-P^{est}_{liq}\,(1+d\,m_{safe})]\ge0$.
+- **Es una separación de precios bajo el estrés evaluado**, no el orden de los sucesos (§6.8, F4E1-04). Un gap del mark puede liquidar en la F5 una posición que la cumple.
+- $P^{est}_{liq}$ usa $M_{act}-F^{proy}$; el simulador usa $P_{liq}(M_{act})$, con el mismo $r^{mod}$.
+- **Cada dato** que la forma va en la traza: $P_s$, la versión de la tabla de tramos y el tramo con su $MMR$, `takerFeeRate`, $LFR^{mod}$, $r^{mod}$, $F^{proy}$, $s_x^{est}$, $b_d$, $g$, $m_{safe}$ y la versión de los parámetros. Si falta alguno, el resultado es `no_evaluable` con su nombre (F4-AL-03).
+- **En una entrada**, se evalúa con $\lambda=1$ y el margen $N\,m\,P_e$. Si no se cumple, la entrada se rechaza.
+- **En una posición abierta**, la evalúa F4-E3 en cada evaluación.
+
+#### 6.9.10 Riesgo abierto, riesgo total y capacidades (§6.4)
+
+**$R^{ab}_p$** se calcula con las dos filas de §6.4.1:
+- **El stop está atravesado** si $d\,(P^{val}-P_s)\le0$, o si la foto trae `stop_triggered_at`.
+- **$\tau_{pend}$** $=\max(\tau_{ejec},\ at-t_{disparo})$:
+  - $\tau_{ejec}$ es la latencia del modelo de ejecución más el retraso $L$ de D26, que llega en los parámetros;
+  - $t_{disparo}$ es `stop_triggered_at`, o `at` si el disparo se detecta en esta misma foto.
+- **El dominio de la propiedad «el riesgo nunca es 0»** (F4-AL-05):
+  - se exige con $P^{val}>0$;
+  - con $P^{val}=0$, que es Spot más allá de $\tau_{indet}$ (§5.2), el riesgo futuro puede ser 0, porque todo el valor ya está reconocido como pérdida en $E_{prudente}$, y el instrumento sigue bloqueado. No se inventa un precio.
+
+**$R_{total}$** $=\sum_p R^{ab}_p+\sum R^{res}+\sum q_{dust}\,P^{val}$:
+- solo cuentan las reservas de **entrada** sin caducar a `at`. Las de cierre no añaden riesgo (§6.6);
+- todo se suma en valor absoluto, sin compensaciones.
+
+**Capacidades,** cuantizadas hacia abajo:
+- $Cap_{B1}=0{,}02\,E_0-L_{día}-R_{total}$;
+- $Cap_{B2}=0{,}02\,E_0+PnL_{día}-R_{total}$;
+- $Cap_C$, solo si hay $L_{total}$ configurado: hoy no lo hay.
+
+El 2 % sale de `RiskLimits`. **Cuál se aplica (B2, D27) lo decide F4-E3.**
+
+#### 6.9.11 Referencias de los límites (§6.5.1)
+
+- **$E_0$:** en el corte de D08 (00:00 UTC), $E_0=E_{mercado}$ de la foto del corte, cuantizado hacia arriba.
+- **$PnL_{día}$** $=E_{prudente}-E_0$, y **$L_{día}$** $=\max(0,-PnL_{día})$.
+- **El pico:**
+  - $\max(10.000,$ pico anterior, $E_{mercado}$ de la foto$)$, pero el valor de la foto solo cuenta si **todos** sus precios son frescos ($\le\tau_{fresco}$);
+  - cuantizado hacia arriba;
+  - el 10.000 sale de `initial_capital_usdt`.
+- **$DD$** $=(Pico-E_{prudente})/Pico$, con el cociente dirigido hacia arriba.
+- **La equity que se usa:**
+  - si la equity prudente no es `determinable`, no se calculan, y el resultado lo dice;
+  - si un límite salta solo por el ajuste prudente, la traza lleva las dos versiones, la de mercado y la prudente, para la alerta de §6.5.1.
+
+#### 6.9.12 La cantidad de un cierre reduce-only (§6.6)
+
+**La cantidad** es $\min(q_{pedida},\ q_{ab}-close\_reserved)$, hacia abajo al paso.
+- Nunca es negativa ni invierte la posición.
+- Si queda 0, el cierre no tiene nada que cerrar y lo dice.
+- La prioridad del stop sobre los cierres manuales la aplica F4-E3.
+
+**En Spot, la venta total** sigue §5.5: el residuo menor que `minBaseOrderSize` pasa a polvo, y eso lo calcula la F5.
+
+#### 6.9.13 Medidas sin efecto (§6.4.4 y D34)
+
+**Los acoplamientos:**
+- se calculan con los retornos de 1 hora que trae la foto, sin rellenar huecos y solo con horas alineadas;
+- 30 y 7 días, con los mínimos de 576 y 134 horas;
+- $c_{ij}=\rho_{ij}\,d_i\,d_j$ y $c^{ef}_{ij}=\max(c^{30}_{ij},c^{7}_{ij})$;
+- sin datos suficientes, $\rho=1$ con el grupo de mercado.
+
+**La exposición por activo base y dirección:** la suma de $X\,P^{val}$.
+
+Las dos se calculan **solo para la traza**. Ninguna entra en $R_{total}$, en la cantidad ni en ninguna capacidad (D14 y D34). Una prueba lo comprueba: el resultado del cálculo no cambia con los retornos que trae la foto.
+
+#### 6.9.14 Casos de referencia nuevos
+
+Resueltos a mano y comprobados por un segundo camino independiente, con fracciones exactas de Python. Los parámetros son sintéticos, solo para la prueba, y no son los de D22: $s_{min}=0{,}0005$, $\kappa=2$ y $k_{ATR}=0{,}5$; libros con 5 unidades base en el primer nivel, sin impacto para estas cantidades; $E_{liq}=10.000$ y $R_{max}=50$.
+
+| ID | Caso | Resultado |
+|---|---|---|
+| **RC17** | **Spot ETH-USDT, largo:** bid 2.999,9 y ask 3.000; stop 2.940; comisión 0,1 %; $ATR_{1m}$ 1,47; paso 0,0001 | $s_e$ = 0,000245; $s_x^{est}$ = 0,0005; $L_u$ = 68,145; **$Q$ = 0,7337**, porque 0,7338 daría 50,0048; $R_{plan}$ = 49,9979865 |
+| **RC18** | **Futures XBTUSDTM, largo:** $m$ = 0,001; bid 59.999,9 y ask 60.000; stop 59.100; comisión 0,06 %; $ATR_{1m}$ 29,55; $n_f$ = 3 y $\rho^{proy}$ = 0,0001; tramo 1 ($MMR$ 0,004) y $LFR^{mod}$ = 2 × 0,0006 = 0,0012, así que $r^{mod}$ = 0,0052; $b_d$ 0,001, $g$ 0,002 y $m_{safe}$ 0,1 | $s_e$ = 0,00024625; $s_x^{est}$ = 0,0005; $L_c$ = 1,033785; **$N$ = 48**; $R_{plan}$ = 49,62168; $P^{est}_{liq}$ = 18,0940… → **18,1**; $P^{peor}_x$ = 58.893,15 → **58.893,1**; cumple |
+| **RC19** | **Futures XBTUSDTM, corto:** bid 60.000 y ask 60.000,1; stop 60.900; $ATR_{1m}$ 30,45; lo demás como RC18; $\rho_{sig}$ = +0,0001, que cobra el corto, y $q_{95}$ = 0,0001 | $s_e$ = 0,00025375; $\rho^{proy}$ = 0,0001, por $q_{95}$ sin signo; $L_c$ = 1,036485; **$N$ = 48**; $R_{plan}$ = 49,75128; $P^{est}_{liq}$ = 119.361,05… → **119.361**; $P^{peor}_x$ = 61.113,15 → **61.113,2**; cumple |
+| **RC20** | **La condición falla solo por el slippage de estrés** (el ejemplo sintético de F4-AL-03, con la tasa de la condición dada como dato, $r$ = 0,0046): corto con $X$ = 0,5, entrada 100, margen 50, stop 180, $F^{proy}$ 0,45, $b_d$ 0,01, $g$ 0,02, $m_{safe}$ 0,01, tick 0,01 | $P^{est}_{liq}$ = 198,188… → 198,18; barrera 196,1982. Con $s_x^{est}$ = 0,01, $P^{peor}_x$ = 187,2: **cumple**. Con 0,07, 198: **no cumple** |
+| **RC21** | **La cuantización de F4-AL-04** | $R_{plan}$ = 0,43557977003949296496 → **0,435579770039492965** |
+| **RC22** | **El modelo de liquidación decide** (posición sintética a 50x, como el ejemplo oficial): $X$ = 1, entrada 30.000, margen 600, sin funding, $m_{safe}$ 0,001, tick 0,1; la peor salida empeora un 0,5 % el stop. Largo con stop 29.723,6; corto con stop 30.268,7 | **Largo:** $P^{peor}_x$ = 29.574,9. Con $r$ = 0,0046 (el $MMR+LFR$ del ejemplo oficial), $P_{liq}$ = 29.535,9 y la barrera 29.565,4359: cumpliría. Con $r^{mod}$ = 0,0052, 29.553,7 y la barrera 29.583,2537: **no cumple**. **Corto:** $P^{peor}_x$ = 30.420,1. Con 0,0046, 30.459,8 y 30.429,3402: cumpliría. Con 0,0052, 30.441,7 y 30.411,2583: **no cumple** |
+
+RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con $M$ = 600 da 29.535,9.
+
+#### 6.9.15 Pruebas (F4-A2, F4-A3, F4-A4, F4-A5, F4-A10 y F4-A11 en su parte de cálculo)
+
+**Unitarias:**
+- los casos de referencia, exactos, con sus sucesos de redondeo;
+- cada fila de §6.9.4, con un caso en el borde del paso o del tick, a cada lado;
+- los motivos de cada resultado no evaluable: `parametro_ausente`, `tau_fuera_de_tabla`, `profundidad_insuficiente`, `calendario_cambiado`, `comision_no_verificada` y `no_evaluable`;
+- **el modelo de liquidación (§6.8):** RC22 en largo y en corto; el ejemplo de F4E1-04 (corto con entrada 100, exposición 0,1, margen 10, stop 105, estrés del 3 %, $m_{safe}$ 1 % y $F^{proy}$ 0,0105), que **cumple** la condición: la peor salida 108,15 frente a la barrera 196,87231 sin cuantizar, o 196,8714 con $P^{est}_{liq}$ al tick de 0,01. El orden de los sucesos es de la F5; una posición abierta con una tabla de tramos anterior, a la que rige la suya y no la actual; y la falta de la tabla, del tramo o de `takerFeeRate`, y $r^{mod}\ge1$, cada uno con `no_evaluable`;
+- **la comisión de Spot de F4E1-02:** coeficientes de 0,5, 1 y 2 en cada una de las dos fuentes, un coeficiente ausente o no numérico, una clase D o ausente, y una tasa básica distinta de la de su clase. Solo el caso de los dos coeficientes en 1 y la tasa igual da comisión.
+
+**Propiedades con Hypothesis, cada una con su dominio** (F4-AL-05), sobre fotos generadas que cumplen su forma (§6.9.2):
+- **Entradas:** $R_{plan}\le R_{max}$; la cantidad siguiente no cumple alguna de las cuatro condiciones; ninguna cantidad es menor que el mínimo ni se redondea hacia arriba; y el stop está del lado de la pérdida.
+- **Monotonía:** más coste, más ATR, menos profundidad, menos $E_{liq}$ o un stop más lejano nunca dan una cantidad mayor.
+- **Cierres:** $0\le$ cantidad $\le q_{ab}-close\_reserved$.
+- **Riesgo con precio:** con $P^{val}>0$ y exposición, $R^{ab}>0$, también con el stop atravesado.
+- **Valoración degradada:** con $P^{val}=0$, $E_{prudente}$ ya no tiene ningún valor de ese instrumento.
+- **Sin doble conteo:** si el precio se mueve sin atravesar stops, con el libro, el ATR, el calendario del funding y la antigüedad de los precios fijos, $PnL_{día}-R_{total}$ solo cambia por $F^{proy}$, a través de $P_{ref}$ (§6.4.3).
+- **Medidas sin efecto:** la correlación y la exposición por activo base no cambian ningún resultado.
+- **Cuantización:** todo valor devuelto se serializa con `to_canonical` sin error.
+- **Determinismo:** la misma foto y los mismos parámetros dan el mismo resultado, byte a byte en JSON canónico.
+
+**De construcción:**
+- la pureza (§6.9.1);
+- los límites, que salen de `RiskLimits` y no están repetidos en el código (F4-A2);
+- una foto mal formada lanza `SnapshotError` y nunca da un número.
+
+#### 6.9.16 Qué no hace F4-E2
+
+- **No decide** si una intención se aprueba, ni aplica D27, D13, D20 ni el rechazo de las ampliaciones. Tampoco mueve estados: todo eso es F4-E3.
+- **No fija** los valores de los parámetros: eso es F4-E4.
+- **No construye la foto** ni guarda nada: eso es la F5.
+
 ## 7. Simulador
 
 **Series:** last, mark (canal UTA `mark-price`, que trae mark e index cada segundo; la API UTA no da velas de mark con `klineType` [H, E1]) e index. **Fuente de las velas de mark e index** [decisión del propietario, 7 nov 2026]: velas propias de 1 minuto construidas con el canal `mark-price`, solo desde que el grabador está en marcha. Los huecos del index se reconstruyen con el histórico de Classic; los del mark quedan como hueco (3.7).
@@ -4830,3 +5189,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Tercera revisión de F4-E1 (commit `7467f21`): APROBABLE CON CORRECCIONES DOCUMENTALES.** Acepta el modelo de liquidación declarado para la simulación: F4E1-01 y F4E1-03, RESUELTOS. **F4E1-04** (MEDIO): compartir la fórmula no garantiza que el stop preceda a la liquidación simulada, porque un gap del mark puede saltar los dos precios. **F4E1-05** (BAJO): el anuncio de NIGHT y WET no demuestra que KuCoin congele siempre las tablas | Revisor |
 | 4 dic 2026 | **F4E1-04 y F4E1-05, corregidos** (§6.3 y §6.8, `docs/kucoin/riesgo.md`, F4-A1 y F4-A4 de `09`). La condición demuestra una separación de precios bajo el estrés evaluado, no el orden de los sucesos. Se distinguen $P_{liq}(M_{act})$, del simulador, y $P^{est}_{liq}(M_{act}-F^{proy})$, del riesgo. La traza del gap es una aceptación de la F5. La tabla de tramos vigente al abrir es una convención del modelo, no un hecho general | Claude |
 | 4 dic 2026 | **Cuarta revisión de F4-E1 (commit `4e189cd`): APROBADO** en su alcance documental. F4E1-04 y F4E1-05, RESUELTOS, y se mantienen los cierres de F4E1-01 a F4E1-03. La aprobación no verifica la $LFR$ real, B10 ni B28, ni aprueba código de la F4 o la F5 | Revisor |
+| 4 dic 2026 | **F4-E1, integrada en `main`** (`682c3a1`) por Claude, por delegación. **Diseño de detalle de F4-E2, el cálculo del riesgo** (§6.9; rama `fase-4-e2`, pendiente de revisión; nivel a fondo): la biblioteca pura `kbot.risk`, la foto de riesgo, los parámetros, los puntos de cuantización con su sentido, los costes, el funding proyectado con la detección de un intervalo acortado, la valoración, la cantidad, el modelo de liquidación, el riesgo y las capacidades, las referencias de los límites, los cierres y las medidas sin efecto. Casos de referencia RC17 a RC22, comprobados con fracciones exactas | Claude |

@@ -4081,7 +4081,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **Cuarta revisión del diseño (11 nov 2026): APROBADO.** R-E4-01 resuelto: el revisor contrastó la condición de borrado con un modelo lógico de 32 combinaciones, que conserva la capacidad de restaurar todas las copias retenidas. Sin reaperturas ni defectos nuevos. La aprobación cubre el diseño; **no** aprueba la ampliación de D25 (P-E4-4, del propietario) ni da por superadas las pruebas de despliegue, restauración o capacidad, que llegan con la implementación (E4a a E4d).
 
-### 13.2 Medición con el grabador en marcha (etapa E5) [diseño de detalle del 4 dic 2026, rama `fase-2-e5`, **pendiente de revisión**, antes del código; nivel ligero (§18, «Niveles de revisión»)]
+### 13.2 Medición con el grabador en marcha (etapa E5) [diseño de detalle del 4 dic 2026, rama `fase-2-e5`. Primera revisión en `557e9a4`: APROBABLE CON CORRECCIONES DE DISEÑO, con E5-01 a E5-05 corregidos aquí. Segunda revisión: **APROBADO** en `305f8ad`; nivel ligero (§18, «Niveles de revisión»)]
 
 **Qué pide la etapa** (`07` §2, E5): de 7 a 14 días de medición con el grabador en marcha, con al menos 7 seguidos, para cerrar B1, B2, B8, B31, H06, H12, H13, H17 y los puntos 12, 83 y 87; los bytes por instrumento y día de cada canal de profundidad, proyectados a un año; las métricas de Oracle de 7 días seguidos (B30); y un informe con las propuestas de D26, D29 y D04.
 
@@ -4095,7 +4095,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 - **Casi todo sale de la base**, sin guardar mensajes originales:
   - `depth_snapshots`: la secuencia `C`, la hora de publicación `P`, el tiempo `M` (`exchange_ns`) y la hora de recepción;
   - `data_quality_minute`: por canal y minuto, los mensajes, las anomalías, los saltos de secuencia y las reconexiones;
-  - `candles`: el volumen y el turnover de REST junto a la suma del WebSocket (`ws_volume`, `ws_turnover`), la evidencia y la hora de escritura;
+  - `candles`: el volumen y el turnover de REST junto a los de la **vela etiquetada del WebSocket** (`ws_volume`, `ws_turnover`, que el grabador copia de esa vela, no de sumar operaciones: E5-01), la evidencia y la hora de escritura;
   - `minute_status`, `data_gaps`, `instruments` y `universe_snapshots`.
 
   Visto el 4 dic en tres libros de muestra, solo como orientación: `M` iba de 4 a 76 ms antes de `P`, y la recepción unos 125 ms después de `P`. Las velas de mark e index construidas tienen siempre 60 valores.
@@ -4111,33 +4111,39 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **3. Qué se mide y cómo se cierra cada punto**
 
+**Lo que estos datos no pueden demostrar** (E5-01 a E5-04). El grabador guarda el último libro de cada minuto y el estado de cada intervalo, no cada mensaje; copia el volumen de la vela del WebSocket, no la suma de sus operaciones; rota cada conexión a las 23,5 h; y no conserva las cabeceras de REST. Así que E5 **no cierra** con ellos lo que necesita un registro por mensaje, operaciones sueltas, una conexión de 24 h o el consumo de REST medido. Cada punto de abajo dice qué demuestra y qué sigue abierto. Cerrar lo abierto pide una captura independiente, que no es de esta etapa.
+
 **B1 y punto 87: los tiempos y la continuidad del WebSocket**
-- **Semántica de los tiempos,** en los libros de `obu`: las distribuciones de `P − M` y de recepción − `P`, por mercado y profundidad, con p50, p99, p99,9 y el máximo, y cuántas veces `M` va después de `P`.
-- **Continuidad de la secuencia** (`C`) dentro de cada conexión: los saltos fuera de las reconexiones.
-- **A través de las reconexiones:** si la secuencia sigue, retrocede o empieza de nuevo, y cuántos libros se pierden en el corte (el hueco ya consta en `data_gaps`).
-- **B1 se cierra** si `M` y `P` tienen una relación estable y medida, y la secuencia es continua fuera de las reconexiones. Si no, queda abierta con lo medido, y la regla de 3.6 sigue diciendo `acotada`.
+- **Solo con los libros conservados** (E5-02): el último libro válido de cada minuto. Un mismo libro que se repite en varios minutos, con la misma secuencia, cuenta una vez. **Es una muestra sesgada:** el último libro del minuto no es un libro cualquiera del flujo, y el informe lo dice junto a cada cifra.
+- **Semántica de los tiempos,** en esos libros: las distribuciones de `P − M` y de recepción − `P`, por mercado y profundidad, con p50, p99, p99,9 y el máximo, y cuántas veces `M` va después de `P`.
+- **La secuencia** (`C`) del libro vigente en cada intervalo de 10 s (`depth_slot_status`): si alguna vez retrocede, dentro de una conexión o tras una desconexión.
+- **Lo que se puede afirmar:** la relación medida entre `M` y `P` en los libros conservados, y si la secuencia del libro vigente retrocede o no.
+- **Lo que sigue abierto:** que no se pierdan publicaciones (la continuidad de la secuencia), cuántos libros se pierden en un corte (`data_gaps` guarda tiempos, no publicaciones) y la latencia del flujo completo, que necesitan un registro por mensaje. **B1 y el punto 87 siguen abiertos** en esa parte, y la regla de 3.6 sigue diciendo `acotada`.
 
 **B31: la conexión aguanta 24 h con el ping `{"id", "type": "ping"}`**
 - Por conexión del diario: cuánto duró, cómo terminó (reapertura a las 23,5 h, falta de pong o error) y los pongs de más de 1 s.
-- **Se cierra** si las reaperturas a las 23,5 h son la forma normal de terminar y ningún corte se debe al formato del ping.
+- **Lo que se puede afirmar** (E5-03): que una conexión con ese ping aguanta hasta la rotación del cliente a las 23,5 h (84.600 s), si ningún corte antes se debe al formato del ping.
+- **Lo que sigue abierto:** los últimos 30 minutos de las 24 h, que el cliente no llega a usar. **B31 queda abierta** en su enunciado literal. La rotación del grabador no cambia.
 
 **B2: la frecuencia real del canal de mark**
 - Con `data_quality_minute`: los mensajes por minuto del canal de mark, por instrumento, y la parte de los minutos con 60.
 - Con `candles`: cuántos minutos S1 dieron vela de mark, que exige sus 60 valores.
 
 **B8: la unidad del volumen de Futures**
-- Por instrumento y minuto con evidencia cruzada: el cociente entre el volumen de REST y la suma del WebSocket, y entre el turnover de REST y la del WebSocket.
-- Se comparan con el multiplicador del contrato (`instruments`) y con el doble observado en Spot (3.2).
-- **B8 se cierra** si el cociente es constante por instrumento y tiene una explicación documentada o medida sin excepciones. Hasta entonces sigue la prohibición de 12.1, punto 7.
+- **B8 no se puede cerrar con estos datos** (E5-01): pregunta por la relación entre el volumen de la vela y la suma de las operaciones, y la base no guarda las operaciones, solo la vela del WebSocket.
+- **Lo que sí se mide,** como información para B8: por instrumento y minuto con evidencia cruzada, el cociente entre el volumen de REST y el de la vela del WebSocket, y lo mismo con el turnover, junto al multiplicador del contrato.
+- **B8 sigue abierta,** y con ella la prohibición de 12.1, punto 7.
 
 **H06 y H17: las tolerancias de volumen y turnover** (el procedimiento de 3.4)
-- **Los datos:** los minutos con evidencia cruzada, después de normalizar las unidades de B8. Sin B8 cerrada no se calibra nada, y el informe lo dice.
+- **Lo que se compara** (E5-01): el volumen de REST con el de la vela etiquetada del WebSocket, que es lo que compara el grabador, no con una suma de operaciones. Las tolerancias se calibran para esa comparación, en las mismas unidades, y no dicen nada de B8.
+- **Los datos:** los minutos con evidencia cruzada.
 - **Los tramos:** por instrumento, cuatro tramos por los cuartiles de $\max(V_s, V_r)$ de los días de calibración.
 - **La calibración** usa los primeros dos tercios de los días, y **la validación** el tercio restante, con la cobertura medida frente a la nominal.
 - **La prueba de sesgo:** en cada tramo, el intervalo de confianza al 95 % de la media de $V_r - V_s$, que debe contener el 0. Si no lo contiene, el tramo queda `calidad_volumen_insuficiente`, sin tolerancia.
 - **El tope:** la tolerancia de un tramo no pasa de una fracción fija de su volumen mediano, que se propone con los datos.
-- **Las pérdidas inyectadas,** en la validación: se quita el 5 %, el 20 % y el 50 % de $V_s$ en minutos de los tramos bajo, medio y alto, y se cuenta cuántos siguen pareciendo consistentes.
-  - **Es una aproximación:** la base guarda sumas por minuto, no cada operación. El informe lo dice.
+- **Las pérdidas inyectadas** (3.4, punto 5) **no se pueden hacer con estos datos** (E5-01): exigen quitar operaciones o mensajes sueltos, y la base solo guarda la vela final de cada minuto.
+  - **Lo que se hace en su lugar,** como sensibilidad y no como validación: se reduce el volumen del WebSocket un 5 %, un 20 % y un 50 % en minutos de cada tramo y se cuenta cuántos siguen pareciendo consistentes.
+  - **Lo que sigue abierto:** la validación del punto 5. Las tolerancias que salgan son **provisionales** hasta tenerla, y D26 lo dice.
 - **Los casos con cero** (H17), con las reglas de 3.4, punto 6.
 - **Lo mismo para el turnover,** con tramos y valores propios.
 
@@ -4147,12 +4153,10 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **H13 y punto 12: las latencias**
 - **La latencia que añade cerrar con REST:** la escritura de la vela cerrada menos el fin de su minuto, por mercado y evidencia, con p50, p99 y el máximo.
-- **El consumo de REST para cerrar velas:**
-  - el código pide como mucho una vela por instrumento y minuto (se comprueba en el código antes de medir);
-  - la cota es el número de instrumentos del universo de cada día por el peso de la ruta (3);
-  - más los reintentos, que constan como `rest_error`.
-
-  No se miden las cabeceras: el grabador no las anota, y E5 no lo cambia.
+- **El consumo de REST para cerrar velas** (E5-04):
+  - **La cota que se puede justificar** es la del limitador global, que cuenta cada intento antes de enviarlo, también los que se repiten tras un 429 o tras una respuesta válida pero incompleta: como mucho el 50 % del pool, 1.000 de peso cada 30 s (3.1). El revisor lo comprobó con un 429 seguido de 200: el limitador contó los dos intentos.
+  - **El diario no sirve para contar:** un 429 seguido de una respuesta buena no deja `rest_error`.
+  - **Lo que sigue abierto:** el consumo medido, que pide las cabeceras `gw-ratelimit-*` y el grabador no las conserva. H13 queda abierto en esa parte; la latencia de cierre sí se mide.
 - **El retraso de publicación** (la $L$ de D26): recepción − `P` de los libros, por mercado, del que sale la propuesta de $L$.
 
 **Punto 83: el consumo de cada servicio (F2-A12)**
@@ -4162,7 +4166,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 - Todo frente a lo gratuito: la instancia de 2 OCPU y 12 GB, y el volumen de 110 GB.
 
 **Los bytes por instrumento y día, y la proyección a un año** (3.1)
-- **En PostgreSQL:** el tamaño de cada partición diaria de cada tabla (`pg_total_relation_size`), y las filas por instrumento para repartirlo.
+- **En PostgreSQL:** el tamaño de cada partición diaria de cada tabla (`pg_total_relation_size`), que es la medida. El reparto por instrumento, según sus filas, es **una aproximación** (E5-05): filas de tamaños distintos no ocupan lo mismo.
 - **En Parquet:** el tamaño de cada día archivado, de `archive_files`.
 - **La proyección:** 90 días calientes en PostgreSQL, el Parquet de un año, las copias locales y la imagen de la restauración, frente a los 110 GB del volumen y el tope de 200 GB. Si no cabe, se proponen menos frecuencias o menos universo, y lo decide el propietario.
 
@@ -4194,6 +4198,16 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 **7. Los plazos**
 - Las 72 h del consumo se cumplen el 7 dic 2026 a las 11:12 UTC. Antes de eso se pueden medir todos los demás puntos.
 - La instalación de las correcciones de E4d no reinicia el grabador.
+
+**Revisión del diseño de detalle de E5 (4 dic 2026, `557e9a4`): APROBABLE CON CORRECCIONES DE DISEÑO.** Da por coherentes la extracción de solo lectura y el análisis en el PC. Hallazgos, corregidos arriba:
+- **E5-01 (MEDIO, bloqueaba):** `ws_volume` y `ws_turnover` vienen de la vela etiquetada del WebSocket, no de sumar operaciones. → B8 sigue abierta; las tolerancias comparan REST con esa vela; las pérdidas inyectadas no se pueden hacer, y las tolerancias quedan provisionales.
+- **E5-02 (MEDIO, bloqueaba):** los libros conservados no permiten reconstruir la continuidad ni las colas de latencia del flujo completo: dos secuencias con latencias distintas dejan los mismos intervalos y el mismo libro. → Las distribuciones se limitan a los libros conservados, sin repetidos y con el sesgo declarado; la continuidad y la latencia del flujo siguen abiertas.
+- **E5-03 (MEDIO, bloqueaba):** las sesiones de 23,5 h no demuestran una conexión de 24 h. → Se dice el alcance comprobado y B31 queda abierta en su enunciado literal.
+- **E5-04 (MEDIO, bloqueaba):** `rest_error` no cuenta todos los reintentos (un 429 seguido de 200 no deja rastro). → La cota es la del limitador global; el consumo medido queda abierto.
+- **E5-05 (BAJO, a pendientes):** repartir los bytes de una partición por filas es una aproximación. → Rotulado así arriba.
+- **Verificación del revisor:** los 386 archivos del ZIP y el diff de `02`, con reproducciones simuladas, sin acceder al servidor.
+
+**Segunda revisión del diseño de detalle de E5 (4 dic 2026, `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS: las fuentes bien identificadas, B8 abierta y las tolerancias provisionales con la sensibilidad separada de la validación; las distribuciones limitadas a los libros conservados, sin repetidos y con el sesgo declarado; el alcance de 23,5 h; y la cota del limitador separada del consumo medido. E5-05 sigue en pendientes. La aprobación cubre el diseño: quedan el código, la extracción, las medidas y la revisión del informe y de las decisiones.
 
 ## 14. Fases y pruebas
 
@@ -4720,3 +4734,6 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Código de E4d** (rama `fase-2-e4d-codigo`, pendiente de revisión; nivel ligero): el consumo, la lectura de las métricas de Oracle con la memoria sostenida, la latencia sin peticiones a la API, sus unidades, `08_operacion.sh`, las comprobaciones de `04` y la guía del propietario. La prueba de propiedades encontró que un CSV cortado a mitad de un número dejaba una fila falsa válida: ahora una línea solo cuenta con su salto de línea | Claude |
 | 4 dic 2026 | **Revisión del código de E4d (commit `ea8b844`): APROBADO.** Guardián intacto, `kbot-metricas` con la red y la protección de `kbot-upload`, y la memoria sostenida con los huecos en contra. **E4D-03** (BAJO, a pendientes): falta guardar la serie de la memoria para la correlación de E5. **E4D-04** (BAJO, a pendientes): la media de CPU del resumen no pondera la duración de cada intervalo. Los dos se corrigen al empezar E5. E4D-02 sigue en pendientes | Revisor |
 | 4 dic 2026 | **Diseño de detalle de E5: la medición con el grabador en marcha** (§13.2; rama `fase-2-e5`, **pendiente de revisión**, antes del código; nivel ligero). Se mide con lo que el grabador ya guarda, en 18 días o más, sin tocar el grabador ni forzar sus reconexiones: consultas de solo lectura en el servidor que sacan agregados, y el análisis en el PC. Cada punto (B1, B2, B8, B31, H06, H12, H13, H17, 12, 83, 87, los bytes y B30) dice con qué se cierra. Las propuestas de D26, D29 y D04 las decide Claude por delegación con el informe. Al empezar, E4D-03, E4D-04 y la red de Oracle como contador | Claude |
+| 4 dic 2026 | **Revisión del diseño de detalle de E5 (commit `557e9a4`): APROBABLE CON CORRECCIONES DE DISEÑO.** **E5-01 a E5-04** (MEDIOS, bloqueaban): `ws_volume` es la vela del WebSocket y no una suma de operaciones (B8); los libros conservados no dan la continuidad ni la latencia del flujo; 23,5 h no son 24 h (B31); `rest_error` no cuenta todos los reintentos (H13). **E5-05** (BAJO, a pendientes): el reparto de bytes por filas es aproximado | Revisor |
+| 4 dic 2026 | **E5-01 a E5-05, corregidos** (§13.2). E5 dice qué demuestra cada dato y deja abiertos, con lo medido, B8, la continuidad y la latencia del flujo de B1 y el punto 87, el enunciado literal de B31, el consumo medido de H13 y la validación de las tolerancias con pérdidas inyectadas, que queda provisional. Cerrarlos pide una captura independiente, que no es de esta etapa | Claude |
+| 4 dic 2026 | **Segunda revisión del diseño de detalle de E5 (commit `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS; E5-05 sigue en pendientes. Quedan el código, la extracción, las medidas, el informe y las decisiones | Revisor |

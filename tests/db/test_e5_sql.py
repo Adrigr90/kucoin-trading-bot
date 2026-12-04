@@ -5,6 +5,7 @@ names a column the schema no longer has fails here, not on the server."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -28,7 +29,7 @@ HEADERS = {
         "market,depth,libros,con_m,m_despues_de_p,pm_min,pm_p50,pm_p99,pm_p999,pm_max,rp_min,"
         "rp_p50,rp_p99,rp_p999,rp_max"
     ),
-    "mark_mensajes": "market,flow_state,mensajes,minutos",
+    "mark_mensajes": "market,symbol,flow_state,mensajes,minutos",
     "universo": "market,evaluated_at,en_universo,candidatos_l50",
     "velas_latencia": "market,evidence,state,velas,s_min,s_p50,s_p99,s_max",
     "volumen_pares": (
@@ -72,3 +73,50 @@ def test_the_queries_never_write() -> None:
     script = (QUERIES / "extraer.sh").read_text(encoding="utf-8")
     assert "default_transaction_read_only=on" in script and "statement_timeout=600s" in script
     assert "sudo -u postgres" in script and "quiet_time" in script
+
+
+def _statement(name: str, day: str) -> str:
+    text = (QUERIES / f"{name}.sql").read_text(encoding="utf-8")
+    lines = [
+        line
+        for line in text.replace(":'dia'", f"'{day}'").splitlines()
+        if not line.startswith("--")
+    ]
+    return "\n".join(lines).rstrip().rstrip(";")
+
+
+def test_the_sequence_is_compared_across_cuts_and_midnight(
+    connect: Callable[..., psycopg.Connection], free_day: Callable[[], datetime]
+) -> None:
+    """E5-09: each known sequence against the previous known one, skipping the intervals
+    without a book, with the cut between them said, and the pair across midnight counted on
+    its day: 50 (the day before) -> 100, then a cut -> 1, then nothing received -> 2 -> 2."""
+    day = free_day()
+    slots = [
+        (day - timedelta(seconds=10), "valida", 50),
+        (day, "valida", 100),
+        (day + timedelta(seconds=10), "desconectado", None),
+        (day + timedelta(seconds=20), "desconectado", None),
+        (day + timedelta(seconds=30), "valida", 1),
+        (day + timedelta(seconds=40), "no_recibida", None),
+        (day + timedelta(seconds=50), "valida", 2),
+        (day + timedelta(seconds=60), "valida", 2),
+    ]
+    with connect("postgres", autocommit=False) as conn:
+        for start, state, sequence in slots:
+            conn.execute(
+                "INSERT INTO market.depth_slot_status (market, symbol, depth, slot_start, state,"
+                " sequence, snapshot_age_ms) VALUES ('SPOT', 'E5SEQ-USDT', 5, %s, %s, %s, %s)",
+                (start, state, sequence, None if sequence is None else 100),
+            )
+        with (
+            conn.cursor() as cursor,
+            cursor.copy(_statement("libros_secuencias", day.date().isoformat())) as copy,
+        ):
+            output = b"".join(bytes(block) for block in copy).decode("utf-8")
+        conn.rollback()
+    assert output.splitlines() == [
+        HEADERS["libros_secuencias"],
+        "SPOT,5,f,3,1,2,0",
+        "SPOT,5,t,1,0,0,1",
+    ]

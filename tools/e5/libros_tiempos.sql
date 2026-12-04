@@ -1,6 +1,7 @@
 -- E5 (02 §13.2): B1 and the L of D26: P - M and reception - P of the books of obu, in ms, by market and depth.
 -- Only the books kept, the last valid one of each minute: a biased sample (E5-02). A book that
--- repeats in several minutes, with the same sequence, counts once, at its first minute.
+-- repeats in several minutes, with the same sequence, counts once, at its first minute of
+-- the day: the dedup is within each day, not across days (E5-12).
 -- Read-only, for the UTC day :'dia'; run by tools/e5/extraer.sh.
 COPY (
 WITH unicos AS (

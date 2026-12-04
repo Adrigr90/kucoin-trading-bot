@@ -4209,7 +4209,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **Segunda revisión del diseño de detalle de E5 (4 dic 2026, `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS: las fuentes bien identificadas, B8 abierta y las tolerancias provisionales con la sensibilidad separada de la validación; las distribuciones limitadas a los libros conservados, sin repetidos y con el sesgo declarado; el alcance de 23,5 h; y la cota del limitador separada del consumo medido. E5-05 sigue en pendientes. La aprobación cubre el diseño: quedan el código, la extracción, las medidas y la revisión del informe y de las decisiones.
 
-**Implementado en E5** [4 dic 2026, rama `fase-2-e5-codigo`, **pendiente de revisión**; nivel ligero]:
+**Implementado en E5** [4 dic 2026, rama `fase-2-e5-codigo`; nivel ligero. Primera revisión del código en `dab3513`: APROBABLE CON CORRECCIONES, con E5-06 a E5-13 corregidos abajo; **pendiente de la segunda**]:
 - **Las correcciones de E4d** (punto 5):
   - E4D-03: la lectura de Oracle guarda `serie_memoria`, un valor por minuto de la ventana, o nada;
   - E4D-04: el resumen del consumo pondera cada intervalo por su duración (`weighted_mean`);
@@ -4231,6 +4231,18 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
   - `tests/db/test_e5_sql.py`: cada consulta, en una transacción `READ ONLY` sobre el esquema de la CI, da su cabecera, y ninguna escribe;
   - `tests/unit/test_medir_e5.py`: los tramos, el sesgo con signo, los ceros de H17, el reparto de días, la tabla de estados, las sesiones, el informe entero y la memoria emparejada por minuto;
   - `tests/unit/ops/test_consumo.py` y `test_metricas.py`: las tres correcciones de E4d.
+
+**Revisión del código de E5 (4 dic 2026, `dab3513`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E4D-03 y E4D-04, resueltos en código; el guardián intacto y ninguna escritura en producción. Hallazgos, todos corregidos:
+- **E5-06 (MEDIO, bloqueaba):** las tolerancias pasaban por coma flotante: 80 pares con una diferencia exacta de `0.00000000000000001` daban diferencia cero. → `medir_e5` resta, ordena y compara en `Decimal`; las estadísticas del sesgo se calculan sobre las diferencias exactas.
+- **E5-07 (MEDIO, bloqueaba):** un tramo con el sesgo rechazado seguía publicando tolerancia y cobertura. → Queda `calidad_insuficiente`, sin tolerancia, cobertura ni sensibilidad; su cuantil se muestra aparte como diagnóstico.
+- **E5-08 (MEDIO, bloqueaba):** H17 no se aplicaba en la validación. → Ambos cero cuentan como consistentes; uno solo, con la tolerancia del tramo inferior (o como no evaluable si no tiene); la cobertura por instrumento los incluye, con sus denominadores.
+- **E5-09 (MEDIO, bloqueaba):** `lag` tropezaba con el intervalo desconectado y se perdía la comparación a través del corte, y la de la medianoche. → Cada secuencia conocida se compara con la anterior conocida, saltando los intervalos sin libro, mirando un día hacia atrás y diciendo si hubo un corte en medio. Probado en la base de la CI con varios intervalos vacíos, un corte y el cambio de día.
+- **E5-10 (MEDIO, bloqueaba):** se fabricaban sesiones entre dos arranques del grabador. → Una parada o un arranque cierran lo abierto como censurado; `failed_attempts` separa los intentos sin conectar de las sesiones empezadas antes de la ventana; lo abierto al final, censurado por la ventana.
+- **E5-11 (MEDIO, bloqueaba):** un día que faltaba mejoraba la cobertura sin aviso. → `medir_e5` exige `--desde` y `--hasta`, comprueba el archivo de cada consulta y día y el diario, y sin ellos termina con error sin escribir nada; un CSV con solo su cabecera es un día válido.
+- **E5-12 (BAJO):** `libros_tiempos` quita repetidos dentro de cada día, no entre días. → Dicho así en la consulta y en el informe.
+- **E5-13 (BAJO):** B2 se medía sin el instrumento y solo en S1. → `mark_mensajes` va por instrumento, y el análisis da S1 y todos los estados.
+- **Verificación del revisor:** los 401 archivos del ZIP y el diff de 20; 43 pruebas, con reproducciones propias en DuckDB, sin acceder al servidor.
+- **La extracción de prueba, repetida** con las correcciones el 4 dic de 12:48 a 12:57 UTC (esperó a que pasara la copia de las 12:40): sin errores; la secuencia conocida sigue sin bajar nunca, también a través de los cortes.
 
 ## 14. Fases y pruebas
 
@@ -4761,3 +4773,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **E5-01 a E5-05, corregidos** (§13.2). E5 dice qué demuestra cada dato y deja abiertos, con lo medido, B8, la continuidad y la latencia del flujo de B1 y el punto 87, el enunciado literal de B31, el consumo medido de H13 y la validación de las tolerancias con pérdidas inyectadas, que queda provisional. Cerrarlos pide una captura independiente, que no es de esta etapa | Claude |
 | 4 dic 2026 | **Segunda revisión del diseño de detalle de E5 (commit `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS; E5-05 sigue en pendientes. Quedan el código, la extracción, las medidas, el informe y las decisiones | Revisor |
 | 4 dic 2026 | **Código de E5** (rama `fase-2-e5-codigo`, pendiente de revisión; nivel ligero): las correcciones de E4d (E4D-03, E4D-04 y la red de Oracle), las once consultas de solo lectura con su extracción, el análisis en el PC y la memoria de Oracle frente a la del servidor. Una extracción de prueba de 16 días tardó 79 s | Claude |
+| 4 dic 2026 | **Revisión del código de E5 (commit `dab3513`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E5-06 a E5-11 (MEDIOS, bloqueaban): la coma flotante en las tolerancias, la tolerancia de un sesgo rechazado, H17 en la validación, la secuencia a través de los cortes, las sesiones entre arranques y una extracción incompleta. E5-12 y E5-13 (BAJOS) | Revisor |
+| 4 dic 2026 | **E5-06 a E5-13, corregidos** (§13.2, «Implementado en E5»): decimales exactos, `calidad_insuficiente` sin tolerancia, H17 con sus denominadores, la secuencia conocida a través de los cortes y de la medianoche, sesiones censuradas, la ventana comprobada día a día, y el canal de mark por instrumento | Claude |

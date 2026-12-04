@@ -2,10 +2,13 @@
 
 Usage, from the repository root, with the extraction copied to a folder of the PC:
 
-    uv run python -m tools.medir_e5 <folder> [--salida informe_e5_datos.md]
+    uv run python -m tools.medir_e5 <folder> --desde 2026-11-18 --hasta 2026-12-06 \\
+        [--salida informe_e5_datos.md]
 
 It writes the figures of the E5 report as Markdown, each with the query it comes from. It only
 reads the CSV files and the journal lines of the extraction; it never connects to anything.
+It refuses an incomplete extraction: every query must have its file for every day of the
+window asked for, even if that file holds only its header (E5-11).
 
 What the data cannot show stays said next to each figure (02 §13.2, point 3): the books are
 the last one kept of each minute, a biased sample; ws_volume is the WebSocket candle, not a sum
@@ -16,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import itertools
 import json
 import math
 import statistics
@@ -24,21 +26,57 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 Row = dict[str, str]
-QUANTILE = 0.99  # the tolerance of a tranche: this quantile of |V_r - V_s| in calibration
-NOMINAL = QUANTILE  # the coverage the validation should reach
-LOSSES = (0.05, 0.20, 0.50)  # the sensitivity: the WebSocket volume reduced by these shares
+QUANTILE = Decimal("0.99")  # the tolerance of a tranche: this quantile of |V_r - V_s|
+LOSSES = (Decimal("0.05"), Decimal("0.20"), Decimal("0.50"))  # the sensitivity
 Z95 = 1.959963984540054
+QUERIES = (
+    "archivo_dia",
+    "bytes_particiones",
+    "calidad_minutos",
+    "estados_minuto",
+    "filas_instrumento",
+    "libros_secuencias",
+    "libros_tiempos",
+    "mark_mensajes",
+    "universo",
+    "velas_latencia",
+    "volumen_pares",
+)
+JOURNAL = "diario_grabador.jsonl"
 
 
-def load(folder: Path, name: str) -> list[Row]:
-    """All the days of one query, each row with its day (the file name) as ``dia``."""
+def window(first: date, last: date) -> list[str]:
+    return [(first + timedelta(days=n)).isoformat() for n in range((last - first).days + 1)]
+
+
+def missing(folder: Path, days: list[str]) -> list[str]:
+    """Each file the window needs and the extraction lacks. A CSV with only its header is a
+    valid day without rows; a missing file is not."""
+    if not folder.is_dir():
+        return [str(folder)]
+    lacking = [f"{name}/{day}.csv" for name in QUERIES for day in days]
+    lacking = [path for path in lacking if not (folder / path).is_file()]
+    if not (folder / JOURNAL).is_file():
+        lacking.append(JOURNAL)
+    return lacking
+
+
+def load(folder: Path, name: str, days: list[str] | None = None) -> list[Row]:
+    """The days of one query, each row with its day (the file name) as ``dia``: the days of
+    the window if given, else every file."""
+    paths = (
+        [folder / name / f"{day}.csv" for day in days]
+        if days is not None
+        else sorted((folder / name).glob("*.csv"))
+    )
     rows: list[Row] = []
-    for path in sorted((folder / name).glob("*.csv")):
+    for path in paths:
         with path.open(encoding="utf-8", newline="") as handle:
             for row in csv.DictReader(handle):
                 rows.append({**row, "dia": path.stem})
@@ -49,6 +87,16 @@ def _f(value: str) -> float:
     return float(value) if value not in ("", None) else math.nan
 
 
+def _d(value: str | None) -> Decimal | None:
+    """An exact decimal, or None: the tolerances never go through floating point (E5-06)."""
+    if value in ("", None):
+        return None
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        return None
+
+
 def _span(values: Iterable[float]) -> str:
     finite = [v for v in values if not math.isnan(v)]
     if not finite:
@@ -57,13 +105,20 @@ def _span(values: Iterable[float]) -> str:
     return f"{low:.1f}" if math.isclose(low, high) else f"{low:.1f} a {high:.1f}"
 
 
+def _group(rows: list[Row], *keys: str) -> dict[tuple[str, ...], list[Row]]:
+    groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
+    for r in rows:
+        groups[tuple(r[k] for k in keys)].append(r)
+    return dict(groups)
+
+
 # --- B1: the times of the books kept, and their sequence ----------------------------------
 
 
-def book_times(rows: list[Row]) -> dict[tuple[str, str], dict[str, Any]]:
+def book_times(rows: list[Row]) -> dict[tuple[str, ...], dict[str, Any]]:
     """By market and depth: the books, how many had M after P, and the daily percentiles
     as ranges over the days (percentiles of different days are never merged)."""
-    out: dict[tuple[str, str], dict[str, Any]] = {}
+    out: dict[tuple[str, ...], dict[str, Any]] = {}
     for key, group in _group(rows, "market", "depth").items():
         out[key] = {
             "libros": sum(int(r["libros"]) for r in group),
@@ -75,14 +130,14 @@ def book_times(rows: list[Row]) -> dict[tuple[str, str], dict[str, Any]]:
             "rp_p99": _span(_f(r["rp_p99"]) for r in group),
             "rp_p999": _span(_f(r["rp_p999"]) for r in group),
             "rp_max": max(_f(r["rp_max"]) for r in group),
-            "dias": len(group),
         }
     return out
 
 
-def sequences(rows: list[Row]) -> dict[tuple[str, str, str], dict[str, int]]:
-    """By market, depth and whether a disconnection was near: pairs, equal, up and down."""
-    totals: dict[tuple[str, str, str], dict[str, int]] = {}
+def sequences(rows: list[Row]) -> dict[tuple[str, ...], dict[str, int]]:
+    """By market, depth and whether a disconnection lay between the two known sequences:
+    pairs, equal, up and down."""
+    totals: dict[tuple[str, ...], dict[str, int]] = {}
     for key, group in _group(rows, "market", "depth", "tras_desconexion").items():
         totals[key] = {
             k: sum(int(r[k]) for r in group) for k in ("pares", "iguales", "suben", "bajan")
@@ -93,8 +148,8 @@ def sequences(rows: list[Row]) -> dict[tuple[str, str, str], dict[str, int]]:
 # --- B2, B31 and point 87 -------------------------------------------------------------------
 
 
-def channel_minutes(rows: list[Row]) -> dict[tuple[str, str, str], dict[str, int]]:
-    totals: dict[tuple[str, str, str], dict[str, int]] = {}
+def channel_minutes(rows: list[Row]) -> dict[tuple[str, ...], dict[str, int]]:
+    totals: dict[tuple[str, ...], dict[str, int]] = {}
     for key, group in _group(rows, "market", "channel", "flow_state").items():
         totals[key] = {
             k: sum(int(r[k]) for r in group)
@@ -103,31 +158,37 @@ def channel_minutes(rows: list[Row]) -> dict[tuple[str, str, str], dict[str, int
     return totals
 
 
-def mark_frequency(rows: list[Row]) -> dict[str, dict[str, Any]]:
-    """By market: the S1 minutes of the mark channel and how many had exactly 60 messages."""
-    out: dict[str, dict[str, Any]] = {}
-    for (market,), group in _group(rows, "market").items():
+def mark_frequency(rows: list[Row]) -> dict[tuple[str, ...], dict[str, int]]:
+    """By market and instrument (E5-13): the minutes of the mark channel in each flow state
+    and how many had exactly 60 messages, S1 apart from all of them."""
+    out: dict[tuple[str, ...], dict[str, int]] = {}
+    for key, group in _group(rows, "market", "symbol").items():
         s1 = [r for r in group if r["flow_state"] == "S1"]
-        minutes = sum(int(r["minutos"]) for r in s1)
-        sixty = sum(int(r["minutos"]) for r in s1 if int(r["mensajes"]) == 60)
-        other = Counter(
-            {int(r["mensajes"]): int(r["minutos"]) for r in s1 if int(r["mensajes"]) != 60}
-        )
-        out[market] = {"minutos_s1": minutes, "con_60": sixty, "otros": dict(other)}
+        out[key] = {
+            "minutos": sum(int(r["minutos"]) for r in group),
+            "con_60": sum(int(r["minutos"]) for r in group if int(r["mensajes"]) == 60),
+            "minutos_s1": sum(int(r["minutos"]) for r in s1),
+            "s1_con_60": sum(int(r["minutos"]) for r in s1 if int(r["mensajes"]) == 60),
+        }
     return out
 
 
 @dataclass
 class Sessions:
-    duraciones_s: list[float] = field(default_factory=list)
+    duraciones_s: list[float] = field(default_factory=list)  # whole sessions only
     finales: Counter[str] = field(default_factory=Counter)
-    intentos_fallidos: int = 0
+    censuradas_por_parada: int = 0  # cut by a stop or a restart of the recorder
+    censuradas_por_ventana: int = 0  # began before the window or ended after it
+    intentos_fallidos: int = 0  # disconnections of attempts that never connected
 
 
 def sessions(lines: Iterable[str]) -> dict[str, Sessions]:
-    """By market, from the recorder's journal: each session from its ws_connected to the next
-    ws_disconnected (how long it lasted and how it ended, by the class of its detail), and the
-    disconnections of attempts that never connected."""
+    """By market, from the recorder's journal (E5-10). A session runs from a ws_connected to
+    the next ws_disconnected of the same run of the recorder. A stop or a start of the
+    recorder (stop_recorded, recorder_started) closes what is open as censored, with no
+    duration. A disconnection with failed_attempts above 0 is an attempt that never
+    connected; one with 0 and no session known began before the window (censored). What is
+    still open when the journal ends is censored by the window."""
     out: dict[str, Sessions] = defaultdict(Sessions)
     connected: dict[str, datetime] = {}
     for line in lines:
@@ -135,102 +196,160 @@ def sessions(lines: Iterable[str]) -> dict[str, Sessions]:
             event = json.loads(line)
         except ValueError:
             continue
+        name = event.get("event")
+        if name in ("stop_recorded", "recorder_started"):
+            for market in list(connected):
+                out[market].censuradas_por_parada += 1
+                del connected[market]
+            continue
         market = event.get("trade_type")
         if market is None or "timestamp" not in event:
             continue
         instant = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
-        if event.get("event") == "ws_connected":
+        if name == "ws_connected":
+            if market in connected:  # a second start without a disconnection: a restart
+                out[market].censuradas_por_parada += 1
             connected[market] = instant
-        elif event.get("event") == "ws_disconnected":
-            cause = str(event.get("detail", "")).split(":", 1)[0] or "sin_detalle"
+        elif name == "ws_disconnected":
             start = connected.pop(market, None)
             if start is None:
-                out[market].intentos_fallidos += 1
+                if int(event.get("failed_attempts", 0)) > 0:
+                    out[market].intentos_fallidos += 1
+                else:
+                    out[market].censuradas_por_ventana += 1
                 continue
             down = event.get("down_since")
             end = datetime.fromisoformat(down) if down else instant
+            cause = str(event.get("detail", "")).split(":", 1)[0] or "sin_detalle"
             out[market].duraciones_s.append((end - start).total_seconds())
             out[market].finales[cause] += 1
+    for market in connected:
+        out[market].censuradas_por_ventana += 1
     return dict(out)
 
 
 # --- H06 and H17: the tolerances of REST against the WebSocket candle ----------------------
 
+Pair = tuple[str, Decimal | None, Decimal | None]  # day, REST, WebSocket candle
+
 
 @dataclass(frozen=True)
 class Tranche:
-    desde: float  # lower edge, excluded (the first tranche includes 0)
-    hasta: float  # upper edge, included (math.inf for the last)
-    tolerancia: float
-    mediana: float
+    desde: Decimal  # lower edge, excluded (the first tranche includes 0)
+    hasta: Decimal | None  # upper edge, included (None for the last)
+    tolerancia: Decimal | None  # None: the sign test failed, no admissible tolerance (E5-07)
+    cuantil_diagnostico: Decimal  # the 0.99 quantile of |V_r - V_s|, shown apart
+    mediana: Decimal
     n_calibracion: int
     sesgo_medio: float
     sesgo_ic: tuple[float, float]
-    sesgo_ok: bool
-    cobertura: float | None  # in validation, the share within the tolerance
+    cobertura: float | None  # validation, both positive, within the tolerance
     n_validacion: int
-    sensibilidad: dict[float, float]  # loss -> share that still looks consistent
+    sensibilidad: dict[Decimal, float]
+
+    @property
+    def estado(self) -> str:
+        return "admisible" if self.tolerancia is not None else "calidad_insuficiente"
 
 
-def _quartiles(values: list[float]) -> list[float]:
-    ordered = sorted(values)
-    return [
-        ordered[min(len(ordered) - 1, math.ceil(q * len(ordered)) - 1)] for q in (0.25, 0.5, 0.75)
-    ]
+@dataclass(frozen=True)
+class Zeros:
+    """H17 (E5-08), in calibration and in validation."""
+
+    ambos_cero_cal: int
+    uno_cero_cal: int
+    ambos_cero_val: int  # consistent by H17
+    uno_cero_val: int
+    uno_cero_val_dentro: int  # within the tolerance of the lowest tranche
+    uno_cero_val_sin_tolerancia: int  # the lowest tranche has no admissible tolerance
 
 
-def _quantile(values: list[float], q: float) -> float:
+@dataclass(frozen=True)
+class Calibration:
+    tramos: list[Tranche]
+    ceros: Zeros
+    validacion_evaluable: int  # validation minutes with an admissible rule
+    validacion_consistente: int
+
+    @property
+    def cobertura_total(self) -> float | None:
+        if not self.validacion_evaluable:
+            return None
+        return self.validacion_consistente / self.validacion_evaluable
+
+
+def _quantile(values: list[Decimal], q: Decimal) -> Decimal:
     ordered = sorted(values)
     return ordered[max(0, math.ceil(q * len(ordered)) - 1)]
 
 
-def tolerances(
-    pairs: list[tuple[str, float, float]], calibration_days: set[str]
-) -> tuple[list[Tranche], dict[str, int]]:
-    """For one instrument and one quantity: ``pairs`` are (day, REST, WebSocket candle). The
-    tranches come from the quartiles of max(V_s, V_r) of the calibration days with both
-    positive; each tranche gets the 0.99 quantile of |V_r - V_s|, the sign test of its mean
-    (95 % interval), its median volume, and, on the other days, the coverage and the
-    sensitivity to a lower WebSocket volume. The minutes with a zero follow H17 and are
-    counted apart."""
-    zeros = Counter[str]()
-    positive_cal: list[tuple[float, float]] = []
-    positive_val: list[tuple[float, float]] = []
+def _quartile_edges(values: list[Decimal]) -> list[Decimal]:
+    return [_quantile(values, Decimal(q)) for q in ("0.25", "0.5", "0.75")]
+
+
+def tolerances(pairs: list[Pair], calibration_days: set[str]) -> Calibration | None:
+    """For one instrument and one quantity. The tranches come from the quartiles of
+    max(V_s, V_r) of the calibration days with both positive; each gets the 0.99 quantile of
+    |V_r - V_s| as its tolerance only if the 95 % interval of the mean of V_r - V_s contains
+    0 (else it is ``calidad_insuficiente`` and the quantile is only a diagnostic). On the
+    other days: the coverage of each tranche, the sensitivity to a lower WebSocket volume,
+    and H17 for the minutes with a zero. Everything is exact decimal arithmetic. None when
+    there are fewer than 8 calibration minutes with both positive."""
+    zero_cal = Counter[str]()
+    positive_cal: list[tuple[Decimal, Decimal]] = []
+    validation: list[tuple[Decimal, Decimal]] = []
     for day, rest, ws in pairs:
-        if math.isnan(rest) or math.isnan(ws):
+        if rest is None or ws is None:
             continue
-        if rest == 0 and ws == 0:
-            zeros["ambos_cero"] += 1
-        elif rest == 0 or ws == 0:
-            zeros["uno_cero"] += 1
+        if day in calibration_days:
+            if rest == 0 and ws == 0:
+                zero_cal["ambos"] += 1
+            elif rest == 0 or ws == 0:
+                zero_cal["uno"] += 1
+            else:
+                positive_cal.append((rest, ws))
         else:
-            (positive_cal if day in calibration_days else positive_val).append((rest, ws))
+            validation.append((rest, ws))
     if len(positive_cal) < 8:
-        return [], dict(zeros)
-    edges = [0.0, *_quartiles([max(r, w) for r, w in positive_cal]), math.inf]
-    tranches = []
-    for low, high in itertools.pairwise(edges):
+        return None
+    q1, q2, q3 = _quartile_edges([max(r, w) for r, w in positive_cal])
+    bounds: list[tuple[Decimal, Decimal | None]] = [
+        (Decimal(0), q1),
+        (q1, q2),
+        (q2, q3),
+        (q3, None),
+    ]
 
-        def inside(pair: tuple[float, float], low: float = low, high: float = high) -> bool:
-            size = max(pair)
-            return (size > low or low == 0.0) and size <= high
+    def inside(pair: tuple[Decimal, Decimal], low: Decimal, high: Decimal | None) -> bool:
+        size = max(pair)
+        return (size > low or low == 0) and (high is None or size <= high)
 
-        cal = [p for p in positive_cal if inside(p)]
+    tranches: list[Tranche] = []
+    positive_val = [p for p in validation if p[0] > 0 and p[1] > 0]
+    for low, high in bounds:
+        cal = [p for p in positive_cal if inside(p, low, high)]
         if not cal:
             continue
         diffs = [r - w for r, w in cal]
-        tolerance = _quantile([abs(d) for d in diffs], QUANTILE)
-        mean = statistics.fmean(diffs)
-        sd = statistics.stdev(diffs) if len(diffs) > 1 else 0.0
-        half = Z95 * sd / math.sqrt(len(diffs))
-        val = [p for p in positive_val if inside(p)]
-        coverage = sum(abs(r - w) <= tolerance for r, w in val) / len(val) if val else None
+        quantile = _quantile([abs(d) for d in diffs], QUANTILE)
+        floats = [float(d) for d in diffs]  # exact differences, then their statistics
+        mean = statistics.fmean(floats)
+        sd = statistics.stdev(floats) if len(floats) > 1 else 0.0
+        half = Z95 * sd / math.sqrt(len(floats))
+        admissible = mean - half <= 0 <= mean + half
+        tolerance = quantile if admissible else None
+        val = [p for p in positive_val if inside(p, low, high)]
+        coverage = (
+            sum(abs(r - w) <= tolerance for r, w in val) / len(val)
+            if val and tolerance is not None
+            else None
+        )
         sensitivity = (
             {
                 loss: sum(abs(r - w * (1 - loss)) <= tolerance for r, w in val) / len(val)
                 for loss in LOSSES
             }
-            if val
+            if val and tolerance is not None
             else {}
         )
         tranches.append(
@@ -238,17 +357,39 @@ def tolerances(
                 desde=low,
                 hasta=high,
                 tolerancia=tolerance,
+                cuantil_diagnostico=quantile,
                 mediana=statistics.median(max(p) for p in cal),
                 n_calibracion=len(cal),
                 sesgo_medio=mean,
                 sesgo_ic=(mean - half, mean + half),
-                sesgo_ok=mean - half <= 0 <= mean + half,
                 cobertura=coverage,
                 n_validacion=len(val),
                 sensibilidad=sensitivity,
             )
         )
-    return tranches, dict(zeros)
+    lowest = tranches[0].tolerancia if tranches else None
+    both = sum(1 for r, w in validation if r == 0 and w == 0)
+    one = [(r, w) for r, w in validation if (r == 0) != (w == 0)]
+    one_within = sum(abs(r - w) <= lowest for r, w in one) if lowest is not None else 0
+    evaluable = both + (len(one) if lowest is not None else 0)
+    consistent = both + one_within
+    for t in tranches:
+        if t.tolerancia is not None and t.cobertura is not None:
+            evaluable += t.n_validacion
+            consistent += round(t.cobertura * t.n_validacion)
+    return Calibration(
+        tramos=tranches,
+        ceros=Zeros(
+            ambos_cero_cal=zero_cal["ambos"],
+            uno_cero_cal=zero_cal["uno"],
+            ambos_cero_val=both,
+            uno_cero_val=len(one),
+            uno_cero_val_dentro=one_within,
+            uno_cero_val_sin_tolerancia=len(one) if lowest is None else 0,
+        ),
+        validacion_evaluable=evaluable,
+        validacion_consistente=consistent,
+    )
 
 
 def split_days(days: Iterable[str]) -> tuple[set[str], set[str]]:
@@ -286,10 +427,10 @@ def states(rows: list[Row]) -> tuple[int, list[tuple[str, str, str, int]]]:
     return total, wrong
 
 
-# --- H13: the latency of closing a candle, and the bytes ----------------------------------
+# --- H13: the latency of closing a candle, the bytes, and B30 -------------------------------
 
 
-def close_latency(rows: list[Row]) -> dict[tuple[str, str], dict[str, Any]]:
+def close_latency(rows: list[Row]) -> dict[tuple[str, ...], dict[str, Any]]:
     out = {}
     for key, group in _group(rows, "market", "evidence").items():
         out[key] = {
@@ -316,17 +457,6 @@ def projection(pg_day: float, parquet_day: float, hot_days: int = 90) -> dict[st
     return {"postgresql": pg_day * hot_days, "parquet_anual": parquet_day * 365}
 
 
-def _group(rows: list[Row], *keys: str) -> dict[tuple[str, ...], list[Row]]:
-    groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
-    for r in rows:
-        groups[tuple(r[k] for k in keys)].append(r)
-    return dict(groups)
-
-
-def _gb(value: float) -> str:
-    return f"{value / 1e9:.2f} GB"
-
-
 def memory_pairs(reading: dict[str, Any], samples: list[Row]) -> list[tuple[float, float, float]]:
     """Each consumption sample of the window of an Oracle reading that has an Oracle value in
     its minute: (Oracle %, used without the cache %, used with the cache %). Without the cache
@@ -341,9 +471,9 @@ def memory_pairs(reading: dict[str, Any], samples: list[Row]) -> list[tuple[floa
         if r["ambito"] == "maquina":
             by_instant[r["instante"]][r["medida"]] = int(r["valor"])
     out = []
+    needed = ("memoria_total", "memoria_disponible", "memoria_cache")
     for instant, m in sorted(by_instant.items()):
         slot = int((datetime.fromisoformat(instant) - start).total_seconds() // 60)
-        needed = ("memoria_total", "memoria_disponible", "memoria_cache")
         if not 0 <= slot < len(values) or values[slot] is None or not all(k in m for k in needed):
             continue
         total = m["memoria_total"]
@@ -359,37 +489,7 @@ def pearson(xs: list[float], ys: list[float]) -> float:
     return statistics.correlation(xs, ys)
 
 
-def _memory(folder: Path) -> Iterator[str]:
-    readings = (
-        sorted((folder / "metricas").glob("*.json")) if (folder / "metricas").exists() else []
-    )
-    samples: list[Row] = []
-    for path in sorted((folder / "consumo").glob("consumo-*.csv")) if readings else []:
-        with path.open(encoding="utf-8", newline="") as handle:
-            samples += [
-                r for r in csv.DictReader(handle) if r.get("valor", "").lstrip("-").isdigit()
-            ]
-    reading = next(
-        (
-            json.loads(p.read_text(encoding="utf-8"))
-            for p in reversed(readings)
-            if "serie_memoria" in p.read_text(encoding="utf-8")
-        ),
-        None,
-    )
-    yield "\n## B30: la memoria de Oracle frente a la del servidor\n"
-    pairs = memory_pairs(reading, samples) if reading else []
-    if not pairs:
-        yield "- Sin pares: falta una lectura con la serie al minuto (E4D-03) o el consumo."
-        return
-    oracle = [p[0] for p in pairs]
-    for label, index in (("sin la caché", 1), ("con la caché", 2)):
-        other = [p[index] for p in pairs]
-        gap = statistics.fmean(abs(a - b) for a, b in zip(oracle, other, strict=True))
-        yield (
-            f"- {label}: {len(pairs)} pares, diferencia media {gap:.2f} puntos, "
-            f"correlación {pearson(oracle, other):.3f}"
-        )
+# --- The report -----------------------------------------------------------------------------
 
 
 def _row(*cells: object) -> str:
@@ -401,146 +501,141 @@ def _table(*headers: str) -> Iterator[str]:
     yield "|" + "---|" * len(headers)
 
 
-def _books(folder: Path) -> Iterator[str]:
+def _gb(value: float) -> str:
+    return f"{value / 1e9:.2f} GB"
+
+
+def _books(folder: Path, days: list[str]) -> Iterator[str]:
     yield "## B1: los tiempos de los libros conservados (libros_tiempos)\n"
     yield (
-        "Muestra sesgada: el último libro de cada minuto, sin repetidos (E5-02). Rangos de los "
-        "percentiles diarios, en ms.\n"
+        "Muestra sesgada: el último libro de cada minuto. Un libro repetido cuenta una vez "
+        "dentro de cada día, no entre días (E5-02, E5-12). Rangos de los percentiles diarios, "
+        "en ms.\n"
     )
     yield from _table(
-        "Mercado",
-        "Prof.",
-        "Libros",
-        "M tras P",
-        "P-M p50",
-        "P-M p99",
-        "P-M máx",
-        "Recepción-P p50",
-        "p99",
-        "p99,9",
-        "máx",
-    )
-    for (market, depth), v in sorted(book_times(load(folder, "libros_tiempos")).items()):
+        "Mercado", "Prof.", "Libros", "M tras P", "P-M p50", "P-M p99", "P-M máx",
+        "Recepción-P p50", "p99", "p99,9", "máx",
+    )  # fmt: skip
+    for (market, depth), v in sorted(book_times(load(folder, "libros_tiempos", days)).items()):
         yield _row(
-            market,
-            depth,
-            v["libros"],
-            v["m_despues_de_p"],
-            v["pm_p50"],
-            v["pm_p99"],
-            f"{v['pm_max']:.1f}",
-            v["rp_p50"],
-            v["rp_p99"],
-            v["rp_p999"],
-            f"{v['rp_max']:.1f}",
-        )
-    yield "\n## B1 y punto 87: la secuencia del libro vigente (libros_secuencias)\n"
-    yield from _table("Mercado", "Prof.", "Tras desconexión", "Pares", "Iguales", "Suben", "Bajan")
-    for (market, depth, near), v in sorted(sequences(load(folder, "libros_secuencias")).items()):
+            market, depth, v["libros"], v["m_despues_de_p"], v["pm_p50"], v["pm_p99"],
+            f"{v['pm_max']:.1f}", v["rp_p50"], v["rp_p99"], v["rp_p999"], f"{v['rp_max']:.1f}",
+        )  # fmt: skip
+    yield "\n## B1 y punto 87: la secuencia conocida, intervalo a intervalo (libros_secuencias)\n"
+    yield (
+        "Cada secuencia conocida frente a la anterior conocida del mismo canal, saltando los "
+        "intervalos sin libro y mirando un día hacia atrás (E5-09).\n"
+    )
+    yield from _table(
+        "Mercado", "Prof.", "Con un corte en medio", "Pares", "Iguales", "Suben", "Bajan"
+    )
+    found = sequences(load(folder, "libros_secuencias", days))
+    for (market, depth, near), v in sorted(found.items()):
         yield _row(market, depth, near, v["pares"], v["iguales"], v["suben"], v["bajan"])
 
 
-def _channels(folder: Path) -> Iterator[str]:
-    yield "\n## B2: el canal de mark (mark_mensajes)\n"
-    for market, v in sorted(mark_frequency(load(folder, "mark_mensajes")).items()):
-        share = v["con_60"] / v["minutos_s1"] if v["minutos_s1"] else math.nan
-        yield (
-            f"- {market}: {v['con_60']} de {v['minutos_s1']} minutos S1 con 60 mensajes "
-            f"({share:.4%}); otros: {v['otros'] or 'ninguno'}"
-        )
+def _channels(folder: Path, days: list[str]) -> Iterator[str]:
+    yield "\n## B2: el canal de mark, por instrumento (mark_mensajes)\n"
+    marks = mark_frequency(load(folder, "mark_mensajes", days))
+    yield from _table("Mercado", "Instrumento", "Minutos S1", "S1 con 60", "Todos", "Todos con 60")
+    for (market, symbol), v in sorted(marks.items()):
+        yield _row(market, symbol, v["minutos_s1"], v["s1_con_60"], v["minutos"], v["con_60"])
     yield "\n## Punto 87: canales por minuto (calidad_minutos)\n"
     yield from _table(
         "Mercado", "Canal", "Flujo", "Minutos", "Mensajes", "Anomalías", "Saltos", "Reconexiones"
     )
-    found = channel_minutes(load(folder, "calidad_minutos"))
-    for (market, channel, flow), v in sorted(found.items()):
+    for (market, channel, flow), v in sorted(
+        channel_minutes(load(folder, "calidad_minutos", days)).items()
+    ):
         yield _row(
-            market,
-            channel,
-            flow,
-            v["minutos"],
-            v["mensajes"],
-            v["anomalias"],
-            v["saltos"],
+            market, channel, flow, v["minutos"], v["mensajes"], v["anomalias"], v["saltos"],
             v["reconexiones"],
+        )  # fmt: skip
+    yield "\n## B31: las sesiones del WebSocket (diario del grabador)\n"
+    yield (
+        "Alcance: hasta la rotación del cliente a las 23,5 h (E5-03). Las sesiones cortadas "
+        "por una parada del grabador o por la ventana no tienen duración (E5-10).\n"
+    )
+    lines = (folder / JOURNAL).read_text(encoding="utf-8").splitlines()
+    for market, s in sorted(sessions(lines).items()):
+        longest = max(s.duraciones_s, default=0.0) / 3600
+        yield (
+            f"- {market}: {len(s.duraciones_s)} sesiones enteras, la más larga {longest:.2f} h; "
+            f"finales {dict(s.finales.most_common())}; censuradas por una parada "
+            f"{s.censuradas_por_parada} y por la ventana {s.censuradas_por_ventana}; "
+            f"intentos sin conectar {s.intentos_fallidos}"
         )
-    journal = folder / "diario_grabador.jsonl"
-    if journal.exists():
-        yield "\n## B31: las sesiones del WebSocket (diario del grabador)\n"
-        yield "Alcance: hasta la rotación del cliente a las 23,5 h (E5-03).\n"
-        lines = journal.read_text(encoding="utf-8").splitlines()
-        for market, s in sorted(sessions(lines).items()):
-            longest = max(s.duraciones_s, default=0.0) / 3600
-            yield (
-                f"- {market}: {len(s.duraciones_s)} sesiones, la más larga {longest:.2f} h; "
-                f"finales {dict(s.finales.most_common())}; "
-                f"intentos sin conectar {s.intentos_fallidos}"
-            )
 
 
-def _states_and_latency(folder: Path) -> Iterator[str]:
+def _states_and_latency(folder: Path, days: list[str]) -> Iterator[str]:
     yield "\n## H12: la correspondencia de los estados (estados_minuto)\n"
-    total, wrong = states(load(folder, "estados_minuto"))
+    total, wrong = states(load(folder, "estados_minuto", days))
     yield f"- {total} minutos; combinaciones fuera de la tabla de 3.5: {wrong or 'ninguna'}"
     yield "\n## H13: lo que tarda en cerrarse una vela (velas_latencia), en s\n"
     yield from _table("Mercado", "Evidencia", "Velas", "p50", "p99", "máx")
-    for (market, evidence), v in sorted(close_latency(load(folder, "velas_latencia")).items()):
+    for (market, evidence), v in sorted(
+        close_latency(load(folder, "velas_latencia", days)).items()
+    ):
         yield _row(market, evidence, v["velas"], v["p50"], v["p99"], f"{v['max']:.1f}")
 
 
-def _tolerances(folder: Path) -> Iterator[str]:
+def _tolerances(folder: Path, days: list[str]) -> Iterator[str]:
     yield "\n## H06 y H17: las tolerancias, REST frente a la vela del WebSocket (volumen_pares)\n"
     yield (
         "Provisionales: sin la validación con pérdidas inyectadas (E5-01). La sensibilidad no "
-        "es una validación.\n"
+        "es una validación. Un tramo cuyo sesgo con signo no contiene 0 es "
+        "calidad_insuficiente y no tiene tolerancia; su cuantil es solo un diagnóstico "
+        "(E5-07). Aritmética decimal exacta (E5-06).\n"
     )
-    pairs = load(folder, "volumen_pares")
-    calibration, validation = split_days(r["dia"] for r in pairs)
+    pairs = load(folder, "volumen_pares", days)
+    calibration, validation = split_days(days)
     yield f"Calibración: {len(calibration)} días; validación: {len(validation)} días.\n"
     yield from _table(
-        "Mercado",
-        "Instrumento",
-        "Magnitud",
-        "Tramo",
-        "Tolerancia",
-        "Tol./mediana",
-        "Sesgo",
-        "Cobertura",
-        "-5 %",
-        "-20 %",
-        "-50 %",
-    )
+        "Mercado", "Instrumento", "Magnitud", "Tramo", "Estado", "Tolerancia", "Cuantil",
+        "Tol./mediana", "Cobertura", "-5 %", "-20 %", "-50 %",
+    )  # fmt: skip
+    totals: list[str] = []
     quantities = (("volumen", "volume", "ws_volume"), ("turnover", "turnover", "ws_turnover"))
     for (market, symbol), group in sorted(_group(pairs, "market", "symbol").items()):
         for label, rest_key, ws_key in quantities:
-            data = [(r["dia"], _f(r[rest_key]), _f(r[ws_key])) for r in group]
-            tranches, _zeros = tolerances(data, calibration)
-            for i, t in enumerate(tranches, 1):
-                ratio = t.tolerancia / t.mediana if t.mediana else math.nan
+            data = [(r["dia"], _d(r[rest_key]), _d(r[ws_key])) for r in group]
+            result = tolerances(data, calibration)
+            if result is None:
+                totals.append(f"- {market} {symbol} {label}: menos de 8 minutos de calibración")
+                continue
+            for i, t in enumerate(result.tramos, 1):
+                ratio = f"{t.tolerancia / t.mediana:.4f}" if t.tolerancia is not None else "—"
                 coverage = "—" if t.cobertura is None else f"{t.cobertura:.3f}"
-                losses = [f"{t.sensibilidad.get(loss, math.nan):.3f}" for loss in LOSSES]
-                bias = "contiene 0" if t.sesgo_ok else "NO contiene 0"
+                losses = [
+                    f"{t.sensibilidad[loss]:.3f}" if loss in t.sensibilidad else "—"
+                    for loss in LOSSES
+                ]
                 yield _row(
-                    market,
-                    symbol,
-                    label,
-                    i,
-                    f"{t.tolerancia:.6g}",
-                    f"{ratio:.4f}",
-                    bias,
-                    coverage,
-                    *losses,
-                )
+                    market, symbol, label, i, t.estado,
+                    "—" if t.tolerancia is None else f"{t.tolerancia:.6g}",
+                    f"{t.cuantil_diagnostico:.6g}", ratio, coverage, *losses,
+                )  # fmt: skip
+            z = result.ceros
+            total = result.cobertura_total
+            totals.append(
+                f"- {market} {symbol} {label}: validación evaluable {result.validacion_evaluable}, "
+                f"consistente {result.validacion_consistente}"
+                f" ({'—' if total is None else f'{total:.3f}'}); H17: ambos cero "
+                f"{z.ambos_cero_val}, uno cero {z.uno_cero_val} (dentro {z.uno_cero_val_dentro}, "
+                f"sin tolerancia inferior {z.uno_cero_val_sin_tolerancia})"
+            )
+    yield "\nCon los ceros de H17, por instrumento:\n"
+    yield from totals
 
 
-def _bytes(folder: Path) -> Iterator[str]:
+def _bytes(folder: Path, days: list[str]) -> Iterator[str]:
     yield "\n## Los bytes (bytes_particiones y archivo_dia)\n"
-    tables, per_day = bytes_per_day(load(folder, "bytes_particiones"))
+    tables, per_day = bytes_per_day(load(folder, "bytes_particiones", days))
     for table, mean in sorted(tables.items(), key=lambda item: -item[1]):
         yield f"- {table}: {mean / 1e6:.1f} MB al día de media"
     pg_day = statistics.fmean(per_day.values()) if per_day else 0.0
     parquet_days: dict[str, int] = defaultdict(int)
-    for r in load(folder, "archivo_dia"):
+    for r in load(folder, "archivo_dia", days):
         parquet_days[r["dia"]] += int(r["bytes"])
     parquet_day = statistics.fmean(parquet_days.values()) if parquet_days else 0.0
     year = projection(pg_day, parquet_day)
@@ -555,25 +650,65 @@ def _bytes(folder: Path) -> Iterator[str]:
     )
 
 
-def report(folder: Path) -> Iterator[str]:
+def _memory(folder: Path) -> Iterator[str]:
+    yield "\n## B30: la memoria de Oracle frente a la del servidor\n"
+    readings = (
+        sorted((folder / "metricas").glob("*.json")) if (folder / "metricas").is_dir() else []
+    )
+    reading = None
+    for path in reversed(readings):
+        candidate = json.loads(path.read_text(encoding="utf-8"))
+        if candidate.get("serie_memoria"):
+            reading = candidate
+            break
+    samples: list[Row] = []
+    if reading is not None:
+        for path in sorted((folder / "consumo").glob("consumo-*.csv")):
+            with path.open(encoding="utf-8", newline="") as handle:
+                samples += [r for r in csv.DictReader(handle) if r.get("valor", "").isdigit()]
+    pairs = memory_pairs(reading, samples) if reading else []
+    if not pairs:
+        yield "- Sin pares: falta una lectura con la serie al minuto (E4D-03) o el consumo."
+        return
+    oracle = [p[0] for p in pairs]
+    for label, index in (("sin la caché", 1), ("con la caché", 2)):
+        other = [p[index] for p in pairs]
+        gap = statistics.fmean(abs(a - b) for a, b in zip(oracle, other, strict=True))
+        yield (
+            f"- {label}: {len(pairs)} pares, diferencia media {gap:.2f} puntos, "
+            f"correlación {pearson(oracle, other):.3f}"
+        )
+
+
+def report(folder: Path, days: list[str]) -> Iterator[str]:
     yield "# Datos de E5 (salida de tools/medir_e5.py)\n"
-    days = sorted({r["dia"] for r in load(folder, "calidad_minutos")})
-    first, last = (days[0], days[-1]) if days else ("—", "—")
-    yield f"Días: {len(days)}, del {first} al {last}.\n"
-    yield from _books(folder)
-    yield from _channels(folder)
-    yield from _states_and_latency(folder)
-    yield from _tolerances(folder)
-    yield from _bytes(folder)
+    yield f"Ventana pedida: {len(days)} días, del {days[0]} al {days[-1]}; ningún archivo falta.\n"
+    yield from _books(folder, days)
+    yield from _channels(folder, days)
+    yield from _states_and_latency(folder, days)
+    yield from _tolerances(folder, days)
+    yield from _bytes(folder, days)
     yield from _memory(folder)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("carpeta", type=Path)
+    parser.add_argument("--desde", type=date.fromisoformat, required=True)
+    parser.add_argument("--hasta", type=date.fromisoformat, required=True)
     parser.add_argument("--salida", type=Path)
     arguments = parser.parse_args(argv)
-    text = "\n".join(report(arguments.carpeta)) + "\n"
+    days = window(arguments.desde, arguments.hasta)
+    if not days:
+        print("the window is empty", file=sys.stderr)
+        return 2
+    lacking = missing(arguments.carpeta, days)
+    if lacking:
+        print(f"incomplete extraction, {len(lacking)} files missing:", file=sys.stderr)
+        for path in lacking[:20]:
+            print(f"  {path}", file=sys.stderr)
+        return 1
+    text = "\n".join(report(arguments.carpeta, days)) + "\n"
     if arguments.salida:
         arguments.salida.write_text(text, encoding="utf-8")
     else:

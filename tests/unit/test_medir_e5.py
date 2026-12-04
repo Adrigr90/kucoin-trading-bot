@@ -196,21 +196,7 @@ def test_oracle_memory_is_paired_with_the_server_by_minute() -> None:
     assert math.isclose(medir_e5.pearson([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]), 1.0)
 
 
-HEADERS = {
-    "archivo_dia": "day,tabla,filas,bytes,generation_id",
-    "bytes_particiones": "tabla,particion,bytes,filas_estimadas",
-    "calidad_minutos": "market,channel,flow_state,minutos,mensajes,mensajes_min,mensajes_max,"
-    "anomalias,saltos,reconexiones",
-    "estados_minuto": "status,candle_state,flow_state,minutos",
-    "filas_instrumento": "tabla,market,symbol,depth,filas",
-    "libros_secuencias": "market,depth,tras_desconexion,pares,iguales,suben,bajan",
-    "libros_tiempos": "market,depth,libros,con_m,m_despues_de_p,pm_min,pm_p50,pm_p99,pm_p999,"
-    "pm_max,rp_min,rp_p50,rp_p99,rp_p999,rp_max",
-    "mark_mensajes": "market,symbol,flow_state,mensajes,minutos",
-    "universo": "market,evaluated_at,en_universo,candidatos_l50",
-    "velas_latencia": "market,evidence,state,velas,s_min,s_p50,s_p99,s_max",
-    "volumen_pares": "market,symbol,open_time,state,evidence,volume,ws_volume,turnover,ws_turnover",
-}
+HEADERS = medir_e5.HEADERS
 
 
 def _extraction(folder: Path, days: list[str]) -> None:
@@ -219,23 +205,78 @@ def _extraction(folder: Path, days: list[str]) -> None:
         (folder / name).mkdir(parents=True, exist_ok=True)
         for day in days:
             (folder / name / f"{day}.csv").write_text(HEADERS[name] + "\n", encoding="utf-8")
-    (folder / medir_e5.JOURNAL).write_text("", encoding="utf-8")
+    (folder / medir_e5.JOURNAL).write_text('{"event": "recorder_started"}\n', encoding="utf-8")
 
 
-def test_an_incomplete_extraction_is_refused(tmp_path: Path) -> None:
-    """E5-11: a missing day is never silently dropped; a folder that does not exist fails;
-    a CSV with only its header is a valid day without rows."""
+def test_an_unusable_extraction_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    """E5-11: a missing day, a CSV of zero bytes, a cut last row, a wrong header or a cut
+    journal are refused, with the reason, and the report already there is not touched; a
+    CSV with only its header is a valid day without rows."""
     days = medir_e5.window(medir_e5.date(2026, 11, 18), medir_e5.date(2026, 11, 21))
-    assert medir_e5.missing(tmp_path / "nada", days) == [str(tmp_path / "nada")]
+    assert medir_e5.problems(tmp_path / "nada", days) == [f"{tmp_path / 'nada'}: falta"]
     _extraction(tmp_path, days)
-    assert medir_e5.missing(tmp_path, days) == []
-    (tmp_path / "volumen_pares" / "2026-11-21.csv").unlink()
-    assert medir_e5.missing(tmp_path, days) == ["volumen_pares/2026-11-21.csv"]
-    assert medir_e5.main([str(tmp_path), "--desde", "2026-11-18", "--hasta", "2026-11-21"]) == 1
-    assert (
-        medir_e5.main([str(tmp_path / "nada"), "--desde", "2026-11-18", "--hasta", "2026-11-18"])
-        == 1
+    assert medir_e5.problems(tmp_path, days) == []
+    pairs = tmp_path / "volumen_pares"
+    (pairs / "2026-11-18.csv").unlink()
+    (pairs / "2026-11-19.csv").write_text("", encoding="utf-8")
+    (pairs / "2026-11-20.csv").write_text(
+        HEADERS["volumen_pares"] + "\nSPOT,BTC-USDT,t,cerrada_cruzada,v,1,1,1,1\nSPOT,BTC",
+        encoding="utf-8",
     )
+    (pairs / "2026-11-21.csv").write_text("otra,cabecera\n", encoding="utf-8")
+    (tmp_path / "universo" / "2026-11-21.csv").write_text(
+        HEADERS["universo"] + "\nSPOT,2026-11-21\n", encoding="utf-8"
+    )
+    (tmp_path / medir_e5.JOURNAL).write_text('{"event": "ws_connected"}\n{"ev', encoding="utf-8")
+    assert medir_e5.problems(tmp_path, days) == [
+        "universo/2026-11-21.csv: la fila 2 tiene 2 campos, no 4",
+        "volumen_pares/2026-11-18.csv: falta",
+        "volumen_pares/2026-11-19.csv: vacío (cero bytes)",
+        "volumen_pares/2026-11-20.csv: la última fila está cortada",
+        "volumen_pares/2026-11-21.csv: sin su cabecera",
+        f"{medir_e5.JOURNAL}: la última línea está cortada",
+    ]
+    report = tmp_path / "informe.md"
+    report.write_text("el informe anterior", encoding="utf-8")
+    arguments = [str(tmp_path), "--desde", "2026-11-18", "--hasta", "2026-11-21"]
+    assert medir_e5.main([*arguments, "--salida", str(report)]) == 1
+    assert report.read_text(encoding="utf-8") == "el informe anterior"
+    missing_folder = [str(tmp_path / "nada"), "--desde", "2026-11-18", "--hasta", "2026-11-18"]
+    assert medir_e5.main(missing_folder) == 1
+
+
+def test_the_tolerances_do_not_depend_on_the_outer_decimal_context() -> None:
+    """E5-06: differences of 1 + 1e-28 calibrate and 1 + 2e-28 validate. With the default
+    28 digits the old code rounded both to 1 and saw 100 % coverage; in the exact context
+    the validation is 0 %, whatever the caller's context."""
+    import decimal
+
+    tiny = D("1.0000000000000000000000000001")
+    wider = D("1.0000000000000000000000000002")
+    with decimal.localcontext() as wide:  # the data itself, built without rounding
+        wide.prec = 100
+        cal = [("c", D(10 + i) + (tiny if i % 2 else -tiny), D(10 + i)) for i in range(80)]
+        val = [("v", D(10 + i) + wider, D(10 + i)) for i in range(40)]
+    results = []
+    for precision in (28, 60):
+        with decimal.localcontext() as outer:
+            outer.prec = precision
+            result = medir_e5.tolerances(cal + val, {"c"})
+        assert result is not None
+        results.append([(t.tolerancia, t.cuantil_diagnostico, t.cobertura) for t in result.tramos])
+        assert all(t.tolerancia == tiny for t in result.tramos)
+        assert all(t.cobertura in (0.0, None) for t in result.tramos)
+        assert result.cobertura_total == 0.0
+    assert results[0] == results[1]
+
+
+def test_a_value_beyond_the_exact_context_raises_instead_of_rounding() -> None:
+    import decimal
+
+    huge = D("1" + "0" * 1100 + "1")
+    pairs = [*_cal([(f"{1 + i}", f"{1 + i}") for i in range(10)]), ("c", huge, D(1))]
+    with pytest.raises((decimal.Inexact, decimal.Rounded)):
+        medir_e5.tolerances(pairs, {"c"})
 
 
 def test_the_report_puts_everything_together(
@@ -275,7 +316,7 @@ def test_the_report_puts_everything_together(
         == 0
     )
     text = output.read_text(encoding="utf-8")
-    assert "Ventana pedida: 3 días, del 2026-12-01 al 2026-12-03; ningún archivo falta." in text
+    assert "Ventana pedida: 3 días, del 2026-12-01 al 2026-12-03; todos los archivos" in text
     assert "| SPOT | 5 | 10 | 0 | 12.0 | 297.0 | 960.0 | 114.0 | 129.0 | 140.0 | 181.0 |" in text
     assert "| SPOT | 5 | t | 1 | 0 | 0 | 1 |" in text
     assert "| FUTURES | XBTUSDTM | 100 | 100 | 100 | 100 |" in text

@@ -27,7 +27,18 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import (
+    MAX_EMAX,
+    MIN_EMIN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    Rounded,
+    localcontext,
+)
 from pathlib import Path
 from typing import Any
 
@@ -49,22 +60,88 @@ QUERIES = (
     "volumen_pares",
 )
 JOURNAL = "diario_grabador.jsonl"
+# The header of each query, as its CSV must begin (E5-11).
+HEADERS = {
+    "archivo_dia": "day,tabla,filas,bytes,generation_id",
+    "bytes_particiones": "tabla,particion,bytes,filas_estimadas",
+    "calidad_minutos": "market,channel,flow_state,minutos,mensajes,mensajes_min,mensajes_max,"
+    "anomalias,saltos,reconexiones",
+    "estados_minuto": "status,candle_state,flow_state,minutos",
+    "filas_instrumento": "tabla,market,symbol,depth,filas",
+    "libros_secuencias": "market,depth,tras_desconexion,pares,iguales,suben,bajan",
+    "libros_tiempos": "market,depth,libros,con_m,m_despues_de_p,pm_min,pm_p50,pm_p99,pm_p999,"
+    "pm_max,rp_min,rp_p50,rp_p99,rp_p999,rp_max",
+    "mark_mensajes": "market,symbol,flow_state,mensajes,minutos",
+    "universo": "market,evaluated_at,en_universo,candidatos_l50",
+    "velas_latencia": "market,evidence,state,velas,s_min,s_p50,s_p99,s_max",
+    "volumen_pares": "market,symbol,open_time,state,evidence,volume,ws_volume,turnover,ws_turnover",
+}
+# The arithmetic of the tolerances (E5-06): a context of its own, whatever the caller's,
+# with room for any value PostgreSQL gives here and every rounding trapped, so a result
+# that would not be exact raises instead of changing a classification in silence.
+EXACT = Context(
+    prec=1000,
+    Emax=MAX_EMAX,
+    Emin=MIN_EMIN,
+    traps=[Inexact, Rounded, InvalidOperation, DivisionByZero, Overflow],
+)
 
 
 def window(first: date, last: date) -> list[str]:
     return [(first + timedelta(days=n)).isoformat() for n in range((last - first).days + 1)]
 
 
-def missing(folder: Path, days: list[str]) -> list[str]:
-    """Each file the window needs and the extraction lacks. A CSV with only its header is a
-    valid day without rows; a missing file is not."""
+def _csv_problem(path: Path, header: str) -> str | None:
+    """Why a CSV of the extraction cannot be used, or None (E5-11). It must exist, begin with
+    the exact header of its query, end with a newline, and have every row whole: a file of
+    zero bytes or a row cut by an interruption is refused. A header alone is a valid day
+    without rows."""
+    if not path.is_file():
+        return "falta"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text:
+        return "vacío (cero bytes)"
+    if not text.startswith(header + "\n"):
+        return "sin su cabecera"
+    if not text.endswith("\n"):
+        return "la última fila está cortada"
+    width = header.count(",") + 1
+    for number, fields in enumerate(csv.reader(text.splitlines()[1:]), start=2):
+        if len(fields) != width:
+            return f"la fila {number} tiene {len(fields)} campos, no {width}"
+    return None
+
+
+def _journal_problem(path: Path) -> str | None:
+    if not path.is_file():
+        return "falta"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text:
+        return "vacío (cero bytes)"
+    if not text.endswith("\n"):
+        return "la última línea está cortada"
+    for number, line in enumerate(text.splitlines(), start=1):
+        try:
+            json.loads(line)
+        except ValueError:
+            return f"la línea {number} no es JSON"
+    return None
+
+
+def problems(folder: Path, days: list[str]) -> list[str]:
+    """Each file the window needs that is missing or cannot be used, with the reason."""
     if not folder.is_dir():
-        return [str(folder)]
-    lacking = [f"{name}/{day}.csv" for name in QUERIES for day in days]
-    lacking = [path for path in lacking if not (folder / path).is_file()]
-    if not (folder / JOURNAL).is_file():
-        lacking.append(JOURNAL)
-    return lacking
+        return [f"{folder}: falta"]
+    found = []
+    for name in QUERIES:
+        for day in days:
+            problem = _csv_problem(folder / name / f"{day}.csv", HEADERS[name])
+            if problem:
+                found.append(f"{name}/{day}.csv: {problem}")
+    problem = _journal_problem(folder / JOURNAL)
+    if problem:
+        found.append(f"{JOURNAL}: {problem}")
+    return found
 
 
 def load(folder: Path, name: str, days: list[str] | None = None) -> list[Row]:
@@ -288,12 +365,19 @@ def _quartile_edges(values: list[Decimal]) -> list[Decimal]:
 
 
 def tolerances(pairs: list[Pair], calibration_days: set[str]) -> Calibration | None:
+    """See ``_tolerances_exact``: run in the exact context, whatever the caller's (E5-06)."""
+    with localcontext(EXACT):
+        return _tolerances_exact(pairs, calibration_days)
+
+
+def _tolerances_exact(pairs: list[Pair], calibration_days: set[str]) -> Calibration | None:
     """For one instrument and one quantity. The tranches come from the quartiles of
     max(V_s, V_r) of the calibration days with both positive; each gets the 0.99 quantile of
     |V_r - V_s| as its tolerance only if the 95 % interval of the mean of V_r - V_s contains
     0 (else it is ``calidad_insuficiente`` and the quantile is only a diagnostic). On the
     other days: the coverage of each tranche, the sensitivity to a lower WebSocket volume,
-    and H17 for the minutes with a zero. Everything is exact decimal arithmetic. None when
+    and H17 for the minutes with a zero. Exact decimal arithmetic in the context EXACT,
+    which raises on any rounding; the median is a rank, never an average. None when
     there are fewer than 8 calibration minutes with both positive."""
     zero_cal = Counter[str]()
     positive_cal: list[tuple[Decimal, Decimal]] = []
@@ -358,7 +442,7 @@ def tolerances(pairs: list[Pair], calibration_days: set[str]) -> Calibration | N
                 hasta=high,
                 tolerancia=tolerance,
                 cuantil_diagnostico=quantile,
-                mediana=statistics.median(max(p) for p in cal),
+                mediana=_quantile([max(p) for p in cal], Decimal("0.5")),
                 n_calibracion=len(cal),
                 sesgo_medio=mean,
                 sesgo_ic=(mean - half, mean + half),
@@ -682,7 +766,10 @@ def _memory(folder: Path) -> Iterator[str]:
 
 def report(folder: Path, days: list[str]) -> Iterator[str]:
     yield "# Datos de E5 (salida de tools/medir_e5.py)\n"
-    yield f"Ventana pedida: {len(days)} días, del {days[0]} al {days[-1]}; ningún archivo falta.\n"
+    yield (
+        f"Ventana pedida: {len(days)} días, del {days[0]} al {days[-1]}; todos los archivos "
+        "están enteros.\n"
+    )
     yield from _books(folder, days)
     yield from _channels(folder, days)
     yield from _states_and_latency(folder, days)
@@ -702,15 +789,17 @@ def main(argv: list[str] | None = None) -> int:
     if not days:
         print("the window is empty", file=sys.stderr)
         return 2
-    lacking = missing(arguments.carpeta, days)
-    if lacking:
-        print(f"incomplete extraction, {len(lacking)} files missing:", file=sys.stderr)
-        for path in lacking[:20]:
-            print(f"  {path}", file=sys.stderr)
+    found = problems(arguments.carpeta, days)
+    if found:
+        print(f"unusable extraction, {len(found)} files: nothing written", file=sys.stderr)
+        for line in found[:20]:
+            print(f"  {line}", file=sys.stderr)
         return 1
     text = "\n".join(report(arguments.carpeta, days)) + "\n"
     if arguments.salida:
-        arguments.salida.write_text(text, encoding="utf-8")
+        temporary = arguments.salida.with_name(arguments.salida.name + ".tmp")
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(arguments.salida)
     else:
         sys.stdout.write(text)
     return 0

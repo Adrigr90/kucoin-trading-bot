@@ -11,31 +11,13 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from tools import medir_e5
+
 ROOT = Path(__file__).resolve().parents[2]
 QUERIES = ROOT / "tools" / "e5"
 DAY = "2026-11-07"  # one of the fixed days of the tests, with its partitions
 
-HEADERS = {
-    "archivo_dia": "day,tabla,filas,bytes,generation_id",
-    "bytes_particiones": "tabla,particion,bytes,filas_estimadas",
-    "calidad_minutos": (
-        "market,channel,flow_state,minutos,mensajes,mensajes_min,mensajes_max,anomalias,"
-        "saltos,reconexiones"
-    ),
-    "estados_minuto": "status,candle_state,flow_state,minutos",
-    "filas_instrumento": "tabla,market,symbol,depth,filas",
-    "libros_secuencias": "market,depth,tras_desconexion,pares,iguales,suben,bajan",
-    "libros_tiempos": (
-        "market,depth,libros,con_m,m_despues_de_p,pm_min,pm_p50,pm_p99,pm_p999,pm_max,rp_min,"
-        "rp_p50,rp_p99,rp_p999,rp_max"
-    ),
-    "mark_mensajes": "market,symbol,flow_state,mensajes,minutos",
-    "universo": "market,evaluated_at,en_universo,candidatos_l50",
-    "velas_latencia": "market,evidence,state,velas,s_min,s_p50,s_p99,s_max",
-    "volumen_pares": (
-        "market,symbol,open_time,state,evidence,volume,ws_volume,turnover,ws_turnover"
-    ),
-}
+HEADERS = medir_e5.HEADERS
 
 
 def test_every_query_has_its_expected_header() -> None:

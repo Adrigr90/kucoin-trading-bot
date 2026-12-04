@@ -4209,7 +4209,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **Segunda revisión del diseño de detalle de E5 (4 dic 2026, `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS: las fuentes bien identificadas, B8 abierta y las tolerancias provisionales con la sensibilidad separada de la validación; las distribuciones limitadas a los libros conservados, sin repetidos y con el sesgo declarado; el alcance de 23,5 h; y la cota del limitador separada del consumo medido. E5-05 sigue en pendientes. La aprobación cubre el diseño: quedan el código, la extracción, las medidas y la revisión del informe y de las decisiones.
 
-**Implementado en E5** [4 dic 2026, rama `fase-2-e5-codigo`; nivel ligero. Primera revisión del código en `dab3513`: APROBABLE CON CORRECCIONES, con E5-06 a E5-13 corregidos abajo; **pendiente de la segunda**]:
+**Implementado en E5** [4 dic 2026, rama `fase-2-e5-codigo`; nivel ligero. Primera revisión del código en `dab3513`: APROBABLE CON CORRECCIONES, con E5-06 a E5-13 corregidos abajo. Segunda en `d33097c`: APROBABLE CON CORRECCIONES, con los residuales de E5-06 y E5-11 corregidos abajo; **pendiente de la tercera**]:
 - **Las correcciones de E4d** (punto 5):
   - E4D-03: la lectura de Oracle guarda `serie_memoria`, un valor por minuto de la ventana, o nada;
   - E4D-04: el resumen del consumo pondera cada intervalo por su duración (`weighted_mean`);
@@ -4243,6 +4243,11 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 - **E5-13 (BAJO):** B2 se medía sin el instrumento y solo en S1. → `mark_mensajes` va por instrumento, y el análisis da S1 y todos los estados.
 - **Verificación del revisor:** los 401 archivos del ZIP y el diff de 20; 43 pruebas, con reproducciones propias en DuckDB, sin acceder al servidor.
 - **La extracción de prueba, repetida** con las correcciones el 4 dic de 12:48 a 12:57 UTC (esperó a que pasara la copia de las 12:40): sin errores; la secuencia conocida sigue sin bajar nunca, también a través de los cortes.
+
+**Segunda revisión del código de E5 (4 dic 2026, `d33097c`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E5-07, E5-08, E5-09, E5-10, E5-12 y E5-13, RESUELTOS. Dos residuales, corregidos:
+- **E5-06, parcial (MEDIO, bloqueaba):** `Decimal` seguía el contexto de quien llamaba, de 28 cifras por defecto, y podía redondear en silencio: diferencias de $1 + 10^{-28}$ en la calibración y de $1 + 2 \cdot 10^{-28}$ en la validación daban un 100 % de cobertura en lugar de un 0 %. → Las tolerancias se calculan en un contexto propio (`EXACT`: 1.000 cifras, con `Inexact`, `Rounded` y las demás señales como trampas), así que un resultado que no fuera exacto lanza una excepción en lugar de cambiar una clasificación; la mediana del tramo es un rango, nunca una media. Probado con el caso del revisor bajo contextos externos de 28 y de 60 cifras, que dan lo mismo, y con un valor más allá del contexto, que lanza.
+- **E5-11, parcial (MEDIO, bloqueaba):** un CSV de cero bytes o con la última fila cortada se aceptaba, y el extractor escribía directamente el nombre definitivo. → `extraer.sh` escribe cada CSV y el diario en un `.tmp` y lo publica con `mv` solo si su orden terminó bien; `medir_e5` exige de cada archivo su cabecera exacta, el salto de línea final y filas enteras, y del diario que cada línea sea JSON y que no esté vacío. Si algo falla, lo dice con el motivo y no escribe nada; el informe se escribe en un temporal y se renombra.
+- **Verificación del revisor:** los 401 archivos del ZIP y el diff de siete, con sus reproducciones; no vio hallazgos nuevos.
 
 ## 14. Fases y pruebas
 
@@ -4775,3 +4780,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Código de E5** (rama `fase-2-e5-codigo`, pendiente de revisión; nivel ligero): las correcciones de E4d (E4D-03, E4D-04 y la red de Oracle), las once consultas de solo lectura con su extracción, el análisis en el PC y la memoria de Oracle frente a la del servidor. Una extracción de prueba de 16 días tardó 79 s | Claude |
 | 4 dic 2026 | **Revisión del código de E5 (commit `dab3513`): APROBABLE CON CORRECCIONES DE CÓDIGO.** E5-06 a E5-11 (MEDIOS, bloqueaban): la coma flotante en las tolerancias, la tolerancia de un sesgo rechazado, H17 en la validación, la secuencia a través de los cortes, las sesiones entre arranques y una extracción incompleta. E5-12 y E5-13 (BAJOS) | Revisor |
 | 4 dic 2026 | **E5-06 a E5-13, corregidos** (§13.2, «Implementado en E5»): decimales exactos, `calidad_insuficiente` sin tolerancia, H17 con sus denominadores, la secuencia conocida a través de los cortes y de la medianoche, sesiones censuradas, la ventana comprobada día a día, y el canal de mark por instrumento | Claude |
+| 4 dic 2026 | **Segunda revisión del código de E5 (commit `d33097c`): APROBABLE CON CORRECCIONES DE CÓDIGO.** Seis de los ocho, RESUELTOS. Residuales: E5-06 (el contexto decimal de 28 cifras de quien llama) y E5-11 (un CSV de cero bytes o cortado se aceptaba) | Revisor |
+| 4 dic 2026 | **Los residuales de E5-06 y E5-11, corregidos:** un contexto decimal propio que lanza ante cualquier redondeo; cada CSV publicado solo al terminar bien su consulta, y comprobado entero antes de usarlo | Claude |

@@ -42,7 +42,10 @@ while [[ ! "$day" > "$to" ]]; do
     started=$(date +%s.%N)
     (cd /tmp && sudo -u postgres env \
       PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=600s -c work_mem=64MB" \
-      psql -X -q -v ON_ERROR_STOP=1 -v dia="$day" -d kbot -f "$sql") >"$out/$name/$day.csv"
+      psql -X -q -v ON_ERROR_STOP=1 -v dia="$day" -d kbot -f "$sql") >"$out/$name/$day.csv.tmp"
+    # Published only once its query ended well: an interruption leaves a .tmp, never a
+    # CSV that looks whole (E5-11).
+    mv "$out/$name/$day.csv.tmp" "$out/$name/$day.csv"
     printf '%s,%s,%s,%s\n' "$day" "$name" "$(date +%s.%N)" "$started" >>"$out/tiempos.csv"
   done
   day=$(date -u -d "$day + 1 day" +%F)
@@ -50,7 +53,8 @@ done
 
 journalctl -u svc-ingest -o cat --no-pager --since "$from 00:00:00 UTC" --until "$to 23:59:59 UTC" |
   grep -E '"event": "(ws_connected|ws_disconnected|ws_slow_pong|rest_error|task_ended|stop_recorded|recorder_started)"' \
-    >"$out/diario_grabador.jsonl" || true
+    >"$out/diario_grabador.jsonl.tmp" || true
+mv "$out/diario_grabador.jsonl.tmp" "$out/diario_grabador.jsonl"
 # The consumption of E4d and Oracle's readings, for the memory of B30.
 install -d -m 0755 "$out/consumo" "$out/metricas"
 cp /var/log/kbot/consumo-*.csv "$out/consumo/" 2>/dev/null || true

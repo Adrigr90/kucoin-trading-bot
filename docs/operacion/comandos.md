@@ -81,6 +81,19 @@ Cada comando que Claude ejecuta en el servidor por SSH (respuesta P-E4-1) aparec
 
 Las copias solo se descifran con las claves privadas del propietario, que nunca están en el servidor. El ensayo mensual usa claves de prueba que crea y borra él mismo.
 
+## E4d. Operación y medición
+
+| Comando | Qué hace |
+|---|---|
+| `sudo bash /opt/kbot/deploy/install/08_operacion.sh` | E4d: instala las unidades del consumo y de las métricas de Oracle, hace una muestra y una lectura, y activa sus temporizadores. Necesita antes el permiso de leer las métricas (`metricas_oracle.md`). Se puede repetir |
+| `sudo /opt/kbot/.venv/bin/python -m kbot.ops.consumo resumen --desde 2026-12-05T00:00 --hasta 2026-12-06T00:00` | El consumo de un periodo (UTC), por servicio y de la máquina: la CPU media y máxima, la memoria máxima y su pico, y la presión. Lee `/var/log/kbot/consumo-AAAA-MM-DD.csv` |
+| `sudo /opt/kbot/.venv/bin/python -m kbot.ops.consumo comprobar` | Comprueba que la última muestra del consumo tiene menos de 15 minutos y que no hay archivos de más de 35 días (también lo hace `04_verificar.sh`) |
+| `sudo systemctl start kbot-metricas.service` y `sudo journalctl -u kbot-metricas -n 20` | Lee ahora las métricas de Oracle de los últimos 7 días (normalmente lo hace el temporizador, cada día a las 05:15 UTC), y su registro |
+| `sudo cat /var/lib/kbot-metricas/$(date -u +%F).json` | La lectura de hoy: de cada métrica, los minutos, el percentil 95, la media, el mínimo y el máximo; y de la memoria, minuto a minuto, los buenos, los bajos, los sin dato y el tramo malo más largo |
+| `sudo /opt/kbot/.venv/bin/python -m kbot.ops.metricas comprobar` | Comprueba que la última lectura tiene menos de 36 horas y que la memoria se mantuvo: al menos el 95 % de los minutos de los 7 días al 25 % o más, los minutos sin dato en contra, y ningún tramo malo de más de 6 horas (también lo hace `04_verificar.sh`) |
+| `sudo systemd-run --wait --pipe --quiet -p DynamicUser=yes -p WorkingDirectory=/opt/kbot -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes -p "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10" /opt/kbot/.venv/bin/python -m tools.kucoin_latency` | La latencia de red a KuCoin desde el servidor: 100 conexiones TCP y saludos TLS a cada host, sin peticiones a la API. Tarda unos dos minutos |
+| `uv run python -m tools.kucoin_latency` | La misma medida, en el PC, desde la carpeta del repositorio |
+
 ## Lo que nunca se ejecuta
 
 - Nada que cree claves de API de Oracle, de KuCoin o de otro servicio.

@@ -4154,7 +4154,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 **H13 y punto 12: las latencias**
 - **La latencia que añade cerrar con REST:** la escritura de la vela cerrada menos el fin de su minuto, por mercado y evidencia, con p50, p99 y el máximo.
 - **El consumo de REST para cerrar velas** (E5-04):
-  - **La cota que se puede justificar** es la del limitador global, que cuenta cada intento antes de enviarlo, también los que se repiten tras un 429 o tras una respuesta válida pero incompleta: como mucho el 50 % del pool, 1.000 de peso cada 30 s (3.1). Sus pruebas de la CI lo cubren.
+  - **La cota que se puede justificar** es la del limitador global, que cuenta cada intento antes de enviarlo, también los que se repiten tras un 429 o tras una respuesta válida pero incompleta: como mucho el 50 % del pool, 1.000 de peso cada 30 s (3.1). El revisor lo comprobó con un 429 seguido de 200: el limitador contó los dos intentos.
   - **El diario no sirve para contar:** un 429 seguido de una respuesta buena no deja `rest_error`.
   - **Lo que sigue abierto:** el consumo medido, que pide las cabeceras `gw-ratelimit-*` y el grabador no las conserva. H13 queda abierto en esa parte; la latencia de cierre sí se mide.
 - **El retraso de publicación** (la $L$ de D26): recepción − `P` de los libros, por mercado, del que sale la propuesta de $L$.

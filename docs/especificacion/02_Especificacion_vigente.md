@@ -2798,7 +2798,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **Latencia (punto 90) y B14 a desde el servidor:** `tools/kucoin_latency.py`, con el cliente guardado de E1: p50 y p99 de 100 peticiones GET dentro del presupuesto, y las pruebas de contrato de E1 ejecutadas desde la región.
 - **Consumo (punto 83, F2-A12):** un temporizador cada 5 min anota CPU, memoria y disco de cada servicio (`systemd-cgtop`, cgroups) en `/var/log/kbot/consumo.csv`; las 72 h seguidas se evalúan en E5 con el grabador en marcha.
 
-**Diseño de detalle de E4d** [4 dic 2026, rama `fase-2-e4d`, **pendiente de revisión**, antes del código. Nivel ligero (§18, «Niveles de revisión»): no toca el guardián de metadatos, ni la base, ni las copias].
+**Diseño de detalle de E4d** [4 dic 2026, rama `fase-2-e4d`. Primera revisión en `64250a4`: APROBABLE CON CORRECCIONES DE DISEÑO, con E4D-01 y E4D-02 corregidos aquí; **pendiente de la segunda**, antes del código. Nivel ligero (§18, «Niveles de revisión»): no toca el guardián de metadatos, ni la base, ni las copias].
 
 **Cambia tres cosas del resumen de arriba,** por decisión de Claude con la delegación del propietario:
 - **La lectura de las métricas de Oracle la hace el servidor cada día,** no el propietario cada dos. Él solo hace dos pasos en la consola, una vez.
@@ -2866,20 +2866,25 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
   1. **Añade a la política del grupo dinámico una sentencia de solo lectura** de las métricas de Compute:
      `Allow dynamic-group 'Default'/'kbot-servidor' to read metrics in tenancy where target.metrics.namespace='oci_computeagent'`.
      `read metrics` cubre `SummarizeMetricsData`, y `target.metrics.namespace` es una variable admitida para ese recurso [H: referencia de políticas de Monitoring de Oracle, leída el 4 dic].
-  2. **Crea la alarma por correo:** `MemoryUtilization[1h].mean() < 25`, con el retraso de disparo más largo que admita, hasta un día, y un tema de Notifications y su correo. La alarma avisa aunque el servidor esté parado. Los correos gratuitos son 1.000 al mes [H: recursos Always Free, leído el 4 dic].
+  2. **Crea la alarma por correo:** `MemoryUtilization[1h].mean() < 25`, con un retraso de disparo de 60 minutos, el máximo que admite una alarma [H: E4D-02, referencia de `Alarm` de Oracle], y un tema de Notifications con su correo. Los correos gratuitos son 1.000 al mes [H: recursos Always Free, leído el 4 dic].
+     **Lo que no ve:** un servidor parado deja de enviar datos, y la falta de datos no es un valor bajo. Lo ve la comprobación diaria (los minutos sin dato cuentan en contra), pero no la alarma; una alarma de ausencia (`absent()`) queda en pendientes (E4D-02).
 - **El servidor, cada día:**
   - `kbot-metricas.timer`, a las 05:15 UTC, lanza `kbot-metricas.service` como `kbot_upload`. Es el único usuario de servicio al que el guardián deja llegar a los metadatos (E4-D04), así que el guardián no cambia;
   - no tiene acceso a la base, y su red es la de `kbot-upload`;
   - del servicio de metadatos lee el OCID de la instancia y el de su compartimento;
   - con el firmante de la instancia, pide a Monitoring de Frankfurt (`SummarizeMetricsData`) los últimos 7 días, al minuto, de `CpuUtilization`, `MemoryUtilization`, `NetworksBytesIn` y `NetworksBytesOut` de esa instancia. Al minuto, Monitoring devuelve hasta 7 días [H: referencia de MQL, leída el 4 dic];
-  - calcula de cada métrica el percentil 95 (de rango más cercano), la media y cuántos minutos hay;
+  - calcula de cada métrica el percentil 95 (de rango más cercano), la media, el mínimo y cuántos minutos hay; y de la memoria, además, lo que pide la regla de abajo;
   - lo escribe en `/var/lib/kbot-metricas/AAAA-MM-DD.json`, su `StateDirectory`, y conserva los de 90 días.
   - **El coste:** unos 40.000 puntos leídos al día, frente a los mil millones al mes gratuitos [H: recursos Always Free].
   - **La red no se pasa a %:** Oracle no documenta cómo la calcula [P, B30]. Se anotan los bytes.
-- **La regla no cambia:** la memoria según Oracle, al menos al 25 %, sin carga artificial; si no llega, D01.
-  - Se compara el percentil 95 de los 7 días.
-  - Oracle solo reclama si la CPU, la red y la memoria están las tres por debajo del 20 % (B30), así que la memoria al 25 % basta.
-- **F2-A13 queda demostrado** con la primera lectura que cubra 7 días con la memoria al menos al 25 %, y `04_verificar.sh` lo vigila cada día. El agente de Oracle corre desde que se creó la instancia, así que la primera lectura ya debería cubrir 7 días: se verá al instalar.
+- **La regla no cambia:** la memoria según Oracle, al menos al 25 %, sin carga artificial; si no llega, D01. Oracle solo reclama si la CPU, la red y la memoria están las tres por debajo del 20 % (B30), así que la memoria al 25 % basta.
+- **Cuándo se cumple: la memoria sostenida** (criterio propio, E4D-01). Oracle da el percentil 95 para la CPU, pero no dice cómo agrega la memoria, y el percentil 95 no basta: con 9.475 minutos al 19 % y 605 al 30 %, da 30 % (el contraejemplo del revisor). Por eso se mira cada minuto de la ventana:
+  - **la ventana** son los 10.080 minutos de los 7 días que acaban en la lectura;
+  - **un minuto es bueno** si tiene un valor de `MemoryUtilization` de al menos el 25 %. Un minuto sin dato cuenta como malo, igual que uno por debajo: un hueco nunca cuenta a favor;
+  - **se cumple** si son buenos **al menos el 95 %** de los 10.080 minutos (9.576), **y ningún tramo seguido de minutos malos pasa de 6 horas** (360 minutos);
+  - el contraejemplo no lo cumple: solo 605 minutos buenos, el 6 %;
+  - el percentil 95, la media y el mínimo se siguen anotando, solo como información.
+- **F2-A13 queda demostrado** con la primera lectura que cumpla ese criterio, y `04_verificar.sh` lo vigila cada día. El agente de Oracle corre desde que se creó la instancia, así que la primera lectura ya debería cubrir 7 días: se verá al instalar.
 - **La correlación con `/proc/meminfo`,** que aclara qué cuenta `MemoryUtilization` [P], la hace E5 con los dos registros: el de Oracle al minuto y el del consumo cada 5 minutos.
 - **Lo medido del lado del servidor** (4 dic, 00:03 UTC, `free -b`): 12,5 GB de memoria, 4,6 GB usados y 7,9 GB disponibles, un 37 % sin contar la caché. Lo que dé Oracle está por medir.
 
@@ -2887,8 +2892,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **El consumo:** la última muestra tiene menos de 15 minutos, y no hay archivos de más de 35 días.
 - **Las métricas:**
   - la última lectura tiene menos de 36 horas;
-  - cubre al menos el 90 % de los 10.080 minutos de la memoria;
-  - y su percentil 95 es al menos el 25 %.
+  - y la memoria cumple el criterio de la memoria sostenida: al menos el 95 % de los 10.080 minutos buenos, y ningún tramo malo de más de 6 horas. Si no, dice cuántos minutos hubo por debajo, cuántos sin dato y el tramo malo más largo.
 
 **5. La instalación:** `08_operacion.sh`, nuevo.
 - Instala las dos unidades y sus temporizadores, y hace una muestra y una lectura.
@@ -2899,7 +2903,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **El muestreo,** sobre árboles falsos de `/sys/fs/cgroup` y `/proc`, con unidades que aparecen y desaparecen; el CSV, la última línea incompleta y la retención.
 - **El resumen:** la CPU a partir de los contadores, con un reinicio en medio que no da negativo.
 - **La latencia:** rondas falsas con tiempos fijos, los percentiles y los errores, sin red.
-- **Las métricas:** un cliente de Monitoring falso; el percentil 95, la cobertura y el archivo. Un error de permisos da un mensaje claro: falta la sentencia de la política.
+- **Las métricas:** un cliente de Monitoring falso; el percentil 95, el criterio de la memoria sostenida (con el contraejemplo del revisor, los huecos, el límite del 95 % y el de 6 horas, por los dos lados) y el archivo. Un error de permisos da un mensaje claro: falta la sentencia de la política.
 - **Las unidades,** con `systemd-analyze verify`, y los pasos de `08` y de `04`.
 
 **7. Quién hace qué**
@@ -2909,6 +2913,11 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
   - B14 a desde el servidor, con las rutas y los canales del grabador;
   - la primera lectura de las métricas;
   - y las primeras 24 h de consumo.
+
+**Revisión del diseño de detalle de E4d (4 dic 2026, `64250a4`): APROBABLE CON CORRECCIONES DE DISEÑO.** Da por buenos la sentencia `read metrics` limitada a `oci_computeagent`, que es de solo lectura y cubre `SummarizeMetricsData`; el uso de `kbot_upload`, que conserva el guardián; la medición TCP y TLS sin HTTP; y la separación de las 8 rutas del servidor y las 2 del PC.
+- **E4D-01 (MEDIO, bloqueaba):** el percentil 95 de la memoria no demuestra que esté sostenida: con 9.475 minutos al 19 % y 605 al 30 %, da 30 %. → Corregido arriba con un criterio propio: el 95 % de los minutos al menos al 25 %, los huecos en contra y ningún tramo malo de más de 6 horas.
+- **E4D-02 (BAJO, a pendientes):** la alarma no ve un servidor parado, porque la falta de datos no es un valor bajo, y su retraso de disparo admite como mucho una hora. → El texto de arriba y la guía ya lo dicen así; la alarma de ausencia queda en pendientes.
+- **Verificación del revisor:** los 372 archivos del ZIP y el diff de `02`, sin ejecutar pruebas ni acceder al servidor.
 
 **6. Quién hace qué**
 - **El propietario, en la consola de Oracle, guiado paso a paso:** confirmar la cuota de A1 de su cuenta; crear la instancia y el volumen, la lista de seguridad con su IP, el grupo dinámico, la política, el cubo con su política de ciclo de vida y la alarma; generar las dos claves SSH en su PC (administrador y `kbot_sync`); guardar las claves privadas de `age` en el disco externo y en papel. Entrega a Claude: IP pública, OCID de la instancia y del compartimento, espacio de nombres y nombre del cubo. **Nunca entrega claves ni contraseñas.**
@@ -4563,3 +4572,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 3 dic 2026 | **E4c-4a, integrada en `main` (`ed99d22`) e instalada** con `v0.2.12-restauracion` (`docs/operacion/restauracion_2026-12-03.md`, pendiente de revisión). `02_codigo.sh`, de 20:58 a 21:08 UTC, sin reiniciar el grabador. `07_restauracion.sh`, de 21:08 a 22:09: la sonda de aislamiento y un primer ensayo por muestra, `parcial`, en una hora; cargó 5 de sus 41 días, con los tres formatos del Parquet y una copia de día, y el clúster ocupó 4,51 GB frente a 11,37 estimados. `04_verificar.sh`: todo en verde. La lectura del diario de la sonda en `07` y `04` no mostraba nada, porque systemd descarga la instancia terminada con su `InvocationID`; ahora lee el de la unidad desde que arranca. Falta la restauración integral con la clave del propietario (F2-A11) | Claude |
 | 4 dic 2026 | **Revisión del informe de la instalación de E4c-4a (commit `e0e9ee5`): APROBADO.** La evidencia respalda la instalación, las dos sondas de aislamiento y el ensayo `parcial` (5 de 41 días, los tres formatos, una copia de día y la limpieza), y el grabador mantuvo su proceso. La corrección del diario conserva las comprobaciones por código de salida y queda para la próxima versión instalada. **E4C4-15** (BAJO, no bloquea): el informe atribuía a `07_restauracion.sh` el alta de `kbot_restore`, que hace `01_sistema.sh`; corregido al integrar. E4C4-11 y E4C4-14 siguen en pendientes. F2-A11 y el RPO esperan la integral `completa` con la clave del propietario | Revisor |
 | 4 dic 2026 | **Diseño de detalle de E4d: operación y medición** (§13.1, punto 5; rama `fase-2-e4d`, **pendiente de revisión**, antes del código; nivel ligero). El consumo, cada 5 minutos y sin red, desde los cgroups y `/proc`. La latencia en la red (TCP y TLS, sin peticiones a la API: el presupuesto REST del servidor es solo del grabador, E4-D06), y B14 a con las 8 rutas que el grabador ya usa desde Oracle. La inactividad: el servidor lee cada día de Monitoring 7 días al minuto de sus métricas, como `kbot_upload`, sin cambiar el guardián; el propietario solo añade una sentencia de solo lectura a la política y crea la alarma por correo. Sustituye la lectura del propietario cada dos días (decisión de Claude por delegación) | Claude |
+| 4 dic 2026 | **Revisión del diseño de detalle de E4d (commit `64250a4`): APROBABLE CON CORRECCIONES DE DISEÑO.** **E4D-01** (MEDIO, bloqueaba): el percentil 95 de la memoria no demuestra memoria sostenida (9.475 minutos al 19 % y 605 al 30 % dan 30 %). **E4D-02** (BAJO, a pendientes): la alarma no ve un servidor parado y su retraso admite como mucho una hora. Da por buenos el permiso de solo lectura, `kbot_upload` sin tocar el guardián y la latencia sin HTTP | Revisor |
+| 4 dic 2026 | **E4D-01 y E4D-02, corregidos** (§13.1, punto 5, «Diseño de detalle de E4d»). La memoria sostenida, con un criterio propio: el 95 % de los 10.080 minutos de la semana al menos al 25 %, un minuto sin dato cuenta en contra, y ningún tramo malo de más de 6 horas. La alarma, con 60 minutos de retraso y sin prometer que vea un servidor parado; su alarma de ausencia, a pendientes | Claude |

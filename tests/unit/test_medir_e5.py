@@ -171,3 +171,35 @@ def test_the_report_puts_everything_together(tmp_path: Path) -> None:
     assert "| SPOT | BTC-USDT | volumen | 1 |" in text
     assert "- PostgreSQL: 1.0 MB al día de media (1 días)" in text
     assert "- Proyección: 0.09 GB con 90 días en PostgreSQL y 0.18 GB de Parquet al año" in text
+
+
+def test_oracle_memory_is_paired_with_the_server_by_minute() -> None:
+    """B30: each consumption sample meets the Oracle value of its minute; without the cache
+    is (total - available) / total, with it the page cache is added."""
+    reading = {
+        "serie_memoria": {
+            "desde": "2026-12-04T11:00:00+00:00",
+            "paso_s": 60,
+            "valores": [35.0, None, 36.0] + [None] * 10,
+        }
+    }
+
+    def sample(instant: str, available: int, cache: int) -> list[dict[str, str]]:
+        return [
+            {"instante": instant, "ambito": "maquina", "medida": m, "valor": str(v)}
+            for m, v in (
+                ("memoria_total", 1000),
+                ("memoria_disponible", available),
+                ("memoria_cache", cache),
+            )
+        ]
+
+    samples = (
+        sample("2026-12-04T11:00:00+00:00", 650, 400)
+        + sample("2026-12-04T11:01:00+00:00", 600, 400)  # Oracle has no value: skipped
+        + sample("2026-12-04T11:02:30+00:00", 640, 900)  # with the cache, capped at 100
+        + sample("2026-12-04T12:00:00+00:00", 600, 400)  # outside the series: skipped
+    )
+    assert medir_e5.memory_pairs(reading, samples) == [(35.0, 35.0, 75.0), (36.0, 36.0, 100.0)]
+    assert math.isnan(medir_e5.pearson([1.0, 1.0], [2.0, 3.0]))
+    assert math.isclose(medir_e5.pearson([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]), 1.0)

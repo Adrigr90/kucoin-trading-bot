@@ -327,6 +327,71 @@ def _gb(value: float) -> str:
     return f"{value / 1e9:.2f} GB"
 
 
+def memory_pairs(reading: dict[str, Any], samples: list[Row]) -> list[tuple[float, float, float]]:
+    """Each consumption sample of the window of an Oracle reading that has an Oracle value in
+    its minute: (Oracle %, used without the cache %, used with the cache %). Without the cache
+    is (total - available) / total; with it, that plus the page cache."""
+    series = reading.get("serie_memoria")
+    if not series:
+        return []
+    start = datetime.fromisoformat(series["desde"])
+    values = series["valores"]
+    by_instant: dict[str, dict[str, int]] = defaultdict(dict)
+    for r in samples:
+        if r["ambito"] == "maquina":
+            by_instant[r["instante"]][r["medida"]] = int(r["valor"])
+    out = []
+    for instant, m in sorted(by_instant.items()):
+        slot = int((datetime.fromisoformat(instant) - start).total_seconds() // 60)
+        needed = ("memoria_total", "memoria_disponible", "memoria_cache")
+        if not 0 <= slot < len(values) or values[slot] is None or not all(k in m for k in needed):
+            continue
+        total = m["memoria_total"]
+        without = 100 * (total - m["memoria_disponible"]) / total
+        with_cache = min(100.0, without + 100 * m["memoria_cache"] / total)
+        out.append((float(values[slot]), without, with_cache))
+    return out
+
+
+def pearson(xs: list[float], ys: list[float]) -> float:
+    if len(xs) < 2 or statistics.pstdev(xs) == 0 or statistics.pstdev(ys) == 0:
+        return math.nan
+    return statistics.correlation(xs, ys)
+
+
+def _memory(folder: Path) -> Iterator[str]:
+    readings = (
+        sorted((folder / "metricas").glob("*.json")) if (folder / "metricas").exists() else []
+    )
+    samples: list[Row] = []
+    for path in sorted((folder / "consumo").glob("consumo-*.csv")) if readings else []:
+        with path.open(encoding="utf-8", newline="") as handle:
+            samples += [
+                r for r in csv.DictReader(handle) if r.get("valor", "").lstrip("-").isdigit()
+            ]
+    reading = next(
+        (
+            json.loads(p.read_text(encoding="utf-8"))
+            for p in reversed(readings)
+            if "serie_memoria" in p.read_text(encoding="utf-8")
+        ),
+        None,
+    )
+    yield "\n## B30: la memoria de Oracle frente a la del servidor\n"
+    pairs = memory_pairs(reading, samples) if reading else []
+    if not pairs:
+        yield "- Sin pares: falta una lectura con la serie al minuto (E4D-03) o el consumo."
+        return
+    oracle = [p[0] for p in pairs]
+    for label, index in (("sin la caché", 1), ("con la caché", 2)):
+        other = [p[index] for p in pairs]
+        gap = statistics.fmean(abs(a - b) for a, b in zip(oracle, other, strict=True))
+        yield (
+            f"- {label}: {len(pairs)} pares, diferencia media {gap:.2f} puntos, "
+            f"correlación {pearson(oracle, other):.3f}"
+        )
+
+
 def _row(*cells: object) -> str:
     return "| " + " | ".join(str(c) for c in cells) + " |"
 
@@ -500,6 +565,7 @@ def report(folder: Path) -> Iterator[str]:
     yield from _states_and_latency(folder)
     yield from _tolerances(folder)
     yield from _bytes(folder)
+    yield from _memory(folder)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1877,7 +1877,7 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **F4E2-27:** el polvo solo se valora con su propio par: el activo base del instrumento tiene que ser el del polvo.
 - **F4E2-28:** `to_record` conserva las claves de los mapas, de modo que un `*_exact` anidado sigue siendo exacto, y escribe los instantes con el formato RFC 3339 del proyecto, que se lee de vuelta igual.
 
-### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13 corregidos aquí. **Pendiente de la segunda revisión**; nivel a fondo (§18, «Niveles de revisión»)]
+### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13. Segunda revisión en `50402e1`: diez resueltos, y los residuales de F4E3-04, F4E3-07 y F4E3-11 y los nuevos F4E3-14 y F4E3-15, corregidos aquí. **Pendiente de la tercera revisión**; nivel a fondo (§18, «Niveles de revisión»)]
 
 Desarrolla F4-E3 del alcance (`09` §4): las dos funciones puras del contrato con la F5 que faltan, con las decisiones P-F4 y el modelo de averías. Usa el cálculo de §6.9 sin repetirlo.
 
@@ -1979,9 +1979,9 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
 
 **El corte diario (D08) y $E_0$ (F4E3-04):**
 - **El corte se aplica** en la primera evaluación con `at` ≥ el corte siguiente a `cutoff_at`. Se levanta `limite_diario`, y `HALT_DD` y la parada general no cambian. $E_0$ pasa a pendiente.
-- **$E_0$** es la $E_{mercado}$ exacta de la **primera foto `determinable` con `at` dentro de $[corte,\ corte+\tau_{max}]$**.
+- **$E_0$** es la $E_{mercado}$ exacta de la **primera foto `determinable` y con $E_{mercado}$ disponible** (`e_market_exact` no nulo) **con `at` dentro de $[corte,\ corte+\tau_{max}]$**.
   - `e0_at` guarda el instante.
-  - Si `e0_at` es posterior a `corte` + $\tau_{fresco}$, $E_0$ queda marcado `e0_degraded`. Es una **convención degradada declarada**: el día se reancla en `e0_at`, y la pérdida entre el corte y `e0_at` (como mucho $\tau_{max}$, 10 minutos nominales) **no la mide el límite diario**. Sí la mide el drawdown, que se calcula desde el pico.
+  - Si `e0_at` es posterior a `corte` + $\tau_{fresco}$, $E_0$ queda marcado `e0_degraded`. Es una **convención degradada declarada**: el día se reancla en `e0_at`, y la pérdida entre el corte y `e0_at` (como mucho $\tau_{max}$, 10 minutos nominales) **no la mide el límite diario**. Tampoco la mide necesariamente el drawdown, que solo parte del pico observado y no reconstruye uno que no se observó: con el pico observado en 10.000, una equity posible de 12.000 en el corte y 11.000 en `e0_at`, el drawdown y el $PnL_{día}$ reanclado son 0. Es el **riesgo residual declarado** de la convención.
   - **Si no hay ninguna foto así,** $E_0$ sigue pendiente todo el día: no hay entradas hasta el corte siguiente. Nunca se usa una equity anterior al corte como si fuera la del corte.
 - **Varios cortes sin evaluar:** se aplica uno solo, el último, con la misma regla.
 
@@ -2001,7 +2001,11 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
 9. límites y bloqueos;
 10. transiciones y efectos.
 
-**Las medidas** son las de §6.9.11, con el $E_0$ y el pico exactos del estado.
+**Las medidas** son las de §6.9.11, con el $E_0$ y el pico exactos del estado, **en dos grupos independientes** (F4E3-14):
+- **el drawdown** solo necesita el pico y $E_{prudente}$. Se calcula en toda evaluación `determinable`, también con $E_0$ pendiente, y activa `HALT_DD` con sus efectos. Con $E_0$ pendiente, a mediodía, pico 10.000 y equity 8.900, $DD$ = 11 % y salta `HALT_DD`;
+- **las medidas del día** ($PnL_{día}$, $L_{día}$, las capacidades y el límite diario) necesitan $E_0$. Con $E_0$ pendiente no se calculan, y rige `e0_pendiente`.
+
+`references.measures` se separa en esas dos funciones (§6.10.10).
 
 #### 6.10.4 La decisión
 
@@ -2014,9 +2018,9 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
 | `family`, `strategy_version` | De la señal (§12.6), en las entradas |
 | `signal_id` | El `correlation_id` (§1.2), en las de una estrategia |
 | `symbol`, `direction` | En las entradas: un instrumento de la foto y ±1, o +1 en Spot |
-| `stop` | En las entradas: decimal finito y > 0, con escala ≤ 18 |
+| `stop` | En las entradas: decimal finito y > 0, **de cualquier escala**: es la fuente exacta, que puede venir de una coma flotante (51 decimales en 1,1) |
 | `position_id` | En los movimientos de stop, los cierres y las ampliaciones: una posición de la foto |
-| `new_stop` | En los movimientos de stop: decimal finito y > 0 |
+| `new_stop` | En los movimientos de stop: decimal finito y > 0, también de cualquier escala |
 | `quantity` | En los cierres: decimal finito y > 0, en las unidades de la posición |
 | `created_at` | UTC, no posterior a `at` |
 
@@ -2027,7 +2031,9 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
 **El stop final se cuantiza al tick del instrumento en el sentido conservador, antes de decidir:**
 - el de una entrada o el nuevo de un movimiento, en un largo hacia abajo y en un corto hacia arriba;
 - el redondeo queda en la traza;
-- ese stop final es el que usan el movimiento, la cantidad y la condición de liquidación.
+- ese stop final es el que usan el movimiento, la cantidad y la condición de liquidación;
+- **el registro guarda los dos:** la fuente exacta como `*_exact` (texto exacto de §6.9.4) y el stop operativo, con la escala del tick (F4E3-11);
+- **el stop operativo se valida otra vez:** si queda en 0 (un largo de 0,05 con tick 0,1), la intención se rechaza con `intencion_invalida: stop_cero_tras_tick`, antes de cualquier cálculo.
 
 **Las comprobaciones, en este orden.** La primera que falla da el motivo:
 
@@ -2037,11 +2043,12 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
    3. **D20, no promediar a la baja:** ninguna posición abierta con el mismo activo base y la misma dirección tiene $V_p<0$ (§5.6), con los importes exactos de §6.9.7;
    4. **la cantidad, con B2 (D27, F4E3-07).** `size_entry` recibe un argumento nuevo, `budget`: el presupuesto efectivo, $\min(R_{max},\ Cap_{B2})$, los dos operativos (cuantizados hacia abajo). El registro conserva $R_{max}$, $Cap_{B2}$ y `budget`.
       - Se calcula la cantidad con `budget` = $R_{max}$, $q_{DM}$, y con el presupuesto efectivo, $q_{B2}$. Son dos búsquedas completas, sin recortar en proporción, porque los costes dependen de la cantidad.
+      - **$q_{DM}$ y $q_{B2}$ son los candidatos de la búsqueda, antes de la condición de §6.3** (F4E3-07): `Sizing` los devuelve en `candidate` aunque la condición falle. Así un candidato $q_{DM}$ que fallaría la condición no se confunde con $q_{DM}=0$.
       - Si $q_{B2}=q_{DM}>0$, `aprobada`, también cuando $Cap_{B2}=R_{max}$.
       - Si $0<q_{B2}<q_{DM}$, `reducida`: B2 recortó la cantidad.
       - Si $q_{B2}=0<q_{DM}$, `rechazada` por `sin_capacidad_b2`.
       - Si $q_{DM}=0$, `rechazada` por el motivo de la propia cantidad (dinero, profundidad, mínimo…). B2 no es la causa.
-   5. **la condición de §6.3** con la cantidad final (§6.9.9).
+   5. **la condición de §6.3** con la cantidad final, $q_{B2}$ (§6.9.9). Si falla, `rechazada` por `liquidacion_antes_que_el_stop`, aunque la falle o no $q_{DM}$: un candidato de 3 contratos que la falla no impide aprobar el de 1 que la cumple.
 2. **`alejar_stop`:** siempre `rechazada` (`alejar_stop_prohibido`, D13). También lo es un `acercar_stop` cuyo stop final, ya cuantizado, no se acerca.
 3. **`acercar_stop`:** `aprobada` si el stop final cumple $d\,(new\_stop-stop)>0$, en cualquier estado.
    - Si queda al otro lado del precio, se dispara al instante, y la traza lo marca (`stop_atravesado_al_mover`).
@@ -2141,7 +2148,7 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
 | **G12** | Reevaluar la misma foto con el estado resultante no produce identidades de efecto nuevas |
 | **G13** | Toda posición cuya condición de §6.3 cambia tiene su `alerta_liquidacion` en esa evaluación |
 | **G14** | Toda reserva de entrada caducada en `at` tiene su `caducar_reserva`, con la identidad de §6.10.5, y no cuenta en $R_{total}$ |
-| **G15** | **Admisibilidad positiva:** sin ningún bloqueo, una entrada con $q_{B2}>0$ se aprueba o se reduce, con esa cantidad y la causa que corresponda. No se rechaza |
+| **G15** | **La decisión esperada, en los dos sentidos:** el oráculo aplica todas las comprobaciones de §6.10.4 en su orden (bloqueos, ocupación, modo, D20, los dos candidatos, B2 y la condición de §6.3). La puerta da su mismo resultado, la misma cantidad y la misma causa: aprueba o reduce lo que el oráculo admite, y rechaza con su motivo lo que no admite. Una entrada que solo D20 impide, como un largo de Futures en ETH con una posición Spot de ETH en pérdida, se rechaza |
 | **G16** | Los bloqueos devueltos son exactamente los esperados por el oráculo, en los dos sentidos: ninguno de más y ninguno de menos. Un bloqueo transitorio desaparece en la primera evaluación sin su causa |
 | **G17** | Como mucho una entrada pendiente por instrumento, y nunca junto a su posición |
 
@@ -2215,6 +2222,10 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
   - la recarga normal, el estado perdido (`estado_no_fiable`) y un arranque con `reconciled` falso;
   - la cuenta nueva solo con `account_new`.
 - **El pico** (F4E3-05): un reinicio por debajo de 10.000 que no se deshace en varias evaluaciones, un pico cero o negativo rechazado, y el reinicio y la reanudación en un mismo lote.
+- **El drawdown con $E_0$ pendiente** (F4E3-14): el caso de mediodía, con 11 %, `HALT_DD`, la cancelación y la petición.
+- **Los candidatos** (F4E3-07): el de 3 contratos que falla la condición de §6.3 con B2 limitando a 1 que la cumple, que se aprueba reducida; y una valoración `determinable` sin `e_market_exact`, que no fija $E_0$ (F4E3-04).
+- **Los stops** (F4E3-11): la fuente de 1,1 en coma flotante, cuantizada al tick, y el largo de 0,05 con tick 0,1, que se rechaza.
+- **D20 en la admisibilidad** (F4E3-15): el largo de Futures en ETH con la posición Spot en pérdida.
 - **Las intenciones** (F4E3-11):
   - un stop nuevo cero o negativo en un corto, NaN o infinito, un cierre negativo y una posición inexistente;
   - un movimiento que se queda igual al cuantizarse;
@@ -2236,6 +2247,8 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
 Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisión de su código:
 - `size_entry` recibe `budget`, y el registro lo guarda junto a $R_{max}$ (F4E3-07);
 - `next_peak` recibe el suelo en lugar de usar siempre el capital inicial (F4E3-05);
+- `Sizing` devuelve el candidato de la búsqueda (`candidate`) también cuando la condición de §6.3 falla (F4E3-07);
+- `references.measures` se separa en el drawdown, que no necesita $E_0$, y las medidas del día (F4E3-14);
 - la foto pierde `References` y gana los campos de `Health` de §6.10.2 (F4E3-09 y F4E3-10).
 
 #### 6.10.11 Qué no hace F4-E3
@@ -5714,3 +5727,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **F4-E2, integrada en `main`** (`5526c6f`) por Claude, por delegación. **Diseño de detalle de F4-E3, la puerta y los estados de riesgo** (§6.10; rama `fase-4-e3`, pendiente de revisión; nivel a fondo): `evaluar` y `decidir`; el estado que persiste; los bloqueos de la cuenta y de cada instrumento; el corte con $E_0$ como la mayor de dos $E_{mercado}$; la decisión con D27 (B2) como presupuesto, D13, D20 y sin ampliaciones; los efectos idempotentes; las acciones del propietario; la reevaluación de §6.3; y las reglas G1 a G14 con su prueba de estados y sus mutantes | Claude |
 | 4 dic 2026 | **Primera revisión del diseño de F4-E3 (commit `42ce3dc`): APROBABLE CON CORRECCIONES DE DISEÑO.** Da por correcta la condición $DD$ < 10 % para reanudar. **F4E3-01** (ALTO): un arranque sin estado guardado podía borrar `HALT_DD`. **F4E3-02** a **F4E3-12** (MEDIOS): la memoria de transiciones y la precedencia de modos; la caducidad frente a la idempotencia; el corte degradado; el reinicio del pico; las entradas pendientes duplicadas; la interfaz de B2; el dominio de G2; la serialización del estado; el dominio temporal de `Health`; el dominio de las intenciones y del stop; y un modelo de averías incompleto. **F4E3-13** (BAJO): la firma de `decidir` | Revisor |
 | 4 dic 2026 | **F4E3-01 a F4E3-13, corregidos** (§6.10 reescrito). El estado: guardado, `cuenta_nueva` acreditada, o perdido con `estado_no_fiable` y `restablecer_estado`; el arranque se rearma por `run_id`; `active_blocks` y un modo efectivo con precedencia; efectos con identidad estable; las referencias solo en el estado, exactas. El corte: $E_0$ de una foto determinable de $[corte, corte+\tau_{max}]$, degradado y declarado si llega tarde, o pendiente todo el día; el suelo del pico tras reiniciarlo. La decisión: la ocupación por una reserva vigente; B2 como `budget` de `size_entry`, con dos búsquedas; G2 en su dominio; intenciones estrictas con el stop al tick; `decidir` con las acciones. El modelo de averías: G15 a G17 y 19 mutantes | Claude |
+| 4 dic 2026 | **Segunda revisión del diseño de F4-E3 (commit `50402e1`): APROBABLE CON CORRECCIONES DE DISEÑO.** Diez resueltos; acepta el reanclaje declarado. Residuales MEDIOS de F4E3-04 ($E_0$ necesita `e_market_exact`, y el drawdown no mide la pérdida omitida), F4E3-07 (el candidato que falla la liquidación no es $q_{DM}=0$) y F4E3-11 (la fuente exacta del stop y el stop 0 tras el tick). **F4E3-14** (MEDIO): el drawdown con $E_0$ pendiente. **F4E3-15** (MEDIO): G15 omitía D20 | Revisor |
+| 4 dic 2026 | **Corregidos** (§6.10): $E_0$ con `e_market_exact` y el riesgo residual del reanclaje sin atribuirlo al drawdown; los candidatos de la búsqueda separados de la condición de §6.3; la fuente exacta del stop y su validación tras el tick; el drawdown separado de las medidas del día; y G15 como la decisión esperada del oráculo, en los dos sentidos | Claude |

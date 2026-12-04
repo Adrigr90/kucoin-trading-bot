@@ -1,9 +1,11 @@
 """Open risk, total risk and the capacities B1 and B2 (spec 02 §6.4 and §6.9.10).
 
-Each ``R^ab`` carries its quality. Any lower bound (thin book, changed calendar, history that does
-not reach the booking mark, τ beyond the g(τ) table, or a fee that is not verified) makes
-``R_total`` and the capacities a lower bound of the whole account too, and F4-E3 then authorizes
-no increase of risk anywhere until the cause is gone (F4E2-01).
+Each ``R^ab`` carries its quality. Any lower bound (thin book, stale spread, missing ATR, changed
+calendar, history that does not reach the booking mark, τ beyond the g(τ) table, or a fee that is
+not verified) makes ``R_total`` and the capacities a lower bound of the whole account too, and
+F4-E3 then authorizes no increase of risk anywhere until the cause is gone (F4E2-01, F4E2-15).
+Exact values (``*_exact``) feed the derived magnitudes; the operating amounts are rounded up to
+18 decimals (F4E2-16).
 """
 
 from __future__ import annotations
@@ -14,20 +16,51 @@ from decimal import Decimal
 
 from kbot.limits import RiskLimits
 from kbot.risk import funding as funding_mod
-from kbot.risk.costs import Quality, exit_cost, exit_side, slippage, stress_exit, taker_fee
+from kbot.risk.costs import (
+    Quality,
+    Slippage,
+    exit_cost,
+    exit_side,
+    slippage,
+    stress_exit,
+    taker_fee,
+)
 from kbot.risk.params import RiskParameters
 from kbot.risk.quantize import Trace, down18, exact, up18
-from kbot.risk.snapshot import FuturesMetadata, Snapshot
+from kbot.risk.snapshot import FuturesMetadata, FuturesPosition, Snapshot, SpotPosition
 from kbot.risk.valuation import Valuation, valuation_price
 
 
 @dataclass(frozen=True)
+class ProjectedFunding:
+    value_exact: Decimal
+    n_f: int | None
+    rho_proy: Decimal | None
+    rate_reason: str | None
+    quality: Quality
+    flags: tuple[str, ...] = ()
+
+
+NO_FUNDING = ProjectedFunding(Decimal(0), None, None, None, "completa")
+
+
+@dataclass(frozen=True)
 class OpenRisk:
+    """``R^ab`` of one position with what produced it."""
+
     position_id: str
     symbol: str
+    value_exact: Decimal | None
     value: Decimal | None
     crossed: bool
-    projected_funding: Decimal
+    price: Decimal | None
+    stop: Decimal
+    fee: Decimal | None
+    exit_slippage: Slippage | None
+    s_x_est: Decimal | None
+    g: Decimal | None
+    tau_seconds: int | None
+    funding: ProjectedFunding
     quality: Quality
     flags: tuple[str, ...] = field(default=())
 
@@ -36,11 +69,109 @@ class OpenRisk:
 class TotalRisk:
     positions: tuple[OpenRisk, ...]
     reservations: Decimal
+    dust_exact: Decimal
     dust: Decimal
-    exact_total: Decimal | None
+    total_exact: Decimal | None
     total: Decimal | None
     quality: Quality
     flags: tuple[str, ...]
+    params_version: str
+    params_fingerprint: str
+
+
+def _open_risk(
+    snapshot: Snapshot,
+    position: SpotPosition | FuturesPosition,
+    direction: int,
+    quantity: Decimal,
+    valuation: Valuation,
+    params: RiskParameters,
+    trace: Trace,
+) -> OpenRisk:
+    at = snapshot.at
+    instrument = snapshot.instrument(position.symbol)
+    point = next(v.price for v in valuation.positions if v.position_id == position.position_id)
+    flags: list[str] = []
+    quality: Quality = "completa"
+    if point.value is None:
+        return OpenRisk(
+            position.position_id,
+            position.symbol,
+            None,
+            None,
+            False,
+            None,
+            position.stop,
+            None,
+            None,
+            None,
+            None,
+            None,
+            NO_FUNDING,
+            "cota_inferior",
+            ("no_determinable",),
+        )
+    price = point.value
+    fee = taker_fee(instrument, params)
+    rate = fee.rate
+    if rate is None:
+        flags.append(fee.reason or "comision_no_verificada")
+        quality = "cota_inferior"
+    projected = NO_FUNDING
+    if isinstance(position, FuturesPosition):
+        projected = _position_funding(snapshot, position, quantity, price, params)
+        flags.extend(projected.flags)
+        if projected.quality == "cota_inferior":
+            quality = "cota_inferior"
+    f_proy = projected.value_exact
+    crossed = position.stop_triggered_at is not None or direction * (price - position.stop) <= 0
+
+    def done(value: Decimal, **extra: object) -> OpenRisk:
+        return OpenRisk(  # type: ignore[arg-type]
+            position.position_id,
+            position.symbol,
+            value,
+            up18(value, reason="r_ab", trace=trace),
+            crossed,
+            price,
+            position.stop,
+            rate,
+            funding=projected,
+            quality=quality,
+            flags=tuple(flags),
+            **extra,
+        )
+
+    if price == 0:
+        # Spot beyond τ_indet (§5.2): the whole value is already a loss in E_prudente, and no
+        # price is invented to make the future risk positive (F4-AL-05).
+        flags.append("precio_de_valoracion_0")
+        return done(f_proy, exit_slippage=None, s_x_est=None, g=None, tau_seconds=None)
+    evaluated_at = position.stop if not crossed else price
+    slip = slippage(
+        instrument, quantity, evaluated_at, exit_side(direction), at, params, trace, for_entry=False
+    )
+    flags.extend(slip.flags)
+    if slip.quality == "cota_inferior":
+        quality = "cota_inferior"
+    s_x = stress_exit(slip.value or Decimal(0), params, trace)
+    fee_rate = rate if rate is not None else Decimal(0)
+    if not crossed:
+        value = (
+            direction * quantity * (price - position.stop)
+            + exit_cost(quantity, position.stop, fee_rate, s_x)
+            + f_proy
+        )
+        return done(value, exit_slippage=slip, s_x_est=s_x, g=None, tau_seconds=None)
+    started = position.stop_triggered_at if position.stop_triggered_at is not None else at
+    elapsed = -((started - at) // timedelta(seconds=1))  # whole seconds, up
+    tau = max(params.tau_exec_seconds, elapsed)
+    g, inside = params.g_of_tau(tau)
+    if not inside:
+        flags.append("tau_fuera_de_tabla")
+        quality = "cota_inferior"
+    value = quantity * price * (fee_rate + s_x + g) + f_proy
+    return done(value, exit_slippage=slip, s_x_est=s_x, g=g, tau_seconds=tau)
 
 
 @exact
@@ -49,122 +180,24 @@ def total_risk(
 ) -> TotalRisk:
     """``R_total = Σ R^ab + Σ R^res + Σ q_dust·P^val`` (§6.4.2), rounded up once."""
     at = snapshot.at
-    prices = {value.position_id: value.price for value in valuation.positions}
     risks: list[OpenRisk] = []
-    flags: list[str] = []
-    quality: Quality = "completa"
-    exact_sum = Decimal(0)
-    known = True
-
-    positions: list[tuple[object, int, Decimal]] = [(p, 1, p.q) for p in snapshot.spot_positions]
+    for spot in snapshot.spot_positions:
+        risks.append(_open_risk(snapshot, spot, 1, spot.q, valuation, params, trace))
     for position in snapshot.futures_positions:
         metadata = snapshot.instrument(position.symbol).metadata
-        if not (isinstance(metadata, FuturesMetadata)):
-            raise RuntimeError("broken invariant: isinstance(metadata, FuturesMetadata)")
-        positions.append((position, position.direction, position.contracts * metadata.multiplier))
-
-    for position, direction, quantity in positions:
-        position_id = position.position_id  # type: ignore[attr-defined]
-        symbol = position.symbol  # type: ignore[attr-defined]
-        stop: Decimal = position.stop  # type: ignore[attr-defined]
-        triggered = position.stop_triggered_at  # type: ignore[attr-defined]
-        instrument = snapshot.instrument(symbol)
-        point = prices[position_id]
-        own_flags: list[str] = []
-        own_quality: Quality = "completa"
-        if point.value is None:
-            risks.append(
-                OpenRisk(
-                    position_id,
-                    symbol,
-                    None,
-                    False,
-                    Decimal(0),
-                    "cota_inferior",
-                    ("no_determinable",),
-                )
-            )
-            quality = "cota_inferior"
-            known = False
-            continue
-        price = point.value
-        fee = taker_fee(instrument, params)
-        rate = fee.rate
-        if rate is None:
-            own_flags.append(fee.reason or "comision_no_verificada")
-            own_quality = "cota_inferior"
-            rate = Decimal(0)
-
-        f_proy = Decimal(0)
-        metadata = instrument.metadata
-        if isinstance(metadata, FuturesMetadata):
-            f_proy, f_quality, f_flags = _position_funding(
-                snapshot, position, direction, quantity, price, stop, params
-            )
-            own_flags.extend(f_flags)
-            if f_quality == "cota_inferior":
-                own_quality = "cota_inferior"
-
-        crossed = triggered is not None or direction * (price - stop) <= 0
-        if price == 0:
-            # Spot beyond τ_indet (§5.2): the whole value is already a loss in E_prudente, and
-            # no price is invented to make the future risk positive (F4-AL-05).
-            risks.append(
-                OpenRisk(
-                    position_id,
-                    symbol,
-                    f_proy,
-                    crossed,
-                    f_proy,
-                    own_quality,
-                    (*own_flags, "precio_de_valoracion_0"),
-                )
-            )
-            exact_sum += f_proy
-            if own_quality == "cota_inferior":
-                quality = "cota_inferior"
-            continue
-        if not crossed:
-            slip = slippage(
-                instrument, quantity, stop, exit_side(direction), at, params, trace, for_entry=False
-            )
-            s_x = stress_exit(slip.value or Decimal(0), params, trace)
-            value = (
-                direction * quantity * (price - stop)
-                + exit_cost(quantity, stop, rate, s_x)
-                + f_proy
-            )
-        else:
-            slip = slippage(
-                instrument,
-                quantity,
-                price,
-                exit_side(direction),
-                at,
-                params,
-                trace,
-                for_entry=False,
-            )
-            s_x = stress_exit(slip.value or Decimal(0), params, trace)
-            started = triggered if triggered is not None else at
-            elapsed = -((started - at) // timedelta(seconds=1))  # whole seconds, up
-            tau = max(params.tau_exec_seconds, elapsed)
-            g, inside = params.g_of_tau(tau)
-            if not inside:
-                own_flags.append("tau_fuera_de_tabla")
-                own_quality = "cota_inferior"
-            value = quantity * price * (rate + s_x + g) + f_proy
-        own_flags.extend(slip.flags)
-        if slip.quality == "cota_inferior":
-            own_quality = "cota_inferior"
-        if own_quality == "cota_inferior":
-            quality = "cota_inferior"
-        flags.extend(f"{symbol}:{flag}" for flag in own_flags)
-        exact_sum += value
+        if not isinstance(metadata, FuturesMetadata):
+            raise RuntimeError("broken invariant: futures metadata")
+        quantity = position.contracts * metadata.multiplier
         risks.append(
-            OpenRisk(position_id, symbol, value, crossed, f_proy, own_quality, tuple(own_flags))
+            _open_risk(snapshot, position, position.direction, quantity, valuation, params, trace)
         )
-
+    quality: Quality = "completa"
+    flags: list[str] = []
+    for risk in risks:
+        if risk.quality == "cota_inferior":
+            quality = "cota_inferior"
+        flags.extend(f"{risk.symbol}:{flag}" for flag in risk.flags)
+    known = all(risk.value_exact is not None for risk in risks)
     reserved = sum(
         (
             r.planned_risk
@@ -173,57 +206,65 @@ def total_risk(
         ),
         Decimal(0),
     )
-    dust_risk = Decimal(0)
+    dust_exact = Decimal(0)
     for dust in snapshot.dust:
-        instrument = snapshot.instrument(dust.symbol)
-        point = valuation_price(instrument, 1, at, params, trace)
-        if not (point.value is not None):
-            raise RuntimeError("broken invariant: point.value is not None")
-        dust_risk += dust.q_dust * point.value
-    exact_sum += reserved + dust_risk
-    total = up18(exact_sum, reason="r_total", trace=trace) if known else None
+        point = valuation_price(snapshot.instrument(dust.symbol), 1, at, params, trace)
+        if point.value is None:
+            raise RuntimeError("broken invariant: spot price")
+        dust_exact += dust.q_dust * point.value
+    total_exact = (
+        sum((risk.value_exact for risk in risks), Decimal(0)) + reserved + dust_exact  # type: ignore[misc]
+        if known
+        else None
+    )
     return TotalRisk(
         tuple(risks),
         reserved,
-        dust_risk,
-        exact_sum if known else None,
-        total,
+        dust_exact,
+        up18(dust_exact, reason="r_polvo", trace=trace),
+        total_exact,
+        up18(total_exact, reason="r_total", trace=trace) if total_exact is not None else None,
         quality,
         tuple(flags),
+        params.version,
+        params.fingerprint(),
     )
 
 
 def _position_funding(
     snapshot: Snapshot,
-    position: object,
-    direction: int,
+    position: FuturesPosition,
     quantity: Decimal,
     price: Decimal,
-    stop: Decimal,
     params: RiskParameters,
-) -> tuple[Decimal, Quality, tuple[str, ...]]:
-    instrument = snapshot.instrument(position.symbol)  # type: ignore[attr-defined]
+) -> ProjectedFunding:
+    instrument = snapshot.instrument(position.symbol)
     metadata = instrument.metadata
-    if not (isinstance(metadata, FuturesMetadata)):
-        raise RuntimeError("broken invariant: isinstance(metadata, FuturesMetadata)")
+    if not isinstance(metadata, FuturesMetadata):
+        raise RuntimeError("broken invariant: futures metadata")
     if instrument.funding is None:
-        return Decimal(0), "cota_inferior", ("funding_ausente",)
-    family = position.family  # type: ignore[attr-defined]
-    t_max = params.t_max_seconds.get(family)
+        return ProjectedFunding(Decimal(0), None, None, None, "cota_inferior", ("funding_ausente",))
+    t_max = params.t_max_seconds.get(position.family)
     if t_max is None:
-        return Decimal(0), "cota_inferior", (f"parametro_ausente: t_max[{family}]",)
-    rate = funding_mod.projected_rate(instrument.funding, metadata, direction, snapshot.at, params)
+        flag = f"parametro_ausente: t_max[{position.family}]"
+        return ProjectedFunding(Decimal(0), None, None, None, "cota_inferior", (flag,))
+    rate = funding_mod.projected_rate(
+        instrument.funding, metadata, position.direction, snapshot.at, params
+    )
     if rate.rate is None:
-        return Decimal(0), "cota_inferior", (rate.reason,)
+        return ProjectedFunding(
+            Decimal(0), None, None, rate.reason, "cota_inferior", (rate.reason,)
+        )
     count = funding_mod.settlement_count(
         instrument.funding,
         snapshot.at,
-        position.opened_at,  # type: ignore[attr-defined]
+        position.opened_at,
         timedelta(seconds=t_max),
-        position.funding_booked_through,  # type: ignore[attr-defined]
+        position.funding_booked_through,
     )
-    value = funding_mod.projected_funding(count.n_f, rate.rate, quantity, max(price, stop))
-    return value, count.quality, count.flags
+    value = funding_mod.projected_funding(count.n_f, rate.rate, quantity, max(price, position.stop))
+    flags = count.flags + ((f"rho_proy={rate.reason}",) if rate.reason != "normal" else ())
+    return ProjectedFunding(value, count.n_f, rate.rate, rate.reason, count.quality, flags)
 
 
 @dataclass(frozen=True)

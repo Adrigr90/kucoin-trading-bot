@@ -13,6 +13,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError, model_validator
 
+from kbot.risk.quantize import significant_scale
+
 Market = Literal["SPOT", "FUTURES"]
 
 
@@ -27,10 +29,10 @@ def _finite(value: Decimal) -> Decimal:
 
 
 def _scale18(value: Decimal) -> Decimal:
+    """At most 18 significant decimals; trailing zeros do not count (F4E2-17)."""
     _finite(value)
-    exponent = value.as_tuple().exponent
-    if isinstance(exponent, int) and exponent < -18:
-        raise ValueError("at most 18 decimals")
+    if significant_scale(value) > 18:
+        raise ValueError("at most 18 significant decimals")
     return value
 
 
@@ -221,6 +223,23 @@ class Funding(_Frozen):
     settlements: tuple[Settlement, ...]
     calendar: FundingCalendar
 
+    @model_validator(mode="after")
+    def _one_per_instant(self) -> Funding:
+        """An exact repetition is one settlement; two different ones at the same instant are a
+        contradiction (F4E2-19)."""
+        seen: dict[datetime, Settlement] = {}
+        for settlement in self.settlements:
+            other = seen.get(settlement.at)
+            if other is not None and other != settlement:
+                raise ValueError(f"two different settlements at {settlement.at.isoformat()}")
+            seen[settlement.at] = settlement
+        return self
+
+    def unique_settlements(self) -> tuple[Settlement, ...]:
+        """The logical settlements: each instant once, in order."""
+        by_instant = {settlement.at: settlement for settlement in self.settlements}
+        return tuple(by_instant[moment] for moment in sorted(by_instant))
+
 
 class Instrument(_Frozen):
     market: Market
@@ -354,6 +373,40 @@ class Snapshot(_Frozen):
                     raise ValueError(f"{instrument.symbol} {name} observed after at")
             if instrument.atr_1m is not None and instrument.atr_1m.observed_at > self.at:
                 raise ValueError(f"{instrument.symbol} atr observed after at")
+            if any(close.hour > self.at for close in instrument.hourly_closes):
+                raise ValueError(f"{instrument.symbol} hourly close after at")
+            if instrument.funding is not None:
+                funding = instrument.funding
+                if any(s.at > self.at for s in funding.settlements):
+                    raise ValueError(f"{instrument.symbol} settlement observed after at")
+                if funding.next_rate is not None and funding.next_rate.obtained_at > self.at:
+                    raise ValueError(f"{instrument.symbol} next rate obtained after at")
+                if funding.calendar.history_from > self.at:
+                    raise ValueError(f"{instrument.symbol} calendar history starts after at")
+
+        # identities and times (F4E2-19 and F4E2-20): only the calendar may look ahead
+        ids = [p.position_id for p in (*self.spot_positions, *self.futures_positions)]
+        if len(ids) != len(set(ids)):
+            raise ValueError("position_id repeated")
+        reservation_ids = [r.reservation_id for r in self.reservations]
+        if len(reservation_ids) != len(set(reservation_ids)):
+            raise ValueError("reservation_id repeated")
+        dust_keys = [(d.asset, d.symbol) for d in self.dust]
+        if len(dust_keys) != len(set(dust_keys)):
+            raise ValueError("dust repeated")
+        for position in (*self.spot_positions, *self.futures_positions):
+            if position.opened_at > self.at:
+                raise ValueError(f"{position.position_id} opened after at")
+            triggered = position.stop_triggered_at
+            if triggered is not None and not position.opened_at <= triggered <= self.at:
+                raise ValueError(f"{position.position_id} stop triggered outside [opened_at, at]")
+        for position in self.futures_positions:
+            if position.funding_booked_through > self.at:
+                raise ValueError(f"{position.position_id} funding booked after at")
+        if self.references is not None and (
+            self.references.cutoff_at > self.at or self.references.peak_at > self.at
+        ):
+            raise ValueError("references after at")
 
         def market_of(symbol: str, market: Market) -> None:
             instrument = by_symbol.get(symbol)

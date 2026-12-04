@@ -91,7 +91,9 @@ def test_a_lower_bound_in_one_instrument_blocks_entries_in_another_and_recovers(
 def test_a_crossed_stop_keeps_risk_and_tau_beyond_the_table_is_a_lower_bound() -> None:
     instrument = spot_instrument(bid="2900", ask="2900.1")
     recent = spot_position(stop="2940", stop_triggered_at=AT - timedelta(seconds=30))
-    old = spot_position(stop="2940", stop_triggered_at=AT - timedelta(hours=2))
+    old = spot_position(
+        stop="2940", stop_triggered_at=AT - timedelta(hours=2), opened_at=AT - timedelta(hours=3)
+    )
     for position, inside in ((recent, True), (old, False)):
         snap = snapshot((instrument,), spot_positions=(position,))
         valuation, p, trace = _value(snap)
@@ -156,7 +158,7 @@ def test_the_measures_change_nothing() -> None:
         )
         valuation, p, trace = _value(snap)
         risk = total_risk(snap, valuation, p, trace)
-        results.append((valuation, risk.exact_total))
+        results.append((valuation, risk.total_exact))
         couplings(snap)
         exposure_by_base(snap, valuation)
     assert results[0] == results[1]
@@ -181,13 +183,14 @@ def test_the_peak_ignores_stale_prices_and_the_references_at_their_borders() -> 
 
 def _no_double_count(
     position_q: str, price_before: str, price_after: str, *, mutant: bool
-) -> Decimal:
-    """Δ(PnL - R_total) for a spot position whose price moves without crossing the stop."""
+) -> tuple[Decimal, Decimal]:
+    """Δ(PnL - R_total) for a spot position whose price moves without crossing the stop:
+    the exact change and the change of the operating (rounded) values."""
     p = params(s_min=D("0.0015"), kappa=D("1"))
-    values = []
+    exact_values, operating_values = [], []
     for price in (price_before, price_after):
         instrument = spot_instrument(
-            bid=price, ask=price, atr=None, instrument_book=book(price, price)
+            bid=price, ask=price, atr=0.25, instrument_book=book(price, price)
         )
         snap = snapshot(
             (instrument,), cash="0", spot_positions=(spot_position(q=position_q, stop="100"),)
@@ -195,16 +198,23 @@ def _no_double_count(
         valuation, _, trace = _value(snap, p)
         risk = total_risk(snap, valuation, p, trace)
         with accounting():
-            e = valuation.e_prudent
+            e = valuation.e_prudent_exact
             if mutant:
-                e = e - (risk.positions[0].value - D(0))  # subtracts the open risk twice
-            values.append(e - risk.exact_total)
+                e = e - risk.positions[0].value_exact  # subtracts the open risk twice
+            exact_values.append(e - risk.total_exact)
+            operating_values.append(valuation.e_prudent - risk.total)
     with accounting():
-        return values[1] - values[0]
+        return (
+            exact_values[1] - exact_values[0],
+            operating_values[1] - operating_values[0],
+        )
 
 
 def test_no_double_count_exact_and_a_mutant_fails() -> None:
     q = "0.123456789012345678"
-    assert _no_double_count(q, "101", "101.000000000000000001", mutant=False) == 0
-    assert _no_double_count(q, "101", "105", mutant=False) == 0
-    assert _no_double_count(q, "101", "105", mutant=True) != 0
+    for after in ("101.000000000000000001", "105"):
+        exact_change, operating_change = _no_double_count(q, "101", after, mutant=False)
+        assert exact_change == 0
+        assert abs(operating_change) <= D("2E-18")  # one rounding of equity and one of risk
+    mutant_change, _ = _no_double_count(q, "101", "105", mutant=True)
+    assert mutant_change != 0

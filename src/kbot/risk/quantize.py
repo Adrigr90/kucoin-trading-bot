@@ -14,9 +14,11 @@ text of any scale, or an exact fraction for a quotient, because the canonical am
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from math import gcd
 
@@ -37,6 +39,20 @@ def exact[**P, R](function: Callable[P, R]) -> Callable[P, R]:
 UP = ROUND_CEILING
 DOWN = ROUND_FLOOR
 SCALE_18 = Decimal("1E-18")
+
+
+def significant_scale(value: Decimal) -> int:
+    """Decimals that carry a significant digit: ``18.18487...0685000000`` has 18 (F4E2-17)."""
+    _, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):
+        raise ValueError("value must be finite")
+    mantissa = int("".join(map(str, digits)) or "0")
+    if mantissa == 0:
+        return 0
+    while mantissa % 10 == 0:
+        mantissa //= 10
+        exponent += 1
+    return -exponent if exponent < 0 else 0
 
 
 def exact_text(value: Decimal) -> str:
@@ -82,6 +98,31 @@ class Trace:
 
     def to_json(self) -> list[dict[str, str]]:
         return [event.to_json() for event in self.roundings]
+
+
+def to_record(value: object, name: str = "") -> object:
+    """A result as JSON-ready data for F4-E3 to store as it is (F4-A11, F4E2-16, F4E2-23).
+
+    Operating amounts go in the canonical form of §5.7, which refuses more than 18 decimals; a
+    field whose name ends in ``_exact`` is a diagnostic and goes as exact text of any scale.
+    """
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, Decimal):
+        return exact_text(value) if name.endswith("_exact") else to_canonical(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, TraceRounding):
+        return value.to_json()
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {
+            f.name: to_record(getattr(value, f.name), f.name) for f in dataclasses.fields(value)
+        }
+    if isinstance(value, tuple | list):
+        return [to_record(item, name) for item in value]
+    if isinstance(value, dict):
+        return {str(key): to_record(item, name) for key, item in value.items()}
+    raise TypeError(f"cannot record {type(value).__name__}")
 
 
 def quantize(value: Decimal, step: Decimal, rounding: str, *, reason: str, trace: Trace) -> Decimal:

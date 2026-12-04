@@ -1835,7 +1835,7 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **No fija** los valores de los parámetros: eso es F4-E4.
 - **No construye la foto** ni guarda nada: eso es la F5.
 
-#### 6.9.17 Implementado en F4-E2 [código del 4 dic 2026, rama `fase-4-e2`, **pendiente de revisión**; nivel a fondo]
+#### 6.9.17 Implementado en F4-E2 [código del 4 dic 2026, rama `fase-4-e2`. Primera revisión del código en `7388fd7`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E2-15 a F4E2-25 corregidos aquí. **Pendiente de la segunda revisión**; nivel a fondo]
 
 **Dónde:** `src/kbot/risk/`, con los módulos de §6.9.1, y las pruebas de §6.9.15 en `tests/unit/risk/`: 95 pruebas, con las propiedades de Hypothesis.
 
@@ -1843,12 +1843,28 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **Las entradas de los casos de referencia.** El ATR llega en coma flotante y entra por su valor binario exacto (§6.9.4). 1,47, 29,55 y 30,45 no son exactos en binario, y darían cifras distintas de las de §6.9.14. Por eso los casos usan $k_{ATR}$ = 0,48 con $ATR_{1m}$ = 1,53125, 30,78125 y 31,71875, que sí son exactos. Los productos $k_{ATR}\cdot ATR$ (0,735, 14,775 y 15,225) y todos los resultados son los mismos.
 - **El diferencial y el ATR que faltan:**
   - una entrada necesita bid y ask frescos y un ATR; sin ellos, no hay cantidad;
-  - en una posición abierta, un diferencial que no es fresco o un ATR que falta se omiten, como un libro no válido, y actúa el suelo $s_{min}$. La traza lo marca (`diferencial_no_fresco`, `atr_ausente`).
+  - en una posición abierta, un diferencial que no es fresco o un ATR que falta se omiten, y **la estimación pasa a `cota_inferior`** (F4E2-15): se propaga a la cuenta y bloquea los aumentos de riesgo, como §6.9.10. Solo un libro no válido deja el suelo $s_{min}$ como estimación completa, por la regla de §6.2.2. La traza lo marca (`diferencial_no_fresco`, `atr_ausente`, `libro_no_valido`).
 - **$L^{est}$ en Spot.** La peor salida es $P_s\,(1-(g+s_x^{est}))$, sin $b_d$, que es del mark de Futures. Por eso una entrada de Spot también necesita su $g_{1m}$. El slippage de estrés está en el precio de la peor salida, y a ese precio solo se añade la comisión, para no contarlo dos veces.
 - **Un precio de valoración de 0** (Spot más allá de $\tau_{indet}$) da un riesgo futuro igual al funding proyectado, 0 en Spot, sin evaluar el slippage, que dividiría por 0 (F4-AL-05).
 - **La comprobación de que la cantidad es la mayor.** La bisección devuelve `next_step_fits`: si la cantidad siguiente cabría. Las pruebas exigen que sea falso.
 - **$\tau_{pend}$** se cuenta en segundos enteros, hacia arriba.
 - **Los redondeos** de `kbot.core.decimal` siguen escribiendo su suceso en el registro del proceso, además de la traza.
+
+**Correcciones de la primera revisión del código (F4E2-15 a F4E2-25):**
+- **F4E2-15:** un diferencial que no es fresco o un ATR ausente hacen `cota_inferior` la estimación de una posición, y eso bloquea las entradas en cualquier instrumento.
+- **F4E2-16:** cada resultado separa el valor exacto (`*_exact`, texto exacto en el registro) del importe operativo cuantizado: $C^{est}$, $R^{ab}$, el polvo, $R_{total}$ y las equities actuales. `to_record` convierte cualquier resultado en datos que la forma canónica acepta enteros.
+- **F4E2-17:** la escala se mide por los decimales significativos, y los ceros finales no cuentan.
+- **F4E2-18:** la tasa siguiente se contrasta con la secuencia completa. Una ya pasada está caducada, y se trata como tasa no válida, con el tope; no es un cambio de calendario.
+- **F4E2-19:** se rechazan las identidades repetidas: posiciones, reservas y polvo. Una liquidación repetida exactamente cuenta una vez, y dos distintas en el mismo instante son un error de forma.
+- **F4E2-20:** las observaciones, las aperturas, los disparos, las marcas de contabilización y las referencias no pueden ser posteriores a `at`. Solo el calendario mira adelante.
+- **F4E2-21:** el número de pasos sale de un suelo con aritmética entera exacta, también con pasos que no son potencias de diez. La bisección se compara con una enumeración independiente.
+- **F4E2-22:** $E_0$ y el pico solo se toman de una valoración `determinable`.
+- **F4E2-23:** `Sizing` y `OpenRisk` son el registro tipado completo, con:
+  - los términos del slippage de entrada y de salida, las cotas evaluadas y la condición que limita (`riesgo`, `dinero`, `profundidad_o_datos` o el máximo que la fija);
+  - el motivo de $\rho^{proy}$, también cuando la entrada pasa con el tope;
+  - las versiones y huellas de los parámetros, de los límites y de los metadatos, y los redondeos.
+- **F4E2-24:** la exposición por activo base calcula en el contexto contable, sea cual sea el de quien llama.
+- **F4E2-25:** los mapas de los parámetros no admiten cambios, tampoco los anidados.
 
 ## 7. Simulador
 
@@ -5308,3 +5324,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **F4E2-13 y F4E2-14, corregidos** (§6.9.6). La ventana de $W_\rho$ se comprueba aparte: sin su historia, $\rho^{proy}=cap_{abs}$ con `ventana_sin_historia`, sin reducir nunca el denominador. Al contabilizar, el margen y el resultado cambian en $-\varphi_k$, con las cuatro combinaciones de dirección y signo | Claude |
 | 4 dic 2026 | **Cuarta revisión del diseño de F4-E2 (commit `22a0558`): APROBADO.** F4E2-13 y F4E2-14, RESUELTOS, y se mantienen los cierres de F4E2-01 a F4E2-12. El código se revisa aparte | Revisor |
 | 4 dic 2026 | **Código de F4-E2** (§6.9.17; rama `fase-4-e2`, pendiente de revisión; nivel a fondo): `kbot.risk` (foto, parámetros, cuantización y traza, costes y comisiones, funding, valoración, cantidad, modelo de liquidación, riesgo y capacidades, referencias, cierres y medidas) con 95 pruebas, entre ellas RC9 a RC13 y RC17 a RC22, la pureza y las propiedades. Los casos de referencia usan ATR exactos en binario, con los mismos resultados | Claude |
+| 4 dic 2026 | **Primera revisión del código de F4-E2 (commit `7388fd7`): APROBABLE CON CORRECCIONES DE CÓDIGO.** Acepta los ATR sintéticos, $L^{est}$ en Spot, $P^{val}=0$ y el techo de $\tau_{pend}$. **F4E2-15** a **F4E2-23** (MEDIOS): los costes incompletos seguían completos, había importes sin cuantizar, la escala rechazaba ceros finales, una tasa caducada parecía un cambio de calendario, se admitían duplicados y observaciones futuras, la bisección podía lanzar `Inexact`, las referencias aceptaban una valoración inválida y faltaba la traza completa. **F4E2-24** y **F4E2-25** (BAJOS): el contexto decimal de la exposición y los mapas de parámetros mutables | Revisor |
+| 4 dic 2026 | **F4E2-15 a F4E2-25, corregidos** (§6.9.17), con 21 pruebas nuevas, una por hallazgo y caso; 116 en total | Claude |

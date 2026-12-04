@@ -56,15 +56,21 @@ def cap_abs(metadata: FuturesMetadata) -> Decimal | None:
 
 
 def calendar_changed(funding: Funding, at: datetime) -> bool:
-    """A settlement observed, or the next ``fundingTime``, outside the expected sequence."""
+    """A settlement observed, or the next ``fundingTime``, outside the expected sequence.
+
+    Membership is checked against the whole sequence, not against the future: a next rate that
+    is already past ``at`` is stale (``projected_rate`` caps it as not valid), not a change of
+    calendar (F4E2-18).
+    """
     calendar = funding.calendar
     expected = set(instants(calendar, calendar.history_from, at + _TICK))
-    for settlement in funding.settlements:
+    for settlement in funding.unique_settlements():
         if calendar.history_from <= settlement.at <= at and settlement.at not in expected:
             return True
-    if funding.next_rate is not None:
-        upcoming = instants(calendar, at + _TICK, funding.next_rate.funding_time + _TICK)
-        if funding.next_rate.funding_time not in upcoming:
+    nxt = funding.next_rate
+    if nxt is not None and nxt.funding_time >= calendar.history_from:
+        sequence = instants(calendar, calendar.history_from, nxt.funding_time + _TICK)
+        if nxt.funding_time not in sequence:
             return True
     return False
 
@@ -72,7 +78,7 @@ def calendar_changed(funding: Funding, at: datetime) -> bool:
 def q95(funding: Funding, at: datetime, window: timedelta) -> Decimal | None:
     """Nearest-rank 95th percentile of |rho| of the accepted settlements of ``[at - W, at)``."""
     values = sorted(
-        abs(s.rate) for s in funding.settlements if s.accepted and at - window <= s.at < at
+        abs(s.rate) for s in funding.unique_settlements() if s.accepted and at - window <= s.at < at
     )
     if not values:
         return None
@@ -108,7 +114,7 @@ def projected_rate(
         return RateProjection(None, "tope_funding_ausente", None, percentile, False, 0, 0)
 
     expected = set(instants(calendar, at - window, at))
-    accepted = sum(1 for s in funding.settlements if s.accepted and s.at in expected)
+    accepted = sum(1 for s in funding.unique_settlements() if s.accepted and s.at in expected)
     next_valid = False
     nxt = funding.next_rate
     if nxt is not None and nxt.accepted:

@@ -12,6 +12,7 @@ from datetime import timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 
 from kbot.core.decimal import quantize_scale
+from kbot.risk.quantize import exact
 from kbot.risk.snapshot import FuturesMetadata, HourlyClose, Snapshot
 from kbot.risk.valuation import Valuation
 
@@ -98,6 +99,7 @@ def couplings(snapshot: Snapshot) -> tuple[Coupling, ...]:
     return tuple(out)
 
 
+@exact  # independent of the caller's decimal context (F4E2-24)
 def exposure_by_base(snapshot: Snapshot, valuation: Valuation) -> dict[tuple[str, int], Decimal]:
     """The sum of ``X·P^val`` by base asset and direction (D34), as a diagnostic."""
     prices = {value.position_id: value.price.value for value in valuation.positions}

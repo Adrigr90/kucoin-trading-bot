@@ -223,7 +223,7 @@ def test_rc10_partial_close_identity() -> None:
         trace = Trace()
         valuation = value_account(snap, p, LIMITS, trace)
         risk = total_risk(snap, valuation, p, trace)
-        states.append((valuation.e_prudent, risk.positions[0].value, risk.exact_total))
+        states.append((valuation.e_prudent, risk.positions[0].value, risk.total_exact))
     (e_before, r_before, total_before), (e_after, r_after, total_after) = states
     assert r_before == D("20.472")
     assert r_after == D("12.2832")

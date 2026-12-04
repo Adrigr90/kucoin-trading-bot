@@ -8,20 +8,35 @@ from __future__ import annotations
 
 import hashlib
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, model_validator
 
 from kbot.core.jcs import canonicalize
+from kbot.risk.quantize import significant_scale
 
 
 def _rate(value: Decimal) -> Decimal:
     if not value.is_finite() or value < 0:
         raise ValueError("must be a finite decimal >= 0")
-    exponent = value.as_tuple().exponent
-    if isinstance(exponent, int) and exponent < -18:
-        raise ValueError("at most 18 decimals")
+    if significant_scale(value) > 18:
+        raise ValueError("at most 18 significant decimals")
     return value
+
+
+class FrozenMap(dict):  # type: ignore[type-arg]
+    """A dict that refuses every change, so a parameter set cannot drift from its fingerprint
+    (F4E2-25)."""
+
+    def _refuse(self, *args: Any, **kwargs: Any) -> NoReturn:
+        raise TypeError("a parameter set is immutable")
+
+    __setitem__ = __delitem__ = __ior__ = _refuse  # type: ignore[assignment]
+    clear = pop = popitem = setdefault = update = _refuse  # type: ignore[assignment]
+
+
+def _freeze(value: dict) -> FrozenMap:  # type: ignore[type-arg]
+    return FrozenMap(value)
 
 
 Rate = Annotated[Decimal, AfterValidator(_rate)]
@@ -58,8 +73,8 @@ class SpotFeeTable(_Frozen):
 
     source: str
     fetched_at: str
-    class_rates: dict[Literal["A", "B", "C"], Rate]
-    pairs: dict[str, PairFee]
+    class_rates: Annotated[dict[Literal["A", "B", "C"], Rate], AfterValidator(_freeze)]
+    pairs: Annotated[dict[str, PairFee], AfterValidator(_freeze)]
 
 
 class RiskParameters(_Frozen):
@@ -69,8 +84,8 @@ class RiskParameters(_Frozen):
     s_min: Rate
     kappa: Rate
     k_atr: Rate
-    b_d: dict[str, SideValues]
-    g_1m: dict[str, Rate]
+    b_d: Annotated[dict[str, SideValues], AfterValidator(_freeze)]
+    g_1m: Annotated[dict[str, Rate], AfterValidator(_freeze)]
     m_safe: Rate
     g_tau: tuple[GTauPoint, ...]
     g_val: Rate
@@ -80,7 +95,7 @@ class RiskParameters(_Frozen):
     tau_indet_seconds: int
     w_rho_seconds: int
     c_min_pct: Rate
-    t_max_seconds: dict[str, int]
+    t_max_seconds: Annotated[dict[str, int], AfterValidator(_freeze)]
     spot_fee_table: SpotFeeTable
     reservation_ttl_seconds: int
     tau_exec_seconds: int

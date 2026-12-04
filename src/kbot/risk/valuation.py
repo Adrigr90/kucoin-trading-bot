@@ -15,7 +15,7 @@ from typing import Literal
 from kbot.limits import RiskLimits
 from kbot.risk.costs import Quality, exit_cost, exit_side, slippage, stress_exit, taker_fee
 from kbot.risk.params import RiskParameters
-from kbot.risk.quantize import DOWN, UP, Trace, down18, exact, quantize
+from kbot.risk.quantize import DOWN, UP, Trace, down18, exact, quantize, up18
 from kbot.risk.snapshot import FuturesMetadata, FuturesPosition, Instrument, Quote, Snapshot
 
 Regime = Literal["fresco", "antiguo", "contingencia", "indeterminado"]
@@ -80,10 +80,14 @@ def futures_value(position: FuturesPosition, multiplier: Decimal, price: Decimal
 
 @dataclass(frozen=True)
 class PositionValue:
+    """``closing_cost`` is the operating amount (up to 18 decimals, up); ``closing_cost_exact``
+    is the exact value that the derived magnitudes consume (F4E2-16)."""
+
     position_id: str
     symbol: str
     quantity: Decimal
     price: PricePoint
+    closing_cost_exact: Decimal
     closing_cost: Decimal
     quality: Quality
     flags: tuple[str, ...] = field(default=())
@@ -91,7 +95,12 @@ class PositionValue:
 
 @dataclass(frozen=True)
 class Valuation:
+    """The ``*_exact`` fields feed the references and the capacities; ``e_market`` and
+    ``e_prudent`` are the current operating values, rounded down (§6.9.4)."""
+
     state: EquityState
+    e_market_exact: Decimal | None
+    e_prudent_exact: Decimal | None
     e_market: Decimal | None
     e_prudent: Decimal | None
     e_liq: Decimal | None
@@ -166,9 +175,17 @@ def value_account(
         closing_total += cost
         if cost_quality == "cota_inferior":
             quality = "cota_inferior"
+            flags.extend(f"{spot.symbol}:{flag}" for flag in cost_flags)
         values.append(
             PositionValue(
-                spot.position_id, spot.symbol, spot.q, point, cost, cost_quality, cost_flags
+                spot.position_id,
+                spot.symbol,
+                spot.q,
+                point,
+                cost,
+                up18(cost, reason="c_est", trace=trace),
+                cost_quality,
+                cost_flags,
             )
         )
 
@@ -206,6 +223,7 @@ def value_account(
                     quantity,
                     point,
                     Decimal(0),
+                    Decimal(0),
                     "cota_inferior",
                     ("no_determinable",),
                 )
@@ -218,6 +236,7 @@ def value_account(
         closing_total += cost
         if cost_quality == "cota_inferior":
             quality = "cota_inferior"
+            flags.extend(f"{position.symbol}:{flag}" for flag in cost_flags)
         values.append(
             PositionValue(
                 position.position_id,
@@ -225,6 +244,7 @@ def value_account(
                 quantity,
                 point,
                 cost,
+                up18(cost, reason="c_est", trace=trace),
                 cost_quality,
                 cost_flags,
             )
@@ -238,9 +258,12 @@ def value_account(
         state = "determinable"
 
     if state != "determinable":
+        market = e_market if market_known else None
         return Valuation(
             state,
-            e_market if market_known else None,
+            market,
+            None,
+            down18(market, reason="e_mercado", trace=trace) if market is not None else None,
             None,
             None,
             None,
@@ -252,10 +275,13 @@ def value_account(
     e_liq_exact = e_prudent - closing_total
     e_liq = down18(e_liq_exact, reason="e_liq", trace=trace)
     r_max = down18(e_liq_exact * limits.max_risk_per_trade_pct / 100, reason="r_max", trace=trace)
+    market = e_market if market_known else None
     return Valuation(
         state,
-        e_market if market_known else None,
+        market,
         e_prudent,
+        down18(market, reason="e_mercado", trace=trace) if market is not None else None,
+        down18(e_prudent, reason="e_prudente", trace=trace),
         e_liq,
         r_max,
         tuple(values),

@@ -84,8 +84,10 @@ def slippage(
     """``s^mod(X)`` evaluated at ``price`` on ``side`` of the book (§6.9.5).
 
     For an entry, a quantity beyond the visible depth is not admissible (value None) and the
-    entry needs a fresh spread and an ATR. For an open position the impact uses what is visible
-    and the result is a lower bound (``cota_inferior``), which F4-E3 propagates (§6.9.10).
+    entry needs a fresh spread and an ATR. For an open position the impact uses what is visible,
+    and a stale spread or a missing ATR is left out; each of those makes the result a lower
+    bound (``cota_inferior``), which F4-E3 propagates (§6.9.10, F4E2-15). Only an invalid book
+    keeps the floor ``s_min`` of §6.2.2 as a complete estimate.
     """
     flags: list[str] = []
     quality: Quality = "completa"
@@ -110,6 +112,8 @@ def slippage(
         flags.append("diferencial_no_fresco")
         if for_entry:
             return Slippage(None, None, None, None, quality, tuple(flags))
+        # without a fresh spread the cost is only a lower bound (F4E2-15)
+        quality = "cota_inferior"
 
     impact_term: Decimal | None = None
     if instrument.book.valid:
@@ -145,6 +149,8 @@ def slippage(
         flags.append("atr_ausente")
         if for_entry:
             return Slippage(None, spread_term, impact_term, None, quality, tuple(flags))
+        # without the ATR the cost is only a lower bound (F4E2-15)
+        quality = "cota_inferior"
 
     terms = [t for t in (spread_term, impact_term, atr_term) if t is not None]
     value = max(terms) if terms else Decimal(0)

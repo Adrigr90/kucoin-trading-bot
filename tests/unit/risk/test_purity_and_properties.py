@@ -204,7 +204,7 @@ def test_risk_is_positive_with_a_price_and_the_result_is_deterministic(bid, dist
         trace = Trace()
         valuation = value_account(snap, p, LIMITS, trace)
         risk = total_risk(snap, valuation, p, trace)
-        outcomes.append((risk.exact_total, trace.to_json()))
+        outcomes.append((risk.total_exact, trace.to_json()))
         for open_risk in risk.positions:
             assert open_risk.value is not None and open_risk.value > 0
     assert outcomes[0] == outcomes[1]

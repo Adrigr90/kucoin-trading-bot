@@ -1,0 +1,630 @@
+"""The risk states and the evaluation without an intent (spec 02 §6.10.1 to §6.10.7).
+
+``evaluar`` is pure: it takes the snapshot, the saved state (or the declared absence of one), the
+owner's pending actions, the parameters and the limits, and returns the next state, the active
+blocks, the day's measures, the result of each action and the effects for F5. F5 saves the state
+and carries out the effects in the same transaction; this module saves nothing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict
+
+from kbot.limits import RiskLimits
+from kbot.risk import funding as funding_mod
+from kbot.risk import liquidation
+from kbot.risk.costs import taker_fee
+from kbot.risk.exposure import Capacities, TotalRisk, capacities, total_risk
+from kbot.risk.params import RiskParameters
+from kbot.risk.quantize import Trace, exact, up18
+from kbot.risk.references import day_measures, drawdown, next_peak
+from kbot.risk.snapshot import FuturesMetadata, Instant, Snapshot
+from kbot.risk.valuation import Valuation, regime, value_account
+
+Mode = Literal["normal", "sombra", "suspendidas", "detenidas"]
+ActionKind = Literal["reiniciar_pico", "reanudar_tras_dd", "reanudar_parada", "restablecer_estado"]
+
+WATCHDOG_LIMIT = timedelta(seconds=60)  # 02 §4.2
+
+
+def _finite(value: Decimal) -> Decimal:
+    if not value.is_finite():
+        raise ValueError("must be finite")
+    return value
+
+
+ExactAmount = Annotated[Decimal, AfterValidator(_finite)]
+
+
+class RiskState(BaseModel):
+    """What persists between evaluations (§6.10.2). F5 saves it and gives it back."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    cutoff_at: Instant | None
+    e0_exact: ExactAmount | None
+    e0_at: Instant | None
+    e0_degraded: bool
+    peak_exact: ExactAmount | None
+    peak_at: Instant | None
+    peak_floor_exact: ExactAmount | None
+    daily_limit_until: Instant | None
+    halt_dd_since: Instant | None
+    general_stop_since: Instant | None
+    pending_owner_request: str | None
+    unreliable: bool
+    run_id: str | None
+    active_blocks: tuple[str, ...]
+    strategy_mode: Mode
+    liquidation_failing: tuple[str, ...]
+    version: int
+
+
+class OwnerAction(BaseModel):
+    """An action of the owner, already authenticated and audited by F5 and F7 (§6.10.6)."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    kind: ActionKind
+    audit_id: str
+    restored: RiskState | None = None
+
+
+@dataclass(frozen=True)
+class InvalidSnapshot:
+    """A snapshot that F5 could not build with its form (``SnapshotError``)."""
+
+    at: datetime
+    reason: str
+
+
+@dataclass(frozen=True)
+class Effect:
+    kind: str
+    identity: str
+    data: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ActionResult:
+    audit_id: str
+    kind: str
+    applied: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class Measures:
+    drawdown: Decimal | None
+    pnl: Decimal | None
+    loss: Decimal | None
+    excess_over_daily_limit: Decimal | None
+    r_total: Decimal | None
+    capacities: Capacities | None
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    at: datetime
+    state: RiskState
+    account_blocks: tuple[str, ...]
+    instrument_blocks: tuple[tuple[str, tuple[str, ...]], ...]
+    measures: Measures
+    actions: tuple[ActionResult, ...]
+    effects: tuple[Effect, ...]
+    liquidation_checks: tuple[tuple[str, liquidation.LiquidationCheck], ...]
+    valuation: Valuation | None
+    risk: TotalRisk | None
+    flags: tuple[str, ...] = field(default=())
+
+    def blocks_for(self, symbol: str) -> tuple[str, ...]:
+        for name, codes in self.instrument_blocks:
+            if name == symbol:
+                return codes
+        return ()
+
+
+def last_midnight(moment: datetime) -> datetime:
+    return datetime.combine(moment.date(), time(0), tzinfo=UTC)
+
+
+def initial_state(at: datetime, limits: RiskLimits) -> RiskState:
+    """The state of an account that F5 proves new: no limits, the peak and its floor at the
+    initial capital, and E0 pending."""
+    return RiskState(
+        cutoff_at=last_midnight(at),
+        e0_exact=None,
+        e0_at=None,
+        e0_degraded=False,
+        peak_exact=limits.initial_capital_usdt,
+        peak_at=at,
+        peak_floor_exact=limits.initial_capital_usdt,
+        daily_limit_until=None,
+        halt_dd_since=None,
+        general_stop_since=None,
+        pending_owner_request=None,
+        unreliable=False,
+        run_id=None,
+        active_blocks=(),
+        strategy_mode="normal",
+        liquidation_failing=(),
+        version=0,
+    )
+
+
+def lost_state(at: datetime) -> RiskState:
+    """The state when the saved one is lost or broken: nothing is trusted (F4E3-01)."""
+    return RiskState(
+        cutoff_at=last_midnight(at),
+        e0_exact=None,
+        e0_at=None,
+        e0_degraded=False,
+        peak_exact=None,
+        peak_at=None,
+        peak_floor_exact=None,
+        daily_limit_until=None,
+        halt_dd_since=None,
+        general_stop_since=None,
+        pending_owner_request="estado_perdido",
+        unreliable=True,
+        run_id=None,
+        active_blocks=(),
+        strategy_mode="detenidas",
+        liquidation_failing=(),
+        version=0,
+    )
+
+
+def _mode(state: RiskState) -> Mode:
+    """One effective mode, by precedence (F4E3-02)."""
+    if state.general_stop_since is not None or state.unreliable:
+        return "detenidas"
+    if state.halt_dd_since is not None:
+        return "suspendidas"
+    if state.daily_limit_until is not None:
+        return "sombra"
+    return "normal"
+
+
+def _fresh_instrument(instrument, at: datetime, params: RiskParameters) -> bool:  # type: ignore[no-untyped-def]
+    quote = instrument.quotes.bid if instrument.market == "SPOT" else instrument.quotes.mark
+    return regime(quote, at, params) == "fresco"
+
+
+@exact
+def evaluar(
+    foto: Snapshot | InvalidSnapshot,
+    estado: RiskState | Literal["cuenta_nueva", "estado_perdido"],
+    acciones: tuple[OwnerAction, ...],
+    params: RiskParameters,
+    limits: RiskLimits,
+    trace: Trace | None = None,
+) -> Evaluation:
+    """The evaluation of §6.10.3, in its order: form, state, cutoff, actions, valuation, peak,
+    E0, measures, limits and blocks, transitions and effects."""
+    trace = trace if trace is not None else Trace()
+    at = foto.at
+    flags: list[str] = []
+
+    # 2. the state: saved, new (only if F5 proves it) or lost
+    if isinstance(estado, RiskState):
+        previous = estado
+    elif estado == "cuenta_nueva" and isinstance(foto, Snapshot) and foto.health.account_new:
+        previous = initial_state(at, limits)
+    else:
+        previous = lost_state(at)
+        if estado == "cuenta_nueva":
+            flags.append("cuenta_nueva_sin_acreditar")
+    state = previous.model_dump()
+
+    # 1. an invalid snapshot: no valuation; the persistent blocks stay
+    if isinstance(foto, InvalidSnapshot):
+        blocks = sorted({*_persistent_blocks(previous), "foto_invalida"})
+        return _finish(
+            at,
+            previous,
+            state,
+            tuple(blocks),
+            (),
+            Measures(None, None, None, None, None, None),
+            (),
+            (),
+            None,
+            None,
+            [f"foto_invalida: {foto.reason}"],
+            expired=(),
+        )
+
+    # 3. the cutoff
+    cutoff = state["cutoff_at"]
+    next_cutoff = (cutoff + timedelta(days=1)) if cutoff is not None else None
+    if next_cutoff is None or at >= next_cutoff:
+        state["cutoff_at"] = last_midnight(at)
+        state["daily_limit_until"] = None
+        state["e0_exact"] = None
+        state["e0_at"] = None
+        state["e0_degraded"] = False
+
+    # 5. valuation and risk (they do not depend on the state, so they come first)
+    valuation = value_account(foto, params, limits, trace)
+    risk = total_risk(foto, valuation, params, trace) if valuation.state == "determinable" else None
+
+    # 4. the owner's actions, in the order of their audit id
+    results: list[ActionResult] = []
+    for action in sorted(acciones, key=lambda a: a.audit_id):
+        results.append(_apply(action, state, foto, valuation, limits, trace))
+
+    # 6. the peak, only from a reliable one
+    if state["peak_exact"] is not None and not state["unreliable"]:
+        new_peak = next_peak(
+            state["peak_exact"], valuation, limits, floor=state["peak_floor_exact"]
+        )
+        if new_peak != state["peak_exact"]:
+            state["peak_exact"], state["peak_at"] = new_peak, at
+
+    # 7. E0 if pending: the first determinable snapshot of [cutoff, cutoff + τ_max]
+    if state["e0_exact"] is None and not state["unreliable"]:
+        start = state["cutoff_at"]
+        window_end = start + timedelta(seconds=params.tau_max_seconds)
+        if (
+            start <= at <= window_end
+            and valuation.state == "determinable"
+            and valuation.e_market_exact is not None
+        ):
+            state["e0_exact"] = valuation.e_market_exact
+            state["e0_at"] = at
+            state["e0_degraded"] = at > start + timedelta(seconds=params.tau_fresh_seconds)
+
+    # 8. measures: the drawdown needs a reliable peak; the day's ones need E0 (F4E3-14)
+    determinable = valuation.state == "determinable" and valuation.e_prudent_exact is not None
+    dd = None
+    if determinable and state["peak_exact"] is not None and not state["unreliable"]:
+        dd = drawdown(state["peak_exact"], valuation.e_prudent_exact, trace)  # type: ignore[arg-type]
+    pnl = loss = excess = None
+    caps = None
+    if determinable and state["e0_exact"] is not None:
+        day = day_measures(state["e0_exact"], valuation.e_prudent_exact, trace)  # type: ignore[arg-type]
+        pnl, loss = day.pnl, day.loss
+        budget = state["e0_exact"] * limits.max_daily_loss_pct / 100
+        excess = up18(max(Decimal(0), loss - budget), reason="exceso_diario", trace=trace)
+        if risk is not None and risk.total_exact is not None:
+            caps = capacities(
+                state["e0_exact"],
+                valuation.e_prudent_exact,
+                risk.total_exact,  # type: ignore[arg-type]
+                risk.quality,
+                limits,
+                trace,
+            )
+    measures = Measures(dd, pnl, loss, excess, risk.total if risk else None, caps)
+
+    # 9. limits and blocks
+    # the operating loss (rounded up) against the exact budget: it triggers no later (G6)
+    if (
+        loss is not None
+        and loss >= state["e0_exact"] * limits.max_daily_loss_pct / 100
+        and state["daily_limit_until"] is None
+    ):
+        state["daily_limit_until"] = state["cutoff_at"] + timedelta(days=1)
+    if dd is not None and dd >= limits.max_drawdown_pct / 100 and state["halt_dd_since"] is None:
+        state["halt_dd_since"] = at
+        state["pending_owner_request"] = "halt_dd"
+    if (not foto.health.invariants_ok or foto.account.deficit > 0) and state[
+        "general_stop_since"
+    ] is None:
+        state["general_stop_since"] = at
+
+    account = set(_persistent_blocks(RiskState(**state)))
+    if foto.health.run_id != state["run_id"]:
+        if foto.health.reconciled and valuation.all_fresh:
+            state["run_id"] = foto.health.run_id
+        else:
+            account.add("arranque")
+    if not foto.health.reconciled:
+        account.add("no_reconciliado")
+    if valuation.state == "no_determinable":
+        account.add("equity_no_determinable")
+    elif valuation.state == "invalida":
+        account.add("equity_invalida")
+    if valuation.quality != "completa" or (risk is not None and risk.quality != "completa"):
+        account.add("estimacion_incompleta")
+    heartbeat = foto.health.watchdog_heartbeat_at
+    if heartbeat is None or at - heartbeat >= WATCHDOG_LIMIT:
+        account.add("sin_watchdog")
+    watermark = foto.health.stops_watermark_at
+    if watermark is None or at - watermark >= timedelta(seconds=params.tau_exec_seconds):
+        account.add("stops_sin_supervisar")
+    if foto.health.limits_fingerprint != limits.fingerprint():
+        account.add("limites_alterados")
+    if state["e0_exact"] is None:
+        account.add("e0_pendiente")
+
+    instrument_blocks = _instrument_blocks(foto, params)
+    checks, failing = _liquidation_checks(foto, valuation, risk, params, trace)
+    expired = tuple(r for r in foto.reservations if r.kind == "entrada" and r.expires_at <= at)
+    return _finish(
+        at,
+        previous,
+        state,
+        tuple(sorted(account)),
+        instrument_blocks,
+        measures,
+        tuple(results),
+        checks,
+        valuation,
+        risk,
+        flags,
+        expired=expired,
+        failing=failing,
+    )
+
+
+def _persistent_blocks(state: RiskState) -> tuple[str, ...]:
+    blocks = []
+    if state.unreliable:
+        blocks.append("estado_no_fiable")
+    if state.daily_limit_until is not None:
+        blocks.append("limite_diario")
+    if state.halt_dd_since is not None:
+        blocks.append("halt_dd")
+    if state.general_stop_since is not None:
+        blocks.append("parada_general")
+    return tuple(blocks)
+
+
+def _apply(  # type: ignore[no-untyped-def]
+    action: OwnerAction,
+    state: dict,
+    foto: Snapshot,
+    valuation: Valuation,
+    limits: RiskLimits,
+    trace: Trace,
+) -> ActionResult:
+    def result(applied: bool, reason: str) -> ActionResult:
+        return ActionResult(action.audit_id, action.kind, applied, reason)
+
+    if action.kind == "restablecer_estado":
+        if not state["unreliable"]:
+            return result(False, "estado_fiable")
+        if action.restored is None or action.restored.unreliable:
+            return result(False, "estado_reconstruido_no_valido")
+        state.update(action.restored.model_dump())
+        return result(True, "aplicada")
+    if action.kind == "reiniciar_pico":
+        market = valuation.e_market_exact
+        if (
+            valuation.state != "determinable"
+            or not valuation.all_fresh
+            or market is None
+            or market <= 0
+        ):
+            return result(False, "pico_no_valido")
+        state["peak_exact"] = state["peak_floor_exact"] = market
+        state["peak_at"] = foto.at
+        return result(True, "aplicada")
+    if action.kind == "reanudar_tras_dd":
+        if state["halt_dd_since"] is None:
+            return result(False, "sin_halt_dd")
+        if (
+            state["unreliable"]
+            or state["peak_exact"] is None
+            or valuation.state != "determinable"
+            or valuation.e_prudent_exact is None
+        ):
+            return result(False, "dd_no_evaluable")
+        dd = drawdown(state["peak_exact"], valuation.e_prudent_exact, trace)
+        if dd >= limits.max_drawdown_pct / 100:
+            return result(False, "dd_aun_activo")
+        state["halt_dd_since"] = None
+        state["pending_owner_request"] = None
+        return result(True, "aplicada")
+    # reanudar_parada
+    if state["general_stop_since"] is None:
+        return result(False, "sin_parada")
+    if not foto.health.invariants_ok or foto.account.deficit > 0:
+        return result(False, "causa_no_resuelta")
+    state["general_stop_since"] = None
+    return result(True, "aplicada")
+
+
+def _instrument_blocks(
+    foto: Snapshot, params: RiskParameters
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    at = foto.at
+    out = []
+    held = {p.symbol for p in (*foto.spot_positions, *foto.futures_positions)}
+    triggered = {
+        p.symbol for p in (*foto.spot_positions, *foto.futures_positions) if p.stop_triggered_at
+    }
+    reserved = {r.symbol for r in foto.reservations if r.kind == "entrada" and r.expires_at > at}
+    for instrument in foto.instruments:
+        codes = []
+        if not _fresh_instrument(instrument, at, params):
+            codes.append("datos_antiguos")
+        if instrument.symbol in triggered:
+            codes.append("stop_atravesado_pendiente")
+        if instrument.symbol in foto.health.failed_risk_events:
+            codes.append("evento_de_riesgo_fallido")
+        if instrument.funding is not None and funding_mod.calendar_changed(instrument.funding, at):
+            codes.append("calendario_cambiado")
+        if not instrument.book.valid:
+            codes.append("libro_no_valido")
+        if taker_fee(instrument, params).rate is None:
+            codes.append("comision_no_verificada")
+        if instrument.symbol in held or instrument.symbol in reserved:
+            codes.append("ocupado")
+        if codes:
+            out.append((instrument.symbol, tuple(codes)))
+    return tuple(out)
+
+
+def _liquidation_checks(  # type: ignore[no-untyped-def]
+    foto: Snapshot,
+    valuation: Valuation,
+    risk: TotalRisk | None,
+    params: RiskParameters,
+    trace: Trace,
+):
+    """§6.10.7: the condition of §6.3 for each open Futures position, with its own table, its
+    M_act, its F^proy and its s_x^est. Without them it cannot be evaluated, and it fails."""
+    checks = []
+    failing = []
+    prices = {v.position_id: v.price.value for v in valuation.positions}
+    open_risks = {r.position_id: r for r in risk.positions} if risk is not None else {}
+    for position in foto.futures_positions:
+        instrument = foto.instrument(position.symbol)
+        metadata = instrument.metadata
+        if not isinstance(metadata, FuturesMetadata):
+            raise RuntimeError("broken invariant: futures metadata")
+        quantity = position.contracts * metadata.multiplier
+        price = prices.get(position.position_id)
+        sides = params.b_d.get(position.symbol)
+        g = params.g_1m.get(position.symbol)
+        check = liquidation.check(
+            direction=position.direction,
+            entry_notional=position.entry_notional,
+            quantity=quantity,
+            margin=position.margin,
+            projected_funding=(
+                open_risks[position.position_id].funding.value_exact
+                if position.position_id in open_risks
+                else Decimal(0)
+            ),
+            stop=position.stop,
+            tier_value=max(position.opening_value, quantity * price)
+            if price
+            else position.opening_value,
+            tiers=position.risk_tiers,
+            taker_fee_rate=metadata.taker_fee_rate,
+            b_d=sides.for_direction(position.direction) if sides is not None else None,
+            g=g,
+            s_x_est=(
+                open_risks[position.position_id].s_x_est
+                if position.position_id in open_risks
+                else None
+            ),
+            m_safe=params.m_safe,
+            tick=metadata.tick_size,
+            trace=trace,
+        )
+        checks.append((position.position_id, check))
+        if check.holds is not True:
+            failing.append(position.position_id)
+    return tuple(checks), tuple(sorted(failing))
+
+
+def _finish(  # type: ignore[no-untyped-def]
+    at,
+    previous: RiskState,
+    state: dict,
+    account_blocks,
+    instrument_blocks,
+    measures,
+    results,
+    checks,
+    valuation,
+    risk,
+    flags,
+    *,
+    expired,
+    failing=None,
+) -> Evaluation:
+    """Transitions and effects, from the difference between the previous state and the next."""
+    if failing is None:
+        failing = previous.liquidation_failing
+    blocks_now = tuple(
+        sorted({*account_blocks, *(f"{s}:{c}" for s, codes in instrument_blocks for c in codes)})
+    )
+    draft = RiskState(**{**state, "active_blocks": blocks_now, "liquidation_failing": failing})
+    mode = _mode(draft)
+    changed = (
+        blocks_now != previous.active_blocks
+        or mode != previous.strategy_mode
+        or failing != previous.liquidation_failing
+        or {
+            k: v
+            for k, v in state.items()
+            if k not in ("active_blocks", "liquidation_failing", "strategy_mode", "version")
+        }
+        != {
+            k: v
+            for k, v in previous.model_dump().items()
+            if k not in ("active_blocks", "liquidation_failing", "strategy_mode", "version")
+        }
+    )
+    version = previous.version + 1 if changed else previous.version
+    next_state = RiskState(
+        **{
+            **state,
+            "active_blocks": blocks_now,
+            "liquidation_failing": failing,
+            "strategy_mode": mode,
+            "version": version,
+        }
+    )
+    effects: list[Effect] = []
+    before, after = set(previous.active_blocks), set(blocks_now)
+    for code in sorted(after - before):
+        effects.append(Effect("alerta", f"alerta:{code}:aparece:{version}", (("bloqueo", code),)))
+    for code in sorted(before - after):
+        effects.append(
+            Effect("alerta", f"alerta:{code}:desaparece:{version}", (("bloqueo", code),))
+        )
+    for code, since_key in (
+        ("limite_diario", "daily_limit_until"),
+        ("halt_dd", "halt_dd_since"),
+        ("parada_general", "general_stop_since"),
+    ):
+        if code in after and code not in before:
+            started = next_state.model_dump()[since_key]
+            effects.append(
+                Effect("cancelar_reservas", f"cancelar_reservas:{code}:{started.isoformat()}")
+            )
+    if next_state.halt_dd_since is not None and previous.halt_dd_since is None:
+        effects.append(
+            Effect(
+                "peticion_propietario",
+                f"peticion:halt_dd:{next_state.halt_dd_since.isoformat()}",
+                (("opciones", "mantener|cerrar_todo|cerrar_parte"),),
+            )
+        )
+    if (
+        next_state.unreliable
+        and previous.version == 0
+        and not previous.active_blocks
+        and "estado_no_fiable" in after
+    ):
+        effects.append(Effect("peticion_propietario", f"peticion:estado_perdido:{at.isoformat()}"))
+    if mode != previous.strategy_mode:
+        effects.append(Effect("modo_estrategias", f"modo:{mode}:{version}", (("modo", mode),)))
+    for position_id in sorted(set(failing) - set(previous.liquidation_failing)):
+        effects.append(
+            Effect("alerta_liquidacion", f"liquidacion:{position_id}:incumple:{version}")
+        )
+    for position_id in sorted(set(previous.liquidation_failing) - set(failing)):
+        effects.append(Effect("alerta_liquidacion", f"liquidacion:{position_id}:cumple:{version}"))
+    for reservation in expired:
+        effects.append(
+            Effect(
+                "caducar_reserva",
+                f"caducar:{reservation.reservation_id}:{reservation.expires_at.isoformat()}",
+            )
+        )
+    return Evaluation(
+        at=at,
+        state=next_state,
+        account_blocks=tuple(account_blocks),
+        instrument_blocks=tuple(instrument_blocks),
+        measures=measures,
+        actions=tuple(results),
+        effects=tuple(effects),
+        liquidation_checks=tuple(checks),
+        valuation=valuation,
+        risk=risk,
+        flags=tuple(flags),
+    )

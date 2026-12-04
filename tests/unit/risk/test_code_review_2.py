@@ -19,7 +19,6 @@ from kbot.risk.snapshot import (
     Book,
     Dust,
     FuturesMetadata,
-    Health,
     RiskTierTable,
     SnapshotError,
     build_snapshot,
@@ -33,6 +32,7 @@ from tests.unit.risk.support import (
     funding,
     futures_instrument,
     futures_position,
+    healthy,
     params,
     snapshot,
     spot_instrument,
@@ -139,7 +139,7 @@ def test_dust_is_valued_only_with_its_own_pair() -> None:
             account=Account(cash_free=D("1"), deficit=D("0")),
             instruments=(btc,),
             dust=(wrong,),
-            health=Health(ledger_consistent=True),
+            health=healthy(),
         )
     right = Dust(asset="BTC", symbol="BTC-USDT", q_dust=D("0.00001"), dust_cost=D("0.6"))
     snapshot((btc,), dust=(right,))

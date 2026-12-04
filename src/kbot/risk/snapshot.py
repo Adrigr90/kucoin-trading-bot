@@ -334,19 +334,19 @@ class Reservation(_Frozen):
         return self
 
 
-class References(_Frozen):
-    """E0 and the peak are exact values: they are never rounded (§6.9.11)."""
-
-    cutoff_at: Instant
-    e0: Exact
-    peak: Exact
-    peak_at: Instant
-
-
 class Health(_Frozen):
-    """What F5 has proved about the ledger (F4-E3 adds the rest of 02 §4.2)."""
+    """What F5 has proved (02 §4.2, §6.10.2). No field has a default: a missing one is a form
+    error. A null heartbeat or watermark is an explicit absence, and it blocks entries."""
 
     ledger_consistent: bool
+    invariants_ok: bool
+    reconciled: bool
+    account_new: bool
+    run_id: str
+    watchdog_heartbeat_at: Instant | None
+    stops_watermark_at: Instant | None
+    limits_fingerprint: str
+    failed_risk_events: tuple[str, ...]
 
 
 class Snapshot(_Frozen):
@@ -357,7 +357,6 @@ class Snapshot(_Frozen):
     dust: tuple[Dust, ...] = ()
     reservations: tuple[Reservation, ...] = ()
     instruments: tuple[Instrument, ...]
-    references: References | None = None
     health: Health
 
     @model_validator(mode="after")
@@ -403,10 +402,11 @@ class Snapshot(_Frozen):
         for position in self.futures_positions:
             if position.funding_booked_through > self.at:
                 raise ValueError(f"{position.position_id} funding booked after at")
-        if self.references is not None and (
-            self.references.cutoff_at > self.at or self.references.peak_at > self.at
-        ):
-            raise ValueError("references after at")
+        # a future heartbeat or watermark would prove nothing (F4E3-10)
+        for name in ("watchdog_heartbeat_at", "stops_watermark_at"):
+            moment = getattr(self.health, name)
+            if moment is not None and moment > self.at:
+                raise ValueError(f"{name} after at")
 
         def market_of(symbol: str, market: Market) -> None:
             instrument = by_symbol.get(symbol)

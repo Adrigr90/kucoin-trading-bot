@@ -24,7 +24,6 @@ from kbot.risk.snapshot import (
     Account,
     Book,
     BookLevel,
-    Health,
     Reservation,
     SnapshotError,
     build_snapshot,
@@ -34,6 +33,7 @@ from tests.unit.risk.support import (
     D,
     futures_instrument,
     futures_position,
+    healthy,
     snapshot,
     spot_instrument,
     spot_position,
@@ -145,7 +145,7 @@ def test_form_errors_raise_snapshot_error(fields: dict, message: str) -> None:
             at=AT,
             account=Account(cash_free=D("1"), deficit=D("0")),
             instruments=(spot_instrument(),),
-            health=Health(ledger_consistent=True),
+            health=healthy(),
             **fields,
         )
 
@@ -157,7 +157,7 @@ def test_a_quote_after_at_and_a_disordered_book_are_form_errors() -> None:
             at=AT,
             account=Account(cash_free=D("1"), deficit=D("0")),
             instruments=(late,),
-            health=Health(ledger_consistent=True),
+            health=healthy(),
         )
     with pytest.raises(ValueError, match="strictly descend"):
         Book(

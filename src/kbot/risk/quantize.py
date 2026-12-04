@@ -22,6 +22,8 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from math import gcd
 
+from pydantic import BaseModel
+
 from kbot.core.clock import to_rfc3339
 from kbot.core.decimal import RoundingEvent, accounting, quantize_to_step, to_canonical
 
@@ -115,6 +117,13 @@ def to_record(value: object, name: str = "") -> object:
         return to_rfc3339(value)
     if isinstance(value, TraceRounding):
         return value.to_json()
+    if isinstance(value, BaseModel):
+        # a model may name fields that are exact sources of any scale (``EXACT_FIELDS``)
+        exact_fields = getattr(type(value), "EXACT_FIELDS", frozenset())
+        return {
+            name: to_record(getattr(value, name), f"{name}_exact" if name in exact_fields else name)
+            for name in type(value).model_fields
+        }
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {
             f.name: to_record(getattr(value, f.name), f.name) for f in dataclasses.fields(value)

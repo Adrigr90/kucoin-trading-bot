@@ -19,7 +19,6 @@ from kbot.risk.snapshot import (
     Account,
     Funding,
     FuturesMetadata,
-    Health,
     NextRate,
     Reservation,
     Settlement,
@@ -36,6 +35,7 @@ from tests.unit.risk.support import (
     funding,
     futures_instrument,
     futures_position,
+    healthy,
     params,
     settlements,
     snapshot,
@@ -228,7 +228,7 @@ def test_repeated_identities_are_form_errors() -> None:
             instruments=(spot_instrument(), futures_instrument()),
             spot_positions=(spot_position(position_id="x"),),
             futures_positions=(futures_position(position_id="x"),),
-            health=Health(ledger_consistent=True),
+            health=healthy(),
         )
 
 
@@ -268,7 +268,7 @@ def test_future_marks_are_refused(build) -> None:
             at=AT,
             account=Account(cash_free=D("1"), deficit=D("0")),
             instruments=(futures_instrument(),),
-            health=Health(ledger_consistent=True),
+            health=healthy(),
             **build(),
         )
 
@@ -296,7 +296,7 @@ def test_the_borders_of_future_observations() -> None:
                 at=AT,
                 account=Account(cash_free=D("1"), deficit=D("0")),
                 instruments=(futures_instrument(instrument_funding=fund),),
-                health=Health(ledger_consistent=True),
+                health=healthy(),
             )
 
 

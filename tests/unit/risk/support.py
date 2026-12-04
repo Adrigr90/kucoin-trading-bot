@@ -195,11 +195,12 @@ def futures_instrument(
     tiers: RiskTierTable | None = TIERS,
     cap: str | None = "0.003",
     tick: str = "0.1",
+    base_asset: str = "XBT",
 ) -> Instrument:
     return Instrument(
         market="FUTURES",
         symbol=symbol,
-        base_asset="XBT",
+        base_asset=base_asset,
         metadata=FuturesMetadata(
             market="FUTURES",
             version="v1",
@@ -224,6 +225,23 @@ def futures_instrument(
     )
 
 
+def healthy(**changes: object) -> Health:
+    """A Health in which nothing blocks: F5 proved everything, one second ago."""
+    values: dict[str, object] = {
+        "ledger_consistent": True,
+        "invariants_ok": True,
+        "reconciled": True,
+        "account_new": False,
+        "run_id": "run-1",
+        "watchdog_heartbeat_at": AT - timedelta(seconds=1),
+        "stops_watermark_at": AT - timedelta(seconds=1),
+        "limits_fingerprint": LIMITS.fingerprint(),
+        "failed_risk_events": (),
+    }
+    values.update(changes)
+    return Health(**values)  # type: ignore[arg-type]
+
+
 def snapshot(
     instruments: tuple[Instrument, ...],
     cash: str = "10000",
@@ -235,7 +253,7 @@ def snapshot(
         at=AT,
         account=Account(cash_free=D(cash), deficit=D(deficit)),
         instruments=instruments,
-        health=Health(ledger_consistent=ledger_consistent),
+        health=healthy(ledger_consistent=ledger_consistent),
         **fields,  # type: ignore[arg-type]
     )
 

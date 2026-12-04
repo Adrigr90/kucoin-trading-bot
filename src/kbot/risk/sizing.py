@@ -56,6 +56,7 @@ class Sizing:
     params_fingerprint: str
     limits_fingerprint: str
     metadata_version: str | None = None
+    risk_tiers_id: str | None = None
     limiting: tuple[str, ...] = ()
     caps: tuple[tuple[str, Decimal], ...] = ()
     contracts: int | None = None
@@ -105,6 +106,11 @@ def size_entry(
         "params_fingerprint": params.fingerprint(),
         "limits_fingerprint": limits.fingerprint(),
         "metadata_version": metadata.version,
+        "risk_tiers_id": (
+            metadata.risk_tiers.table_id
+            if isinstance(metadata, FuturesMetadata) and metadata.risk_tiers is not None
+            else None
+        ),
         "stop": stop,
     }
 
@@ -172,16 +178,17 @@ def size_entry(
         multiplier = metadata.multiplier
         step = Decimal(metadata.lot_size)
         level_one = metadata.risk_tiers.tiers[0].max_risk_limit
-        probe = Trace()
         caps = [
             (
                 "max_order_qty",
-                quantize(Decimal(metadata.max_order_qty), step, DOWN, reason="n4", trace=probe),
+                quantize(
+                    Decimal(metadata.max_order_qty), step, DOWN, reason="cota.n4", trace=trace
+                ),
             ),
             (
                 "nivel_1",
                 directed_quotient(
-                    level_one, multiplier * entry, step, DOWN, reason="n3", trace=probe
+                    level_one, multiplier * entry, step, DOWN, reason="cota.n3", trace=trace
                 ),
             ),
             (
@@ -191,8 +198,8 @@ def size_entry(
                     multiplier * entry,
                     step,
                     DOWN,
-                    reason="n2",
-                    trace=probe,
+                    reason="cota.n2",
+                    trace=trace,
                 ),
             ),
         ]
@@ -201,16 +208,15 @@ def size_entry(
             raise RuntimeError("broken invariant: spot metadata")
         multiplier = ONE
         step = metadata.base_order_step
-        probe = Trace()
         caps = [
             (
                 "max_base_order_size",
-                quantize(metadata.max_base_order_size, step, DOWN, reason="max", trace=probe),
+                quantize(metadata.max_base_order_size, step, DOWN, reason="cota.max", trace=trace),
             ),
             (
                 "efectivo",
                 directed_quotient(
-                    snapshot.account.cash_free, entry, step, DOWN, reason="q2", trace=probe
+                    snapshot.account.cash_free, entry, step, DOWN, reason="cota.q2", trace=trace
                 ),
             ),
         ]

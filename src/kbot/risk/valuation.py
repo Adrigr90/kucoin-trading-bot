@@ -72,6 +72,7 @@ def valuation_price(
     return PricePoint(observed, max(value, Decimal(0)), kind)
 
 
+@exact
 def futures_value(position: FuturesPosition, multiplier: Decimal, price: Decimal) -> Decimal:
     """``M_act + U`` with ``U = d·(N·m·P - K)``: no division by P̄ (§6.9.4)."""
     exposure_value = position.contracts * multiplier * price

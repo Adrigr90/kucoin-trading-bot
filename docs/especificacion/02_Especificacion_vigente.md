@@ -1835,14 +1835,14 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **No fija** los valores de los parámetros: eso es F4-E4.
 - **No construye la foto** ni guarda nada: eso es la F5.
 
-#### 6.9.17 Implementado en F4-E2 [código del 4 dic 2026, rama `fase-4-e2`. Primera revisión del código en `7388fd7`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E2-15 a F4E2-25 corregidos aquí. **Pendiente de la segunda revisión**; nivel a fondo]
+#### 6.9.17 Implementado en F4-E2 [código del 4 dic 2026, rama `fase-4-e2`. Primera revisión del código en `7388fd7`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E2-15 a F4E2-25. Segunda revisión en `d5559d4`: ocho resueltos, y los residuales de F4E2-16, F4E2-23 y F4E2-24 y los nuevos F4E2-26 a F4E2-28, corregidos aquí. **Pendiente de la tercera revisión**; nivel a fondo]
 
 **Dónde:** `src/kbot/risk/`, con los módulos de §6.9.1, y las pruebas de §6.9.15 en `tests/unit/risk/`: 95 pruebas, con las propiedades de Hypothesis.
 
 **Precisiones de la implementación** (decisiones de Claude por delegación, para la revisión):
 - **Las entradas de los casos de referencia.** El ATR llega en coma flotante y entra por su valor binario exacto (§6.9.4). 1,47, 29,55 y 30,45 no son exactos en binario, y darían cifras distintas de las de §6.9.14. Por eso los casos usan $k_{ATR}$ = 0,48 con $ATR_{1m}$ = 1,53125, 30,78125 y 31,71875, que sí son exactos. Los productos $k_{ATR}\cdot ATR$ (0,735, 14,775 y 15,225) y todos los resultados son los mismos.
 - **El diferencial y el ATR que faltan:**
-  - una entrada necesita bid y ask frescos y un ATR; sin ellos, no hay cantidad;
+  - una entrada necesita bid y ask frescos, un ATR y un **libro válido** (F4E2-26); sin ellos, no hay cantidad;
   - en una posición abierta, un diferencial que no es fresco o un ATR que falta se omiten, y **la estimación pasa a `cota_inferior`** (F4E2-15): se propaga a la cuenta y bloquea los aumentos de riesgo, como §6.9.10. Solo un libro no válido deja el suelo $s_{min}$ como estimación completa, por la regla de §6.2.2. La traza lo marca (`diferencial_no_fresco`, `atr_ausente`, `libro_no_valido`).
 - **$L^{est}$ en Spot.** La peor salida es $P_s\,(1-(g+s_x^{est}))$, sin $b_d$, que es del mark de Futures. Por eso una entrada de Spot también necesita su $g_{1m}$. El slippage de estrés está en el precio de la peor salida, y a ese precio solo se añade la comisión, para no contarlo dos veces.
 - **Un precio de valoración de 0** (Spot más allá de $\tau_{indet}$) da un riesgo futuro igual al funding proyectado, 0 en Spot, sin evaluar el slippage, que dividiría por 0 (F4-AL-05).
@@ -1865,6 +1865,16 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
   - las versiones y huellas de los parámetros, de los límites y de los metadatos, y los redondeos.
 - **F4E2-24:** la exposición por activo base calcula en el contexto contable, sea cual sea el de quien llama.
 - **F4E2-25:** los mapas de los parámetros no admiten cambios, tampoco los anidados.
+
+**Correcciones de la segunda revisión del código:**
+- **F4E2-16, residual:** el funding proyectado también tiene su importe operativo cuantizado, con su redondeo en la traza; lo derivado sigue usando el exacto.
+- **F4E2-23, residual:**
+  - `Sizing` nombra la tabla de tramos que lo rige (`risk_tiers_id`);
+  - los redondeos de las cotas (como el máximo de 10 que pasa a 9 con lote 3) quedan en la traza del registro, no en una traza local.
+- **F4E2-24, residual:** `q95`, `cap_abs`, `depth` y `futures_value` también calculan en el contexto contable.
+- **F4E2-26:** sin libro válido no hay cantidad de entrada, porque la profundidad es 0. Las posiciones abiertas conservan el suelo de §6.2.2.
+- **F4E2-27:** el polvo solo se valora con su propio par: el activo base del instrumento tiene que ser el del polvo.
+- **F4E2-28:** `to_record` conserva las claves de los mapas, de modo que un `*_exact` anidado sigue siendo exacto, y escribe los instantes con el formato RFC 3339 del proyecto, que se lee de vuelta igual.
 
 ## 7. Simulador
 
@@ -5326,3 +5336,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Código de F4-E2** (§6.9.17; rama `fase-4-e2`, pendiente de revisión; nivel a fondo): `kbot.risk` (foto, parámetros, cuantización y traza, costes y comisiones, funding, valoración, cantidad, modelo de liquidación, riesgo y capacidades, referencias, cierres y medidas) con 95 pruebas, entre ellas RC9 a RC13 y RC17 a RC22, la pureza y las propiedades. Los casos de referencia usan ATR exactos en binario, con los mismos resultados | Claude |
 | 4 dic 2026 | **Primera revisión del código de F4-E2 (commit `7388fd7`): APROBABLE CON CORRECCIONES DE CÓDIGO.** Acepta los ATR sintéticos, $L^{est}$ en Spot, $P^{val}=0$ y el techo de $\tau_{pend}$. **F4E2-15** a **F4E2-23** (MEDIOS): los costes incompletos seguían completos, había importes sin cuantizar, la escala rechazaba ceros finales, una tasa caducada parecía un cambio de calendario, se admitían duplicados y observaciones futuras, la bisección podía lanzar `Inexact`, las referencias aceptaban una valoración inválida y faltaba la traza completa. **F4E2-24** y **F4E2-25** (BAJOS): el contexto decimal de la exposición y los mapas de parámetros mutables | Revisor |
 | 4 dic 2026 | **F4E2-15 a F4E2-25, corregidos** (§6.9.17), con 21 pruebas nuevas, una por hallazgo y caso; 116 en total | Claude |
+| 4 dic 2026 | **Segunda revisión del código de F4-E2 (commit `d5559d4`): APROBABLE CON CORRECCIONES DE CÓDIGO.** F4E2-15, F4E2-17 a F4E2-22 y F4E2-25, RESUELTOS. Residuales de F4E2-16 (el funding sin importe operativo), F4E2-23 (la tabla que rige y los redondeos de las cotas) y F4E2-24 (más funciones públicas en el contexto externo). **F4E2-26** (MEDIO): un libro no válido eludía la profundidad. **F4E2-27** (MEDIO): polvo valorado con otro par. **F4E2-28** (BAJO): `to_record` perdía las claves de los mapas y el formato de los instantes | Revisor |
+| 4 dic 2026 | **Corregidos** (§6.9.17), con `tests/unit/risk/test_code_review_2.py`; 123 pruebas | Claude |

@@ -22,6 +22,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from math import gcd
 
+from kbot.core.clock import to_rfc3339
 from kbot.core.decimal import RoundingEvent, accounting, quantize_to_step, to_canonical
 
 
@@ -111,7 +112,7 @@ def to_record(value: object, name: str = "") -> object:
     if isinstance(value, Decimal):
         return exact_text(value) if name.endswith("_exact") else to_canonical(value)
     if isinstance(value, datetime):
-        return value.isoformat()
+        return to_rfc3339(value)
     if isinstance(value, TraceRounding):
         return value.to_json()
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -121,7 +122,7 @@ def to_record(value: object, name: str = "") -> object:
     if isinstance(value, tuple | list):
         return [to_record(item, name) for item in value]
     if isinstance(value, dict):
-        return {str(key): to_record(item, name) for key, item in value.items()}
+        return {str(key): to_record(item, str(key)) for key, item in value.items()}
     raise TypeError(f"cannot record {type(value).__name__}")
 
 

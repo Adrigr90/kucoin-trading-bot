@@ -428,6 +428,8 @@ class Snapshot(_Frozen):
             held.add(position.symbol)
         for dust in self.dust:
             market_of(dust.symbol, "SPOT")
+            if by_symbol[dust.symbol].base_asset != dust.asset:
+                raise ValueError(f"dust of {dust.asset} valued with {dust.symbol}")
         for reservation in self.reservations:
             if reservation.symbol not in by_symbol:
                 raise ValueError(f"{reservation.symbol} is not in instruments")

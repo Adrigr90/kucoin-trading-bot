@@ -49,6 +49,7 @@ def exit_side(direction: int) -> Side:
     return "bids" if direction == 1 else "asks"
 
 
+@exact
 def depth(instrument: Instrument, side: Side) -> Decimal:
     """Visible size of one side of a valid book, in base units; 0 without a valid book."""
     if not instrument.book.valid:
@@ -136,6 +137,9 @@ def slippage(
             )
     else:
         flags.append("libro_no_valido")
+        if for_entry:
+            # without a valid book the depth is zero: no entry size (F4E2-26)
+            return Slippage(None, spread_term, None, None, quality, tuple(flags))
 
     atr_term: Decimal | None = None
     if instrument.atr_1m is not None:

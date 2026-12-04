@@ -34,6 +34,7 @@ from kbot.risk.valuation import Valuation, valuation_price
 @dataclass(frozen=True)
 class ProjectedFunding:
     value_exact: Decimal
+    value: Decimal
     n_f: int | None
     rho_proy: Decimal | None
     rate_reason: str | None
@@ -41,7 +42,7 @@ class ProjectedFunding:
     flags: tuple[str, ...] = ()
 
 
-NO_FUNDING = ProjectedFunding(Decimal(0), None, None, None, "completa")
+NO_FUNDING = ProjectedFunding(Decimal(0), Decimal(0), None, None, None, "completa")
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ def _open_risk(
         quality = "cota_inferior"
     projected = NO_FUNDING
     if isinstance(position, FuturesPosition):
-        projected = _position_funding(snapshot, position, quantity, price, params)
+        projected = _position_funding(snapshot, position, quantity, price, params, trace)
         flags.extend(projected.flags)
         if projected.quality == "cota_inferior":
             quality = "cota_inferior"
@@ -237,23 +238,26 @@ def _position_funding(
     quantity: Decimal,
     price: Decimal,
     params: RiskParameters,
+    trace: Trace,
 ) -> ProjectedFunding:
     instrument = snapshot.instrument(position.symbol)
     metadata = instrument.metadata
     if not isinstance(metadata, FuturesMetadata):
         raise RuntimeError("broken invariant: futures metadata")
     if instrument.funding is None:
-        return ProjectedFunding(Decimal(0), None, None, None, "cota_inferior", ("funding_ausente",))
+        return ProjectedFunding(
+            Decimal(0), Decimal(0), None, None, None, "cota_inferior", ("funding_ausente",)
+        )
     t_max = params.t_max_seconds.get(position.family)
     if t_max is None:
         flag = f"parametro_ausente: t_max[{position.family}]"
-        return ProjectedFunding(Decimal(0), None, None, None, "cota_inferior", (flag,))
+        return ProjectedFunding(Decimal(0), Decimal(0), None, None, None, "cota_inferior", (flag,))
     rate = funding_mod.projected_rate(
         instrument.funding, metadata, position.direction, snapshot.at, params
     )
     if rate.rate is None:
         return ProjectedFunding(
-            Decimal(0), None, None, rate.reason, "cota_inferior", (rate.reason,)
+            Decimal(0), Decimal(0), None, None, rate.reason, "cota_inferior", (rate.reason,)
         )
     count = funding_mod.settlement_count(
         instrument.funding,
@@ -264,7 +268,8 @@ def _position_funding(
     )
     value = funding_mod.projected_funding(count.n_f, rate.rate, quantity, max(price, position.stop))
     flags = count.flags + ((f"rho_proy={rate.reason}",) if rate.reason != "normal" else ())
-    return ProjectedFunding(value, count.n_f, rate.rate, rate.reason, count.quality, flags)
+    rounded = up18(value, reason="f_proy", trace=trace)
+    return ProjectedFunding(value, rounded, count.n_f, rate.rate, rate.reason, count.quality, flags)
 
 
 @dataclass(frozen=True)

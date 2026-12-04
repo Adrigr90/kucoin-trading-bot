@@ -49,6 +49,7 @@ def granularity_at(calendar: FundingCalendar, moment: datetime) -> timedelta:
     return timedelta(seconds=current.granularity_seconds)
 
 
+@exact
 def cap_abs(metadata: FuturesMetadata) -> Decimal | None:
     if metadata.funding_rate_cap is None or metadata.funding_rate_floor is None:
         return None
@@ -75,6 +76,7 @@ def calendar_changed(funding: Funding, at: datetime) -> bool:
     return False
 
 
+@exact
 def q95(funding: Funding, at: datetime, window: timedelta) -> Decimal | None:
     """Nearest-rank 95th percentile of |rho| of the accepted settlements of ``[at - W, at)``."""
     values = sorted(

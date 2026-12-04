@@ -64,7 +64,7 @@ Definiciones completas en `09_Fase4_Alcance.md` §6, en el paquete de contexto.
 
 | ID | Criterio | Pruebas | Estado |
 |---|---|---|---|
-| F4-A1 | B9 (a), B10, B11, B27, B28 y B29: cita oficial fechada, o no verificadas con su regla conservadora; la liquidación, con el modelo declarado de la simulación | — | F4-E1: `02` §6.8 y `docs/kucoin/riesgo.md`, en revisión |
+| F4-A1 | B9 (a), B10, B11, B27, B28 y B29: cita oficial fechada, o no verificadas con su regla conservadora; la liquidación, con el modelo declarado de la simulación | `02` §6.8; `docs/kucoin/riesgo.md` | F4-E1: **APROBADO** en la cuarta revisión (`4e189cd`), con F4E1-01 a F4E1-05 resueltos. B27 (M2) y B11, cerradas; B9 (a), con el modelo declarado de la simulación; B10, B28 y B29, con sus reglas |
 | F4-A2 | Los límites salen de `config.risk_limits` con su huella; ninguno repetido en el código | — | Pendiente (F4-E2) |
 | F4-A3 | Tamaño de las entradas: casos de referencia, regla de la cantidad, nunca hacia arriba, $R_{plan}\le R_{max}$ cuantizado y bordes | — | Pendiente (F4-E2) |
 | F4-A4 | Stop frente a liquidación: RC13, el corto oficial si existe, $\lambda$, la reevaluación con todas sus entradas, y la condición como separación de precios, no como orden de los sucesos (la traza del gap, en la F5) | — | Pendiente (F4-E2 y F4-E3) |

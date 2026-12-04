@@ -206,3 +206,17 @@ def test_the_command_line_summarizes_and_checks(
     consumo.append(stale, consumo.sample(sources, datetime.now(UTC) - timedelta(hours=1)))
     assert consumo.main(["--dir", str(stale), "comprobar"]) == 1
     assert "FAIL the newest sample" in capsys.readouterr().out
+
+
+def test_the_cpu_mean_weighs_each_interval_by_its_length() -> None:
+    """E4D-04: 5 minutes at 0 % and 15 at 100 % are 75 % of the period, not 50 %."""
+    rows = (
+        _rows(T0, usage=0, total=1000, idle=900)
+        + _rows(T0 + timedelta(minutes=5), usage=0, total=1400, idle=1200)
+        + _rows(T0 + timedelta(minutes=20), usage=900_000_000, total=1800, idle=1500)
+    )
+    scope = consumo.summarize(rows)["svc-ingest"]
+    assert scope.cpu == [0.0, 100.0] and scope.cpu_segundos == [300.0, 900.0]
+    assert consumo.weighted_mean(scope) == 75.0
+    text = consumo.report(consumo.summarize(rows), T0, T0 + timedelta(minutes=20))
+    assert "svc-ingest; 3; 75.0 y 100.0" in text

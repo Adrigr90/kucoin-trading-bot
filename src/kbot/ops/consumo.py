@@ -253,6 +253,7 @@ class Scope:
     """What a period says about one unit or the machine."""
 
     cpu: list[float] = field(default_factory=list)  # % of one core, or of the machine
+    cpu_segundos: list[float] = field(default_factory=list)  # each interval's length
     memoria: list[int] = field(default_factory=list)
     memoria_pico: int | None = None
     presion: dict[str, int] = field(default_factory=dict)
@@ -297,11 +298,20 @@ def summarize(rows: Iterable[Row]) -> dict[str, Scope]:
             key = (ambito, "cpu_usec")
             if key in old and new[key] >= old[key] and wall > 0:
                 scopes[ambito].cpu.append(100 * (new[key] - old[key]) / wall)
+                scopes[ambito].cpu_segundos.append(wall / 1_000_000)
         total, idle = (MACHINE, "cpu_ticks"), (MACHINE, "cpu_ticks_inactiva")
         if total in old and total in new and new[total] > old[total] and new[idle] >= old[idle]:
             busy = 1 - (new[idle] - old[idle]) / (new[total] - old[total])
             scopes[MACHINE].cpu.append(100 * busy)
+            scopes[MACHINE].cpu_segundos.append(wall / 1_000_000)
     return dict(scopes)
+
+
+def weighted_mean(scope: Scope) -> float:
+    """The CPU of the period: each interval weighs its length (E4D-04), so 5 minutes at
+    0 % and 15 at 100 % give 75 %, not 50 %."""
+    seconds = sum(scope.cpu_segundos)
+    return sum(r * s for r, s in zip(scope.cpu, scope.cpu_segundos, strict=True)) / seconds
 
 
 def _mib(value: float) -> str:
@@ -318,7 +328,7 @@ def report(scopes: dict[str, Scope], start: datetime, end: datetime) -> str:
         scope = scopes.get(name)
         if scope is None or scope.muestras == 0:
             continue
-        cpu = f"{sum(scope.cpu) / len(scope.cpu):.1f} y {max(scope.cpu):.1f}" if scope.cpu else "—"
+        cpu = f"{weighted_mean(scope):.1f} y {max(scope.cpu):.1f}" if scope.cpu else "—"
         memory = _mib(max(scope.memoria)) if scope.memoria else "—"
         peak = _mib(scope.memoria_pico) if scope.memoria_pico is not None else "—"
         lines.append(f"{name}; {scope.muestras}; {cpu}; {memory}; {peak}")

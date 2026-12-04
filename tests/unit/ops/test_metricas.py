@@ -187,3 +187,38 @@ def test_metadata_asks_version_2_with_its_header() -> None:
     assert request.full_url == "http://169.254.169.254/opc/v2/instance/id"  # type: ignore[attr-defined]
     assert request.get_header("Authorization") == "Bearer Oracle"  # type: ignore[attr-defined]
     assert timeout == 10
+
+
+def test_network_counters_become_bytes_per_minute() -> None:
+    """Oracle gives NetworksBytes* as counters that only grow: each minute keeps what it grew;
+    a gap of more than one minute or a counter that goes down gives nothing."""
+    points = [
+        (START, 1000.0),
+        (START + timedelta(minutes=1), 1600.0),
+        (START + timedelta(minutes=2), 1700.0),
+        (START + timedelta(minutes=4), 2000.0),  # two minutes after: skipped
+        (START + timedelta(minutes=5), 50.0),  # went down, a restart: skipped
+        (START + timedelta(minutes=6), 80.0),
+    ]
+    assert metricas.per_minute(points) == [
+        (START + timedelta(minutes=1), 600.0),
+        (START + timedelta(minutes=2), 100.0),
+        (START + timedelta(minutes=6), 30.0),
+    ]
+
+    def fake(compartment: str, mql: str, start: datetime, end: datetime) -> list[list[Point]]:
+        return [points] if mql.startswith("Networks") else [_minutes([30.0] * 3)]
+
+    found = metricas.fetch(fake, COMPARTMENT, INSTANCE, END)
+    assert [v for _, v in found["NetworksBytesIn"]] == [600.0, 100.0, 30.0]
+    assert [v for _, v in found["MemoryUtilization"]] == [30.0] * 3
+
+
+def test_the_reading_keeps_the_memory_series_minute_by_minute(tmp_path: Path) -> None:
+    """E4D-03: the series itself, for the correlation with /proc."""
+    path = _write(tmp_path, END, [37.0, None, 12.5] + [30.0] * (MINUTES - 3))
+    reading = json.loads(path.read_text(encoding="utf-8"))
+    serie = reading["serie_memoria"]
+    assert serie["desde"] == START.isoformat() and serie["paso_s"] == 60
+    assert len(serie["valores"]) == MINUTES
+    assert serie["valores"][:4] == [37.0, None, 12.5, 30.0]

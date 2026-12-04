@@ -4081,7 +4081,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 
 **Cuarta revisión del diseño (11 nov 2026): APROBADO.** R-E4-01 resuelto: el revisor contrastó la condición de borrado con un modelo lógico de 32 combinaciones, que conserva la capacidad de restaurar todas las copias retenidas. Sin reaperturas ni defectos nuevos. La aprobación cubre el diseño; **no** aprueba la ampliación de D25 (P-E4-4, del propietario) ni da por superadas las pruebas de despliegue, restauración o capacidad, que llegan con la implementación (E4a a E4d).
 
-### 13.2 Medición con el grabador en marcha (etapa E5) [diseño de detalle del 4 dic 2026, rama `fase-2-e5`. Primera revisión en `557e9a4`: APROBABLE CON CORRECCIONES DE DISEÑO, con E5-01 a E5-05 corregidos aquí; **pendiente de la segunda**, antes del código; nivel ligero (§18, «Niveles de revisión»)]
+### 13.2 Medición con el grabador en marcha (etapa E5) [diseño de detalle del 4 dic 2026, rama `fase-2-e5`. Primera revisión en `557e9a4`: APROBABLE CON CORRECCIONES DE DISEÑO, con E5-01 a E5-05 corregidos aquí. Segunda revisión: **APROBADO** en `305f8ad`; nivel ligero (§18, «Niveles de revisión»)]
 
 **Qué pide la etapa** (`07` §2, E5): de 7 a 14 días de medición con el grabador en marcha, con al menos 7 seguidos, para cerrar B1, B2, B8, B31, H06, H12, H13, H17 y los puntos 12, 83 y 87; los bytes por instrumento y día de cada canal de profundidad, proyectados a un año; las métricas de Oracle de 7 días seguidos (B30); y un informe con las propuestas de D26, D29 y D04.
 
@@ -4206,6 +4206,8 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 - **E5-04 (MEDIO, bloqueaba):** `rest_error` no cuenta todos los reintentos (un 429 seguido de 200 no deja rastro). → La cota es la del limitador global; el consumo medido queda abierto.
 - **E5-05 (BAJO, a pendientes):** repartir los bytes de una partición por filas es una aproximación. → Rotulado así arriba.
 - **Verificación del revisor:** los 386 archivos del ZIP y el diff de `02`, con reproducciones simuladas, sin acceder al servidor.
+
+**Segunda revisión del diseño de detalle de E5 (4 dic 2026, `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS: las fuentes bien identificadas, B8 abierta y las tolerancias provisionales con la sensibilidad separada de la validación; las distribuciones limitadas a los libros conservados, sin repetidos y con el sesgo declarado; el alcance de 23,5 h; y la cota del limitador separada del consumo medido. E5-05 sigue en pendientes. La aprobación cubre el diseño: quedan el código, la extracción, las medidas y la revisión del informe y de las decisiones.
 
 ## 14. Fases y pruebas
 
@@ -4734,3 +4736,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Diseño de detalle de E5: la medición con el grabador en marcha** (§13.2; rama `fase-2-e5`, **pendiente de revisión**, antes del código; nivel ligero). Se mide con lo que el grabador ya guarda, en 18 días o más, sin tocar el grabador ni forzar sus reconexiones: consultas de solo lectura en el servidor que sacan agregados, y el análisis en el PC. Cada punto (B1, B2, B8, B31, H06, H12, H13, H17, 12, 83, 87, los bytes y B30) dice con qué se cierra. Las propuestas de D26, D29 y D04 las decide Claude por delegación con el informe. Al empezar, E4D-03, E4D-04 y la red de Oracle como contador | Claude |
 | 4 dic 2026 | **Revisión del diseño de detalle de E5 (commit `557e9a4`): APROBABLE CON CORRECCIONES DE DISEÑO.** **E5-01 a E5-04** (MEDIOS, bloqueaban): `ws_volume` es la vela del WebSocket y no una suma de operaciones (B8); los libros conservados no dan la continuidad ni la latencia del flujo; 23,5 h no son 24 h (B31); `rest_error` no cuenta todos los reintentos (H13). **E5-05** (BAJO, a pendientes): el reparto de bytes por filas es aproximado | Revisor |
 | 4 dic 2026 | **E5-01 a E5-05, corregidos** (§13.2). E5 dice qué demuestra cada dato y deja abiertos, con lo medido, B8, la continuidad y la latencia del flujo de B1 y el punto 87, el enunciado literal de B31, el consumo medido de H13 y la validación de las tolerancias con pérdidas inyectadas, que queda provisional. Cerrarlos pide una captura independiente, que no es de esta etapa | Claude |
+| 4 dic 2026 | **Segunda revisión del diseño de detalle de E5 (commit `305f8ad`): APROBADO.** E5-01 a E5-04, RESUELTOS; E5-05 sigue en pendientes. Quedan el código, la extracción, las medidas, el informe y las decisiones | Revisor |

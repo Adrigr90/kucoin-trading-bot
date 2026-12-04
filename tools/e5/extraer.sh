@@ -51,4 +51,6 @@ done
 journalctl -u svc-ingest -o cat --no-pager --since "$from 00:00:00 UTC" --until "$to 23:59:59 UTC" |
   grep -E '"event": "(ws_connected|ws_disconnected|ws_slow_pong|rest_error|task_ended|stop_recorded|recorder_started)"' \
     >"$out/diario_grabador.jsonl" || true
+du -sb /srv/kbot/postgresql /srv/kbot/archive /srv/kbot/backups /srv/kbot/restore >"$out/espacio.txt"
+df -B1 /srv/kbot / >>"$out/espacio.txt"
 du -sb "$out"

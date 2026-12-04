@@ -1,12 +1,18 @@
 -- E5 (02 §13.2): B1 and the L of D26: P - M and reception - P of the books of obu, in ms, by market and depth.
+-- Only the books kept, the last valid one of each minute: a biased sample (E5-02). A book that
+-- repeats in several minutes, with the same sequence, counts once, at its first minute.
 -- Read-only, for the UTC day :'dia'; run by tools/e5/extraer.sh.
 COPY (
-WITH t AS (
+WITH unicos AS (
+  SELECT DISTINCT ON (market, symbol, depth, sequence) market, depth, published_at, exchange_ns, received_at
+  FROM market.depth_snapshots
+  WHERE minute_start >= :'dia'::date AND minute_start < :'dia'::date + 1 AND published_at IS NOT NULL
+  ORDER BY market, symbol, depth, sequence, minute_start
+), t AS (
   SELECT market, depth,
          extract(epoch FROM published_at) * 1000 - exchange_ns / 1e6 AS p_menos_m,
          extract(epoch FROM received_at - published_at) * 1000 AS recepcion_menos_p
-  FROM market.depth_snapshots
-  WHERE minute_start >= :'dia'::date AND minute_start < :'dia'::date + 1 AND published_at IS NOT NULL
+  FROM unicos
 )
 SELECT market, depth, count(*) AS libros,
        count(p_menos_m) AS con_m,

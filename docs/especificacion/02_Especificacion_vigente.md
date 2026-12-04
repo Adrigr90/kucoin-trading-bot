@@ -1877,7 +1877,7 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **F4E2-27:** el polvo solo se valora con su propio par: el activo base del instrumento tiene que ser el del polvo.
 - **F4E2-28:** `to_record` conserva las claves de los mapas, de modo que un `*_exact` anidado sigue siendo exacto, y escribe los instantes con el formato RFC 3339 del proyecto, que se lee de vuelta igual.
 
-### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13. Segunda revisión en `50402e1`: diez resueltos, y los residuales de F4E3-04, F4E3-07 y F4E3-11 y los nuevos F4E3-14 y F4E3-15, corregidos aquí. **Pendiente de la tercera revisión**; nivel a fondo (§18, «Niveles de revisión»)]
+### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13. Segunda revisión en `50402e1`: diez resueltos, con los residuales de F4E3-04, F4E3-07 y F4E3-11 y los nuevos F4E3-14 y F4E3-15. Tercera revisión en `fc1ee46`: todos resueltos salvo un residual BAJO de F4E3-14, corregido aquí. **Pendiente de la cuarta revisión**; nivel a fondo (§18, «Niveles de revisión»)]
 
 Desarrolla F4-E3 del alcance (`09` §4): las dos funciones puras del contrato con la F5 que faltan, con las decisiones P-F4 y el modelo de averías. Usa el cálculo de §6.9 sin repetirlo.
 
@@ -2002,7 +2002,8 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
 10. transiciones y efectos.
 
 **Las medidas** son las de §6.9.11, con el $E_0$ y el pico exactos del estado, **en dos grupos independientes** (F4E3-14):
-- **el drawdown** solo necesita el pico y $E_{prudente}$. Se calcula en toda evaluación `determinable`, también con $E_0$ pendiente, y activa `HALT_DD` con sus efectos. Con $E_0$ pendiente, a mediodía, pico 10.000 y equity 8.900, $DD$ = 11 % y salta `HALT_DD`;
+- **el drawdown** solo necesita **un pico fiable** y $E_{prudente}$ `determinable`. Se calcula en esas evaluaciones, también con $E_0$ pendiente, y activa `HALT_DD` con sus efectos. Con $E_0$ pendiente, a mediodía, pico 10.000 y equity 8.900, $DD$ = 11 % y salta `HALT_DD`;
+- **sin pico fiable no hay drawdown** (F4E3-14): con el estado perdido (`estado_no_fiable`), $DD$ es nulo, `no_evaluable`, y la evaluación lo dice. La F4 no escoge un pico: con la equity en 8.900, uno reiniciado a 9.000 daría un 1,11 % y uno histórico de 10.000 un 11 %. Las entradas siguen bloqueadas por `estado_no_fiable`, y el drawdown vuelve con el pico del estado restablecido;
 - **las medidas del día** ($PnL_{día}$, $L_{día}$, las capacidades y el límite diario) necesitan $E_0$. Con $E_0$ pendiente no se calculan, y rige `e0_pendiente`.
 
 `references.measures` se separa en esas dos funciones (§6.10.10).
@@ -2223,6 +2224,7 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
   - la cuenta nueva solo con `account_new`.
 - **El pico** (F4E3-05): un reinicio por debajo de 10.000 que no se deshace en varias evaluaciones, un pico cero o negativo rechazado, y el reinicio y la reanudación en un mismo lote.
 - **El drawdown con $E_0$ pendiente** (F4E3-14): el caso de mediodía, con 11 %, `HALT_DD`, la cancelación y la petición.
+- **El drawdown sin pico fiable** (F4E3-14): con el estado perdido, $DD$ nulo y `no_evaluable`, también al repetir la foto. Después, `restablecer_estado` con un pico de 9.000 (1,11 %, sin `HALT_DD`) y con uno de 10.000 (11 %, con `HALT_DD`).
 - **Los candidatos** (F4E3-07): el de 3 contratos que falla la condición de §6.3 con B2 limitando a 1 que la cumple, que se aprueba reducida; y una valoración `determinable` sin `e_market_exact`, que no fija $E_0$ (F4E3-04).
 - **Los stops** (F4E3-11): la fuente de 1,1 en coma flotante, cuantizada al tick, y el largo de 0,05 con tick 0,1, que se rechaza.
 - **D20 en la admisibilidad** (F4E3-15): el largo de Futures en ETH con la posición Spot en pérdida.
@@ -5729,3 +5731,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **F4E3-01 a F4E3-13, corregidos** (§6.10 reescrito). El estado: guardado, `cuenta_nueva` acreditada, o perdido con `estado_no_fiable` y `restablecer_estado`; el arranque se rearma por `run_id`; `active_blocks` y un modo efectivo con precedencia; efectos con identidad estable; las referencias solo en el estado, exactas. El corte: $E_0$ de una foto determinable de $[corte, corte+\tau_{max}]$, degradado y declarado si llega tarde, o pendiente todo el día; el suelo del pico tras reiniciarlo. La decisión: la ocupación por una reserva vigente; B2 como `budget` de `size_entry`, con dos búsquedas; G2 en su dominio; intenciones estrictas con el stop al tick; `decidir` con las acciones. El modelo de averías: G15 a G17 y 19 mutantes | Claude |
 | 4 dic 2026 | **Segunda revisión del diseño de F4-E3 (commit `50402e1`): APROBABLE CON CORRECCIONES DE DISEÑO.** Diez resueltos; acepta el reanclaje declarado. Residuales MEDIOS de F4E3-04 ($E_0$ necesita `e_market_exact`, y el drawdown no mide la pérdida omitida), F4E3-07 (el candidato que falla la liquidación no es $q_{DM}=0$) y F4E3-11 (la fuente exacta del stop y el stop 0 tras el tick). **F4E3-14** (MEDIO): el drawdown con $E_0$ pendiente. **F4E3-15** (MEDIO): G15 omitía D20 | Revisor |
 | 4 dic 2026 | **Corregidos** (§6.10): $E_0$ con `e_market_exact` y el riesgo residual del reanclaje sin atribuirlo al drawdown; los candidatos de la búsqueda separados de la condición de §6.3; la fuente exacta del stop y su validación tras el tick; el drawdown separado de las medidas del día; y G15 como la decisión esperada del oráculo, en los dos sentidos | Claude |
+| 4 dic 2026 | **Tercera revisión del diseño de F4-E3 (commit `fc1ee46`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E3-04, F4E3-07, F4E3-11 y F4E3-15, RESUELTOS. **F4E3-14** (BAJO), residual: con el estado perdido no hay pico fiable para el drawdown | Revisor |
+| 4 dic 2026 | **Corregido** (§6.10.3): el drawdown exige un pico fiable; con el estado perdido es nulo y `no_evaluable`, y vuelve con el pico del estado restablecido, con sus pruebas | Claude |

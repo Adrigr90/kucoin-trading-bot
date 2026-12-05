@@ -10,8 +10,8 @@ import pytest
 
 from kbot.core.jcs import canonicalize
 from kbot.risk.gate import decidir
-from kbot.risk.quantize import to_record
-from kbot.risk.snapshot import Reservation
+from kbot.risk.quantize import significant_scale, to_record
+from kbot.risk.snapshot import Book, Reservation
 from kbot.risk.states import InvalidSnapshot, OwnerAction, RiskState, evaluar
 from tests.unit.risk.support import (
     AT,
@@ -177,7 +177,23 @@ def test_d20_rejects_a_futures_long_on_a_losing_spot_base() -> None:
     foto = snapshot((eth_spot, eth_futures), cash="9700", spot_positions=(losing,))
     decision = decide(foto, entry(symbol="ETHUSDTM", stop="2800")).decision
     assert decision.reason == "promediar_a_la_baja"
-    assert decision.d20_checked[0][1] < 0
+    assert decision.d20_checked_exact[0][1] < 0
+
+
+def test_a_d20_record_with_more_than_18_decimals_is_kept_exact() -> None:
+    """V_p is exact and may need more than 18 decimals: the record keeps it as exact text (the
+    state test found a D20 rejection whose record could not be written)."""
+    eth_spot = spot_instrument(bid="2900", ask="2900.1")
+    eth_futures = futures_instrument(
+        symbol="ETHUSDTM", bid="2900", ask="2900.1", atr=1.53125, base_asset="ETH"
+    )
+    losing = spot_position(q="0.1234567", cost="370.123456789", stop="2800")
+    foto = snapshot((eth_spot, eth_futures), cash="9600", spot_positions=(losing,))
+    result = decide(foto, entry(symbol="ETHUSDTM", stop="2800"))
+    value = result.decision.d20_checked_exact[0][1]
+    assert result.decision.reason == "promediar_a_la_baja" and significant_scale(value) > 18
+    text = canonicalize(to_record(result)).decode()
+    assert json.loads(text)["decision"]["d20_checked_exact"][0][1] == format(value, "f").rstrip("0")
 
 
 @pytest.mark.parametrize(
@@ -399,3 +415,91 @@ def test_the_state_serializes_exactly_and_reads_back() -> None:
     assert "10000.0000000000000000011" in text
     back = RiskState.model_validate_json(json.dumps(state.model_dump(mode="json")))
     assert back == state
+
+
+# -- the precisions of the code round (§6.10.12) --------------------------------------------------
+def test_an_invalid_snapshot_still_applies_the_cutoff_and_rejects_the_actions() -> None:
+    limited = running(daily_limit_until=MIDNIGHT + timedelta(days=1), general_stop_since=AT)
+    resume = OwnerAction(kind="reanudar_parada", audit_id="1")
+    evaluation = evaluar(
+        InvalidSnapshot(at=MIDNIGHT + timedelta(days=1, seconds=5), reason="x"),
+        limited,
+        (resume,),
+        P,
+        LIMITS,
+    )
+    assert evaluation.state.daily_limit_until is None and evaluation.state.e0_exact is None
+    assert set(evaluation.account_blocks) == {"foto_invalida", "parada_general"}
+    assert [(a.applied, a.reason) for a in evaluation.actions] == [(False, "foto_invalida")]
+    close = {
+        "intent_id": "c",
+        "kind": "cierre",
+        "created_at": AT,
+        "position_id": "p-spot",
+        "quantity": D("1"),
+    }
+    invalid = InvalidSnapshot(at=AT, reason="x")
+    assert decide(invalid, close).decision.reason == "no_evaluable: foto_invalida"
+    assert decide(invalid, entry()).decision.reason == "foto_invalida"
+
+
+def test_a_state_restored_from_an_earlier_day_meets_its_cutoff() -> None:
+    lost = evaluar(_loss_snapshot("9900"), "estado_perdido", (), P, LIMITS)
+    earlier = running(
+        cutoff_at=MIDNIGHT - timedelta(days=1),
+        e0_at=AT - timedelta(days=1),
+        daily_limit_until=MIDNIGHT,
+    )
+    action = OwnerAction(kind="restablecer_estado", audit_id="1", restored=earlier)
+    evaluation = evaluar(_loss_snapshot("9900"), lost.state, (action,), P, LIMITS)
+    assert evaluation.actions[0].applied
+    assert evaluation.state.cutoff_at == MIDNIGHT and evaluation.state.daily_limit_until is None
+    assert evaluation.state.e0_exact == D("9900") and evaluation.state.e0_at == AT
+
+
+def test_a_rebuilt_state_cannot_drop_a_general_stop_and_a_lost_peak_is_not_reset() -> None:
+    lost = evaluar(_loss_snapshot("9900"), "estado_perdido", (), P, LIMITS).state
+    stopped = lost.model_copy(update={"general_stop_since": AT})
+    actions = (
+        OwnerAction(kind="reiniciar_pico", audit_id="1"),
+        OwnerAction(kind="restablecer_estado", audit_id="2", restored=running()),
+    )
+    evaluation = evaluar(_loss_snapshot("9900"), stopped, actions, P, LIMITS)
+    assert [(a.applied, a.reason) for a in evaluation.actions] == [
+        (False, "estado_no_fiable"),
+        (False, "estado_reconstruido_no_valido: faltan bloqueos persistentes"),
+    ]
+    assert evaluation.state.unreliable and evaluation.state.general_stop_since == AT
+
+
+def test_the_daily_limit_cancels_with_the_instant_it_began_and_a_book_without_depth() -> None:
+    foto = snapshot((futures_instrument(instrument_book=Book(valid=False)),), cash="9800")
+    evaluation = evaluar(foto, running(), (), P, LIMITS)
+    identities = {e.identity for e in evaluation.effects if e.kind == "cancelar_reservas"}
+    assert identities == {f"cancelar_reservas:limite_diario:{AT.isoformat()}"}
+    assert "profundidad_insuficiente" in evaluation.blocks_for("XBTUSDTM")
+
+
+def test_a_new_daily_limit_right_after_the_cutoff_begins_with_its_effects() -> None:
+    """Yesterday's 2 % is lifted by the cutoff, and the prudent valuation of an old price puts
+    the new day over its 2 % in the same evaluation: the new limit cancels and alerts again
+    (the state test found it)."""
+    yesterday = running(
+        cutoff_at=MIDNIGHT - timedelta(days=1),
+        e0_at=AT - timedelta(days=1),
+        daily_limit_until=MIDNIGHT,
+        active_blocks=("limite_diario",),
+        strategy_mode="sombra",
+    )
+    foto = snapshot(
+        (spot_instrument(age=700),),
+        cash="1000",
+        spot_positions=(spot_position(q="1", cost="3000"),),
+    )
+    evaluation = evaluar(foto, yesterday, (), P, LIMITS)
+    assert evaluation.state.e0_at == AT
+    assert evaluation.state.daily_limit_until == MIDNIGHT + timedelta(days=1)
+    identities = {e.identity for e in evaluation.effects}
+    version = evaluation.state.version
+    assert f"cancelar_reservas:limite_diario:{AT.isoformat()}" in identities
+    assert f"alerta:limite_diario:aparece:{version}" in identities

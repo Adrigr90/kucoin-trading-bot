@@ -117,7 +117,8 @@ class Decision:
     cap_b2_before: Decimal | None = None
     cap_b2_after: Decimal | None = None
     budget: Decimal | None = None
-    d20_checked: tuple[tuple[str, Decimal], ...] = ()
+    # V_p of each position D20 looked at, exact (§6.9.4): the record keeps it as exact text
+    d20_checked_exact: tuple[tuple[str, Decimal], ...] = ()
     couplings: tuple[Coupling, ...] = ()
     exposure_by_base: tuple[tuple[str, int, Decimal], ...] = ()
     blocks: tuple[str, ...] = ()
@@ -149,7 +150,10 @@ def decidir(
         reason = f"intencion_invalida: {'.'.join(map(str, first['loc']))}: {first['msg']}"
         return GateResult(evaluation, Decision("rechazada", reason, None))
     if isinstance(foto, InvalidSnapshot):
-        return GateResult(evaluation, _reject(intent, "foto_invalida", evaluation))
+        # an entry meets the block; a close or a stop move cannot even be checked against a
+        # snapshot without form: it is not evaluable, and the stops in force keep running in F5
+        reason = "foto_invalida" if intent.kind == "entrada" else "no_evaluable: foto_invalida"
+        return GateResult(evaluation, _reject(intent, reason, evaluation))
     return GateResult(evaluation, _decide(foto, evaluation, intent, params, limits, trace))
 
 
@@ -322,7 +326,9 @@ def _entry(
     # 3. D20: no averaging down by base asset and direction, Spot and Futures together
     checked = _d20(foto, valuation, instrument.base_asset, direction)
     if any(value < 0 for _, value in checked):
-        return _reject(intent, "promediar_a_la_baja", evaluation, d20_checked=checked, **common)
+        return _reject(
+            intent, "promediar_a_la_baja", evaluation, d20_checked_exact=checked, **common
+        )
     # 4. the quantity with B2 as the budget (D27): two complete searches
     cap_b2 = measures.capacities.b2
     budget = min(valuation.r_max, cap_b2)
@@ -358,7 +364,7 @@ def _entry(
         "cap_b1_before": measures.capacities.b1,
         "cap_b2_before": cap_b2,
         "budget": budget,
-        "d20_checked": checked,
+        "d20_checked_exact": checked,
         "couplings": couplings(foto),
         "exposure_by_base": tuple(
             (base, side, value)

@@ -2261,6 +2261,93 @@ Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisió
 - **No ejecuta órdenes ni stops:** eso es el simulador de la F5.
 - **No fija los valores de los parámetros:** eso es F4-E4.
 
+#### 6.10.12 Implementado en F4-E3 [código del 5 dic 2026, rama `fase-4-e3`. Primera revisión del código: pendiente; nivel a fondo]
+
+**Dónde:**
+- `src/kbot/risk/states.py`: `RiskState`, `OwnerAction`, `evaluar`, los bloqueos, el corte, las acciones del propietario y los efectos.
+- `src/kbot/risk/gate.py`: `Intent`, `Decision` y `decidir`.
+- Los cambios de §6.10.10 en `sizing.py`, `references.py` y `snapshot.py`.
+- Las pruebas:
+  - `tests/unit/risk/test_gate_and_states.py`: las unitarias de §6.10.9;
+  - `tests/unit/risk/test_gate_fault_model.py`: la prueba de estados de §6.10.8 y sus 19 trazas fijas;
+  - `tools/mutantes_riesgo.py`: la medida de los mutantes.
+- 190 pruebas en `tests/unit/risk/`.
+
+**Precisiones de la implementación** (decisiones de Claude por delegación, para la revisión):
+- **El orden de los motivos.** Con varios bloqueos activos, una entrada se rechaza con el primero de este orden, del más grave al menos grave, y el registro guarda todos:
+  - en la cuenta: `foto_invalida`, `estado_no_fiable`, `arranque`, `no_reconciliado`, `parada_general`, `halt_dd`, `limite_diario`, `equity_invalida`, `equity_no_determinable`, `estimacion_incompleta`, `sin_watchdog`, `stops_sin_supervisar`, `limites_alterados` y `e0_pendiente`;
+  - en el instrumento: `datos_antiguos`, `stop_atravesado_pendiente`, `evento_de_riesgo_fallido`, `calendario_cambiado`, `profundidad_insuficiente`, `comision_no_verificada` y `ocupado`.
+- **La profundidad insuficiente de un instrumento** es un libro no válido: sin libro, la profundidad es 0 (F4E2-26), y el código es `profundidad_insuficiente`. La de una posición abierta hace su estimación `cota_inferior`, y eso ya bloquea toda la cuenta (`estimacion_incompleta`).
+- **Una foto sin forma:**
+  - el corte se aplica igual, porque solo necesita el instante: el 2 % se levanta en su corte aunque la foto llegue sin forma (G8);
+  - las acciones del propietario no se aplican, y cada una queda rechazada con `foto_invalida`;
+  - una entrada se rechaza con `foto_invalida`. Un cierre o un movimiento de stop se rechazan con `no_evaluable: foto_invalida`, porque sin foto no se puede comprobar ni la posición ni la cantidad. G4 se refiere a los cierres y movimientos que se pueden evaluar. Los stops vigentes siguen ejecutándose en la F5 (§6.6).
+- **Un estado restaurado de un día anterior.** Después de las acciones, el corte se aplica otra vez. Así el 2 % y el $E_0$ de un día pasado no sobreviven a su corte por llegar con `restablecer_estado`.
+- **`restablecer_estado` se rechaza también** si el estado reconstruido tiene menos bloqueos persistentes que el actual (`estado_reconstruido_no_valido: faltan bloqueos persistentes`). Es el caso de una parada general que empezó con el estado perdido.
+- **`reiniciar_pico` con el estado perdido se rechaza** (`estado_no_fiable`): no hay pico que reiniciar, y `restablecer_estado` lo sustituiría sin decirlo.
+- **La identidad de `cancelar_reservas`:**
+  - la del 2 % es el bloqueo y el `at` de la evaluación en que empieza, porque el estado solo guarda su final;
+  - las de `halt_dd` y la parada general usan su `*_since`.
+- **Un bloqueo persistente que empieza otra vez en la misma evaluación** tiene sus efectos aunque ya estuviera en `active_blocks`. Es el 2 % de un día nuevo que salta en la primera evaluación tras el corte que levantó el de ayer: se cancelan las reservas y hay una alerta de aparición. La búsqueda aleatoria lo encontró con G6: antes no salía `cancelar_reservas`, porque el bloqueo no cambiaba en la diferencia de `active_blocks`. Ahora tiene su prueba unitaria.
+- **El fin del arranque** exige `reconciled` y que los precios de valoración de las posiciones sean frescos (`all_fresh`). Un instrumento sin posición con datos antiguos tiene su propio bloqueo, `datos_antiguos`.
+- **El registro de D20** guarda $V_p$ exacto como `d20_checked_exact`, con el texto exacto de §6.9.4, porque puede tener más de 18 decimales. La búsqueda aleatoria de la prueba de estados encontró un rechazo por D20 cuyo registro no se podía escribir (`PrecisionNotRepresentable`). Ahora tiene su prueba unitaria.
+
+**La prueba de estados (§6.10.8):**
+- **El mundo** es una cuenta como la lleva la F5:
+  - tres instrumentos: ETH-USDT en Spot, y ETHUSDTM y XBTUSDTM en Futures, dos de ellos con el mismo activo base para D20;
+  - el efectivo, el déficit, las posiciones con su stop, su margen y su tabla de tramos, las reservas, los precios con su instante y el calendario del funding;
+  - el reloj, el watchdog, la marca de agua, la huella de los límites, la salud del ledger, el `run_id` y el estado guardado.
+  - Hace de F5: aplica los efectos, reserva lo aprobado, ejecuta las entradas (enteras, la mitad o nada), vigila y ejecuta los stops, cierra y contabiliza el funding.
+- **Los pasos** son los de §6.10.8, con tres ayudas para que la búsqueda llegue a los estados profundos:
+  - los fallos de salud se agrupan en una regla (`fault`) y los del mercado en otra (`market`), y el precio y las entradas válidas tienen una regla repetida cada uno;
+  - las intenciones sobre una posición abierta tienen su propia regla, activa solo con posiciones;
+  - cada ejemplo puede empezar con posiciones abiertas a través de la propia puerta, y una de esas aperturas deja $Cap_{B2}$ por debajo de $R_{max}$ para un largo de Spot.
+  - Un precio puede moverse en un instrumento, en los dos de ETH o en todo el mercado.
+- **El oráculo** sigue con fracciones exactas:
+  - $E_0$, el pico y su suelo, $L_{día}$, $DD$, $Cap_{B2}$;
+  - los bloqueos persistentes y transitorios, con la precedencia de los motivos;
+  - la decisión esperada de cada intención.
+  - De F4-E2 toma solo la valoración, el riesgo abierto, `size_entry` y `close_quantity`. La frescura, la ocupación, los bloqueos del instrumento y los de la salud los saca del mundo.
+- **Las reglas:** tras cada paso se comprueban G1 a G17, y el paso falla con todas las reglas incumplidas a la vez.
+  - G11 repite la misma llamada y compara los registros canónicos (RFC 8785).
+  - G12 reevalúa la misma foto con el estado resultante: no puede dar ninguna identidad nueva, ningún efecto que no sea `caducar_reserva`, ni otro estado.
+  - G6 también exige `cancelar_reservas` al empezar `halt_dd` y la parada general (§6.10.5).
+  - G7 también exige la petición de `HALT_DD` y los resultados de las acciones; G9, el de `reiniciar_pico`.
+  - G13 compara la condición de §6.3 de cada posición, en el propio registro, con la del estado anterior.
+- **En la CI** corren 30 ejemplos de hasta 50 pasos (`KBOT_GATE_EXAMPLES`) y las 19 trazas.
+- **Lo que alcanza la búsqueda con el código bueno.** Medido en una ejecución de 1000 ejemplos sin ningún fallo, con `--hypothesis-show-statistics`, como porcentaje de ejemplos en que aparece: una entrada reducida por B2, 2,22 %; `HALT_DD` que empieza, 3,23 %; una entrada rechazada por `halt_dd`, 1,48 %; y por `sin_capacidad_b2`, 0,92 %.
+
+**Los mutantes** (`python -m tools.mutantes_riesgo --repeat 3 --examples 300`, el 5 dic 2026, sobre el código de esta ronda). Cada mutante se mide aparte: por las 19 trazas fijas y por tres búsquedas aleatorias de 300 ejemplos, cada una con su base de Hypothesis vacía y sin reducir el ejemplo que falla. La tabla da las reglas que fallaron y, en la búsqueda, el ejemplo de la fase de generación en que falló:
+
+| Mutante | Regla de §6.10.8 | Trazas fijas | Búsqueda aleatoria |
+|---|---|---|---|
+| Aprobar entradas con `limite_diario` | G1 | 1 traza: G1, G10 y G15 | 3 de 3, por G15 (ejemplos 114, 72 y 126) |
+| Saltarse el presupuesto $Cap_{B2}$ | G2 | 1 traza: G2 y G15 | 2 de 3, por G2 y G15 (94 y 246) |
+| No mirar D20 | G3 | 1 traza: G3 y G15 | 2 de 3: por G15 (12) y por G3 y G15 (181) |
+| Rechazar un cierre válido en `HALT_DD` | G4 | 1 traza: G4 | 2 de 3, por G4 (244 y 41) |
+| Permitir una ampliación | G5 | 1 traza: G5 | 3 de 3, por G5 (3, 3 y 9) |
+| No cancelar las reservas al empezar `limite_diario` | G6 | 5 trazas: G6 | 3 de 3, por G6 (66, 3 y 7) |
+| Levantar `halt_dd` en el corte | G7 | 1 traza: G7 | 3 de 3, por G7 (37, 171 y 137) |
+| Partir del estado inicial al perder el estado | G7 | 1 traza: G7, G8, G9 y G16 | 3 de 3, por G7 con otras (3, 7 y 5) |
+| $E_0$ desde una equity anterior al corte | G8 | 2 trazas: G7, G8 y G16 | 3 de 3, por G8 (3, 3 y 5) |
+| Pico con precios antiguos | G9 | 1 traza: G9 | 1 de 3, por G9 (229) |
+| Deshacer `reiniciar_pico` con el capital inicial | G9 | 1 traza: G9 | 3 de 3, por G9 (11, 3 y 10) |
+| Ignorar el heartbeat del watchdog | G10 | 1 traza: G10, G15 y G16 | 3 de 3, por G16 (12, 3 y 9) |
+| Repetir los efectos de transición en cada evaluación | G12 | 16 trazas: G12 | 3 de 3, por G12 (2, 2 y 2) |
+| Omitir la alerta de liquidación | G13 | 1 traza: G13 | 3 de 3, por G13 (32, 31 y 24) |
+| Omitir la caducidad | G14 | 1 traza: G14 | 3 de 3, por G14 (37, 3 y 20) |
+| Rechazar todas las entradas que no se reducen | G15 | 13 trazas: G15 | 3 de 3, por G15 (2, 2 y 2) |
+| Omitir la parada general | G16 | 1 traza: G6, G7 y G16 | 3 de 3, por G6, G7 y G16 (11, 43 y 3) |
+| No levantar un bloqueo transitorio al desaparecer su causa | G16 | 1 traza: G16 | 3 de 3, por G16 (108, 6 y 67) |
+| Aprobar una segunda entrada con una reserva vigente | G17 | 1 traza: G3, G15, G16 y G17 | 3 de 3: por G16 (3 y 7) y por G3, G15, G16 y G17 (12) |
+
+- **Las trazas** cazan los 19 mutantes, cada uno con la regla que le asigna §6.10.8.
+- **La búsqueda** caza 15 en las tres repeticiones, 3 en dos (B2, D20 y el cierre en `HALT_DD`) y 1 en una (el pico con precios antiguos). Ninguno escapa a las dos medidas.
+- **En la búsqueda, a veces lo caza antes otra regla:**
+  - en el heartbeat ignorado y en la segunda entrada, G16, que ve en la evaluación anterior a la entrada el bloqueo que falta;
+  - en `limite_diario`, G15, porque el mutante rechaza la entrada con otro motivo antes de llegar a aprobarla.
+- **Una medida anterior,** antes de corregir el 2 % tras el corte y de añadir las ayudas a la búsqueda, también cazó los 19 con las trazas. En la búsqueda dio fallos de G6 con mutantes que no tocan G6: eran ese fallo real del código, corregido arriba.
+
 ## 7. Simulador
 
 **Series:** last, mark (canal UTA `mark-price`, que trae mark e index cada segundo; la API UTA no da velas de mark con `klineType` [H, E1]) e index. **Fuente de las velas de mark e index** [decisión del propietario, 7 nov 2026]: velas propias de 1 minuto construidas con el canal `mark-price`, solo desde que el grabador está en marcha. Los huecos del index se reconstruyen con el histórico de Classic; los del mark quedan como hueco (3.7).
@@ -5734,3 +5821,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Tercera revisión del diseño de F4-E3 (commit `fc1ee46`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E3-04, F4E3-07, F4E3-11 y F4E3-15, RESUELTOS. **F4E3-14** (BAJO), residual: con el estado perdido no hay pico fiable para el drawdown | Revisor |
 | 4 dic 2026 | **Corregido** (§6.10.3): el drawdown exige un pico fiable; con el estado perdido es nulo y `no_evaluable`, y vuelve con el pico del estado restablecido, con sus pruebas | Claude |
 | 5 dic 2026 | **Cuarta revisión del diseño de F4-E3 (commit `5162a44`): APROBADO.** F4E3-14, RESUELTO, y se mantienen los cierres de F4E3-01 a F4E3-15. El código y sus pruebas se revisan aparte | Revisor |
+| 5 dic 2026 | **Código de F4-E3** (rama `fase-4-e3`): `kbot.risk.states` y `kbot.risk.gate`, los cambios de §6.10.10, las pruebas unitarias de §6.10.9 y la prueba de estados de §6.10.8 con 19 trazas fijas, más `tools/mutantes_riesgo.py`; 190 pruebas en `tests/unit/risk/`. Precisiones en §6.10.12, entre ellas dos fallos reales que encontró la búsqueda aleatoria (el registro de D20 con más de 18 decimales y el 2 % que vuelve a empezar tras el corte). Las trazas cazan los 19 mutantes con su regla; la búsqueda, 15 en las tres repeticiones, 3 en dos y 1 en una. Primera revisión del código pendiente | Claude |

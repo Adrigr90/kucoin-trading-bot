@@ -222,9 +222,12 @@ def evaluar(
             flags.append("cuenta_nueva_sin_acreditar")
     state = previous.model_dump()
 
-    # 1. an invalid snapshot: no valuation; the persistent blocks stay
+    # 3. the cutoff: it needs only the instant, so it applies also to an invalid snapshot (G8)
+    _apply_cutoff(state, at)
+
+    # 1. an invalid snapshot: no valuation and no action; the persistent blocks stay
     if isinstance(foto, InvalidSnapshot):
-        blocks = sorted({*_persistent_blocks(previous), "foto_invalida"})
+        blocks = sorted({*_persistent_blocks(RiskState(**state)), "foto_invalida"})
         return _finish(
             at,
             previous,
@@ -232,23 +235,16 @@ def evaluar(
             tuple(blocks),
             (),
             Measures(None, None, None, None, None, None),
-            (),
+            tuple(
+                ActionResult(a.audit_id, a.kind, False, "foto_invalida")
+                for a in sorted(acciones, key=lambda a: a.audit_id)
+            ),
             (),
             None,
             None,
             [f"foto_invalida: {foto.reason}"],
             expired=(),
         )
-
-    # 3. the cutoff
-    cutoff = state["cutoff_at"]
-    next_cutoff = (cutoff + timedelta(days=1)) if cutoff is not None else None
-    if next_cutoff is None or at >= next_cutoff:
-        state["cutoff_at"] = last_midnight(at)
-        state["daily_limit_until"] = None
-        state["e0_exact"] = None
-        state["e0_at"] = None
-        state["e0_degraded"] = False
 
     # 5. valuation and risk (they do not depend on the state, so they come first)
     valuation = value_account(foto, params, limits, trace)
@@ -258,6 +254,8 @@ def evaluar(
     results: list[ActionResult] = []
     for action in sorted(acciones, key=lambda a: a.audit_id):
         results.append(_apply(action, state, foto, valuation, limits, trace))
+    # a restored state may come from an earlier day: its cutoff applies now (G8)
+    _apply_cutoff(state, at)
 
     # 6. the peak, only from a reliable one
     if state["peak_exact"] is not None and not state["unreliable"]:
@@ -303,7 +301,9 @@ def evaluar(
             )
     measures = Measures(dd, pnl, loss, excess, risk.total if risk else None, caps)
 
-    # 9. limits and blocks
+    # 9. limits and blocks; ``began`` keeps the persistent ones that begin here, also when
+    # the cutoff lifted yesterday's daily limit in this same evaluation (G6)
+    began: list[str] = []
     # the operating loss (rounded up) against the exact budget: it triggers no later (G6)
     if (
         loss is not None
@@ -311,13 +311,16 @@ def evaluar(
         and state["daily_limit_until"] is None
     ):
         state["daily_limit_until"] = state["cutoff_at"] + timedelta(days=1)
+        began.append("limite_diario")
     if dd is not None and dd >= limits.max_drawdown_pct / 100 and state["halt_dd_since"] is None:
         state["halt_dd_since"] = at
         state["pending_owner_request"] = "halt_dd"
+        began.append("halt_dd")
     if (not foto.health.invariants_ok or foto.account.deficit > 0) and state[
         "general_stop_since"
     ] is None:
         state["general_stop_since"] = at
+        began.append("parada_general")
 
     account = set(_persistent_blocks(RiskState(**state)))
     if foto.health.run_id != state["run_id"]:
@@ -361,7 +364,20 @@ def evaluar(
         flags,
         expired=expired,
         failing=failing,
+        began=tuple(began),
     )
+
+
+def _apply_cutoff(state: dict, at: datetime) -> None:  # type: ignore[type-arg]
+    """D08: in the first evaluation at or after the cutoff that follows ``cutoff_at``, the daily
+    limit is lifted and E0 becomes pending. Several missed cutoffs apply once, the last one."""
+    cutoff = state["cutoff_at"]
+    if cutoff is None or at >= cutoff + timedelta(days=1):
+        state["cutoff_at"] = last_midnight(at)
+        state["daily_limit_until"] = None
+        state["e0_exact"] = None
+        state["e0_at"] = None
+        state["e0_degraded"] = False
 
 
 def _persistent_blocks(state: RiskState) -> tuple[str, ...]:
@@ -393,9 +409,21 @@ def _apply(  # type: ignore[no-untyped-def]
             return result(False, "estado_fiable")
         if action.restored is None or action.restored.unreliable:
             return result(False, "estado_reconstruido_no_valido")
-        state.update(action.restored.model_dump())
+        # it cannot have fewer persistent blocks than this state: a general stop that began
+        # while the state was lost is in F5's audit too (§6.10.6)
+        restored = action.restored.model_dump()
+        if any(
+            state[key] is not None and restored[key] is None
+            for key in ("daily_limit_until", "halt_dd_since", "general_stop_since")
+        ):
+            return result(False, "estado_reconstruido_no_valido: faltan bloqueos persistentes")
+        state.update(restored)
         return result(True, "aplicada")
     if action.kind == "reiniciar_pico":
+        # a lost state has no peak to reset: restablecer_estado goes first, and would
+        # otherwise overwrite this reset without saying so
+        if state["unreliable"]:
+            return result(False, "estado_no_fiable")
         market = valuation.e_market_exact
         if (
             valuation.state != "determinable"
@@ -453,7 +481,8 @@ def _instrument_blocks(
         if instrument.funding is not None and funding_mod.calendar_changed(instrument.funding, at):
             codes.append("calendario_cambiado")
         if not instrument.book.valid:
-            codes.append("libro_no_valido")
+            # without a valid book the depth is 0 (F4E2-26): «profundidad insuficiente» (§6.10.3)
+            codes.append("profundidad_insuficiente")
         if taker_fee(instrument, params).rate is None:
             codes.append("comision_no_verificada")
         if instrument.symbol in held or instrument.symbol in reserved:
@@ -533,6 +562,7 @@ def _finish(  # type: ignore[no-untyped-def]
     *,
     expired,
     failing=None,
+    began=(),
 ) -> Evaluation:
     """Transitions and effects, from the difference between the previous state and the next."""
     if failing is None:
@@ -569,19 +599,22 @@ def _finish(  # type: ignore[no-untyped-def]
     )
     effects: list[Effect] = []
     before, after = set(previous.active_blocks), set(blocks_now)
-    for code in sorted(after - before):
+    # a block that begins again in this evaluation (a new day's limit right after the cutoff
+    # lifted yesterday's) appears again, although it was already in the previous state
+    for code in sorted((after - before) | (set(began) & after)):
         effects.append(Effect("alerta", f"alerta:{code}:aparece:{version}", (("bloqueo", code),)))
     for code in sorted(before - after):
         effects.append(
             Effect("alerta", f"alerta:{code}:desaparece:{version}", (("bloqueo", code),))
         )
-    for code, since_key in (
-        ("limite_diario", "daily_limit_until"),
-        ("halt_dd", "halt_dd_since"),
-        ("parada_general", "general_stop_since"),
+    # the identity is the block and the instant it began (§6.10.5); the state keeps only the end
+    # of the daily limit, which begins in the evaluation that sees it appear
+    for code, started in (
+        ("limite_diario", at),
+        ("halt_dd", next_state.halt_dd_since),
+        ("parada_general", next_state.general_stop_since),
     ):
-        if code in after and code not in before:
-            started = next_state.model_dump()[since_key]
+        if code in after and (code not in before or code in began) and started is not None:
             effects.append(
                 Effect("cancelar_reservas", f"cancelar_reservas:{code}:{started.isoformat()}")
             )

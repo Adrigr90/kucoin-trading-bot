@@ -1,17 +1,24 @@
 """Mutation testing of the state test of F4-E3 (02 §6.10.8): it puts back, one at a time, the 19
-bugs the design lists, and checks that the test catches each one with its rule.
+bugs the design lists and three more of the first code review (F4E3-17, F4E3-18 and F4E3-21),
+and checks that the test catches each one by a rule G.
 
 Each mutant is measured twice, apart, each on a clean Hypothesis database: by the fixed traces
-(``test_trace_*``, how many of them fail) and by the random search alone (``TestGateStates``),
-which ``--repeat`` runs several times, each with its own random draws. The search catches a
-mutant only if every repetition does, and the line gives the example of the generate phase in
-which it first failed.
+(``test_trace_*``) and by the random search alone (``TestGateStates``), which ``--repeat`` runs
+several times, each with its own random draws, without shrinking.
 
-A step of the state test fails with every rule it finds broken (``G7, G16 | ...``). The line
-shows those rules and says whether the one the design assigns to the mutant is among them. A
-measure catches a mutant only when a test fails (pytest ends with 1); any other end (an error
-collecting the tests, an internal error, an interruption) measures nothing: it is shown as ERROR,
-and the tool then ends with 2.
+Every failing test of a measure must fail by rules G (``AssertionError: G7, G16 | ...``); a
+failure without any (a ``TypeError``, an error collecting the tests, an interruption) measures
+nothing (F4E3-22). The outcomes:
+
+* ``CAZADO``: every failure is by rules G, and the mutant's own rule is among them;
+* ``OTRA_REGLA``: by rules G, but not its own. In the search it counts as caught, because another
+  rule may see the bug first (02 §6.10.12); in the traces it does not, because each trace is
+  written for the rule of its mutant;
+* ``ESCAPA``: no test fails;
+* ``ERROR``: a failure without a rule G, or pytest ended with anything but 0 or 1.
+
+The tool ends with 2 if any measure is an ``ERROR``, with 1 if a mutant escapes both measures or
+the traces do not catch it with its own rule, and with 0 otherwise.
 
 Usage, from the repository root (it restores every file it touches, also when stopped with
 Ctrl+C; never while another test is running on the same checkout)::
@@ -151,7 +158,11 @@ MUTANTS = (
                 STATES,
                 '        state["e0_exact"] = None\n        state["e0_at"] = None\n'
                 '        state["e0_degraded"] = False\n',
-                "",
+                # yesterday's E0 is kept and dated at the new cutoff: it meets the invariants
+                # of the state (F4E3-17), so only the rules can see it
+                '        state["e0_at"] = state["cutoff_at"] if state["e0_exact"] is not None'
+                " else None\n"
+                '        state["e0_degraded"] = False\n',
             ),
         ),
     ),
@@ -258,26 +269,88 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "declarar cumplida siempre la condición de §6.3 (F4E3-21)",
+        "G13",
+        (
+            Edit(
+                STATES,
+                "        checks.append((position.position_id, check))\n"
+                "        if check.holds is not True:\n",
+                "        check = liquidation.LiquidationCheck(\n"
+                "            True, (), None, None, None, None, None, None, None\n"
+                "        )\n"
+                "        checks.append((position.position_id, check))\n"
+                "        if check.holds is not True:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "ignorar la calidad de las entradas de §6.3 (F4E3-18)",
+        "G13",
+        (Edit(STATES, "        if incomplete:\n", "        if False:\n"),),
+    ),
+    Mutant(
+        "aceptar un estado guardado con referencias futuras (F4E3-17)",
+        "G7",
+        (
+            Edit(
+                STATES,
+                "    problem = state_problem(estado, at, params)"
+                " if isinstance(estado, RiskState) else None\n",
+                "    problem = None\n",
+            ),
+        ),
+    ),
 )
 
 RULES = re.compile(r"AssertionError: (G\d+(?:, G\d+)*) \| (.*)")
+SECTION = re.compile(r"^_{3,} (.+?) _{3,}$", re.MULTILINE)
 GENERATE = re.compile(r"(\d+) passing, (\d+) failing")
-SUMMARY = re.compile(r"(\d+) failed")
 
 
-def _detail(stdout: str) -> tuple[list[str], str]:
-    """The rules of the first failure shown, and its first detail; else the first error line."""
-    for line in stdout.splitlines():
-        found = RULES.search(line)
-        if found:
-            return found.group(1).split(", "), found.group(2).strip()[:110]
-    error = next(
-        (line[1:].strip()[:150] for line in stdout.splitlines() if line.startswith("E ")), ""
-    )
-    return [], error
+@dataclass(frozen=True)
+class Measure:
+    outcome: str
+    rules: tuple[str, ...]
+    detail: str
+    failures: int = 0
+    example: int | None = None
 
 
-def _measure(selection: list[str], examples: int, stats: bool) -> tuple[str, list[str], str, str]:
+def classify(returncode: int, stdout: str, rule: str, how: str) -> Measure:
+    """What one pytest run says of a mutant (F4E3-22): each failing test must fail by rules G."""
+    if returncode == 0:
+        return Measure("ESCAPA", (), "")
+    if returncode != 1:
+        return Measure("ERROR", (), f"pytest terminó con {returncode}")
+    # the failures only: the short summary and the statistics name other tests' messages
+    body = stdout
+    for end in ("short test summary info", "Hypothesis Statistics"):
+        if end in body:
+            body = body[: body.index(end)]
+    sections = SECTION.split(body)[1:]
+    failures = list(zip(sections[0::2], sections[1::2], strict=False))
+    if not failures:
+        return Measure("ERROR", (), "pytest terminó con 1 sin ningún fallo que leer")
+    rules: list[str] = []
+    detail = ""
+    for name, body in failures:
+        found = RULES.search(body)
+        if found is None:
+            error = next(
+                (line[1:].strip() for line in body.splitlines() if line.startswith("E ")), ""
+            )
+            return Measure("ERROR", (), f"{name.strip()} falla sin regla G: {error[:110]}")
+        rules += [r for r in found.group(1).split(", ") if r not in rules]
+        detail = detail or found.group(2).strip()[:110]
+    generate = GENERATE.search(stdout) if how == "azar" else None
+    example = int(generate.group(1)) + 1 if generate else None
+    outcome = "CAZADO" if rule in rules else "OTRA_REGLA"
+    return Measure(outcome, tuple(rules), detail, len(failures), example)
+
+
+def _run(selection: list[str], examples: int, stats: bool) -> tuple[int, str]:
     shutil.rmtree(REPO / ".hypothesis", ignore_errors=True)  # no example of another mutant
     env = dict(
         os.environ,
@@ -307,20 +380,18 @@ def _measure(selection: list[str], examples: int, stats: bool) -> tuple[str, lis
         env=env,
         check=False,
     )
-    outcome = {0: "ESCAPA", 1: "CAZADO"}.get(done.returncode, "ERROR")
-    rules, detail = _detail(done.stdout)
-    if outcome == "ERROR":
-        detail = f"pytest terminó con {done.returncode}: {detail}"
-    reach = ""
-    if stats:
-        generate = GENERATE.search(done.stdout)
-        if generate and outcome == "CAZADO":
-            reach = f"en el ejemplo {int(generate.group(1)) + 1}"
+    return done.returncode, done.stdout
+
+
+def _line(how: str, mutant: Mutant, measure: Measure) -> str:
+    if measure.rules:
+        where = (
+            f"en el ejemplo {measure.example}" if measure.example else f"{measure.failures} fallos"
+        )
+        found = f"{', '.join(measure.rules)} {where}: {measure.detail}"
     else:
-        failed = SUMMARY.search(done.stdout)
-        if failed:
-            reach = f"{failed.group(1)} trazas"
-    return outcome, rules, detail, reach
+        found = measure.detail
+    return f"{measure.outcome:10} {how:8} {mutant.rule:4} {mutant.label}  {found}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -335,7 +406,9 @@ def main(argv: list[str] | None = None) -> int:
         "fijas": ([TEST, "-k", "not TestGateStates"], False),
         "azar": ([TEST, "-k", "TestGateStates"], True),
     }
-    escaped = errors = 0  # mutants that no measure catches; measures that measured nothing
+    # mutants that no measure catches, traces that miss the mutant's own rule, and measures
+    # that measured nothing
+    escaped = wrong_rule = errors = 0
     for mutant in MUTANTS:
         if args.only and not any(o in mutant.label or o == mutant.rule for o in args.only):
             continue
@@ -356,29 +429,28 @@ def main(argv: list[str] | None = None) -> int:
                 times = args.repeat if how == "azar" else 1
                 outcomes = []
                 for n in range(times):
-                    outcome, rules, detail, reach = _measure(selection, args.examples, stats)
-                    outcomes.append(outcome)
+                    measure = classify(*_run(selection, args.examples, stats), mutant.rule, how)
+                    outcomes.append(measure.outcome)
                     where = how if times == 1 else f"{how} {n + 1}/{times}"
-                    if rules:
-                        mark = "con su regla" if mutant.rule in rules else f"sin {mutant.rule}"
-                        found = f"{', '.join(rules)} ({mark}) {reach}: {detail}"
-                    else:
-                        found = detail
-                    print(
-                        f"{outcome}  {where:8} {mutant.rule:4} {mutant.label}  {found}", flush=True
-                    )
+                    print(_line(where, mutant, measure), flush=True)
                 if "ERROR" in outcomes:
                     errors += 1
                     continue
                 measured = True
-                caught_by_any = caught_by_any or all(o == "CAZADO" for o in outcomes)
+                if how == "fijas":
+                    wrong_rule += outcomes == ["OTRA_REGLA"]
+                    caught_by_any = caught_by_any or outcomes == ["CAZADO"]
+                else:
+                    caught_by_any = caught_by_any or all(
+                        o in ("CAZADO", "OTRA_REGLA") for o in outcomes
+                    )
             escaped += measured and not caught_by_any
         finally:
             for path, data in originals.items():
                 path.write_bytes(data)
     if errors:
         return 2
-    return 1 if escaped else 0
+    return 1 if escaped or wrong_rule else 0
 
 
 if __name__ == "__main__":

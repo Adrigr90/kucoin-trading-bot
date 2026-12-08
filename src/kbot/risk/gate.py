@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, ClassVar, Literal
@@ -18,20 +18,22 @@ from kbot.limits import RiskLimits
 from kbot.risk.closes import close_quantity
 from kbot.risk.measures import Coupling, couplings, exposure_by_base
 from kbot.risk.params import RiskParameters
-from kbot.risk.quantize import DOWN, UP, Trace, exact, quantize
+from kbot.risk.quantize import DOWN, UP, Trace, TraceRounding, down18, exact, quantize, up18
 from kbot.risk.sizing import Sizing, size_entry
 from kbot.risk.snapshot import (
     FuturesMetadata,
     FuturesPosition,
     Instant,
+    Reservation,
     Snapshot,
     SpotMetadata,
     SpotPosition,
 )
 from kbot.risk.states import Evaluation, InvalidSnapshot, OwnerAction, RiskState, evaluar
-from kbot.risk.valuation import futures_value
+from kbot.risk.valuation import futures_value, regime
 
 Kind = Literal["entrada", "acercar_stop", "alejar_stop", "cierre", "ampliacion"]
+Origin = Literal["estrategia", "propietario"]
 Result = Literal["aprobada", "reducida", "rechazada"]
 
 # the order in which a block is reported when several are active (§6.10.3)
@@ -72,6 +74,8 @@ class Intent(BaseModel):
 
     intent_id: str
     kind: Kind
+    # who sends it: a strategy (`svc-strategy`) or the owner's panel (F4E3-24)
+    origin: Origin
     created_at: Instant
     family: str | None = None
     strategy_version: str | None = None
@@ -87,13 +91,22 @@ class Intent(BaseModel):
     def _fields_of_its_kind(self) -> Intent:
         if not self.intent_id:
             raise ValueError("intent_id is empty")
+        for name in ("family", "strategy_version", "signal_id", "symbol", "position_id"):
+            value = getattr(self, name)
+            if value is not None and not value.strip():
+                raise ValueError(f"{name} is empty")
+        if self.kind == "entrada" and self.origin != "estrategia":
+            raise ValueError("an entry comes from a strategy's signal (§12.6)")
         needed = {
-            "entrada": ("family", "symbol", "direction", "stop"),
+            "entrada": ("family", "strategy_version", "symbol", "direction", "stop"),
             "acercar_stop": ("position_id", "new_stop"),
             "alejar_stop": ("position_id", "new_stop"),
             "cierre": ("position_id", "quantity"),
             "ampliacion": ("position_id",),
         }[self.kind]
+        # every intent of a strategy names its signal (the correlation_id of §1.2)
+        if self.origin == "estrategia":
+            needed = (*needed, "signal_id")
         missing = [name for name in needed if getattr(self, name) is None]
         if missing:
             raise ValueError(f"{self.kind} needs {', '.join(missing)}")
@@ -115,6 +128,8 @@ class Decision:
     r_total_before: Decimal | None = None
     cap_b1_before: Decimal | None = None
     cap_b2_before: Decimal | None = None
+    r_total_after: Decimal | None = None
+    cap_b1_after: Decimal | None = None
     cap_b2_after: Decimal | None = None
     budget: Decimal | None = None
     # V_p of each position D20 looked at, exact (§6.9.4): the record keeps it as exact text
@@ -124,6 +139,8 @@ class Decision:
     blocks: tuple[str, ...] = ()
     reservation_expires_at: datetime | None = None
     flags: tuple[str, ...] = field(default=())
+    # the roundings of the decision, after those of its evaluation (F4E3-16)
+    roundings: tuple[TraceRounding, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -141,8 +158,8 @@ def decidir(
     params: RiskParameters,
     limits: RiskLimits,
 ) -> GateResult:
+    evaluation = evaluar(foto, estado, acciones, params, limits)
     trace = Trace()
-    evaluation = evaluar(foto, estado, acciones, params, limits, trace)
     try:
         intent = intencion if isinstance(intencion, Intent) else Intent.model_validate(intencion)
     except ValidationError as error:
@@ -154,7 +171,8 @@ def decidir(
         # snapshot without form: it is not evaluable, and the stops in force keep running in F5
         reason = "foto_invalida" if intent.kind == "entrada" else "no_evaluable: foto_invalida"
         return GateResult(evaluation, _reject(intent, reason, evaluation))
-    return GateResult(evaluation, _decide(foto, evaluation, intent, params, limits, trace))
+    decision = _decide(foto, evaluation, intent, params, limits, trace)
+    return GateResult(evaluation, replace(decision, roundings=tuple(trace.roundings)))
 
 
 def _account_block(evaluation: Evaluation) -> str | None:
@@ -165,9 +183,24 @@ def _account_block(evaluation: Evaluation) -> str | None:
     return None
 
 
+def _before(evaluation: Evaluation) -> dict[str, object]:
+    """R_total, Cap_B1 and Cap_B2 before the decision, when the evaluation has them."""
+    measures = evaluation.measures
+    caps = measures.capacities
+    return {
+        "r_total_before": measures.r_total,
+        "cap_b1_before": caps.b1 if caps is not None else None,
+        "cap_b2_before": caps.b2 if caps is not None else None,
+    }
+
+
 def _reject(intent: Intent, reason: str, evaluation: Evaluation, **extra: object) -> Decision:
     return Decision(  # type: ignore[arg-type]
-        "rechazada", reason, intent, blocks=tuple(evaluation.account_blocks), **extra
+        "rechazada",
+        reason,
+        intent,
+        blocks=tuple(evaluation.account_blocks),
+        **{**_before(evaluation), **extra},
     )
 
 
@@ -210,13 +243,14 @@ def _decide(
         if quantity == 0:
             return _reject(intent, "nada_que_cerrar", evaluation)
         flags = ("stop_disparado_prioritario",) if position.stop_triggered_at else ()
-        return Decision(
+        return Decision(  # type: ignore[arg-type]
             "aprobada",
             "cierre_reduce_only",
             intent,
             quantity=quantity,
             blocks=tuple(evaluation.account_blocks),
             flags=flags,
+            **_before(evaluation),
         )
     # a stop move: the final stop, on the tick, in the conservative direction (F4E3-11)
     assert intent.new_stop is not None  # noqa: S101 - the model requires it for a stop move
@@ -242,24 +276,15 @@ def _decide(
             stop_source_exact=intent.new_stop,
             stop=new_stop,
         )
-    price = (
-        next(
-            (
-                v.price.value
-                for v in evaluation.valuation.positions
-                if v.position_id == position.position_id
-            ),
-            None,
-        )
-        if evaluation.valuation is not None
-        else None
-    )
-    flags = (
-        ("stop_atravesado_al_mover",)
-        if price is not None and direction * (price - new_stop) <= 0
-        else ()
-    )
-    return Decision(
+    # the stops trigger on last (§6.3, §7): without a fresh last the crossing is not evaluable,
+    # and the move, which only reduces risk, goes on (F4E3-19)
+    last = instrument.quotes.last
+    flags: tuple[str, ...] = ()
+    if last is None or regime(last, foto.at, params) != "fresco":
+        flags = ("cruce_no_evaluable",)
+    elif direction * (last.price - new_stop) <= 0:
+        flags = ("stop_atravesado_al_mover",)
+    return Decision(  # type: ignore[arg-type]
         "aprobada",
         "stop_acercado",
         intent,
@@ -267,6 +292,7 @@ def _decide(
         stop=new_stop,
         blocks=tuple(evaluation.account_blocks),
         flags=flags,
+        **_before(evaluation),
     )
 
 
@@ -381,16 +407,59 @@ def _entry(
     if sizing_b2.quantity is None or sizing_b2.r_plan is None:
         return _reject(intent, sizing_b2.reason, evaluation, **record)
     result: Result = "reducida" if candidate_b2 < candidate_dm else "aprobada"
+    expires = foto.at + timedelta(seconds=params.reservation_ttl_seconds)
+    record.update(_after(evaluation, sizing_b2.r_plan, limits, trace))
+    # the measures without effect see the proposal with its final quantity (§6.4.4, D14, D34)
+    proposal = Reservation(
+        reservation_id=f"propuesta:{intent.intent_id}",
+        kind="entrada",
+        family=family,
+        symbol=instrument.symbol,
+        direction=direction,
+        exposure=sizing_b2.exposure,  # type: ignore[arg-type]
+        planned_risk=sizing_b2.r_plan,
+        cash_reserved=Decimal(0),
+        expires_at=expires,
+    )
+    proposed = foto.model_copy(update={"reservations": (*foto.reservations, proposal)})
+    record["couplings"] = couplings(proposed)
+    record["exposure_by_base"] = tuple(
+        (base, side, value)
+        for (base, side), value in sorted(exposure_by_base(proposed, valuation).items())
+    )
     return Decision(  # type: ignore[arg-type]
         result,
         "b2_limita" if result == "reducida" else "aprobable",
         intent,
         quantity=sizing_b2.quantity,
-        cap_b2_after=cap_b2 - sizing_b2.r_plan,
         blocks=tuple(evaluation.account_blocks),
-        reservation_expires_at=foto.at + timedelta(seconds=params.reservation_ttl_seconds),
+        reservation_expires_at=expires,
         **record,
     )
+
+
+def _after(
+    evaluation: Evaluation, r_plan: Decimal, limits: RiskLimits, trace: Trace
+) -> dict[str, Decimal]:
+    """R_total, Cap_B1 and Cap_B2 with the entry's planned risk, each rounded once from the
+    exact values (§6.9.4)."""
+    valuation, risk, e0 = evaluation.valuation, evaluation.risk, evaluation.state.e0_exact
+    if valuation is None or risk is None or e0 is None:
+        raise RuntimeError("broken invariant: an approved entry has its references")
+    prudent, total = valuation.e_prudent_exact, risk.total_exact
+    if prudent is None or total is None:
+        raise RuntimeError("broken invariant: an approved entry has a determinable account")
+    budget = e0 * limits.max_daily_loss_pct / 100
+    loss = max(Decimal(0), e0 - prudent)
+    return {
+        "r_total_after": up18(total + r_plan, reason="r_total_despues", trace=trace),
+        "cap_b1_after": down18(
+            budget - loss - total - r_plan, reason="cap_b1_despues", trace=trace
+        ),
+        "cap_b2_after": down18(
+            budget + (prudent - e0) - total - r_plan, reason="cap_b2_despues", trace=trace
+        ),
+    }
 
 
 def _d20(

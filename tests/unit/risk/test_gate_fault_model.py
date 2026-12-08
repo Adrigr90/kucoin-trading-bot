@@ -33,6 +33,7 @@ from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, initialize, precondition, rule
 
 from kbot.core.jcs import canonicalize
+from kbot.risk import liquidation
 from kbot.risk.closes import close_quantity
 from kbot.risk.exposure import TotalRisk, total_risk
 from kbot.risk.funding import instants
@@ -143,7 +144,14 @@ INSTRUMENT_PRECEDENCE = (
     "ocupado",
 )
 # flaws that break the intent's own form (pydantic), and those the gate finds against the snapshot
-FORM_FLAWS = ("sin_stop", "nan", "cantidad_negativa", "campo_extra")
+FORM_FLAWS = (
+    "sin_stop",
+    "nan",
+    "cantidad_negativa",
+    "campo_extra",
+    "sin_version",
+    "sin_senal",
+)
 SNAPSHOT_FLAWS = (
     "posicion_inexistente",
     "futura",
@@ -208,6 +216,7 @@ class Expected:
     request: str | None = None
     unreliable: bool = False
     run_id: str | None = None
+    failing: tuple[str, ...] = ()
 
     @classmethod
     def new(cls, at: datetime) -> Expected:
@@ -300,6 +309,10 @@ class Outlook:
     risk: TotalRisk | None = None
     cap_b2: Fraction | None = None
     fresh: bool = True
+    holds: dict[str, bool] = field(default_factory=dict)
+    previous_failing: tuple[str, ...] = ()
+    measures: dict[str, Fraction | None] = field(default_factory=dict)
+    fresh_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -354,6 +367,7 @@ class World:
     meta: dict[str, str] = field(default_factory=lambda: dict.fromkeys(SYMBOLS, "normal"))
     params_key: str = "base"
     serial: int = 0
+    corrupt: bool = False  # the saved state carries a reference ahead of the snapshot
     _funding: dict[tuple[str, datetime, bool], Funding] = field(default_factory=dict)
 
     @property
@@ -492,7 +506,7 @@ class World:
                 ),
             )
         except SnapshotError as error:
-            return InvalidSnapshot(self.now, str(error).splitlines()[0])
+            return InvalidSnapshot(self.now, str(error).splitlines()[0], f"run-{self.run}")
 
     def instrument_blocks(self, symbol: str) -> tuple[str, ...]:
         held = self.position(symbol)
@@ -673,6 +687,60 @@ class World:
             self.watermark = self.now - SECOND
 
 
+MEASURE_RULES = {
+    "drawdown": "G7",
+    "pnl": "G6",
+    "loss": "G6",
+    "excess": "G6",
+    "r_total": "G2",
+    "b1": "G2",
+    "b2": "G2",
+}
+
+
+def expected_holds(
+    photo: Snapshot, valuation: Valuation, risk: TotalRisk | None, params: RiskParameters
+) -> dict[str, bool]:
+    """Whether the condition of §6.3 holds for each open Futures position (§6.10.7), with all
+    its inputs complete: its own tier table, M_act, F^proy and s_x^est of the approved F4-E2
+    risk, and the parameters in force. A missing or lower-bound input fails it (F4E3-18)."""
+    prices = {v.position_id: v.price.value for v in valuation.positions}
+    open_risks = {r.position_id: r for r in risk.positions} if risk is not None else {}
+    out = {}
+    for position in photo.futures_positions:
+        metadata = photo.instrument(position.symbol).metadata
+        if not isinstance(metadata, FuturesMetadata):
+            raise AssertionError("a Futures position on a Futures contract")
+        quantity = position.contracts * metadata.multiplier
+        price = prices.get(position.position_id)
+        open_risk = open_risks.get(position.position_id)
+        sides = params.b_d.get(position.symbol)
+        check = liquidation.check(
+            direction=position.direction,
+            entry_notional=position.entry_notional,
+            quantity=quantity,
+            margin=position.margin,
+            projected_funding=open_risk.funding.value_exact if open_risk else D(0),
+            stop=position.stop,
+            tier_value=max(position.opening_value, quantity * price)
+            if price
+            else position.opening_value,
+            tiers=position.risk_tiers,
+            taker_fee_rate=metadata.taker_fee_rate,
+            b_d=sides.for_direction(position.direction) if sides is not None else None,
+            g=params.g_1m.get(position.symbol),
+            s_x_est=open_risk.s_x_est if open_risk else None,
+            m_safe=params.m_safe,
+            tick=metadata.tick_size,
+            trace=Trace(),
+        )
+        complete = open_risk is not None and open_risk.funding.quality == "completa"
+        slip = open_risk.exit_slippage if open_risk is not None else None
+        complete = complete and (slip is None or slip.quality == "completa")
+        out[position.position_id] = check.holds is True and complete
+    return out
+
+
 def _rule_number(rule: str) -> int:
     return int(rule[1:])
 
@@ -761,6 +829,7 @@ class GateStates(RuleBasedStateMachine):
         self.expected: Expected | None = None
         self.audit: Expected | None = None  # the last reliable state, as F5's audit keeps it
         self.last_plan: Plan | None = None
+        self.applied: set[str] = set()  # every identity F5 has applied (F4E3-20)
 
     # ---- one step: the snapshot, the library, the oracle, the rules and F5 --------------------
     def step(self, actions: tuple[OwnerAction, ...] = (), plan: Plan | None = None) -> None:
@@ -784,6 +853,18 @@ class GateStates(RuleBasedStateMachine):
         broken = self.judge(photo, evaluation, decision, outlook, plan, same, before, params)
         if plan is not None and decision is not None:
             self.check_decision(photo, plan, decision, outlook, params, broken)
+        # a transition happens once: its identity is never applied again, also across a lost
+        # state. The cancellation and the request of an episode, and an expiry, keep theirs.
+        transitions = {
+            e.identity
+            for e in evaluation.effects
+            if e.kind in ("alerta", "modo_estrategias", "alerta_liquidacion")
+            or e.identity.startswith("peticion:estado_perdido:")
+        }
+        repeated = sorted(transitions & self.applied)
+        if repeated:
+            broken.setdefault("G12", f"identidades ya aplicadas en otra evaluación: {repeated}")
+        self.applied |= transitions
         self.carry_out(evaluation, decision, plan, broken)
         _events(evaluation, decision, plan, outlook)
         if broken:
@@ -804,7 +885,8 @@ class GateStates(RuleBasedStateMachine):
     ) -> Outlook:
         world = self.world
         at = world.now
-        if isinstance(estado, RiskState):
+        saved = isinstance(estado, RiskState) and not world.corrupt
+        if saved:
             if self.expected is None:
                 raise AssertionError("a saved state without a previous evaluation")
             s = copy.copy(self.expected)
@@ -812,6 +894,7 @@ class GateStates(RuleBasedStateMachine):
             s = Expected.new(at)
         else:
             s = Expected.lost(at)
+        previous_failing = s.failing
         s.cut(at)
         ordered = sorted(actions, key=lambda a: a.audit_id)
         if isinstance(photo, InvalidSnapshot):
@@ -821,12 +904,16 @@ class GateStates(RuleBasedStateMachine):
                 {},
                 [(a.audit_id, a.kind, False, "foto_invalida") for a in ordered],
                 set(),
+                previous_failing=previous_failing,
+                measures=dict.fromkeys(MEASURE_RULES),
+                fresh_start=not saved,
             )
         valuation = value_account(photo, params, LIMITS, Trace())
         determinable = valuation.state == "determinable"
         risk = total_risk(photo, valuation, params, Trace()) if determinable else None
         fresh = world.positions_fresh()
         results = [self.apply(action, s, valuation, fresh) for action in ordered]
+        s.failing = previous_failing  # a restored state does not bring the last checks
         s.cut(at)
         marks = (s.daily_until, s.halt_since, s.stop_since)
         market, prudent = valuation.e_market_exact, valuation.e_prudent_exact
@@ -840,15 +927,26 @@ class GateStates(RuleBasedStateMachine):
         if s.e0 is None and not s.unreliable and window and determinable and market is not None:
             s.e0, s.e0_at, s.e0_degraded = market, at, at > s.cutoff + TAU_FRESH
         cap_b2 = None
+        measures: dict[str, Fraction | None] = dict.fromkeys(MEASURE_RULES)
+        measures["r_total"] = (
+            fr(risk.total) if risk is not None and risk.total is not None else None
+        )
         if determinable and prudent is not None and s.e0 is not None:
-            loss = up18(max(Fraction(0), fr(s.e0) - fr(prudent)))
+            exact_loss = max(Fraction(0), fr(s.e0) - fr(prudent))
+            loss = up18(exact_loss)
+            measures["pnl"] = down18(fr(prudent) - fr(s.e0))
+            measures["loss"] = loss
+            measures["excess"] = up18(max(Fraction(0), exact_loss - fr(s.e0) * DAILY))
             if loss >= fr(s.e0) * DAILY and s.daily_until is None:
                 s.daily_until = s.cutoff + DAY
             if risk is not None and risk.total_exact is not None:
                 pnl = fr(prudent) - fr(s.e0)
                 cap_b2 = down18(fr(s.e0) * DAILY + pnl - fr(risk.total_exact))
+                measures["b1"] = down18(fr(s.e0) * DAILY - exact_loss - fr(risk.total_exact))
+                measures["b2"] = cap_b2
         if determinable and prudent is not None and s.peak is not None and not s.unreliable:
             dd = up18((fr(s.peak) - fr(prudent)) / fr(s.peak))
+            measures["drawdown"] = dd
             if dd >= DD_LIMIT and s.halt_since is None:
                 s.halt_since, s.request = at, "halt_dd"
         if (not world.invariants_ok or world.deficit > 0) and s.stop_since is None:
@@ -885,7 +983,23 @@ class GateStates(RuleBasedStateMachine):
         if s.e0 is None:
             account.add("e0_pendiente")
         instrument = {symbol: world.instrument_blocks(symbol) for symbol in SYMBOLS}
-        return Outlook(s, account, instrument, results, started, valuation, risk, cap_b2, fresh)
+        holds = expected_holds(photo, valuation, risk, params)
+        s.failing = tuple(sorted(p for p, ok in holds.items() if not ok))
+        return Outlook(
+            s,
+            account,
+            instrument,
+            results,
+            started,
+            valuation,
+            risk,
+            cap_b2,
+            fresh,
+            holds,
+            previous_failing,
+            measures,
+            not saved,
+        )
 
     def apply(
         self, action: OwnerAction, s: Expected, valuation: Valuation, fresh: bool
@@ -1174,19 +1288,21 @@ class GateStates(RuleBasedStateMachine):
             fail("G12", f"reevaluar da {new} y {'otro' if repeat.state != state else 'el'} estado")
 
         if isinstance(photo, Snapshot):
-            # G13: every change of the condition of §6.3 has its alert
+            # G13: the condition of §6.3 the oracle derives apart (F4E3-21), and an alert for
+            # every change of it
             checks = dict(evaluation.liquidation_checks)
-            for position in photo.futures_positions:
-                check = checks.get(position.position_id)
-                if check is None:
-                    fail("G13", f"{position.position_id} sin comprobación de §6.3")
-                    continue
-                failing = check.holds is not True
-                if failing != (position.position_id in before):
-                    sense = "incumple" if failing else "cumple"
-                    identity = f"liquidacion:{position.position_id}:{sense}:{state.version}"
-                    if identity not in identities:
-                        fail("G13", f"falta {identity}")
+            for position_id, holds in outlook.holds.items():
+                check = checks.get(position_id)
+                if check is None or (check.holds is True) != holds:
+                    found = None if check is None else check.holds
+                    fail("G13", f"{position_id}: condición {found} en lugar de {holds}")
+                if (not holds) != (position_id in outlook.previous_failing):
+                    sense = "cumple" if holds else "incumple"
+                    prefix = f"liquidacion:{position_id}:{sense}:"
+                    if not any(identity.startswith(prefix) for identity in identities):
+                        fail("G13", f"falta {prefix}…")
+            if state.liquidation_failing != o.failing:
+                fail("G13", f"liquidation_failing {state.liquidation_failing}, no {o.failing}")
             # G14: every expired entry reservation has its effect, and no risk
             for reservation in photo.reservations:
                 if reservation.kind == "entrada" and reservation.expires_at <= at:
@@ -1228,6 +1344,27 @@ class GateStates(RuleBasedStateMachine):
             fail("G16", f"active_blocks {state.active_blocks} en lugar de {active}")
         if state.strategy_mode != o.mode():
             fail("G16", f"modo {state.strategy_mode} en lugar de {o.mode()}")
+        # without a saved state the strategies' mode is not known: it is sent (F4E3-20)
+        if outlook.fresh_start and not any(
+            e.kind == "modo_estrategias" for e in evaluation.effects
+        ):
+            fail("G16", "estado sin guardar y sin efecto de modo")
+
+        # the measures, against the oracle's (F4E3-21)
+        measures = evaluation.measures
+        caps = measures.capacities
+        for name, mine in (
+            ("drawdown", measures.drawdown),
+            ("pnl", measures.pnl),
+            ("loss", measures.loss),
+            ("excess", measures.excess_over_daily_limit),
+            ("r_total", measures.r_total),
+            ("b1", caps.b1 if caps is not None else None),
+            ("b2", caps.b2 if caps is not None else None),
+        ):
+            theirs = outlook.measures.get(name)
+            if (fr(mine) if mine is not None else None) != theirs:
+                fail(MEASURE_RULES[name], f"medida {name} {mine} en lugar de {theirs}")
         return broken
 
     def check_entry(self, plan: Plan, decision: Decision, outlook: Outlook, fail: Any) -> None:
@@ -1318,6 +1455,7 @@ class GateStates(RuleBasedStateMachine):
                     world.release(identifier)
         world.saved = evaluation.state
         world.account_new = False
+        world.corrupt = False
         if decision is None or plan is None or decision.result == "rechazada":
             return
         if plan.kind == "entrada":
@@ -1508,7 +1646,11 @@ class GateStates(RuleBasedStateMachine):
             (world.failed.add if how == "falla" else world.failed.discard)(symbol)
         self.step()
 
-    @rule(kind=st.sampled_from(("con_estado", "estado_perdido", "cuenta_nueva_falsa")))
+    @rule(
+        kind=st.sampled_from(
+            ("con_estado", "estado_perdido", "cuenta_nueva_falsa", "estado_corrupto")
+        )
+    )
     def restart(self, kind: str) -> None:
         world = self.world
         world.run += 1
@@ -1516,6 +1658,9 @@ class GateStates(RuleBasedStateMachine):
             world.saved = "estado_perdido"
         elif kind == "cuenta_nueva_falsa":
             world.saved = "cuenta_nueva"
+        elif kind == "estado_corrupto" and isinstance(world.saved, RiskState):
+            world.saved = world.saved.model_copy(update={"peak_at": world.now + DAY})
+            world.corrupt = True
         self.step()
 
     @rule(
@@ -1595,13 +1740,25 @@ class GateStates(RuleBasedStateMachine):
     ) -> Plan:
         world = self.world
         identifier = world.next_id("i")
-        common: dict[str, Any] = {"intent_id": identifier, "created_at": world.now}
+        common: dict[str, Any] = {
+            "intent_id": identifier,
+            "origin": "propietario",
+            "created_at": world.now,
+        }
         if flaw == "futura":
             common["created_at"] = world.now + MICRO
         positions = world.positions()
         if kind != "entrada" and not positions and flaw is None:
             flaw = "posicion_inexistente"
-        if flaw in ("sin_stop", "nan", "campo_extra", "spot_corto", "simbolo_inexistente"):
+        if flaw in (
+            "sin_stop",
+            "nan",
+            "campo_extra",
+            "sin_version",
+            "sin_senal",
+            "spot_corto",
+            "simbolo_inexistente",
+        ):
             kind = "entrada"
         if flaw == "stop_cero":
             kind, symbol, direction = "entrada", XBT, 1
@@ -1621,6 +1778,7 @@ class GateStates(RuleBasedStateMachine):
             payload = {
                 **common,
                 "kind": "entrada",
+                "origin": "estrategia",
                 "family": "tendencia",
                 "strategy_version": "v",
                 "signal_id": f"s-{identifier}",
@@ -1630,6 +1788,10 @@ class GateStates(RuleBasedStateMachine):
             }
             if flaw == "sin_stop":
                 del payload["stop"]
+            if flaw == "sin_version":
+                del payload["strategy_version"]
+            if flaw == "sin_senal":
+                del payload["signal_id"]
             if flaw == "campo_extra":
                 payload["extra"] = 1
             return Plan("entrada", payload, flaw, symbol, direction, stop)
@@ -1875,6 +2037,25 @@ def test_trace_g16_the_general_stop() -> None:
 
 def test_trace_g16_a_transient_block_goes_with_its_cause() -> None:
     trace(("fault", "watchdog:pierde"), ("fault", "watchdog:vuelve"))
+
+
+def test_trace_g13_a_lower_bound_input_makes_the_condition_fail() -> None:
+    """The contract loses its funding cap: the projected funding of the open position is only a
+    lower bound, so its condition of §6.3 is not evaluable (F4E3-18), and comes back."""
+    machine = trace(
+        ("enter", ETHF, LONG, NEAR),
+        ("execute_entry", 0, Fraction(1)),
+        ("market", "meta:sin_tope", ETHF),
+    )
+    state = machine.world.saved
+    assert isinstance(state, RiskState) and state.liquidation_failing
+    machine.market("meta:normal", ETHF)
+
+
+def test_trace_g7_a_saved_state_with_a_reference_ahead_is_a_lost_one() -> None:
+    machine = trace(("enter", XBT, LONG, NEAR), ("restart", "estado_corrupto"))
+    state = machine.world.saved
+    assert isinstance(state, RiskState) and state.unreliable
 
 
 def test_trace_g17_one_pending_entry_per_instrument() -> None:

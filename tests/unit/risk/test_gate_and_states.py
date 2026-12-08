@@ -61,6 +61,8 @@ def entry(
     return {
         "intent_id": "i-1",
         "kind": "entrada",
+        "origin": "estrategia",
+        "signal_id": "s-1",
         "created_at": AT,
         "family": "tendencia",
         "strategy_version": "v",
@@ -212,6 +214,7 @@ def test_stop_moves(kind, new_stop, reason) -> None:
     intent = {
         "intent_id": "m",
         "kind": kind,
+        "origin": "propietario",
         "created_at": AT,
         "position_id": "p-spot",
         "new_stop": D(new_stop),
@@ -227,13 +230,20 @@ def test_closes_pass_any_block_and_amplifications_never_pass() -> None:
     close = {
         "intent_id": "c",
         "kind": "cierre",
+        "origin": "propietario",
         "created_at": AT,
         "position_id": "p-spot",
         "quantity": D("5"),
     }
     decision = decide(foto, close, state=running(halt_dd_since=AT)).decision
     assert (decision.result, decision.quantity) == ("aprobada", D("0.99"))
-    widen = {"intent_id": "a", "kind": "ampliacion", "created_at": AT, "position_id": "p-spot"}
+    widen = {
+        "intent_id": "a",
+        "kind": "ampliacion",
+        "origin": "propietario",
+        "created_at": AT,
+        "position_id": "p-spot",
+    }
     assert decide(foto, widen).decision.reason == "ampliacion_no_admitida"
 
 
@@ -245,6 +255,7 @@ def test_closes_pass_any_block_and_amplifications_never_pass() -> None:
         {
             "intent_id": "c",
             "kind": "cierre",
+            "origin": "propietario",
             "created_at": AT,
             "position_id": "p-spot",
             "quantity": D("-1"),
@@ -252,6 +263,7 @@ def test_closes_pass_any_block_and_amplifications_never_pass() -> None:
         {
             "intent_id": "c",
             "kind": "cierre",
+            "origin": "propietario",
             "created_at": AT,
             "position_id": "nadie",
             "quantity": D("1"),
@@ -298,21 +310,16 @@ def test_the_daily_limit_starts_without_any_intent(cash, limited) -> None:
 
 
 def test_halt_dd_also_with_e0_pending_and_it_survives_restarts() -> None:
-    foto = _loss_snapshot("8900")
-    evaluation = evaluar(
-        foto,
-        running(
-            e0_exact=None, e0_at=None, cutoff_at=MIDNIGHT - timedelta(days=1) + timedelta(hours=12)
-        ),
-        (),
-        P,
-        LIMITS,
-    )
+    # at noon, out of the window of E0: only cash, so the old quotes do not matter
+    noon = MIDNIGHT + timedelta(hours=12)
+    foto = _loss_snapshot("8900").model_copy(update={"at": noon})
+    evaluation = evaluar(foto, running(e0_exact=None, e0_at=None), (), P, LIMITS)
+    assert evaluation.state.e0_exact is None
     assert evaluation.measures.drawdown == D("0.11")
     assert "halt_dd" in evaluation.account_blocks
     assert {"cancelar_reservas", "peticion_propietario"} <= {e.kind for e in evaluation.effects}
     recovered = snapshot((futures_instrument(),)).model_copy(
-        update={"health": healthy(run_id="run-9")}
+        update={"at": noon + timedelta(seconds=1), "health": healthy(run_id="run-9")}
     )
     again = evaluar(recovered, evaluation.state, (), P, LIMITS)
     assert "halt_dd" in again.account_blocks and again.state.pending_owner_request == "halt_dd"
@@ -372,7 +379,7 @@ def test_a_new_account_needs_the_proof_of_f5() -> None:
     ],
 )
 def test_the_cutoff_and_e0(delay, degraded, pending) -> None:
-    yesterday = running(cutoff_at=MIDNIGHT - timedelta(days=1))
+    yesterday = running(cutoff_at=MIDNIGHT - timedelta(days=1), e0_at=AT - timedelta(days=1))
     foto = snapshot((futures_instrument(),)).model_copy(update={"at": MIDNIGHT + delay})
     foto = foto.model_copy(
         update={
@@ -401,7 +408,7 @@ def test_effects_are_not_repeated_and_decidir_equals_evaluar_then_decide() -> No
 
 def test_an_invalid_snapshot_blocks_and_keeps_the_persistent_blocks() -> None:
     evaluation = evaluar(
-        InvalidSnapshot(at=AT, reason="x"), running(halt_dd_since=AT), (), P, LIMITS
+        InvalidSnapshot(at=AT, reason="x", run_id="run-1"), running(halt_dd_since=AT), (), P, LIMITS
     )
     assert {"foto_invalida", "halt_dd"} <= set(evaluation.account_blocks)
 
@@ -422,7 +429,7 @@ def test_an_invalid_snapshot_still_applies_the_cutoff_and_rejects_the_actions() 
     limited = running(daily_limit_until=MIDNIGHT + timedelta(days=1), general_stop_since=AT)
     resume = OwnerAction(kind="reanudar_parada", audit_id="1")
     evaluation = evaluar(
-        InvalidSnapshot(at=MIDNIGHT + timedelta(days=1, seconds=5), reason="x"),
+        InvalidSnapshot(at=MIDNIGHT + timedelta(days=1, seconds=5), reason="x", run_id="run-1"),
         limited,
         (resume,),
         P,
@@ -434,11 +441,12 @@ def test_an_invalid_snapshot_still_applies_the_cutoff_and_rejects_the_actions() 
     close = {
         "intent_id": "c",
         "kind": "cierre",
+        "origin": "propietario",
         "created_at": AT,
         "position_id": "p-spot",
         "quantity": D("1"),
     }
-    invalid = InvalidSnapshot(at=AT, reason="x")
+    invalid = InvalidSnapshot(at=AT, reason="x", run_id="run-1")
     assert decide(invalid, close).decision.reason == "no_evaluable: foto_invalida"
     assert decide(invalid, entry()).decision.reason == "foto_invalida"
 
@@ -502,4 +510,5 @@ def test_a_new_daily_limit_right_after_the_cutoff_begins_with_its_effects() -> N
     identities = {e.identity for e in evaluation.effects}
     version = evaluation.state.version
     assert f"cancelar_reservas:limite_diario:{AT.isoformat()}" in identities
-    assert f"alerta:limite_diario:aparece:{version}" in identities
+    prefix = f"alerta:limite_diario:aparece:{version}@{AT.isoformat()}#"
+    assert any(identity.startswith(prefix) for identity in identities)

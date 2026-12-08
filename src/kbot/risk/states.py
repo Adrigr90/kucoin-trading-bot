@@ -8,12 +8,13 @@ and carries out the effects in the same transaction; this module saves nothing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import hashlib
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError, model_validator
 
 from kbot.limits import RiskLimits
 from kbot.risk import funding as funding_mod
@@ -21,7 +22,7 @@ from kbot.risk import liquidation
 from kbot.risk.costs import taker_fee
 from kbot.risk.exposure import Capacities, TotalRisk, capacities, total_risk
 from kbot.risk.params import RiskParameters
-from kbot.risk.quantize import Trace, exact, up18
+from kbot.risk.quantize import Trace, TraceRounding, exact, up18
 from kbot.risk.references import day_measures, drawdown, next_peak
 from kbot.risk.snapshot import FuturesMetadata, Instant, Snapshot
 from kbot.risk.valuation import Valuation, regime, value_account
@@ -30,6 +31,7 @@ Mode = Literal["normal", "sombra", "suspendidas", "detenidas"]
 ActionKind = Literal["reiniciar_pico", "reanudar_tras_dd", "reanudar_parada", "restablecer_estado"]
 
 WATCHDOG_LIMIT = timedelta(seconds=60)  # 02 §4.2
+DAY = timedelta(days=1)
 
 
 def _finite(value: Decimal) -> Decimal:
@@ -64,6 +66,33 @@ class RiskState(BaseModel):
     liquidation_failing: tuple[str, ...]
     version: int
 
+    @model_validator(mode="after")
+    def _coherent(self) -> RiskState:
+        """The invariants that hold at any instant; a reliable state carries its references
+        (F4E3-17). The instants are checked against the snapshot in ``evaluar``."""
+        cutoff = self.cutoff_at
+        if cutoff is not None and cutoff != last_midnight(cutoff):
+            raise ValueError("cutoff_at must be 00:00 UTC (D08)")
+        if (self.e0_exact is None) != (self.e0_at is None):
+            raise ValueError("e0_exact and e0_at go together")
+        if self.e0_degraded and self.e0_at is None:
+            raise ValueError("a degraded E0 needs its instant")
+        if self.e0_at is not None and (cutoff is None or not cutoff <= self.e0_at < cutoff + DAY):
+            raise ValueError("e0_at must be in the day of cutoff_at")
+        if self.daily_limit_until is not None and (
+            cutoff is None or self.daily_limit_until != cutoff + DAY
+        ):
+            raise ValueError("daily_limit_until must be the cutoff after cutoff_at")
+        if self.version < 0:
+            raise ValueError("version must be >= 0")
+        if self.unreliable:
+            return self
+        if cutoff is None or None in (self.peak_exact, self.peak_at, self.peak_floor_exact):
+            raise ValueError("a reliable state carries its cutoff, its peak and its floor")
+        if self.peak_floor_exact <= 0 or self.peak_floor_exact > self.peak_exact:  # type: ignore[operator]
+            raise ValueError("the floor must be > 0 and not above the peak")
+        return self
+
 
 class OwnerAction(BaseModel):
     """An action of the owner, already authenticated and audited by F5 and F7 (§6.10.6)."""
@@ -77,10 +106,13 @@ class OwnerAction(BaseModel):
 
 @dataclass(frozen=True)
 class InvalidSnapshot:
-    """A snapshot that F5 could not build with its form (``SnapshotError``)."""
+    """A snapshot that F5 could not build with its form (``SnapshotError``). It names the
+    process that tried, as a snapshot's ``Health.run_id`` does: two processes that fail in
+    the same instant are two evaluations, not one (F4E3-20)."""
 
     at: datetime
     reason: str
+    run_id: str
 
 
 @dataclass(frozen=True)
@@ -121,6 +153,7 @@ class Evaluation:
     valuation: Valuation | None
     risk: TotalRisk | None
     flags: tuple[str, ...] = field(default=())
+    roundings: tuple[TraceRounding, ...] = ()
 
     def blocks_for(self, symbol: str) -> tuple[str, ...]:
         for name, codes in self.instrument_blocks:
@@ -206,13 +239,73 @@ def evaluar(
     trace: Trace | None = None,
 ) -> Evaluation:
     """The evaluation of §6.10.3, in its order: form, state, cutoff, actions, valuation, peak,
-    E0, measures, limits and blocks, transitions and effects."""
+    E0, measures, limits and blocks, transitions and effects. Its record keeps the roundings it
+    made (F4E3-16)."""
     trace = trace if trace is not None else Trace()
+    start = len(trace.roundings)
+    evaluation = _evaluate(
+        foto, estado, acciones, params, limits, trace, _fingerprint(foto, estado, acciones)
+    )
+    return replace(evaluation, roundings=tuple(trace.roundings[start:]))
+
+
+def state_problem(state: RiskState, at: datetime, params: RiskParameters) -> str | None:
+    """Why a state cannot be trusted at ``at``: its invariants, and no reference after the
+    snapshot (F4E3-17). None when it can."""
+    try:
+        RiskState.model_validate(state.model_dump())
+    except ValidationError as error:
+        return str(error.errors()[0]["msg"])
+    for name in ("cutoff_at", "e0_at", "peak_at", "halt_dd_since", "general_stop_since"):
+        moment = getattr(state, name)
+        if moment is not None and moment > at:
+            return f"{name} posterior a la foto"
+    if (
+        state.e0_at is not None
+        and state.cutoff_at is not None
+        and state.e0_at > state.cutoff_at + timedelta(seconds=params.tau_max_seconds)
+    ):
+        return "e0_at fuera de la ventana del corte"
+    return None
+
+
+def _fingerprint(
+    foto: Snapshot | InvalidSnapshot,
+    estado: RiskState | str,
+    acciones: tuple[OwnerAction, ...],
+) -> str:
+    """A short fingerprint of the evaluation's inputs. The same inputs give the same one, so a
+    replay gives the same identities; two different evaluations never share one, also when a
+    lost state starts its versions again at the same instant (F4E3-20)."""
+    digest = hashlib.sha256()
+    for part in (
+        foto.model_dump_json()
+        if isinstance(foto, Snapshot)
+        else f"{foto.at.isoformat()}|{foto.run_id}|{foto.reason}",
+        estado.model_dump_json() if isinstance(estado, RiskState) else estado,
+        *(action.model_dump_json() for action in sorted(acciones, key=lambda a: a.audit_id)),
+    ):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()[:16]
+
+
+def _evaluate(  # type: ignore[no-untyped-def]
+    foto: Snapshot | InvalidSnapshot,
+    estado: RiskState | Literal["cuenta_nueva", "estado_perdido"],
+    acciones: tuple[OwnerAction, ...],
+    params: RiskParameters,
+    limits: RiskLimits,
+    trace: Trace,
+    fingerprint: str,
+) -> Evaluation:
     at = foto.at
     flags: list[str] = []
 
-    # 2. the state: saved, new (only if F5 proves it) or lost
-    if isinstance(estado, RiskState):
+    # 2. the state: saved, new (only if F5 proves it) or lost; a saved state that breaks its
+    # invariants or holds a reference after the snapshot is a broken one (F4E3-17)
+    problem = state_problem(estado, at, params) if isinstance(estado, RiskState) else None
+    if isinstance(estado, RiskState) and problem is None:
         previous = estado
     elif estado == "cuenta_nueva" and isinstance(foto, Snapshot) and foto.health.account_new:
         previous = initial_state(at, limits)
@@ -220,6 +313,10 @@ def evaluar(
         previous = lost_state(at)
         if estado == "cuenta_nueva":
             flags.append("cuenta_nueva_sin_acreditar")
+        if problem is not None:
+            flags.append(f"estado_guardado_no_valido: {problem}")
+    # a state that does not come from a saved one: the strategies' mode is not known (F4E3-20)
+    fresh_start = previous is not estado
     state = previous.model_dump()
 
     # 3. the cutoff: it needs only the instant, so it applies also to an invalid snapshot (G8)
@@ -242,8 +339,10 @@ def evaluar(
             (),
             None,
             None,
-            [f"foto_invalida: {foto.reason}"],
+            [*flags, f"foto_invalida: {foto.reason}"],
             expired=(),
+            fresh_start=fresh_start,
+            fingerprint=fingerprint,
         )
 
     # 5. valuation and risk (they do not depend on the state, so they come first)
@@ -253,7 +352,7 @@ def evaluar(
     # 4. the owner's actions, in the order of their audit id
     results: list[ActionResult] = []
     for action in sorted(acciones, key=lambda a: a.audit_id):
-        results.append(_apply(action, state, foto, valuation, limits, trace))
+        results.append(_apply(action, state, foto, valuation, params, limits, trace))
     # a restored state may come from an earlier day: its cutoff applies now (G8)
     _apply_cutoff(state, at)
 
@@ -289,7 +388,9 @@ def evaluar(
         day = day_measures(state["e0_exact"], valuation.e_prudent_exact, trace)  # type: ignore[arg-type]
         pnl, loss = day.pnl, day.loss
         budget = state["e0_exact"] * limits.max_daily_loss_pct / 100
-        excess = up18(max(Decimal(0), loss - budget), reason="exceso_diario", trace=trace)
+        # from the exact values, rounded once (F4E3-23)
+        exact_loss = max(Decimal(0), state["e0_exact"] - valuation.e_prudent_exact)
+        excess = up18(max(Decimal(0), exact_loss - budget), reason="exceso_diario", trace=trace)
         if risk is not None and risk.total_exact is not None:
             caps = capacities(
                 state["e0_exact"],
@@ -365,6 +466,8 @@ def evaluar(
         expired=expired,
         failing=failing,
         began=tuple(began),
+        fresh_start=fresh_start,
+        fingerprint=fingerprint,
     )
 
 
@@ -398,6 +501,7 @@ def _apply(  # type: ignore[no-untyped-def]
     state: dict,
     foto: Snapshot,
     valuation: Valuation,
+    params: RiskParameters,
     limits: RiskLimits,
     trace: Trace,
 ) -> ActionResult:
@@ -409,6 +513,10 @@ def _apply(  # type: ignore[no-untyped-def]
             return result(False, "estado_fiable")
         if action.restored is None or action.restored.unreliable:
             return result(False, "estado_reconstruido_no_valido")
+        # the same checks as a saved state: its invariants and no reference ahead (F4E3-17)
+        problem = state_problem(action.restored, foto.at, params)
+        if problem is not None:
+            return result(False, f"estado_reconstruido_no_valido: {problem}")
         # it cannot have fewer persistent blocks than this state: a general stop that began
         # while the state was lost is in F5's audit too (§6.10.6)
         restored = action.restored.model_dump()
@@ -541,10 +649,32 @@ def _liquidation_checks(  # type: ignore[no-untyped-def]
             tick=metadata.tick_size,
             trace=trace,
         )
+        # an input that is only a lower bound makes the condition not evaluable (F4E3-18)
+        incomplete = _incomplete_inputs(open_risks.get(position.position_id))
+        if incomplete:
+            check = liquidation.LiquidationCheck(
+                None, (*check.missing, *incomplete), None, None, None, None, None, None, None
+            )
         checks.append((position.position_id, check))
         if check.holds is not True:
             failing.append(position.position_id)
     return tuple(checks), tuple(sorted(failing))
+
+
+def _incomplete_inputs(open_risk) -> tuple[str, ...]:  # type: ignore[no-untyped-def]
+    """The inputs of §6.3 that are only a lower bound: the projected funding and the exit
+    slippage of the position (§6.9.10). An invalid book alone keeps the floor of §6.2.2, a
+    complete estimate, so it is not one of them."""
+    if open_risk is None:
+        return ()
+    out = []
+    projected = open_risk.funding
+    if projected.quality != "completa":
+        out.append(f"funding: {', '.join(projected.flags) or projected.rate_reason}")
+    slip = open_risk.exit_slippage
+    if slip is not None and slip.quality != "completa":
+        out.append(f"s_x_est: {', '.join(slip.flags)}")
+    return tuple(out)
 
 
 def _finish(  # type: ignore[no-untyped-def]
@@ -563,6 +693,8 @@ def _finish(  # type: ignore[no-untyped-def]
     expired,
     failing=None,
     began=(),
+    fresh_start=False,
+    fingerprint="",
 ) -> Evaluation:
     """Transitions and effects, from the difference between the previous state and the next."""
     if failing is None:
@@ -587,7 +719,13 @@ def _finish(  # type: ignore[no-untyped-def]
             if k not in ("active_blocks", "liquidation_failing", "strategy_mode", "version")
         }
     )
-    version = previous.version + 1 if changed else previous.version
+    # a restored state brings its version: the sequence goes on from the larger one (F4E3-20)
+    base = max(previous.version, state["version"])
+    version = base + 1 if changed or base != previous.version else base
+    # a transition's identity carries the version, the instant and the fingerprint of the
+    # inputs: a version comes back after a lost state, and two evaluations may share an
+    # instant, but not their inputs (F4E3-20)
+    tag = f"{version}@{at.isoformat()}#{fingerprint}"
     next_state = RiskState(
         **{
             **state,
@@ -602,11 +740,9 @@ def _finish(  # type: ignore[no-untyped-def]
     # a block that begins again in this evaluation (a new day's limit right after the cutoff
     # lifted yesterday's) appears again, although it was already in the previous state
     for code in sorted((after - before) | (set(began) & after)):
-        effects.append(Effect("alerta", f"alerta:{code}:aparece:{version}", (("bloqueo", code),)))
+        effects.append(Effect("alerta", f"alerta:{code}:aparece:{tag}", (("bloqueo", code),)))
     for code in sorted(before - after):
-        effects.append(
-            Effect("alerta", f"alerta:{code}:desaparece:{version}", (("bloqueo", code),))
-        )
+        effects.append(Effect("alerta", f"alerta:{code}:desaparece:{tag}", (("bloqueo", code),)))
     # the identity is the block and the instant it began (§6.10.5); the state keeps only the end
     # of the daily limit, which begins in the evaluation that sees it appear
     for code, started in (
@@ -626,21 +762,19 @@ def _finish(  # type: ignore[no-untyped-def]
                 (("opciones", "mantener|cerrar_todo|cerrar_parte"),),
             )
         )
-    if (
-        next_state.unreliable
-        and previous.version == 0
-        and not previous.active_blocks
-        and "estado_no_fiable" in after
-    ):
-        effects.append(Effect("peticion_propietario", f"peticion:estado_perdido:{at.isoformat()}"))
-    if mode != previous.strategy_mode:
-        effects.append(Effect("modo_estrategias", f"modo:{mode}:{version}", (("modo", mode),)))
-    for position_id in sorted(set(failing) - set(previous.liquidation_failing)):
+    if fresh_start and next_state.unreliable:
         effects.append(
-            Effect("alerta_liquidacion", f"liquidacion:{position_id}:incumple:{version}")
+            Effect(
+                "peticion_propietario", f"peticion:estado_perdido:{at.isoformat()}#{fingerprint}"
+            )
         )
+    # without a saved state, the mode the strategies are in is not known: it is sent (F4E3-20)
+    if mode != previous.strategy_mode or fresh_start:
+        effects.append(Effect("modo_estrategias", f"modo:{mode}:{tag}", (("modo", mode),)))
+    for position_id in sorted(set(failing) - set(previous.liquidation_failing)):
+        effects.append(Effect("alerta_liquidacion", f"liquidacion:{position_id}:incumple:{tag}"))
     for position_id in sorted(set(previous.liquidation_failing) - set(failing)):
-        effects.append(Effect("alerta_liquidacion", f"liquidacion:{position_id}:cumple:{version}"))
+        effects.append(Effect("alerta_liquidacion", f"liquidacion:{position_id}:cumple:{tag}"))
     for reservation in expired:
         effects.append(
             Effect(

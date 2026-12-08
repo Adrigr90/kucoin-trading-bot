@@ -1,6 +1,6 @@
 # La operación del servidor en real (E4d), 4 de diciembre de 2026
 
-**Revisión:** pendiente (nivel ligero).
+**Revisión: APROBADO** (8 dic 2026, commit `570428b`, nivel ligero), sin hallazgos nuevos. El revisor da F2-A13 por satisfecho: 10.007 de 10.080 minutos buenos (99,28 %), sin ausencias y con el tramo malo más largo de 49 minutos.
 
 **El código:** aprobado por el revisor el 4 dic en `ea8b844`, sobre el diseño aprobado en `e7234f0` (`02` §13.1, punto 83, «Implementado en E4d»). E4D-03 y E4D-04, los dos BAJOS, se corrigieron al empezar E5, en su código aprobado (`18970ff`).
 

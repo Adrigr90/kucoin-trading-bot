@@ -11,6 +11,7 @@ and a step that fails makes it ``fallida``, with the step and the error."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import threading
@@ -71,6 +72,25 @@ def database_sql(roles_sql: str) -> str:
     if start < 0:
         raise ValueError("roles.sql does not create the database kbot")
     return roles_sql[start:]
+
+
+# pg_dumpall writes every membership with its grantor. Production granted its memberships as
+# postgres, its bootstrap superuser (roles.sql: GRANT pg_read_all_data TO kbot_backup).
+GRANTED_BY_POSTGRES = re.compile(r"^(GRANT .+) GRANTED BY postgres;$", re.MULTILINE)
+
+
+def globals_for_cluster(globals_sql: str) -> str:
+    """The copy of the global objects as the isolated cluster can load it.
+
+    In production ``postgres`` is the bootstrap superuser, which holds ADMIN on every role.
+    In the isolated cluster the bootstrap superuser is ``kbot_restore``, and ``postgres`` is
+    an ordinary superuser created by the copy itself; PostgreSQL 16 and later refuse a
+    ``GRANT ... GRANTED BY postgres`` there, because the grantor has no ADMIN option on the
+    granted role (the first integral restore, 7 Dec 2026). Those memberships are granted by
+    the cluster's bootstrap superuser instead, the counterpart of ``postgres``: the
+    membership and its options are the same, only the recorded grantor differs. A grant
+    made by any other role, and every other line, stay as they are."""
+    return GRANTED_BY_POSTGRES.sub(r"\1;", globals_sql)
 
 
 def isolated_role_problems(
@@ -194,7 +214,8 @@ def _roles(cluster: Cluster, conn_factory: Callable[[str], psycopg.Connection], 
     if i.globals_sql is None:
         _psql(cluster, "postgres", ["-f", str(i.roles_sql)])
     else:
-        _psql(cluster, "postgres", ["-f", str(i.globals_sql)])
+        globals_text = globals_for_cluster(i.globals_sql.read_text(encoding="utf-8"))
+        _psql(cluster, "postgres", [], stdin=globals_text.encode("utf-8"))
         _psql(cluster, "postgres", [], stdin=database_sql(roles_text).encode("utf-8"))
     with conn_factory("postgres") as conn:
         problems = isolated_role_problems(

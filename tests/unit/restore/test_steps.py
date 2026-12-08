@@ -30,6 +30,26 @@ def test_the_database_part_of_roles_sql_creates_kbot_with_its_rights() -> None:
     assert "CREATE ROLE" not in part, "the roles come from the copy of the global objects"
 
 
+def test_the_global_objects_lose_only_the_grantor_postgres() -> None:
+    """The lines of pg_dumpall 18 (7 Dec 2026): the memberships granted by postgres are
+    granted by the isolated cluster's bootstrap superuser; nothing else changes."""
+    text = (
+        "CREATE ROLE kbot_backup;\n"
+        "ALTER ROLE kbot_backup WITH NOSUPERUSER INHERIT NOCREATEROLE NOCREATEDB LOGIN;\n"
+        "GRANT pg_read_all_data TO kbot_backup WITH INHERIT TRUE GRANTED BY postgres;\n"
+        "GRANT kbot_a TO kbot_b WITH ADMIN OPTION GRANTED BY kbot_admin;\n"
+        "-- GRANTED BY postgres;\n"
+    )
+    out = steps.globals_for_cluster(text)
+    assert out.splitlines() == [
+        "CREATE ROLE kbot_backup;",
+        "ALTER ROLE kbot_backup WITH NOSUPERUSER INHERIT NOCREATEROLE NOCREATEDB LOGIN;",
+        "GRANT pg_read_all_data TO kbot_backup WITH INHERIT TRUE;",
+        "GRANT kbot_a TO kbot_b WITH ADMIN OPTION GRANTED BY kbot_admin;",
+        "-- GRANTED BY postgres;",
+    ]
+
+
 def test_a_roles_sql_without_the_database_is_refused() -> None:
     with pytest.raises(ValueError, match="does not create the database"):
         steps.database_sql("CREATE ROLE x;")

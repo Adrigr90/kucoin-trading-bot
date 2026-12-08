@@ -408,7 +408,11 @@ def test_effects_are_not_repeated_and_decidir_equals_evaluar_then_decide() -> No
 
 def test_an_invalid_snapshot_blocks_and_keeps_the_persistent_blocks() -> None:
     evaluation = evaluar(
-        InvalidSnapshot(at=AT, reason="x", run_id="run-1"), running(halt_dd_since=AT), (), P, LIMITS
+        InvalidSnapshot(at=AT, reason="x", run_id="run-1", evaluation_id="ev-1"),
+        running(halt_dd_since=AT),
+        (),
+        P,
+        LIMITS,
     )
     assert {"foto_invalida", "halt_dd"} <= set(evaluation.account_blocks)
 
@@ -429,7 +433,12 @@ def test_an_invalid_snapshot_still_applies_the_cutoff_and_rejects_the_actions() 
     limited = running(daily_limit_until=MIDNIGHT + timedelta(days=1), general_stop_since=AT)
     resume = OwnerAction(kind="reanudar_parada", audit_id="1")
     evaluation = evaluar(
-        InvalidSnapshot(at=MIDNIGHT + timedelta(days=1, seconds=5), reason="x", run_id="run-1"),
+        InvalidSnapshot(
+            at=MIDNIGHT + timedelta(days=1, seconds=5),
+            reason="x",
+            run_id="run-1",
+            evaluation_id="ev-2",
+        ),
         limited,
         (resume,),
         P,
@@ -446,7 +455,7 @@ def test_an_invalid_snapshot_still_applies_the_cutoff_and_rejects_the_actions() 
         "position_id": "p-spot",
         "quantity": D("1"),
     }
-    invalid = InvalidSnapshot(at=AT, reason="x", run_id="run-1")
+    invalid = InvalidSnapshot(at=AT, reason="x", run_id="run-1", evaluation_id="ev-1")
     assert decide(invalid, close).decision.reason == "no_evaluable: foto_invalida"
     assert decide(invalid, entry()).decision.reason == "foto_invalida"
 
@@ -510,5 +519,5 @@ def test_a_new_daily_limit_right_after_the_cutoff_begins_with_its_effects() -> N
     identities = {e.identity for e in evaluation.effects}
     version = evaluation.state.version
     assert f"cancelar_reservas:limite_diario:{AT.isoformat()}" in identities
-    prefix = f"alerta:limite_diario:aparece:{version}@{AT.isoformat()}#"
+    prefix = f"alerta:limite_diario:aparece:{version}#ev-1"
     assert any(identity.startswith(prefix) for identity in identities)

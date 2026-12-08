@@ -165,7 +165,7 @@ def decidir(
     except ValidationError as error:
         first = error.errors()[0]
         reason = f"intencion_invalida: {'.'.join(map(str, first['loc']))}: {first['msg']}"
-        return GateResult(evaluation, Decision("rechazada", reason, None))
+        return GateResult(evaluation, Decision("rechazada", reason, None, **_before(evaluation)))  # type: ignore[arg-type]
     if isinstance(foto, InvalidSnapshot):
         # an entry meets the block; a close or a stop move cannot even be checked against a
         # snapshot without form: it is not evaluable, and the stops in force keep running in F5
@@ -394,7 +394,7 @@ def _entry(
         "couplings": couplings(foto),
         "exposure_by_base": tuple(
             (base, side, value)
-            for (base, side), value in sorted(exposure_by_base(foto, valuation).items())
+            for (base, side), value in sorted(exposure_by_base(foto, valuation, params).items())
         ),
     }
     candidate_dm = sizing_dm.candidate or Decimal(0)
@@ -425,7 +425,7 @@ def _entry(
     record["couplings"] = couplings(proposed)
     record["exposure_by_base"] = tuple(
         (base, side, value)
-        for (base, side), value in sorted(exposure_by_base(proposed, valuation).items())
+        for (base, side), value in sorted(exposure_by_base(proposed, valuation, params).items())
     )
     return Decision(  # type: ignore[arg-type]
         result,

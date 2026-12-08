@@ -269,7 +269,11 @@ def test_two_episodes_across_a_lost_state_have_distinct_identities() -> None:
         return snapshot((spot_instrument(age=seconds + 1),)).model_copy(
             update={
                 "at": moment,
-                "health": healthy(watchdog_heartbeat_at=beat, stops_watermark_at=moment),
+                "health": healthy(
+                    watchdog_heartbeat_at=beat,
+                    stops_watermark_at=moment,
+                    evaluation_id=f"ev-{seconds}",
+                ),
             }
         )
 
@@ -292,8 +296,8 @@ def test_two_episodes_across_a_lost_state_have_distinct_identities() -> None:
 def test_two_processes_that_lose_the_state_in_the_same_instant_are_two_evaluations() -> None:
     """Without a snapshot with form, the process is what tells the two losses apart; the same
     process and the same inputs are a replay, with the same identities."""
-    first = InvalidSnapshot(at=AT, reason="x", run_id="run-1")
-    second = InvalidSnapshot(at=AT, reason="x", run_id="run-2")
+    first = InvalidSnapshot(at=AT, reason="x", run_id="run-1", evaluation_id="ev-1")
+    second = InvalidSnapshot(at=AT, reason="x", run_id="run-2", evaluation_id="ev-2")
     one = {e.identity for e in evaluar(first, "estado_perdido", (), P, LIMITS).effects}
     two = {e.identity for e in evaluar(second, "estado_perdido", (), P, LIMITS).effects}
     replay = {e.identity for e in evaluar(first, "estado_perdido", (), P, LIMITS).effects}

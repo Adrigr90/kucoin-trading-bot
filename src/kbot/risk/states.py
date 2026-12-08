@@ -8,7 +8,6 @@ and carries out the effects in the same transaction; this module saves nothing.
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
@@ -107,12 +106,16 @@ class OwnerAction(BaseModel):
 @dataclass(frozen=True)
 class InvalidSnapshot:
     """A snapshot that F5 could not build with its form (``SnapshotError``). It names the
-    process that tried, as a snapshot's ``Health.run_id`` does: two processes that fail in
-    the same instant are two evaluations, not one (F4E3-20)."""
+    process that tried and the evaluation, as a snapshot's ``Health`` does (F4E3-20)."""
 
     at: datetime
     reason: str
     run_id: str
+    evaluation_id: str
+
+    def __post_init__(self) -> None:
+        if not self.evaluation_id.strip():
+            raise ValueError("evaluation_id must not be empty")
 
 
 @dataclass(frozen=True)
@@ -244,7 +247,13 @@ def evaluar(
     trace = trace if trace is not None else Trace()
     start = len(trace.roundings)
     evaluation = _evaluate(
-        foto, estado, acciones, params, limits, trace, _fingerprint(foto, estado, acciones)
+        foto,
+        estado,
+        acciones,
+        params,
+        limits,
+        trace,
+        foto.health.evaluation_id if isinstance(foto, Snapshot) else foto.evaluation_id,
     )
     return replace(evaluation, roundings=tuple(trace.roundings[start:]))
 
@@ -269,27 +278,6 @@ def state_problem(state: RiskState, at: datetime, params: RiskParameters) -> str
     return None
 
 
-def _fingerprint(
-    foto: Snapshot | InvalidSnapshot,
-    estado: RiskState | str,
-    acciones: tuple[OwnerAction, ...],
-) -> str:
-    """A short fingerprint of the evaluation's inputs. The same inputs give the same one, so a
-    replay gives the same identities; two different evaluations never share one, also when a
-    lost state starts its versions again at the same instant (F4E3-20)."""
-    digest = hashlib.sha256()
-    for part in (
-        foto.model_dump_json()
-        if isinstance(foto, Snapshot)
-        else f"{foto.at.isoformat()}|{foto.run_id}|{foto.reason}",
-        estado.model_dump_json() if isinstance(estado, RiskState) else estado,
-        *(action.model_dump_json() for action in sorted(acciones, key=lambda a: a.audit_id)),
-    ):
-        digest.update(part.encode("utf-8"))
-        digest.update(b"\x00")
-    return digest.hexdigest()[:16]
-
-
 def _evaluate(  # type: ignore[no-untyped-def]
     foto: Snapshot | InvalidSnapshot,
     estado: RiskState | Literal["cuenta_nueva", "estado_perdido"],
@@ -297,7 +285,7 @@ def _evaluate(  # type: ignore[no-untyped-def]
     params: RiskParameters,
     limits: RiskLimits,
     trace: Trace,
-    fingerprint: str,
+    evaluation_id: str,
 ) -> Evaluation:
     at = foto.at
     flags: list[str] = []
@@ -342,7 +330,7 @@ def _evaluate(  # type: ignore[no-untyped-def]
             [*flags, f"foto_invalida: {foto.reason}"],
             expired=(),
             fresh_start=fresh_start,
-            fingerprint=fingerprint,
+            evaluation_id=evaluation_id,
         )
 
     # 5. valuation and risk (they do not depend on the state, so they come first)
@@ -467,7 +455,7 @@ def _evaluate(  # type: ignore[no-untyped-def]
         failing=failing,
         began=tuple(began),
         fresh_start=fresh_start,
-        fingerprint=fingerprint,
+        evaluation_id=evaluation_id,
     )
 
 
@@ -694,7 +682,7 @@ def _finish(  # type: ignore[no-untyped-def]
     failing=None,
     began=(),
     fresh_start=False,
-    fingerprint="",
+    evaluation_id="",
 ) -> Evaluation:
     """Transitions and effects, from the difference between the previous state and the next."""
     if failing is None:
@@ -722,10 +710,10 @@ def _finish(  # type: ignore[no-untyped-def]
     # a restored state brings its version: the sequence goes on from the larger one (F4E3-20)
     base = max(previous.version, state["version"])
     version = base + 1 if changed or base != previous.version else base
-    # a transition's identity carries the version, the instant and the fingerprint of the
-    # inputs: a version comes back after a lost state, and two evaluations may share an
-    # instant, but not their inputs (F4E3-20)
-    tag = f"{version}@{at.isoformat()}#{fingerprint}"
+    # a transition's identity carries the version and the evaluation's id from F5's audit: a
+    # version comes back after a lost state, and two evaluations may share an instant and
+    # their inputs, but never their id; the same evaluation repeated keeps it (F4E3-20)
+    tag = f"{version}#{evaluation_id}"
     next_state = RiskState(
         **{
             **state,
@@ -763,11 +751,7 @@ def _finish(  # type: ignore[no-untyped-def]
             )
         )
     if fresh_start and next_state.unreliable:
-        effects.append(
-            Effect(
-                "peticion_propietario", f"peticion:estado_perdido:{at.isoformat()}#{fingerprint}"
-            )
-        )
+        effects.append(Effect("peticion_propietario", f"peticion:estado_perdido:{evaluation_id}"))
     # without a saved state, the mode the strategies are in is not known: it is sent (F4E3-20)
     if mode != previous.strategy_mode or fresh_start:
         effects.append(Effect("modo_estrategias", f"modo:{mode}:{tag}", (("modo", mode),)))

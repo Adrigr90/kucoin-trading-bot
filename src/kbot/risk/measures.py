@@ -12,9 +12,10 @@ from datetime import timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 
 from kbot.core.decimal import quantize_scale
-from kbot.risk.quantize import exact
+from kbot.risk.params import RiskParameters
+from kbot.risk.quantize import Trace, exact
 from kbot.risk.snapshot import FuturesMetadata, HourlyClose, Snapshot
-from kbot.risk.valuation import Valuation
+from kbot.risk.valuation import Valuation, valuation_price
 
 HOUR = timedelta(hours=1)
 WINDOWS = ((30, 576), (7, 134))  # days and the minimum of aligned hours (C38, C42)
@@ -54,6 +55,11 @@ class Coupling:
     effective: Decimal
 
 
+def _live_entries(snapshot: Snapshot):  # type: ignore[no-untyped-def]
+    """The entry reservations still in force at ``at`` (§6.10.3: ``expires_at`` > ``at``)."""
+    return [r for r in snapshot.reservations if r.kind == "entrada" and r.expires_at > snapshot.at]
+
+
 def couplings(snapshot: Snapshot) -> tuple[Coupling, ...]:
     """``c_ij = rho_ij·d_i·d_j`` over 30 and 7 days of aligned hourly returns.
 
@@ -63,9 +69,8 @@ def couplings(snapshot: Snapshot) -> tuple[Coupling, ...]:
         exposures[spot.symbol] = 1
     for position in snapshot.futures_positions:
         exposures[position.symbol] = position.direction
-    for reservation in snapshot.reservations:
-        if reservation.kind == "entrada":
-            exposures[reservation.symbol] = reservation.direction
+    for reservation in _live_entries(snapshot):
+        exposures[reservation.symbol] = reservation.direction
     symbols = sorted(exposures)
     returns = {s: _returns(snapshot.instrument(s).hourly_closes) for s in symbols}
     out: list[Coupling] = []
@@ -100,8 +105,12 @@ def couplings(snapshot: Snapshot) -> tuple[Coupling, ...]:
 
 
 @exact  # independent of the caller's decimal context (F4E2-24)
-def exposure_by_base(snapshot: Snapshot, valuation: Valuation) -> dict[tuple[str, int], Decimal]:
-    """The sum of ``X·P^val`` by base asset and direction (D34), as a diagnostic."""
+def exposure_by_base(
+    snapshot: Snapshot, valuation: Valuation, params: RiskParameters
+) -> dict[tuple[str, int], Decimal]:
+    """The sum of ``X·P^val`` by base asset and direction (D34), as a diagnostic. A live
+    entry reservation counts with its exposure at the valuation price of its side (§6.9.13,
+    F4E3-26); an expired one no longer counts (F4E3-25)."""
     prices = {value.position_id: value.price.value for value in valuation.positions}
     totals: dict[tuple[str, int], Decimal] = {}
 
@@ -122,13 +131,11 @@ def exposure_by_base(snapshot: Snapshot, valuation: Valuation) -> dict[tuple[str
         if price is not None:
             quantity = position.contracts * metadata.multiplier
             add(instrument.base_asset, position.direction, quantity * price)
-    for reservation in snapshot.reservations:
-        if reservation.kind != "entrada":
-            continue
+    for reservation in _live_entries(snapshot):
         instrument = snapshot.instrument(reservation.symbol)
-        quote = instrument.quotes.ask if reservation.direction == 1 else instrument.quotes.bid
-        if quote is not None:
-            add(instrument.base_asset, reservation.direction, reservation.exposure * quote.price)
+        point = valuation_price(instrument, reservation.direction, snapshot.at, params, Trace())
+        if point.value is not None:
+            add(instrument.base_asset, reservation.direction, reservation.exposure * point.value)
     return {
         key: quantize_scale(value, 18, ROUND_HALF_EVEN, reason="medida")
         for key, value in totals.items()

@@ -3,6 +3,8 @@ catches a mutant."""
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,4 +85,70 @@ def test_main_never_ends_well_on_a_defect_and_restores_the_file(
     monkeypatch.setattr(tool, "_run", run)
     assert tool.main(["--how", "fijas"]) == code
     assert seen == ["value = 2\n"]
+    assert target.read_bytes() == b"value = 1\n"
+
+
+def _real_pytest(tmp_path: Path, raised: str) -> tuple[int, str]:
+    """What a real pytest prints for a test that raises ``raised`` (F4E3-22)."""
+    test = tmp_path / "test_causa.py"
+    test.write_text(f"def test_causa():\n    raise {raised}\n", encoding="utf-8")
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:randomly",
+            str(test),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+    )
+    return done.returncode, done.stdout
+
+
+G5 = 'AssertionError("G5 | G5: ampliacion aprobada")'
+G16 = 'AssertionError("G16 | G16: bloqueos de cuenta")'
+
+
+@pytest.mark.parametrize(
+    ("raised", "outcome", "rules"),
+    [
+        (G5, "CAZADO", ("G5",)),
+        ('TypeError("unexpected defect")', "ERROR", ()),
+        (f'ExceptionGroup("dos", [{G5}, {G16}])', "CAZADO", ("G5", "G16")),
+        (f'ExceptionGroup("mixto", [{G5}, TypeError("unexpected defect")])', "ERROR", ()),
+        (
+            f'ExceptionGroup("anidado", [{G5}, ExceptionGroup("dentro", [KeyError("k")])])',
+            "ERROR",
+            (),
+        ),
+        ('AssertionError("sin regla")', "ERROR", ()),
+    ],
+    ids=["regla", "defecto", "grupo_de_reglas", "grupo_mixto", "grupo_anidado", "aserto_sin_regla"],
+)
+def test_every_cause_of_a_real_failure_must_be_a_rule(
+    tmp_path: Path, raised: str, outcome: str, rules: tuple[str, ...]
+) -> None:
+    returncode, stdout = _real_pytest(tmp_path, raised)
+    assert returncode == 1
+    measure = tool.classify(returncode, stdout, "G5", "azar")
+    assert (measure.outcome, measure.rules) == (outcome, rules)
+
+
+def test_main_ends_with_2_on_a_real_mixed_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _real_pytest(tmp_path, f'ExceptionGroup("mixto", [{G5}, TypeError("unexpected defect")])')
+    target = tmp_path / "modulo.py"
+    target.write_bytes(b"value = 1\n")
+    mutant = tool.Mutant("prueba", "G5", (tool.Edit(target, "value = 1\n", "value = 2\n"),))
+    monkeypatch.setattr(tool, "MUTANTS", (mutant,))
+    monkeypatch.setattr(tool, "_run", lambda selection, examples, stats: run)
+    assert tool.main(["--how", "azar"]) == 2
     assert target.read_bytes() == b"value = 1\n"

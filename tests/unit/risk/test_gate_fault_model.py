@@ -367,6 +367,7 @@ class World:
     meta: dict[str, str] = field(default_factory=lambda: dict.fromkeys(SYMBOLS, "normal"))
     params_key: str = "base"
     serial: int = 0
+    evaluations: int = 0  # the evaluation ids of F5's audit
     corrupt: bool = False  # the saved state carries a reference ahead of the snapshot
     _funding: dict[tuple[str, datetime, bool], Funding] = field(default_factory=dict)
 
@@ -485,6 +486,7 @@ class World:
         )
 
     def snapshot(self) -> Snapshot | InvalidSnapshot:
+        self.evaluations += 1
         try:
             return build_snapshot(
                 at=self.now,
@@ -499,6 +501,7 @@ class World:
                     reconciled=self.reconciled,
                     account_new=self.account_new,
                     run_id=f"run-{self.run}",
+                    evaluation_id=f"ev-{self.evaluations}",
                     watchdog_heartbeat_at=self.heartbeat,
                     stops_watermark_at=self.watermark,
                     limits_fingerprint=LIMITS.fingerprint() if self.fingerprint_ok else "otra",
@@ -506,7 +509,9 @@ class World:
                 ),
             )
         except SnapshotError as error:
-            return InvalidSnapshot(self.now, str(error).splitlines()[0], f"run-{self.run}")
+            return InvalidSnapshot(
+                self.now, str(error).splitlines()[0], f"run-{self.run}", f"ev-{self.evaluations}"
+            )
 
     def instrument_blocks(self, symbol: str) -> tuple[str, ...]:
         held = self.position(symbol)
@@ -849,6 +854,14 @@ class GateStates(RuleBasedStateMachine):
             twice = decidir(photo, estado, actions, plan.payload, params, LIMITS)
             record, again = to_record(result), to_record(twice)
         same = canonicalize(record) == canonicalize(again)
+        if isinstance(photo, Snapshot) and plan is None:
+            # the same values written with another scale are the same snapshot (F4E3-20)
+            cash = photo.account.cash_free.quantize(D("1E-12"))
+            rescaled = photo.model_copy(
+                update={"account": photo.account.model_copy(update={"cash_free": cash})}
+            )
+            other = to_record(evaluar(rescaled, estado, actions, params, LIMITS))
+            same = same and canonicalize(record) == canonicalize(other)
         outlook = self.oracle(photo, estado, actions, params)
         broken = self.judge(photo, evaluation, decision, outlook, plan, same, before, params)
         if plan is not None and decision is not None:
@@ -1648,7 +1661,13 @@ class GateStates(RuleBasedStateMachine):
 
     @rule(
         kind=st.sampled_from(
-            ("con_estado", "estado_perdido", "cuenta_nueva_falsa", "estado_corrupto")
+            (
+                "con_estado",
+                "estado_perdido",
+                "estado_perdido_mismo_proceso",
+                "cuenta_nueva_falsa",
+                "estado_corrupto",
+            )
         )
     )
     def restart(self, kind: str) -> None:
@@ -1658,6 +1677,9 @@ class GateStates(RuleBasedStateMachine):
             world.saved = "estado_perdido"
         elif kind == "cuenta_nueva_falsa":
             world.saved = "cuenta_nueva"
+        elif kind == "estado_perdido_mismo_proceso":
+            world.run -= 1  # F5 loses the state it holds, without a restart (F4E3-20)
+            world.saved = "estado_perdido"
         elif kind == "estado_corrupto" and isinstance(world.saved, RiskState):
             world.saved = world.saved.model_copy(update={"peak_at": world.now + DAY})
             world.corrupt = True

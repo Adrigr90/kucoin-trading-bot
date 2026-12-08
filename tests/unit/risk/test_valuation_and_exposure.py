@@ -160,7 +160,7 @@ def test_the_measures_change_nothing() -> None:
         risk = total_risk(snap, valuation, p, trace)
         results.append((valuation, risk.total_exact))
         couplings(snap)
-        exposure_by_base(snap, valuation)
+        exposure_by_base(snap, valuation, params())
     assert results[0] == results[1]
 
 

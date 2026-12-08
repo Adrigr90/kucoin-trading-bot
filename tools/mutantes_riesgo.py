@@ -304,7 +304,13 @@ MUTANTS = (
     ),
 )
 
-RULES = re.compile(r"AssertionError: (G\d+(?:, G\d+)*) \| (.*)")
+RULES = re.compile(r"^(G\d+(?:, G\d+)*) \| (.*)")
+# the line that names an exception, also inside the tree of an exception group
+CAUSE = re.compile(
+    r"^(?:E\s+)?[|+\- ]*((?:\w+\.)*(?:\w*(?:Error|Exception|Failure|Interrupt|Exit|Group)"
+    r"|Flaky\w*))(?::[ ]?(.*))?$",
+    re.MULTILINE,
+)
 SECTION = re.compile(r"^_{3,} (.+?) _{3,}$", re.MULTILINE)
 GENERATE = re.compile(r"(\d+) passing, (\d+) failing")
 
@@ -336,14 +342,22 @@ def classify(returncode: int, stdout: str, rule: str, how: str) -> Measure:
     rules: list[str] = []
     detail = ""
     for name, body in failures:
-        found = RULES.search(body)
-        if found is None:
-            error = next(
-                (line[1:].strip() for line in body.splitlines() if line.startswith("E ")), ""
-            )
-            return Measure("ERROR", (), f"{name.strip()} falla sin regla G: {error[:110]}")
-        rules += [r for r in found.group(1).split(", ") if r not in rules]
-        detail = detail or found.group(2).strip()[:110]
+        # every cause of the failure, also each one of an exception group, nested or not, must
+        # be a rule G; a group is only their container (F4E3-22)
+        causes = [
+            (kind, message or "")
+            for kind, message in CAUSE.findall(body)
+            if not kind.endswith("Group")
+        ]
+        if not causes:
+            return Measure("ERROR", (), f"{name.strip()} falla sin causa legible")
+        for kind, message in causes:
+            found = RULES.match(message) if kind == "AssertionError" else None
+            if found is None:
+                cause = f"{kind}: {message}".strip()
+                return Measure("ERROR", (), f"{name.strip()} falla sin regla G: {cause[:110]}")
+            rules += [r for r in found.group(1).split(", ") if r not in rules]
+            detail = detail or found.group(2).strip()[:110]
     generate = GENERATE.search(stdout) if how == "azar" else None
     example = int(generate.group(1)) + 1 if generate else None
     outcome = "CAZADO" if rule in rules else "OTRA_REGLA"

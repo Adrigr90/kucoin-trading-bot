@@ -50,6 +50,12 @@ def _non_negative(value: Decimal) -> Decimal:
     return value
 
 
+def _not_empty(text: str) -> str:
+    if not text.strip():
+        raise ValueError("must not be empty")
+    return text
+
+
 def _utc(moment: datetime) -> datetime:
     if moment.tzinfo is None or moment.utcoffset() != timedelta(0):
         raise ValueError("must be UTC")
@@ -343,6 +349,9 @@ class Health(_Frozen):
     reconciled: bool
     account_new: bool
     run_id: str
+    # the identity of this evaluation in F5's audit, never given to another one, also after
+    # the state is lost: the transitions carry it (F4E3-20)
+    evaluation_id: Annotated[str, AfterValidator(_not_empty)]
     watchdog_heartbeat_at: Instant | None
     stops_watermark_at: Instant | None
     limits_fingerprint: str

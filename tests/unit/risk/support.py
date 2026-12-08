@@ -233,6 +233,7 @@ def healthy(**changes: object) -> Health:
         "reconciled": True,
         "account_new": False,
         "run_id": "run-1",
+        "evaluation_id": "ev-1",
         "watchdog_heartbeat_at": AT - timedelta(seconds=1),
         "stops_watermark_at": AT - timedelta(seconds=1),
         "limits_fingerprint": LIMITS.fingerprint(),

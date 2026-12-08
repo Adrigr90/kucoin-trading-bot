@@ -387,7 +387,7 @@ def test_exposure_by_base_does_not_depend_on_the_caller_context() -> None:
     results = []
     for precision in (3, 28, 60, 80):
         with localcontext(Context(prec=precision)):
-            results.append(exposure_by_base(snap, valuation))
+            results.append(exposure_by_base(snap, valuation, params()))
     assert all(result == results[0] for result in results)
     assert results[0][("ETH", 1)] == D("3703.580213211")
 

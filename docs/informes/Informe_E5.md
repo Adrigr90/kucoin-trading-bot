@@ -2,6 +2,8 @@
 
 **Etapa:** E5 de la Fase 2 (`02` §13.2), nivel de revisión ligero. **Fecha:** 9 dic 2026.
 
+**Revisión:** la primera, en `09b6e53`, dio APROBABLE CON CORRECCIONES: D29, D04 y F2-A12 conformes, y E5-14 a E5-18, corregidos aquí.
+
 **Qué demuestra:** F2-A14, el informe de la medición con las decisiones de D26, D29 y D04, que Claude toma por delegación (`03`, «Delegación en Claude»). También la medida de las 72 h de F2-A12 y los bytes por instrumento y día de F2-A8.
 
 **La ventana:** 19 días UTC completos, del 18 nov al 6 dic 2026. Es más de los 7 a 14 que pide la etapa, y todos los días son seguidos. El grabador funciona desde el 17 nov a las 10:56 UTC.
@@ -19,7 +21,7 @@
 |---|---|---|
 | B1 y 87 | En 1.623.982 libros conservados, `M` nunca va después de `P`. La secuencia del libro vigente nunca retrocede en 9.726.072 pares, tampoco tras un corte | **Parcial**: la continuidad y la latencia del flujo completo siguen abiertas |
 | B31 | Sesiones de hasta 23,50 h con el ping `{"id", "type": "ping"}`; ningún corte se debe al formato del ping | **Parcial**: las 24 h literales siguen abiertas |
-| B2 | Los 542.559 minutos S1 del canal de mark tuvieron 60 mensajes | **Cerrado** |
+| B2 | Los 545.411 minutos S1 del canal de mark tuvieron 60 mensajes | **Cerrado** |
 | B8 | REST y la vela del WebSocket dan el mismo volumen en el 99,80 % de los minutos cruzados de Futures | **Abierto**: estos datos no pueden cerrarlo |
 | H06 y H17 | Tolerancias por tramo, casi todas 0. Están en la decisión D26 | **Parcial**: son provisionales, sin la validación con pérdidas inyectadas |
 | H12 | 0 de 1.094.400 minutos fuera de la tabla de 3.5 | **Cerrado** |
@@ -30,7 +32,7 @@
 
 **Lo nuevo que apareció** (sección 5):
 - el WebSocket de Spot estuvo caído 8,48 h en la ventana, y el de Futures 0,23 h;
-- la vela del WebSocket de Futures pierde a veces las últimas operaciones del minuto;
+- en Futures, el volumen de REST es a veces mayor que el de la vela del WebSocket: la hipótesis es que esa vela pierde las últimas operaciones del minuto;
 - USD1, una moneda estable, entró en el universo de Spot.
 
 ## 2. B1 y punto 87: los tiempos y la secuencia de los libros
@@ -90,7 +92,7 @@
 
 ## 4. Las demás medidas
 
-**B2, el canal de mark** (consulta `mark_mensajes`): los 542.559 minutos S1 de los 61 contratos que pasaron por el universo tuvieron sus 60 mensajes. La consulta cuenta mensajes, no las velas de mark que salen de ellos. **B2 queda cerrado:** el canal publica una vez por segundo.
+**B2, el canal de mark** (consulta `mark_mensajes`): los 545.411 minutos S1 de los 62 contratos que pasaron por el universo tuvieron sus 60 mensajes (E5-14). Es la misma suma que da `calidad_minutos` para el canal de mark en S1. La consulta cuenta mensajes, no las velas de mark que salen de ellos. **B2 queda cerrado:** el canal publica una vez por segundo.
 
 **B8, la unidad del volumen de Futures** (consulta `volumen_pares`; recuento del anexo A):
 
@@ -127,8 +129,10 @@ REST y la vela del WebSocket usan la misma unidad, porque coinciden en casi todo
 | `postgresql` | 2,6 % y 15,2 % de un núcleo | 9.894 MiB y 10.095 MiB: la de su cgroup, que cuenta su caché de archivos |
 | `kbot-backup` (144 muestras) | 94,4 % y 95,3 % de un núcleo en sus muestras | 209 MiB y 264 MiB |
 | `kbot-archive-daily` (17 muestras) | 89,3 % y 94,5 % de un núcleo en sus muestras | 474 MiB y 571 MiB |
+| `kbot-restaurar-ejecutar` | 0,8 % y 105,5 % de un núcleo | 2.052 MiB y 2.052 MiB |
 | `oracle-cloud-agent` | 0,1 % y 0,7 % | 47 MiB y 57 MiB |
 
+- **`kbot-restaurar-ejecutar`** (E5-18) es el ejecutor de las restauraciones, aparte de los orquestadores `kbot-restaurar` y `kbot-ensayo`. Sus 864 muestras dicen que su cgroup existió todo el tiempo, no que hubiera una restauración en marcha durante las 72 h.
 - **La presión máxima** (media de 60 s): CPU 20,01 %, E/S 30,40 % y memoria 0,42 %.
 - **El disco:** el volumen de datos creció 1.760 MiB en las 72 h, y la raíz 12 MiB.
 - **Las ejecuciones cortas** (anexo C; el diario da la CPU de cada ejecución, y aquí va la última): `kbot-backup` corrió 72 veces (la última, 6 min 14,8 s de CPU), `kbot-upload` 72 (2,4 s), `kbot-archive-daily` 3 (26 min 38,8 s), `kbot-metricas` 3 (2,8 s), `kbot-ensayo-copia` 1 (6 min 35,8 s), `kbot-ensayo` 1 (3,9 s) y `kbot-restaurar` 1 (3,5 s).
@@ -137,7 +141,18 @@ REST y la vela del WebSocket usan la misma unidad, porque coinciden en casi todo
 
 **Los bytes por instrumento y día, y la proyección** (consultas `bytes_particiones` y `archivo_dia`):
 - **PostgreSQL:** 472,0 MB al día de media en los 19 días. La profundidad son 362,0 MB: `depth_slot_status` 141,3, `depth_metrics` 140,5 y `depth_snapshots` 80,2. Después van `candles` 43,8, `data_quality_minute` 42,3, `ws_candles` 11,6, `minute_status` 9,2 y el resto menos de 3 MB.
-- **Por instrumento:** el universo tiene 40 instrumentos al día, y cada uno escribe las mismas filas de profundidad, una por intervalo y profundidad. Repartida por filas, la profundidad sale a unos 9,05 MB por instrumento y día. **Es una aproximación** (E5-05): un libro de 50 niveles no ocupa lo mismo que uno de 5.
+- **Por instrumento, día y profundidad** (E5-17; `filas_instrumento` y `bytes_particiones`, repartidos con el guion del anexo A). Cada día hay 40 canales de profundidad 5, uno por instrumento, y 20 de profundidad 50, de los instrumentos que tienen los dos. El tamaño de cada día de cada una de las tres tablas de profundidad se reparte según las filas de cada canal:
+
+  | Mercado | Profundidad | Canal-días | MB por canal y día: media, mínimo y máximo | Un año, con la media |
+  |---|---|---|---|---|
+  | Futures | 5 | 380 | 6,074; 6,045; 6,116 | 2,22 GB |
+  | Futures | 50 | 190 | 6,074; 6,045; 6,116 | 2,22 GB |
+  | Spot | 5 | 380 | 5,995; 3,622; 6,114 | 2,19 GB |
+  | Spot | 50 | 190 | 5,988; 3,622; 6,114 | 2,19 GB |
+
+  - **Por instrumento,** un instrumento con los dos canales escribe el doble que uno con solo el de profundidad 5. El 6 dic, ETHUSDTM, con los dos, salió a 12,1085 MB, y BNBUSDTM, con uno, a 6,0540 MB. En los 760 instrumento-días, de 5,77 a 12,23 MB, y 9,05 MB de media.
+  - **Es una aproximación** (E5-05): repartir por filas da el mismo tamaño a una fila de 5 niveles que a una de 50, y no es así. Por eso las dos profundidades salen iguales. Los totales y la proyección no dependen de este reparto.
+  - **Un año** es la media por 365 días. PostgreSQL guarda solo 90 días; el resto va al Parquet, que ocupa otra cosa.
 - **Parquet:** 72,4 MB al día de media en los 16 días archivados.
 - **La proyección:** 42,48 GB con 90 días en PostgreSQL y 26,42 GB de Parquet en un año. Con lo medido el 7 dic, las copias locales ocupan 4,29 GB y la imagen de la restauración 4,30 GB. Todo suma 77,49 GB, y el volumen tiene 115,66 GB. **Cabe**, con unos 38 GB para lo que crezcan las copias locales al llenarse los 90 días, que aquí no se proyecta.
 - **Frente al tope gratuito:** los discos suman 160 GB, de los 200 GB gratuitos.
@@ -157,9 +172,9 @@ REST y la vela del WebSocket usan la misma unidad, porque coinciden en casi todo
 - **Lo que no se sabe:** si las confirmaciones llegan más tarde de 10 s o no llegan, y si el WebSocket Classic de Spot iría mejor.
 - **Queda pendiente para una etapa propia,** con su revisión: medir cuánto tardan las confirmaciones, y decidir con ello el plazo o el WebSocket de Spot. No cambia ningún dato guardado: los intervalos caídos ya cuentan como `desconectado`.
 
-**E5-N2, la vela del WebSocket de Futures pierde las últimas operaciones** (anexo A):
+**E5-N2, una hipótesis: la vela del WebSocket de Futures pierde las últimas operaciones** (anexo A):
 - **Lo medido:** en 1.060 de los 541.047 minutos cruzados consistentes, el volumen de REST es mayor que el del WebSocket; al revés, solo en 3. En los 1.592 discrepantes, REST es mayor en 1.253.
-- **Qué indica:** que la vela del WebSocket con la que se compara, la última por `P` a los 15 s, no siempre lleva las últimas operaciones del minuto. Sería coherente con el reenvío de la vela de cierre de Futures junto a la primera operación del minuto siguiente (3.5), cuando esa operación no llega en esos 15 s. **No está demostrado.**
+- **Qué indica:** que la vela del WebSocket con la que se compara, la última por `P` a los 15 s, no siempre lleva las últimas operaciones del minuto. Sería coherente con el reenvío de la vela de cierre de Futures junto a la primera operación del minuto siguiente (3.5), cuando esa operación no llega en esos 15 s. **No está demostrado,** y tampoco que la vela REST sea ya la definitiva: REST 100 y WebSocket 90 también caben con un volumen final de 110 y las dos fuentes incompletas (E5-16).
 - **El efecto:** Spot, sin esas diferencias, pasa la prueba de sesgo en todos sus tramos; Futures falla en 72 (D26).
 - **Queda pendiente,** junto a la etapa que aplique las tolerancias.
 
@@ -178,7 +193,7 @@ REST y la vela del WebSocket usan la misma unidad, porque coinciden en casi todo
 | El tope por tramo | **1 % del volumen mediano del tramo** | Por encima quedan 10 tramos de Futures (CLOU, HBAR, KCS, WLFI, XBT y XMR). Con el tope, un 5 % de pérdida sigue pareciendo consistente como mucho en el 2,06 % de los minutos de un tramo, un 20 % en el 0,62 % y un 50 % en el 0,36 % | Es sensibilidad, no validación |
 | La tasa máxima de falsas consistencias (3.4, punto 5) | **1 % con pérdidas del 20 %** | La sensibilidad da un 0,62 % | Se comprobará cuando haya pérdidas inyectadas |
 | La muestra mínima | **100 minutos de calibración por tramo**, con los dos volúmenes positivos | Con menos, el cuantil 0,99 es casi el máximo de la muestra. Solo afecta a los 8 tramos de `USD1-USDT`, de 45 minutos | — |
-| El margen de estabilización | **15 s, se confirma** | La mediana diaria de cierre va de 18,0 a 23,1 s. Las discrepancias de Futures, el 0,29 % (1.592 de 544.314), van sobre todo en el sentido de E5-N2 (REST mayor en 1.253 de 1.592), no en el de una vela REST inestable | Estos datos no permiten comparar con otros márgenes |
+| El margen de estabilización | **15 s, como convención provisional** (E5-16) | Estos datos no miden cuándo se estabiliza la vela REST: la latencia de escritura no lo dice, y REST mayor que el WebSocket no prueba que REST sea definitiva | Confirmarlo pide volver a pedir la misma vela REST más tarde y compararla; queda para la etapa que aplique las tolerancias |
 
 **Las reglas de la versión 1 de las tolerancias:** un tramo tiene tolerancia solo si:
 - pasa la prueba de sesgo;
@@ -188,16 +203,17 @@ REST y la vela del WebSocket usan la misma unidad, porque coinciden en casi todo
 
 El resto queda `calidad_*_insuficiente`, o sin tolerancia hasta la próxima calibración mensual (3.4, punto 8). El instrumento no se usa en las estrategias de volumen mientras no tenga tolerancia. Con la ventana medida (anexo A):
 
-| Mercado y magnitud | Con tolerancia | Sesgo | Tope | Cobertura baja | Muestra | Sin días de validación |
-|---|---|---|---|---|---|---|
-| Futures, volumen | 68 | 35 | 6 | 9 | 0 | 66 |
-| Futures, turnover | 69 | 37 | 4 | 7 | 0 | 67 |
-| Spot, volumen | 92 | 0 | 0 | 0 | 4 | 28 |
-| Spot, turnover | 92 | 0 | 0 | 0 | 4 | 28 |
+| Mercado y magnitud | Tramos con tolerancia | Sesgo | Tope | Cobertura baja | Muestra | Sin días de validación | Instrumentos sin calibración |
+|---|---|---|---|---|---|---|---|
+| Futures, volumen | 68 | 35 | 6 | 9 | 0 | 66 | 16 |
+| Futures, turnover | 69 | 37 | 4 | 7 | 0 | 67 | 16 |
+| Spot, volumen | 92 | 0 | 0 | 0 | 4 | 28 | 6 |
+| Spot, turnover | 92 | 0 | 0 | 0 | 4 | 28 | 6 |
 
 - **Las de Spot son todas 0.** Cualquier diferencia entre REST y el WebSocket es una discrepancia.
 - **Cobertura baja** tienen 16 tramos de Futures (CAKE, CLOU, ENA, H, LINK, PIEVERSE y XRP), con coberturas de 0,978 a poco menos de 0,990.
 - **Sin días de validación** quedan los tramos sin ningún minuto en los 7 días de validación, del 30 nov al 6 dic. Se validarán cuando los tengan.
+- **Sin calibración** (E5-15) quedan 44 casos de instrumento y magnitud, de 22 instrumentos: los que tuvieron menos de 8 minutos de calibración con los dos volúmenes positivos, así que `medir_e5.py` no les hace tramos. Son 16 contratos de Futures (`4USDTM`, ADA, APE, BNB, FIGHT, HEMI, LIGHT, MEME, MYX, RESOLV, RIVER, SOMI, SUI, TWT, VET y XAN) y 6 pares de Spot (ENA, HYPE, KCS, MUON, NVDAON y RITUAL). **Tampoco reciben tolerancia.** Son distintos de los tramos sin validación y de los 8 de USD1.
 
 **D29, las velas con solo REST** (Claude, por delegación): **se incluyen en la serie consistente y se informa de su porcentaje,** como recomendaba `03`.
 - **Lo medido:** el 0,31 % de las velas de Futures (1.675 de 544.314) y el 2,62 % de las de Spot (14.028 de 534.922). La parte de Spot sale sobre todo de sus 8,48 h de cortes (E5-N1).
@@ -206,7 +222,7 @@ El resto queda `calidad_*_insuficiente`, o sin tolerancia hasta la próxima cali
 
 **D04, UTA V2 más Classic** (Claude, por delegación): **se confirma con 19 días de uso.**
 - **REST V2** dio 11 errores en el diario, todos pasajeros.
-- **El canal de mark** del WebSocket UTA dio sus 60 mensajes en todos los minutos S1.
+- **El canal de mark** del WebSocket UTA dio sus 60 mensajes en los 545.411 minutos S1.
 - **El WebSocket UTA de Futures** solo estuvo caído 0,23 h.
 - **El punto débil es el WebSocket de Spot** (E5-N1). Su alternativa, el Classic, no está medida, así que no es motivo para cambiar D04 todavía: queda como pendiente con su propia medida.
 
@@ -218,7 +234,8 @@ Con Python sobre los archivos de la extracción, sin tocar el servidor:
   - los cortes, de `down_since` al siguiente `ws_connected` del mismo mercado, sin contar los que cruzan una parada del grabador;
   - los errores `rest_error`, por día y causa.
 - **`volumen_pares`:** por mercado y evidencia, los minutos con los dos volúmenes, cuántos son iguales, mayores o menores en REST, y la mayor diferencia relativa.
-- **Los tramos:** con `tools/medir_e5.py` (`tolerances`), cada tramo según las reglas de D26, y su muestra de calibración.
+- **Los tramos:** con `tools/medir_e5.py` (`tolerances`), cada tramo según las reglas de D26, y su muestra de calibración. También los instrumentos sin calibración (E5-15).
+- **El reparto de la profundidad** (E5-17): para cada día, el tamaño de `depth_slot_status`, `depth_metrics` y `depth_snapshots` de `bytes_particiones`, repartido según las filas de cada canal en `filas_instrumento`.
 
 ## Anexo B: las consultas a la base (9 dic, de 21:49 a 21:53 UTC)
 

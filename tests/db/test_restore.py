@@ -212,6 +212,53 @@ def test_the_isolated_cluster_has_no_tcp_one_rule_and_the_locale_of_production(
     assert not cluster.data.exists() and not cluster.socket.exists()
 
 
+@pytest.mark.skipif(not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18")
+def test_the_real_global_objects_load_in_the_isolated_cluster(pghost: str, tmp_path: Path) -> None:
+    """The copy of the global objects as pg_dumpall writes it, with the membership production
+    grants as postgres (roles.sql), loads in a cluster whose bootstrap superuser is another
+    role. Loaded as it is, it fails as it did in the first integral restore (7 Dec 2026)."""
+    dumped = subprocess.run(
+        [str(BINDIR / "pg_dumpall"), "--globals-only", f"--host={pghost}", "--username=postgres"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "GRANT pg_read_all_data TO kbot_backup" in dumped and "GRANTED BY postgres" in dumped
+    globals_sql = tmp_path / "globales.volcado"
+    globals_sql.write_text(dumped, encoding="utf-8")
+    inputs = steps.Inputs(
+        kind="integral",
+        hot=tmp_path / "sin-uso.dump",
+        manifest={},
+        roles_sql=ROLES,
+        catalog_json=CATALOG,
+        allowed_grants=[],
+        globals_sql=globals_sql,
+    )
+    cluster = _cluster(tmp_path, 5493)
+
+    def connect_to(dbname: str) -> psycopg.Connection:
+        return psycopg.connect(cluster.dsn(dbname), autocommit=True)
+
+    try:
+        cluster.create()
+        with pytest.raises(RuntimeError, match="ADMIN option"):
+            steps._psql(cluster, "postgres", ["-f", str(globals_sql)])
+        cluster.destroy()
+        cluster.create()
+        steps._roles(cluster, connect_to, inputs)
+        with connect_to("postgres") as conn:
+            member = conn.execute(
+                "SELECT pg_has_role('kbot_backup', 'pg_read_all_data', 'MEMBER')"
+            ).fetchone()
+            superuser = conn.execute(
+                "SELECT rolsuper, rolcanlogin FROM pg_roles WHERE rolname = 'postgres'"
+            ).fetchone()
+        assert member == (True,) and superuser == (True, True)
+    finally:
+        cluster.destroy()
+
+
 # The whole restore, with a real hot copy of the database of the CI (E4c-4a, point 8).
 
 NOW = datetime(2026, 11, 17, 10, 40, tzinfo=UTC)

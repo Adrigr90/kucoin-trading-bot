@@ -4605,7 +4605,7 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 - **Las pruebas:** una unitaria, con las líneas de `pg_dumpall` 18; y otra con PostgreSQL real en la CI (`tests/db/test_restore.py`): la copia de los objetos globales de la base de la CI, con la pertenencia de `roles.sql`, falla tal cual en un clúster con otro superusuario de arranque, como en producción, y se carga con la corrección, con `kbot_backup` miembro de `pg_read_all_data` y `postgres` superusuario que inicia sesión.
 - **Revisión de la corrección (8 dic 2026, `aa7019e`): APROBADO,** a fondo, sin hallazgos nuevos. El revisor da por correcto el cambio de concedente según PostgreSQL 18: conserva las pertenencias y sus opciones y deja intacta la copia autenticada. Quedan la integración, la instalación y que el propietario repita la restauración integral; F2-A11 y el RPO dependen de su resultado `completa`.
 
-**E4c-4b: diseño de detalle de la elegibilidad** [9 dic 2026; rama `fase-2-e4c4b`; nivel a fondo, porque borra. Primera revisión en `fa5db9a`: APROBABLE CON CORRECCIONES, con E4C4-17 a E4C4-23, corregidos abajo; segunda en `7036355`: APROBABLE CON CORRECCIONES, con E4C4-18 y E4C4-19 residuales y E4C4-24, corregidos abajo; tercera en `9f798f3`: APROBABLE CON CORRECCIONES, con E4C4-18 residual y E4C4-25 a E4C4-27, corregidos abajo; cuarta revisión: pendiente]. Aplica el diseño aprobado de este punto 4 (R-E4-01, R-E4-02 y el residual de R-E4-01) y §3.9, puntos 4 y 5. Precisa lo que dejaban abierto: qué acredita la elegibilidad, qué la mantiene vigente, quién la escribe, cómo la protege la base y cómo se retira un día.
+**E4c-4b: diseño de detalle de la elegibilidad** [9 dic 2026; rama `fase-2-e4c4b`; nivel a fondo, porque borra. Primera revisión en `fa5db9a`: APROBABLE CON CORRECCIONES, con E4C4-17 a E4C4-23, corregidos abajo; segunda en `7036355`: APROBABLE CON CORRECCIONES, con E4C4-18 y E4C4-19 residuales y E4C4-24, corregidos abajo; tercera en `9f798f3`: APROBABLE CON CORRECCIONES, con E4C4-18 residual y E4C4-25 a E4C4-27, corregidos abajo; cuarta en `c7e5d59`: APROBABLE CON CORRECCIONES, con E4C4-25 y E4C4-26 residuales y E4C4-28, corregidos abajo; quinta revisión: pendiente]. Aplica el diseño aprobado de este punto 4 (R-E4-01, R-E4-02 y el residual de R-E4-01) y §3.9, puntos 4 y 5. Precisa lo que dejaban abierto: qué acredita la elegibilidad, qué la mantiene vigente, quién la escribe, cómo la protege la base y cómo se retira un día.
 
 **Lo que hay hoy** (leído en el servidor el 9 dic 2026):
 - **La restauración integral `completa`** del 8 dic (`20261208T173936Z-99a186c3`, `docs/operacion/restauracion_2026-12-08.md`, APROBADO): 46 días cargados desde su generación Parquet (19 oct a 3 dic) y el 4 dic desde su copia de día.
@@ -4674,10 +4674,10 @@ La fila elegible no se borra: es la constancia de (b). Pero solo **autoriza** mi
 - **Un disparador** en `market.archive_generation_states` rechaza la fila `elegible_para_exclusion_backup` si su generación no tiene ya su prueba. Así nadie la escribe sin pasar por la función, tampoco `kbot_archive`, que conserva su `INSERT` para los demás estados.
 - **Permisos:**
   - `EXECUTE` sobre `make_eligible` solo para `kbot_archive`;
-  - sobre `authorize_day_copy_deletion` y `end_day_copy_deletion` (punto 7), solo para `kbot_upload` y `kbot_backup`; `market.day_copy_deletions` solo la escriben esas dos funciones, y la leen `kbot_backup`, `kbot_upload` (a través de ellas) y `kbot_retire`;
+  - sobre `authorize_day_copy_deletion`, `end_day_copy_deletion`, `pending_day_copy_deletions` y `object_has_deletion_intent` (punto 7), solo para `kbot_upload` y `kbot_backup`; sobre `begin_backup_copy` y `end_backup_copy`, solo para `kbot_backup`. `market.day_copy_deletions` y `market.backup_runs` solo las escriben esas funciones; las leen `kbot_backup` y `kbot_retire`, y `kbot_upload` solo a través de ellas;
   - nada para `PUBLIC`.
 
-  Las tres entran en `sql/security_definer_catalog.json`, y `sql_guard` y la política de permisos lo comprueban en la CI.
+  Todas entran en `sql/security_definer_catalog.json`, y `sql_guard` y la política de permisos lo comprueban en la CI.
 - **El alcance real de la confianza** (E4C4-19). La base no lee archivos, así que (b) y (c) los comprueba el servicio, y la función guarda qué resultado y con qué SHA-256 se acreditó. Un `kbot_archive` comprometido puede:
   - acreditar con un resultado inventado;
   - declarar vigente una copia externa que no existe, como ya puede con `verificado_fuera`;
@@ -4726,27 +4726,39 @@ La fila elegible no se borra: es la constancia de (b). Pero solo **autoriza** mi
 - **Con una copia en marcha,** la separación espera como mucho 5 s a sus bloqueos. Si no los obtiene, falla y se reintenta al día siguiente.
 - **Cuándo empieza:** la función admite un día anterior a `current_date - 90`. El 19 oct, el primero, entra el 18 ene 2027. Los días del formato 1 están vacíos (§3.9, punto 6).
 
-**7. La salida de las copias de día.** Ya está implementada, a la espera de la elegibilidad. E4c-4b la activa y le añade la autorización vigente (E4C4-18, E4C4-25 y E4C4-26):
-- **En el cubo,** `kbot-upload` aplica el residual de R-E4-01: solo borra la copia de día *S* de *D* si *D* es elegible y cada copia retenida que la fija puede restaurarse sin ella con su propio manifiesto (punto 6 de E4c-2). E4c-4b cambia lo que le pasa la copia caliente (`archive_knowledge`): los días elegibles **con su copia externa vigente**, y las generaciones con su copia externa vigente, en lugar de las que alguna vez fueron `verificado_fuera`.
+**7. La salida de las copias de día.** Ya está implementada, a la espera de la elegibilidad. E4c-4b la activa y le añade la autorización vigente y la coordinación con las copias (E4C4-18 y E4C4-25 a E4C4-28):
+- **En el cubo,** `kbot-upload` aplica el residual de R-E4-01: solo borra la copia de día *S* de *D* si *D* es elegible y cada copia retenida que la fija puede restaurarse sin ella con su propio manifiesto (punto 6 de E4c-2). E4c-4b cambia lo que le pasa la copia caliente (`archive_knowledge`): los días elegibles **con su copia externa vigente**, y las generaciones con su copia externa vigente, en lugar de las que alguna vez fueron `verificado_fuera`. *S* son todos sus objetos: el volcado y su manifiesto.
 - **Lo que dice un manifiesto ya no basta para borrar.** Es de una instantánea, y la copia externa puede revocarse después.
-- **Qué generaciones respaldan *S*** (E4C4-25). Son todas aquellas de las que depende alguna copia retenida para restaurar *D* sin *S*:
+- **Los respaldos de *S*** (E4C4-25). Son las generaciones de las que depende alguna copia retenida para restaurar *D* sin *S*:
   - las que fijan, por la clase 2, las copias que omiten *D*;
   - y, de cada copia que fija *S* por la clase 1, las generaciones de *D* con las que su propio manifiesto la da por restaurable sin *S*.
 
-  Si alguna copia que fija *S* no tiene ninguna, *S* no se borra, como hoy.
-- **La autorización y la intención, en una transacción** (E4C4-26). Antes de borrar, el servicio llama a `market.authorize_day_copy_deletion(p_day date, p_object text, p_generations uuid[])`, en `READ COMMITTED`, con todas esas generaciones.
-  - La función toma el candado compartido (punto 2) y comprueba que la lista no está vacía y que cada generación es de *D*, elegible y con su copia externa vigente.
-  - Si todo cuadra, inserta en `market.day_copy_deletions`, una tabla nueva de solo inserción, la **intención de borrar** *S*: el día, el objeto, las generaciones y la hora. Devuelve su identificador. Si no cuadra, devuelve nulo y no se borra.
-  - El servicio confirma esa transacción **antes** de enviar el `DELETE` a OCI. El candado se suelta ahí: no se mantiene durante la petición remota.
+  Si alguna copia que fija *S* no tiene ninguna, *S* no se borra, como hoy. **Cada respaldo tiene que ser de *D* y tener su copia externa vigente; no hace falta que sea elegible** (cuarta revisión). La elegibilidad se exige a *D*: al menos una de sus generaciones, elegible y vigente.
+- **Las copias en curso** (E4C4-28). Una copia caliente decide la clase 1 con su instantánea, y se publica después. Para que nunca fije una *S* ya condenada:
+  - **`market.backup_runs`,** una tabla nueva de solo inserción: el nombre de cada copia caliente o previa, su estado (`en_curso`, `publicada` o `fallida`), un número de orden y la hora. Solo la escriben dos funciones `SECURITY DEFINER` de `kbot_backup`.
+  - **Al empezar,** `market.begin_backup_copy(nombre)` toma un segundo candado consultivo, el de las copias de día, **en exclusiva**, y anota la copia `en_curso`. Una copia anterior que siga `en_curso` pasa a `fallida`: las copias no corren a la vez. Solo después de confirmar eso toma la copia su instantánea.
+  - **Al publicar,** `market.end_backup_copy(nombre, estado, objetos_clase_1)` anota `publicada` solo si ninguno de los objetos que fija por la clase 1 tiene intención de borrado. Si alguno la tiene, anota `fallida`, y la copia no se publica ni se sube.
+  - **La autorización** (abajo) toma el candado de las copias de día **compartido**. Se niega si hay una copia `en_curso`, o si se publicó alguna después de la última que el servicio tuvo en cuenta, que le pasa por su número de orden.
+
+  **Así queda el orden:** una intención confirmada antes del comienzo de una copia la ve su instantánea, que es posterior; y mientras una copia está en curso, o tras una publicación que el servicio no vio, no se confirma ninguna. Una copia publicada nunca fija una *S* con intención, y el servicio nunca sube una copia `fallida`.
+- **La autorización y la intención, en una transacción** (E4C4-26). Antes de borrar, el servicio llama a `market.authorize_day_copy_deletion(p_day date, p_object text, p_generations uuid[], p_last_run bigint)`, en `READ COMMITTED`, con todos los respaldos y el número de la última copia publicada que tuvo en cuenta.
+  - La función toma los dos candados compartidos, el de la copia externa (punto 2) y el de las copias de día, y comprueba lo de arriba.
+  - Si todo cuadra, inserta en `market.day_copy_deletions`, una tabla nueva de solo inserción, la **intención de borrar** *S*: el destino (el cubo o el servidor), el día, cada objeto con la ETag de su último listado, los respaldos y la hora. Devuelve su identificador. Si no cuadra, devuelve nulo, y no se borra.
+  - El servicio confirma esa transacción **antes** de enviar ningún `DELETE` a OCI. Los candados se sueltan ahí: no se mantienen durante la petición remota.
 - **Desde la intención, *S* cuenta como borrada para todos,** termine como termine la petición. Una petición enviada puede aplicarse más tarde, aunque la sesión SQL, la respuesta o el propio servicio se pierdan. Por eso:
   - ninguna copia caliente omite *D* por la clase 1 con una *S* que tenga intención de borrado;
-  - ninguna autorización posterior cuenta *S* como respaldo.
-- **El resultado:** el servicio anota el final en `market.day_copy_deletions` con `market.end_day_copy_deletion(id, resultado)`: borrada, no existía o incierta.
-  - **Una intención sin final,** por un corte, un tiempo agotado o una respuesta perdida, queda **incierta**. La siguiente ejecución vuelve a enviar el `DELETE`, que es idempotente en OCI, hasta que un listado muestra que *S* ya no está.
+  - ninguna autorización posterior cuenta *S* como respaldo;
+  - **un nombre con intención no vuelve a usarse:** ni se sube ni se crea otra vez, aquí ni en el servidor. `market.object_has_deletion_intent(nombre)` se lo dice a `kbot-upload` y a `kbot_backup`;
+  - **cada `DELETE` va condicionado a la ETag** que guarda la intención (`if-match`), así que un reintento viejo nunca alcanza otros bytes con el mismo nombre.
+- **El final y su recuperación** (E4C4-26, cuarta revisión):
+  - **`market.pending_day_copy_deletions(destino)`** devuelve las intenciones sin final de ese destino, con todo lo guardado. No depende de la vigencia de nada, y la pueden llamar `kbot_upload` (el cubo) y `kbot_backup` (el servidor).
+  - **Cada ejecución empieza por ellas,** antes de autorizar nada nuevo, así que no necesita ningún identificador guardado en local. Para cada una vuelve a enviar el `DELETE` de cada objeto que quede, primero el manifiesto y después el volcado, y comprueba con un listado que no queda ninguno.
+  - **`market.end_day_copy_deletion(id, resultado)`** anota el final: borrada, o no existía. Es idempotente: si ya tiene final, no hace nada.
+  - **Si el proceso cae** entre el volcado y el manifiesto, o entre el `DELETE` y el final, la intención sigue pendiente, y la siguiente ejecución la termina.
   - **Nunca se deshace una intención.** Si la copia externa se revoca después, *D* ya no tiene clase 1 ni clase 2 con esa generación, y las copias siguientes lo llevan entero (punto 2).
-- **El orden que promete I5:** una intención se confirma con la copia externa vigente y antes de cualquier revocación posterior, o no se confirma. Lo que llegue a OCI después ya estaba autorizado y cuenta como borrado desde antes de la revocación.
-- **Para eso, `kbot_upload` tiene un rol de PostgreSQL,** por `peer`, con `EXECUTE` solo sobre esas dos funciones `SECURITY DEFINER`. No lee ninguna tabla. Su exención del aislamiento de metadatos (E4-D04) no cambia: con ella no llega a leer la base, solo recibe un sí o un no.
-- **En el servidor,** la retención local (`kbot_backup`) borra la copia de día con el mismo protocolo: la intención, comprobada y confirmada antes de borrar, y el final después.
+- **El orden que promete I5:** una intención se confirma con *D* elegible, con todos sus respaldos vigentes, sin copias en curso ni publicaciones sin ver, y antes de cualquier revocación posterior; o no se confirma. Lo que llegue a OCI después ya estaba autorizado y cuenta como borrado desde antes.
+- **Para eso, `kbot_upload` tiene un rol de PostgreSQL,** por `peer`, con `EXECUTE` solo sobre `authorize_day_copy_deletion`, `end_day_copy_deletion`, `pending_day_copy_deletions` y `object_has_deletion_intent`, todas `SECURITY DEFINER`. No lee ninguna tabla. Su exención del aislamiento de metadatos (E4-D04) no cambia: con ella no llega a leer la base, solo lo que esas funciones devuelven.
+- **En el servidor,** la retención local (`kbot_backup`) borra la copia de día con el mismo protocolo, con el destino `servidor`.
 
 Las copias retenidas de D25 que fijan una copia de día la mantienen hasta que salen de la retención (E4C4-23). **Con publicación regular,** eso son unas 2 semanas, por las semanales; es una estimación, no una cota. Si se dejan de publicar copias, la semanal más reciente sigue retenida, y su copia de día también, el tiempo que haga falta.
 
@@ -4774,11 +4786,20 @@ Las copias retenidas de D25 que fijan una copia de día la mantienen hasta que s
   - *G* se revoca después de la caliente que la fijó y antes de que `kbot-upload` llegue: no borra la copia de día;
   - **dos sesiones con la instantánea fijada antes de la revocación:** la retirada y la autorización posteriores se niegan. Una llamada en `REPEATABLE READ` o `SERIALIZABLE` se rechaza;
   - una autorización pedida después de la revocación devuelve nulo;
-  - **solo se revoca G1,** que respalda a una caliente vieja que fija *S* por la clase 1, mientras otra más nueva omite *D* por la clase 2 con G2: *S* se queda (E4C4-25).
+  - **solo se revoca G1,** que respalda a una caliente vieja que fija *S* por la clase 1, mientras otra más nueva omite *D* por la clase 2 con G2: *S* se queda (E4C4-25);
+  - **con G1 vigente y no elegible, y G2 vigente y elegible,** *S* se borra; y cuando la caliente vieja sale de la retención, G1 deja de contar (cuarta revisión).
+- **Las copias en curso** (E4C4-28), intercalando la instantánea, la intención, la publicación y la subida:
+  - una intención confirmada antes del comienzo de una caliente: la caliente no usa *S*;
+  - una caliente en curso: la autorización se niega;
+  - una caliente publicada después del listado del servicio: la autorización se niega;
+  - una caliente que fija una *S* con intención no se publica ni se sube;
+  - ninguna copia admitida en el cubo depende solo de una *S* con intención;
+  - un reintento viejo del `DELETE` frente a un objeto recreado con el mismo nombre: no lo borra, y el nombre no se vuelve a subir.
 - **El borrado remoto** (E4C4-26): con el `DELETE` diferido, la sesión SQL perdida, un tiempo agotado y la respuesta perdida, en cualquier orden frente a una revocación:
   - la intención confirmada antes de la revocación cuenta *S* como borrada desde entonces, y ninguna caliente posterior la usa por la clase 1;
   - sin intención confirmada, no se envía nada;
-  - una intención incierta se reenvía hasta que el listado confirma que *S* no está.
+  - una intención incierta se reenvía hasta que el listado confirma que *S* no está;
+  - **todos los identificadores locales perdidos** tras confirmar, con *G* revocada después: `pending_day_copy_deletions` la devuelve, con los permisos reales de `kbot_upload`, y la ejecución siguiente la termina; también con un corte entre el volcado y el manifiesto (cuarta revisión).
 - **Las dos clases tras una revocación** (E4C4-24): con *G* revocada y la copia de día *S* en el cubo, la caliente omite *D* por *S*, y la previa lo lleva y se restaura sin *S*.
 - **El servicio de elegibilidad:** no acreditan nada un ensayo, una `parcial`, una `fallida`, un dueño, un modo o un enlace distintos, una identidad que no está en `age-recipients.txt`, un día cargado desde su copia de día o desde el volcado, ni otra generación del mismo día.
 - **La omisión:**
@@ -4798,7 +4819,7 @@ Las copias retenidas de D25 que fijan una copia de día la mantienen hasta que s
   - **I2:** ninguna partición se borra sin un resultado integral auténtico que cargó su día desde la generación retirada, con ese Parquet entero en el servidor al comprobarlo y la misma huella. Vale también con las llamadas SQL de `kbot_archive` comprometidas, pero no frente a sus archivos, que puede cambiar después de la comprobación (punto 3). La copia externa vigente se exige además, pero depende de él;
   - **I3:** ninguna fila elegible sin prueba;
   - **I4:** ninguna copia previa depende de una copia de día;
-  - **I5:** ningún día sin copia externa vigente se omite por la clase 2 ni se retira; y ninguna copia de día recibe una intención de borrado si alguna de las generaciones que la respaldan no está vigente en ese momento. Una copia de día con intención de borrado nunca respalda nada, aunque OCI la borre más tarde.
+  - **I5:** ningún día sin copia externa vigente se omite por la clase 2 ni se retira; y ninguna copia de día recibe una intención de borrado si alguno de sus respaldos no está vigente en ese momento, o si hay una copia en curso o una publicada que el servicio no vio. Una copia de día con intención de borrado nunca respalda nada ni la fija ninguna copia publicada, aunque OCI la borre más tarde.
 
   El caso de aceptación de R-E4-01, el día 121 sin Parquet externo verificado, sigue en la prueba.
 
@@ -5572,3 +5593,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 9 dic 2026 | **E4C4-18, E4C4-19 y E4C4-24, corregidos** (§13.1, punto 4, «E4c-4b»): el estado externo se escribe por nivel, con las revocaciones antes que el estado privado y la reconciliación al final de cada ejecución; el estado privado perdido cuenta como vacío; un candado consultivo ordena la revocación frente a la retirada y al borrado de cada copia de día, que `kbot-upload` autoriza justo antes de borrar con `authorize_day_copy_deletion` (un rol con solo esas dos funciones); el Parquet no se protege de su productor, y I2 lo dice (otra copia costaría unos 26 GB al año); y la previa nunca usa la clase 1 | Claude |
 | 9 dic 2026 | **Tercera revisión del diseño de detalle de E4c-4b (commit `9f798f3`): APROBABLE CON CORRECCIONES.** E4C4-24 resuelto, y el alcance de E4C4-19. **E4C4-18** (ALTO, residual): el candado no actualiza una instantánea `REPEATABLE READ` anterior a la revocación; **E4C4-25** (ALTO): la autorización no comprobaba los respaldos de las copias de clase 1; **E4C4-26** (ALTO): perder la sesión SQL no termina el `DELETE` remoto; **E4C4-27** (BAJO): los 26 GB son el coste de una alternativa, no de cualquier protección | Revisor |
 | 9 dic 2026 | **E4C4-18, E4C4-25, E4C4-26 y E4C4-27, corregidos** (§13.1, punto 4, «E4c-4b»): el candado es de transacción y las funciones que deciden exigen `READ COMMITTED` y lo toman antes de leer; las huellas van en una transacción aparte; la autorización cubre todos los respaldos de *S*, también los de la clase 1; el borrado deja antes una intención confirmada en `market.day_copy_deletions`, desde la que *S* cuenta como borrada, y los inciertos se reenvían; y las alternativas al Parquet del productor quedan descritas como descartadas | Claude |
+| 10 dic 2026 | **Cuarta revisión del diseño de detalle de E4c-4b (commit `c7e5d59`): APROBABLE CON CORRECCIONES.** E4C4-18 y E4C4-27 resueltos. **E4C4-25** (MEDIO, residual): se exigía elegibilidad a cada respaldo; **E4C4-26** (MEDIO, residual): faltaba recuperar las intenciones sin su identificador local; **E4C4-28** (ALTO): la intención no estaba coordinada con las copias en curso ni con su publicación, y un `DELETE` viejo podía alcanzar un objeto recreado | Revisor |
+| 10 dic 2026 | **E4C4-25, E4C4-26 y E4C4-28, corregidos** (§13.1, punto 4, «E4c-4b»): los respaldos solo tienen que estar vigentes, y la elegibilidad se exige a *D*; `pending_day_copy_deletions` devuelve las intenciones sin final, y cada ejecución empieza por ellas; `market.backup_runs` y un candado de las copias de día ordenan las copias en curso y su publicación frente a la intención; los nombres con intención no se reutilizan, y cada `DELETE` va condicionado a su ETag | Claude |

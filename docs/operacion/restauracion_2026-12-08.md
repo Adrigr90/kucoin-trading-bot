@@ -1,6 +1,6 @@
 # La restauración integral con la clave del propietario, 7 y 8 de diciembre de 2026
 
-**Revisión:** pendiente (nivel ligero).
+**Revisión: APROBADO** (9 dic 2026, commit `d19b993`, a nivel ligero; F2-A11 demostrado). E4C4-16, menor: la tabla atribuía al candado los 0,632 s que van de la publicación del pedido a su toma, y esa medida incluye más que el candado; corregido al integrar.
 
 **Qué demuestra:** F2-A11, la restauración integral `completa` con la clave principal del propietario y el RPO medido. El propietario la lanzó desde su PC con `tools/pc/restaurar.ps1` y la tarjeta SD de las claves (`docs/operacion/restauracion.md`). Su clave privada no salió de la SD: `age` la lee de allí y al servidor solo llega lo descifrado.
 
@@ -32,7 +32,7 @@
 | El PC termina de descargar | 17:40:40 |
 | El PC termina de descifrar y empieza a subir | 17:40:43 |
 | El servidor publica el pedido | 17:45:28,10 |
-| El servicio lo toma (0,632 s de espera al candado) | 17:45:28,73 |
+| El servicio lo toma, 0,632 s después de publicarlo | 17:45:28,73 |
 | Empieza la restauración, tras 61,8 s de preparación | 17:46:31,12 |
 | Termina | 19:39:35,63 |
 | El servidor confirma el resultado | 19:39:36,01 |

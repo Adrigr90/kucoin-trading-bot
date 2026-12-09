@@ -2,7 +2,7 @@
 
 **Etapa:** E5 de la Fase 2 (`02` §13.2), nivel de revisión ligero. **Fecha:** 9 dic 2026.
 
-**Revisión:** la primera, en `09b6e53`, dio APROBABLE CON CORRECCIONES: D29, D04 y F2-A12 conformes, y E5-14 a E5-18, corregidos aquí.
+**Revisión: APROBADO** (9 dic 2026, commit `be79d43`, a nivel ligero), con D26 conforme en su alcance provisional, D29 y D04 conformes y F2-A12 demostrado. La primera revisión, en `09b6e53`, dio APROBABLE CON CORRECCIONES, con E5-14 a E5-18, corregidos aquí.
 
 **Qué demuestra:** F2-A14, el informe de la medición con las decisiones de D26, D29 y D04, que Claude toma por delegación (`03`, «Delegación en Claude»). También la medida de las 72 h de F2-A12 y los bytes por instrumento y día de F2-A8.
 

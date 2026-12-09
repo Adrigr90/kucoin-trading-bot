@@ -16,7 +16,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError, mod
 
 from kbot.limits import RiskLimits
 from kbot.risk.closes import close_quantity
-from kbot.risk.measures import Coupling, couplings, exposure_by_base
+from kbot.risk.measures import Coupling, couplings, exposure_by_base, exposure_unknown
 from kbot.risk.params import RiskParameters
 from kbot.risk.quantize import DOWN, UP, Trace, TraceRounding, down18, exact, quantize, up18
 from kbot.risk.sizing import Sizing, size_entry
@@ -136,6 +136,8 @@ class Decision:
     d20_checked_exact: tuple[tuple[str, Decimal], ...] = ()
     couplings: tuple[Coupling, ...] = ()
     exposure_by_base: tuple[tuple[str, int, Decimal], ...] = ()
+    # the parts of that exposure whose P_val is not known, and why (F4E3-26)
+    exposure_unknown: tuple[tuple[str, int, str, str], ...] = ()
     blocks: tuple[str, ...] = ()
     reservation_expires_at: datetime | None = None
     flags: tuple[str, ...] = field(default=())
@@ -396,6 +398,7 @@ def _entry(
             (base, side, value)
             for (base, side), value in sorted(exposure_by_base(foto, valuation, params).items())
         ),
+        "exposure_unknown": exposure_unknown(foto, valuation, params),
     }
     candidate_dm = sizing_dm.candidate or Decimal(0)
     candidate_b2 = sizing_b2.candidate or Decimal(0)
@@ -427,6 +430,7 @@ def _entry(
         (base, side, value)
         for (base, side), value in sorted(exposure_by_base(proposed, valuation, params).items())
     )
+    record["exposure_unknown"] = exposure_unknown(proposed, valuation, params)
     return Decision(  # type: ignore[arg-type]
         result,
         "b2_limita" if result == "reducida" else "aprobable",

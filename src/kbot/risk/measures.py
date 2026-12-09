@@ -15,7 +15,7 @@ from kbot.core.decimal import quantize_scale
 from kbot.risk.params import RiskParameters
 from kbot.risk.quantize import Trace, exact
 from kbot.risk.snapshot import FuturesMetadata, HourlyClose, Snapshot
-from kbot.risk.valuation import Valuation, valuation_price
+from kbot.risk.valuation import PricePoint, Valuation, valuation_price
 
 HOUR = timedelta(hours=1)
 WINDOWS = ((30, 576), (7, 134))  # days and the minimum of aligned hours (C38, C42)
@@ -140,3 +140,42 @@ def exposure_by_base(
         key: quantize_scale(value, 18, ROUND_HALF_EVEN, reason="medida")
         for key, value in totals.items()
     }
+
+
+def _unknown(point: PricePoint | None) -> str | None:
+    """Why the exposure of one part is not known, or None if it is."""
+    if point is None:
+        return "sin_valoracion"
+    if point.regime != "indeterminado":
+        return None
+    return "sin_precio" if point.observed is None else "precio_indeterminado"
+
+
+def exposure_unknown(
+    snapshot: Snapshot, valuation: Valuation, params: RiskParameters
+) -> tuple[tuple[str, int, str, str], ...]:
+    """The parts of the exposure by base whose ``P^val`` is not known, as (base, direction,
+    position or reservation, reason), F4E3-26: without a price (``sin_precio``), with one
+    older than ``τ_indet`` (``precio_indeterminado``) or, for a position, without its
+    valuation (``sin_valoracion``). ``exposure_by_base`` counts them at the value of §5.2, 0
+    for a long or a Spot holding and nothing for a Futures short, so the diagnostic names
+    them instead of hiding them. Informative, like D34; it changes no result."""
+    points = {value.position_id: value.price for value in valuation.positions}
+    out: list[tuple[str, int, str, str]] = []
+
+    def note(base: str, direction: int, source: str, point: PricePoint | None) -> None:
+        reason = _unknown(point)
+        if reason is not None:
+            out.append((base, direction, source, reason))
+
+    for spot in snapshot.spot_positions:
+        base = snapshot.instrument(spot.symbol).base_asset
+        note(base, 1, spot.position_id, points.get(spot.position_id))
+    for position in snapshot.futures_positions:
+        base = snapshot.instrument(position.symbol).base_asset
+        note(base, position.direction, position.position_id, points.get(position.position_id))
+    for reservation in _live_entries(snapshot):
+        instrument = snapshot.instrument(reservation.symbol)
+        point = valuation_price(instrument, reservation.direction, snapshot.at, params, Trace())
+        note(instrument.base_asset, reservation.direction, reservation.reservation_id, point)
+    return tuple(sorted(out))

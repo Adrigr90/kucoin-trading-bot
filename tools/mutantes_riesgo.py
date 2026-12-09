@@ -6,16 +6,20 @@ Each mutant is measured twice, apart, each on a clean Hypothesis database: by th
 (``test_trace_*``) and by the random search alone (``TestGateStates``), which ``--repeat`` runs
 several times, each with its own random draws, without shrinking.
 
-Every failing test of a measure must fail by rules G (``AssertionError: G7, G16 | ...``); a
-failure without any (a ``TypeError``, an error collecting the tests, an interruption) measures
-nothing (F4E3-22). The outcomes:
+Every cause of every failing test of a measure must be a rule G (``AssertionError: G7, G16 |
+...``); a failure with any other cause (a ``TypeError``, a ``decimal.Inexact``, an exception of
+the test's own, a flaky failure, an error collecting the tests, an interruption) measures
+nothing (F4E3-22). The causes are not read from what pytest prints: the plugin
+``tools/mutantes_causas.py`` writes them from the exception objects, and a plain exception
+group, nested or not, is only their container. The outcomes:
 
 * ``CAZADO``: every failure is by rules G, and the mutant's own rule is among them;
 * ``OTRA_REGLA``: by rules G, but not its own. In the search it counts as caught, because another
   rule may see the bug first (02 §6.10.12); in the traces it does not, because each trace is
   written for the rule of its mutant;
 * ``ESCAPA``: no test fails;
-* ``ERROR``: a failure without a rule G, or pytest ended with anything but 0 or 1.
+* ``ERROR``: a cause that is not a rule G, a failure without any cause written, or pytest ended
+  with anything but 0 or 1.
 
 The tool ends with 2 if any measure is an ``ERROR``, with 1 if a mutant escapes both measures or
 the traces do not catch it with its own rule, and with 0 otherwise.
@@ -30,13 +34,16 @@ Ctrl+C; never while another test is running on the same checkout)::
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 STATES = REPO / "src" / "kbot" / "risk" / "states.py"
@@ -305,14 +312,12 @@ MUTANTS = (
 )
 
 RULES = re.compile(r"^(G\d+(?:, G\d+)*) \| (.*)")
-# the line that names an exception, also inside the tree of an exception group
-CAUSE = re.compile(
-    r"^(?:E\s+)?[|+\- ]*((?:\w+\.)*(?:\w*(?:Error|Exception|Failure|Interrupt|Exit|Group)"
-    r"|Flaky\w*))(?::[ ]?(.*))?$",
-    re.MULTILINE,
-)
-SECTION = re.compile(r"^_{3,} (.+?) _{3,}$", re.MULTILINE)
+RULE_KIND = "builtins.AssertionError"
 GENERATE = re.compile(r"(\d+) passing, (\d+) failing")
+PLUGIN = "tools.mutantes_causas"
+
+# one failing test phase, as tools/mutantes_causas.py writes it
+Failure = dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -324,77 +329,80 @@ class Measure:
     example: int | None = None
 
 
-def classify(returncode: int, stdout: str, rule: str, how: str) -> Measure:
-    """What one pytest run says of a mutant (F4E3-22): each failing test must fail by rules G."""
+def classify(returncode: int, stdout: str, failures: list[Failure], rule: str, how: str) -> Measure:
+    """What one pytest run says of a mutant (F4E3-22): every cause of every failure must be an
+    ``AssertionError`` whose message names rules G. ``failures`` are the phases the plugin wrote;
+    ``stdout`` only gives the example of the search."""
     if returncode == 0:
         return Measure("ESCAPA", (), "")
     if returncode != 1:
         return Measure("ERROR", (), f"pytest terminó con {returncode}")
-    # the failures only: the short summary and the statistics name other tests' messages
-    body = stdout
-    for end in ("short test summary info", "Hypothesis Statistics"):
-        if end in body:
-            body = body[: body.index(end)]
-    sections = SECTION.split(body)[1:]
-    failures = list(zip(sections[0::2], sections[1::2], strict=False))
     if not failures:
-        return Measure("ERROR", (), "pytest terminó con 1 sin ningún fallo que leer")
+        return Measure("ERROR", (), "pytest terminó con 1 sin ningún fallo anotado")
     rules: list[str] = []
     detail = ""
-    for name, body in failures:
-        # every cause of the failure, also each one of an exception group, nested or not, must
-        # be a rule G; a group is only their container (F4E3-22)
-        causes = [
-            (kind, message or "")
-            for kind, message in CAUSE.findall(body)
-            if not kind.endswith("Group")
-        ]
-        if not causes:
-            return Measure("ERROR", (), f"{name.strip()} falla sin causa legible")
-        for kind, message in causes:
-            found = RULES.match(message) if kind == "AssertionError" else None
+    for failure in failures:
+        if not failure["causas"]:
+            return Measure("ERROR", (), f"{failure['test']} falla sin causa anotada")
+        for cause in failure["causas"]:
+            found = RULES.match(cause["mensaje"]) if cause["tipo"] == RULE_KIND else None
             if found is None:
-                cause = f"{kind}: {message}".strip()
-                return Measure("ERROR", (), f"{name.strip()} falla sin regla G: {cause[:110]}")
+                text = f"{cause['tipo']}: {cause['mensaje']}".strip()
+                return Measure("ERROR", (), f"{failure['test']} falla sin regla G: {text[:110]}")
             rules += [r for r in found.group(1).split(", ") if r not in rules]
             detail = detail or found.group(2).strip()[:110]
     generate = GENERATE.search(stdout) if how == "azar" else None
     example = int(generate.group(1)) + 1 if generate else None
     outcome = "CAZADO" if rule in rules else "OTRA_REGLA"
-    return Measure(outcome, tuple(rules), detail, len(failures), example)
+    tests = len({failure["test"] for failure in failures})
+    return Measure(outcome, tuple(rules), detail, tests, example)
 
 
-def _run(selection: list[str], examples: int, stats: bool) -> tuple[int, str]:
+def read_failures(path: Path) -> list[Failure]:
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def _run(selection: list[str], examples: int, stats: bool) -> tuple[int, str, list[Failure]]:
     shutil.rmtree(REPO / ".hypothesis", ignore_errors=True)  # no example of another mutant
+    handle, name = tempfile.mkstemp(prefix="kbot-causas-", suffix=".jsonl")
+    os.close(handle)
+    written = Path(name)
     env = dict(
         os.environ,
         PYTHONDONTWRITEBYTECODE="1",
         KBOT_GATE_EXAMPLES=str(examples),
         KBOT_GATE_SHRINK="0",
+        KBOT_CAUSAS=name,
     )
     extra = ["--hypothesis-show-statistics"] if stats else []
-    done = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            "no:randomly",
-            *extra,
-            *selection,
-        ],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        check=False,
-    )
-    return done.returncode, done.stdout
+    try:
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-p",
+                "no:randomly",
+                "-p",
+                PLUGIN,
+                *extra,
+                *selection,
+            ],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            check=False,
+        )
+        return done.returncode, done.stdout, read_failures(written)
+    finally:
+        written.unlink(missing_ok=True)
 
 
 def _line(how: str, mutant: Mutant, measure: Measure) -> str:

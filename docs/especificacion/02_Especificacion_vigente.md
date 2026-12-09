@@ -1004,7 +1004,7 @@ $$E_{mercado} = 10.000 + Res + \sum_A(q_A P^{obs}_A - spot\_cost_A) + \sum_{p\in
 - D21: sin reducción automática, con el riesgo residual declarado;
 - D14 y D34: solo medidas hasta la F8; D15: sin filtros en la F4; D07: aceptada.
 
-D22 y D30 se fijan en F4-E4. Los apartados 6.1 a 6.7 conservan el texto de la Fase 0: donde dicen que una de estas decisiones está pendiente, rige la decisión, y los diseños de la F4, desde §6.8, la recogen en su lugar.
+D22 y D30 se fijan en F4-E4 (§6.11, con los métodos; los valores, con su informe). Los apartados 6.1 a 6.7 conservan el texto de la Fase 0: donde dicen que una de estas decisiones está pendiente, rige la decisión, y los diseños de la F4, desde §6.8, la recogen en su lugar.
 
 | Hallazgo | Tema | Estado | Dónde |
 |---|---|---|---|
@@ -2405,6 +2405,150 @@ Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisió
   - `exposure_by_base` sigue sumando esa parte con el valor de §5.2: 0 para un largo o una tenencia de Spot, y nada para un corto de Futures. La lista dice que esa parte no está medida.
   - Es informativa, como D34: no cambia ningún resultado.
   - Probado con el caso del revisor (una reserva corta de ETH vigente, sin mark), con un mark más antiguo que $\tau_{indet}$ y otro justo en $\tau_{indet}$, con la vuelta del precio, con la caducidad antes, en y después del vencimiento, con un largo de Spot sin precio y con una posición corta abierta.
+
+### 6.11 Los parámetros y las comisiones (F4-E4) [diseño de detalle del 10 dic 2026, rama `fase-4-e4`. Primera revisión: pendiente; nivel a fondo (§18, «Niveles de revisión»)]
+
+Desarrolla F4-E4 del alcance (`09` §4): los valores de `RiskParameters` (§6.9.3), es decir, D22 y D30, la tabla de comisiones de Spot (B29), la caducidad de las reservas (D07) y $\tau_{ejec}$. Este diseño fija **los métodos**, y los valores de los parámetros que no salen de datos, con su razonamiento. Los valores medidos los da el informe de calibración (`docs/informes/Informe_F4_parametros.md`), con su propia revisión. D22 y D30 quedan decididas con ese informe aprobado.
+
+#### 6.11.1 Qué entrega
+
+- **Una extracción en el servidor** (`tools/calibracion/extraer.sh` y sus consultas SQL), con el método de E5 (§13.2): solo lectura y fuera de las horas de las copias.
+- **Una herramienta en el PC** (`tools/calibrar_riesgo.py`), que lee esa extracción y el histórico del desarrollo de la F3, calcula cada parámetro y escribe:
+  - el conjunto, `config/riesgo/parametros_<versión>.json`: el JSON canónico de `RiskParameters` (`kbot.core.jcs`), con su huella;
+  - el registro de lo leído, `docs/informes/calibracion/registro_<versión>.json` (§6.11.2);
+  - las cifras del informe, cada una con el dato y el estadístico de los que sale.
+- **El cargador** del conjunto aprobado, en `kbot.risk.params` (§6.11.8), y los cambios de la biblioteca de §6.11.9.
+- **No hay valores por defecto en ninguna parte** (§6.2.2). Un parámetro que falta para un instrumento lo deja sin entradas (`parametro_ausente`, §6.9.3).
+
+#### 6.11.2 Las ventanas autorizadas y el registro (F4-AL-02)
+
+**Fijadas antes de leer nada.** La herramienta solo lee minutos de estas dos ventanas:
+
+| Fuente | Ventana | Por qué |
+|---|---|---|
+| Histórico de la F3 (velas de 1 minuto del PC, F3-E1) | El desarrollo: [19 nov 2024, 1 feb 2026) | La validación es de las familias, una vez por familia y versión; la prueba sigue sellada hasta la F8 (§12.5.1) |
+| Grabador | [19 nov 2026 22:10 UTC, $C$) | Lo grabado del 17 al 19 nov a las 22:10 son los mismos minutos que la prueba, por otro canal, y queda sellado con ella |
+
+- **El corte $C$ es el 20 dic 2026 a las 00:00 UTC.** Queda fijado aquí, antes de la extracción. La ventana del grabador tiene así 30 días y 1 h 50 min, lo que pide $b_d$ (§6.3).
+- **Lo grabado entre el 19 nov a las 22:10 y $C$ queda usado** para elegir los parámetros del riesgo. El informe lo declara, y la F8 no puede presentarlo como muestra independiente para ellos. Lo grabado desde $C$ sigue siendo independiente.
+- **De E5 no entra ningún resultado por día.** Lo único que se toma de E5 es una decisión, $L$ = 2 s de D26, que ya era el valor provisional antes de E5 y se mantuvo.
+
+**El lector es uno solo.** Todo minuto que lee la herramienta pasa por `Lector`, en las dos fuentes:
+- comprueba que el minuto cae en su ventana autorizada, y si no, **lanza un error y la herramienta termina sin escribir nada**: no lo salta en silencio;
+- anota cada minuto leído, por fuente e instrumento, y el registro guarda sus recuentos, su primer y su último minuto.
+
+**La extracción también se limita en el servidor:** cada consulta lleva la ventana del grabador como constantes en su `WHERE`, y el lector vuelve a comprobar cada fila al leerla en el PC.
+
+**El registro** (`registro_<versión>.json`) guarda:
+- las dos ventanas y $C$;
+- la huella SHA-256 de cada archivo leído: los CSV de la extracción y los archivos del histórico;
+- el commit de la herramienta y de la extracción;
+- los recuentos del lector;
+- la huella del conjunto que resulta.
+
+Con el registro y los mismos archivos, la herramienta da el mismo conjunto, byte a byte.
+
+#### 6.11.3 La extracción del grabador
+
+Como la de E5: `sudo bash /opt/kbot/tools/calibracion/extraer.sh <salida>`, con cada consulta como `postgres` en una transacción `READ ONLY` con `statement_timeout`. Espera fuera de los minutos :40 a :55 y de 00:20 a 00:35 UTC. Cada archivo se escribe en un `.tmp` y se publica con `mv` solo si su consulta terminó bien. Se lanza después de $C$, el 20 dic a partir de las 00:35 UTC.
+
+Lo que extrae, por día UTC de la ventana:
+
+| Archivo | De dónde | Para |
+|---|---|---|
+| `velas_last` | `market.candles`, serie `last`, Spot y Futures: apertura, máximo, mínimo, cierre y estado | $g$, $g(\tau)$, el ATR |
+| `velas_mark` | `market.candles`, serie `mark`, Futures: cierre y estado | $b_d$ |
+| `libros` | `market.depth_snapshots`: el último libro válido de cada minuto, con sus niveles | $s_{min}$, $\kappa$, $k_{ATR}$ |
+| `universo` | `market.universe_snapshots`: el último antes de $C$ | qué instrumentos reciben parámetros |
+| `metadatos` | `market.instruments`: la observación vigente en $C$ (pasos, `multiplier` y, de su `raw`, la clase y los coeficientes de comisión) | $X_{ref}$ y la comprobación de B29 |
+
+Solo cuentan las velas `cerrada_rest`, `cerrada_cruzada` y `cerrada_propia`; las `discrepante` no son una muestra.
+
+#### 6.11.4 Los estadísticos comunes
+
+- **El cuantil:** con las $n$ muestras ordenadas, $q_p = x_{(\lceil p\,n\rceil)}$, una de ellas, sin interpolar.
+- **La aritmética:** `Decimal` exacto en los cocientes y en el orden. Cada valor del conjunto se redondea **hacia arriba** a 6 decimales: un parámetro de estrés nunca baja por el redondeo.
+- **La cobertura** es la parte de los minutos de la ventana en la que la muestra existe. **La mínima es el 80 % en todos los parámetros medidos**, la misma $c_{min}$ de D30. Un instrumento por debajo no recibe ese parámetro, y sin él no tiene entradas (§6.9.3).
+- **El universo** es el del último `universe_snapshots` antes de $C$. Un instrumento que entra después no tiene parámetros hasta una versión nueva.
+
+#### 6.11.5 Los parámetros medidos
+
+| Parámetro | Muestra | Estadístico | Fuente |
+|---|---|---|---|
+| $b_d$ (por contrato y lado) | En cada minuto con vela de last y de mark: $d\,(last-mark)/last$, con los dos cierres | $\max(0,\ q_{0{,}995})$ | Grabador |
+| $g$ (`g_1m`, por contrato) | En cada minuto con vela y con la del minuto anterior: el rango verdadero relativo, $\big(\max(H_t,C_{t-1})-\min(L_t,C_{t-1})\big)/\min(L_t,C_{t-1})$, de la serie last | $q_{0{,}99}$ de cada fuente; vale el mayor | Grabador y desarrollo |
+| $g(\tau)$ (para toda la cuenta) | Para cada $\tau_i$ de la tabla, en cada ventana móvil de $k=\tau_i/60$ minutos presentes y seguidos, con el anterior: el mismo rango, con el máximo y el mínimo de los $k$ | Por instrumento, $q_{0{,}99}$ de cada fuente, el mayor; después, **el mayor de todo el universo**, y el máximo acumulado en $\tau$ | Grabador y desarrollo |
+| $s_{min}$ (por instrumento) | En cada minuto con libro válido que cubre $X_{ref}$ en los dos lados: $c_t=\max\big(spread/(2\,mid),\ impacto(X_{ref})/mid\big)$, con el lado peor | $q_{0{,}99}(c)$ | Grabador |
+| $\kappa$ (por instrumento) | La misma $c_t$ | $\max\big(1,\ q_{0{,}99}(c)/q_{0{,}5}(c)\big)$ | Grabador |
+| $k_{ATR}$ (por instrumento) | En los mismos minutos: $c_t/(ATR_t/mid)$ | $q_{0{,}5}$ | Grabador |
+
+**Detalles:**
+- **$b_d$** usa los cierres del mismo minuto: el último last y el último mark del minuto. Su cobertura son los minutos con las dos velas.
+- **$g$ y $g(\tau)$, con las dos fuentes.** El desarrollo es largo (396 días de Futures y 439 de Spot) y el grabador es reciente; el mayor de los dos protege de un cambio de régimen. Un contrato sin cobertura en el desarrollo, por ser nuevo, usa solo el grabador, y el informe lo dice. Sin cobertura en el grabador no recibe el parámetro.
+- **Los puntos de $g(\tau)$:** 60, 120, 300, 900, 3.600, 14.400 y 86.400 s. Un $\tau$ menor de 60 s toma el valor de 60 s, por la forma escalonada (§6.9.3): con velas de 1 minuto no se mide menos, y el valor de un minuto es mayor o igual. Más allá de 86.400 s rige `tau_fuera_de_tabla`.
+- **$g(\tau)$ es uno para toda la cuenta** (§6.9.3), y por eso toma el mayor del universo: el instrumento más volátil fija el de todos. Es conservador. El informe da el valor de cada instrumento, para ver cuánto pesa el mayor.
+- **$g_{val}$ y $g_{cont}$ salen de la misma tabla:** $g_{val}=g(\tau_{max})$ y $g_{cont}=g(\tau_{indet})$ (§6.11.6). Son el movimiento de estrés durante la antigüedad que cubre cada fila de §5.2.
+- **$X_{ref}$**, la cantidad del libro, es el capital inicial $E_0$ (10.000 USDT, de `RiskLimits`) dividido por el $mid$ del minuto. En la puerta, $s^{mod}$ se evalúa con la cantidad real; $X_{ref}$ solo fija la escala de la calibración.
+- **$impacto(X_{ref})$** se calcula con la función de §6.9.5, la misma de la puerta, sobre el libro del minuto.
+- **$ATR_t$** es el ATR(14) de Wilder sobre las velas de last de 1 minuto hasta $t$, el de `kbot.indicators`. **Desde F4-E4, es la definición de `atr_1m` de la foto** (§6.9.2), y la F5 lo da así.
+- **Lo que significan:** $s_{min}$ es el coste del libro en el peor 1 % de los minutos; $k_{ATR}$ hace que el término del ATR valga, en un minuto típico, lo que el libro, y escale con la volatilidad; $\kappa$ lleva un coste típico al del peor 1 %. Así $s_x^{est}=\max(s_{min},\kappa\,s^{mod})$ supone que la salida ocurre en un mal momento del libro, y es mayor si el de ahora ya es peor.
+
+#### 6.11.6 Los que no salen de datos
+
+Cada uno con su razonamiento. Son valores de este diseño, no medidas.
+
+| Parámetro | Valor | Razonamiento |
+|---|---|---|
+| $m_{safe}$ | 0,01 | Cubre lo que el modelo no mide: el error de $LFR^{mod}$, sin valor oficial (B9 a), y un cambio de tramo entre la comprobación y la ejecución. $P^{peor}_x$ ya lleva $b_d$, $g$ y $s_x^{est}$. Con $\lambda\le2$ la liquidación queda lejos: en un largo con $\lambda=2$, $MMR$ de 0,4 % y $LFR$ de 0,06 %, $P_{liq}=P\,/\,(2\cdot0{,}9954)\approx0{,}5023\,P$ |
+| $\tau_{fresco}$ | 10 s | Es la espera de la confirmación de una suscripción (`ACK_TIMEOUT_SECONDS` del grabador, E5-N1): un precio más antiguo es de un canal sin confirmar |
+| $\tau_{max}$ | 60 s | Una vela. Hasta aquí el precio se valora con $g_{val}$ y bloquea las entradas del instrumento |
+| $\tau_{indet}$ | 900 s | Un cuarto de hora: lo bastante para que el grabador se recupere por REST de un corte del WebSocket sin bloquear toda la cuenta (en E5, el WebSocket de Spot estuvo caído 8,48 h en total en 19 días), y poco para que un corto de Futures sin precio siga pareciendo determinable |
+| `reservation_ttl` | 30 s | Una reserva vive desde la aprobación hasta que la orden se envía y se confirma: tres veces la espera de confirmación de 10 s |
+| $\tau_{ejec}$ | 12 s | La latencia del modelo de ejecución, 10 s, más $L$ = 2 s de D26. **La F5 debe dar un modelo de ejecución con 10 s o menos;** si no, es una versión nueva de los parámetros |
+| $W_\rho$ | 30 días | La propuesta de D30 |
+| $c_{min}$ | 80 % | La propuesta de D30 |
+| $T_{max}$ (por familia) | Medido: $q_{0{,}99}$ de la duración, de la entrada a la salida, de las operaciones de Futures de la familia en el desarrollo, redondeado hacia arriba a la hora | Lo calcula la herramienta con el motor de backtest de la F3 (F3-E4) y la versión de cada familia. Una versión nueva de una familia pide su $T_{max}$ |
+
+$T_{max}$ no es la salida por tiempo de la reversión a la media (§12.3.1): es el horizonte del funding, y vale para las tres familias. Tendencia y breakout no tienen salida por tiempo.
+
+#### 6.11.7 Las comisiones (B29)
+
+- **Spot:** la herramienta lee, con el cliente de solo lectura de la E1, la tabla VIP (tasa de tomador de VIP 0 de las clases A, B y C) y la `takerFeeRate` básica de cada par en «Get All Tickers». La guarda en `spot_fee_table` con su fuente y su fecha, y la comprueba con §6.9.5: un par que no cumple las cuatro condiciones queda con `comision_no_verificada`.
+- **Futures:** la `takerFeeRate` llega en los metadatos versionados de cada contrato (§6.9.3); no es un parámetro.
+- **Una comisión que cambia** pide una versión nueva de `spot_fee_table`. La F5 la comprueba contra los metadatos al operar.
+
+#### 6.11.8 El conjunto versionado y su aprobación
+
+- **La versión** es `v1`, `v2`… y va dentro del conjunto (`version`), así que cuenta en la huella.
+- **La aprobación:** `config/riesgo/aprobados.json` lista cada versión aprobada con su huella y el commit del dictamen del revisor que la aprueba. Solo se añade una versión con el informe aprobado.
+- **El cargador** (`kbot.risk.params.load_approved`) lee el conjunto, valida `RiskParameters` (§6.9.3), recalcula su huella y la busca en `aprobados.json`. Si no está, o no coincide, **no carga nada**: lanza un error, y sin parámetros no hay entradas.
+- **Una recalibración es una versión nueva,** con su informe y su revisión. La que rige es la que el propietario pone en la configuración de la F5; hasta entonces, ninguna.
+
+#### 6.11.9 Lo que cambia en la biblioteca de F4-E2
+
+- **$s_{min}$, $\kappa$ y $k_{ATR}$ pasan a ser por instrumento**, como $b_d$ y $g$: `s_min[symbol]`, `kappa[symbol]` y `k_atr[symbol]`. El libro y la volatilidad de BTC no son los de un par pequeño, y un valor único para toda la cuenta haría pagar a uno el coste del otro.
+  - Si falta para el instrumento, `parametro_ausente` con su nombre, como los demás (§6.9.3).
+  - La validación exige $\kappa\ge1$ en cada uno.
+- **`atr_1m` de la foto** es el ATR(14) de Wilder de las velas de last de 1 minuto (§6.11.5).
+- **Las pruebas de F4-E2 y F4-E3** pasan a construir los parámetros por instrumento; los casos de referencia (RC17 a RC19) no cambian de valor.
+
+#### 6.11.10 Pruebas (F4-A9)
+
+- **El lector espía**, en la CI: con un histórico y una extracción sintéticos que tienen minutos en las seis zonas (desarrollo, validación, prueba, lo grabado del 17 al 19 nov, la ventana autorizada y después de $C$), la herramienta lee exactamente los minutos autorizados. Un minuto de otra zona que llegue al lector lo detiene con un error, y no se escribe nada.
+- **Las consultas de la extracción** llevan la ventana como constantes: una prueba lee cada SQL y comprueba sus límites.
+- **Cada estadístico** con datos pequeños hechos a mano: el cuantil sin interpolar, el redondeo hacia arriba, $b_d$ acotado a 0, el rango verdadero con hueco, el máximo acumulado de $g(\tau)$, $\kappa\ge1$, la cobertura justo en el 80 % y justo por debajo.
+- **La determinación:** dos ejecuciones con los mismos archivos dan el mismo conjunto y la misma huella.
+- **El cargador:** un conjunto aprobado carga; uno con un byte cambiado, o con una versión que no está en `aprobados.json`, no.
+- **Sin valores por defecto:** un instrumento sin $b_d$, sin $s_{min}$ o sin $g$ rechaza sus entradas con `parametro_ausente`.
+- **$T_{max}$** con un backtest sintético de duraciones conocidas.
+
+#### 6.11.11 El calendario y lo que no hace
+
+- **El calendario:** este diseño y su código ahora; la extracción, a partir del 20 dic a las 00:35 UTC; después, la calibración y su informe, con su revisión.
+- **No hace:**
+  - el límite por grupo correlacionado ni los filtros (D14 y D15, F8);
+  - la simulación de las ejecuciones (F5): $\tau_{ejec}$ la fija aquí como requisito para la F5;
+  - la recalibración periódica: cada una es una versión nueva.
 
 ## 7. Simulador
 
@@ -5904,3 +6048,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 9 dic 2026 | **Revisión del informe de E5 (commit `09b6e53`): APROBABLE CON CORRECCIONES.** D29 y D04, conformes; F2-A12, demostrado. **E5-14** (BAJO): eran 545.411 minutos S1 de mark y 62 contratos; **E5-15** (BAJO): faltaban los 44 casos sin calibración; **E5-16** (MEDIO): los datos no confirman la estabilización a los 15 s, y E5-N2 es una hipótesis; **E5-17** (MEDIO): faltaba el reparto por instrumento, día y profundidad; **E5-18** (BAJO): faltaba `kbot-restaurar-ejecutar` | Revisor |
 | 9 dic 2026 | **E5-14 a E5-18, corregidos** en `docs/informes/Informe_E5.md`: el recuento de mark; los instrumentos sin calibración, sin tolerancia; el margen de 15 s como convención provisional, que pide volver a pedir la vela REST para confirmarse; el reparto por canal de profundidad (unos 6,0 MB al día, 2,2 GB al año); y el ejecutor de la restauración en el consumo | Claude |
 | 9 dic 2026 | **Segunda revisión del informe de E5 (commit `be79d43`): APROBADO,** a nivel ligero. E5-14 a E5-18 resueltos; D26 conforme en su alcance provisional (los 15 s y las tolerancias incluidos), D29 y D04 conformes; F2-A12 demostrado, y los bytes de F2-A8 acreditados como aproximación por filas. E5-N1, E5-N2 y E5-N3 quedan para etapas posteriores | Revisor |
+| 10 dic 2026 | **Diseño de detalle de F4-E4, los parámetros y las comisiones** (§6.11, rama `fase-4-e4`): ventanas autorizadas con el corte $C$ el 20 dic a las 00:00 UTC, un solo lector que detiene la herramienta ante un minuto fuera de ellas, y registro con huellas; extracción de solo lectura como la de E5; cuantil sin interpolar y redondeo hacia arriba; cobertura mínima del 80 %; $b_d$, $g$, $g(\tau)$, $s_{min}$, $\kappa$ y $k_{ATR}$ medidos; $m_{safe}$, los tres $\tau$ de §5.2, la caducidad de las reservas y $\tau_{ejec}$ razonados; $W_\rho$ y $c_{min}$, las propuestas de D30; $T_{max}$ por familia del desarrollo; conjunto versionado con huella, lista de aprobados y cargador; $s_{min}$, $\kappa$ y $k_{ATR}$ pasan a ser por instrumento, y `atr_1m` es el ATR(14) de 1 minuto | Claude |

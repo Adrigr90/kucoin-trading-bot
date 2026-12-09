@@ -428,7 +428,7 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
   - su generación es `elegible_para_exclusion_backup`;
   - desde E4, ha pasado una prueba integral de restauración.
 - **Cómo se retira:** primero las particiones que referencian y después las referenciadas, con `DETACH` y luego `DROP`, sin `CASCADE` y con `lock_timeout`. Si algo falla, se detiene sin borrar más, y lo ya retirado queda anotado para reintentar.
-- **En E3** la función de retirar existe y se prueba en la CI, pero **ningún rol de servicio puede ejecutarla**: ni `PUBLIC` ni los roles operativos, tampoco por herencia.
+- **En E3** la función de retirar existe y se prueba en la CI, pero **ningún rol de servicio puede ejecutarla**: ni `PUBLIC` ni los roles operativos, tampoco por herencia. **Desde E4c-4b** la ejecuta `kbot_archive`, con las comprobaciones previas de §13.1, punto 4, «E4c-4b», punto 5 [diseño pendiente de revisión].
 - **Lectura histórica:** la lectura de días ya retirados aplica las reglas de calidad (`minute_statuses`, `slot_states`) sobre el Parquet, no los estados crudos.
 
 **6. Parquet** [R]
@@ -4605,6 +4605,92 @@ La aprobación cubre el código: quedan la instalación, la restauración real, 
 - **Las pruebas:** una unitaria, con las líneas de `pg_dumpall` 18; y otra con PostgreSQL real en la CI (`tests/db/test_restore.py`): la copia de los objetos globales de la base de la CI, con la pertenencia de `roles.sql`, falla tal cual en un clúster con otro superusuario de arranque, como en producción, y se carga con la corrección, con `kbot_backup` miembro de `pg_read_all_data` y `postgres` superusuario que inicia sesión.
 - **Revisión de la corrección (8 dic 2026, `aa7019e`): APROBADO,** a fondo, sin hallazgos nuevos. El revisor da por correcto el cambio de concedente según PostgreSQL 18: conserva las pertenencias y sus opciones y deja intacta la copia autenticada. Quedan la integración, la instalación y que el propietario repita la restauración integral; F2-A11 y el RPO dependen de su resultado `completa`.
 
+**E4c-4b: diseño de detalle de la elegibilidad** [9 dic 2026; rama `fase-2-e4c4b`; pendiente de revisión, nivel a fondo, porque borra]. Aplica el diseño aprobado de este punto 4 (R-E4-01, R-E4-02 y el residual de R-E4-01) y §3.9, puntos 4 y 5. Precisa lo que dejaban abierto: qué acredita la elegibilidad, quién la escribe, cómo la protege la base y cómo se retira un día.
+
+**Lo que hay hoy** (leído en el servidor el 9 dic 2026):
+- **La restauración integral `completa`** del 8 dic (`20261208T173936Z-99a186c3`, `docs/operacion/restauracion_2026-12-08.md`, APROBADO): 46 días cargados desde su generación Parquet (19 oct a 3 dic) y el 4 dic desde su copia de día.
+- **El cubo:** 9.279.972.821 bytes, con las copias de día de todos los días sellados, que nunca salen porque ningún día es elegible.
+- **Ninguna generación es `elegible_para_exclusion_backup`.** `market.retire_day` existe desde la `0003` y nadie la puede ejecutar (§3.9, punto 5).
+
+**1. Qué acredita la elegibilidad.** Una generación *G* del día *D* pasa a `elegible_para_exclusion_backup` solo si se cumplen a la vez:
+- **(a)** *G* tiene la fila `verificado_fuera`: el disco externo del propietario tiene sus archivos exactos, con su SHA-256, comprobados por desafío (E4c-3);
+- **(b)** hay un resultado de restauración **`integral`** en estado **`completa`** cuyo `dias[D]` es `cargado`, con `fuente` `parquet` y `generacion` *G*. Esa restauración comprobó esos mismos archivos por SHA-256 contra `market.archive_files` de la copia autenticada, los cargó y cuadró sus huellas (E4c-4a, pasos 3, 5 y 6);
+- **(c)** el resultado es auténtico: un archivo de `kbot_restore`, con modo `0640`, en `/srv/kbot/restore/resultados/` (`2750`), como lo deja E4c-4a; y la identidad que lo descifró es una de las dos claves de `/etc/kbot/age-recipients.txt`, la principal o la de recuperación.
+
+**Por qué las dos pruebas juntas:** (a) dice que el disco tiene los archivos de *G*, y (b) que esos archivos restauran *D* con sus huellas. Juntas acreditan que, perdido el servidor, la copia de *G* del disco restaura *D*.
+
+**Lo que no acredita nada:**
+- un ensayo, una `parcial`, una `fallida` o un resultado de otro dueño o modo;
+- un día cargado desde su copia de día o desde el volcado;
+- una generación distinta de la que cargó la restauración, aunque sea del mismo día.
+
+La elegibilidad no caduca: *G* es inmutable y su fila no se borra. Los días nuevos solo se acreditan con una restauración integral posterior (punto 7).
+
+**2. Quién la escribe y cómo la protege la base** (migración `0005`):
+- **`market.archive_proofs`**, una tabla nueva: `generation_id` (clave primaria, con su clave ajena a la generación y su día), `day`, el identificador del resultado, su SHA-256 y `recorded_at`. Solo la escribe la función de abajo. `kbot_archive` la lee.
+- **`market.make_eligible(p_generation uuid, p_result text, p_result_sha256 text)`**, `SECURITY DEFINER` y de `kbot_owner`, con el patrón de las otras tres (§3.9): `search_path` seguro, UTC, `lock_timeout` de 5 s y el mismo candado consultivo. Comprueba en la base que *G* existe, que su día está sellado y que tiene la fila `verificado_fuera`. Si ya es elegible, no hace nada y devuelve 0. Si no, escribe la prueba y la fila `elegible_para_exclusion_backup` en la misma transacción y devuelve 1. Cualquier otro caso es un error.
+- **Un disparador** en `market.archive_generation_states` rechaza la fila `elegible_para_exclusion_backup` si su generación no tiene ya su prueba. Así nadie la escribe sin pasar por la función, tampoco `kbot_archive`, que conserva su `INSERT` para los demás estados.
+- **Permisos:** `EXECUTE` sobre `make_eligible` solo para `kbot_archive`; nada para `PUBLIC`. Entra en `sql/security_definer_catalog.json`, y `sql_guard` y la política de permisos lo comprueban en la CI.
+- **Lo que la base no puede comprobar:** (b) y (c) están en archivos que la base no lee. Los comprueba el servicio, y la función guarda qué resultado y con qué SHA-256 lo acreditó. **Confianza residual:** un `kbot_archive` comprometido podría acreditar con un resultado inventado; es la misma confianza que ya tiene al validar los desafíos de `verificado_fuera`. Lo acota la retirada, que vuelve a leer la prueba antes de borrar (punto 5).
+
+**3. Cuándo se ejecuta:** un paso nuevo de `kbot-archive-daily`, después del disco externo, con `python -m kbot.archive elegibilidad`. Lee todos los resultados válidos y, para cada día `cargado` desde `parquet` cuya generación cumpla (a), llama a la función. Es idempotente: con los mismos resultados no cambia nada. Un resultado que no cumple (c) se ignora y se anota en el diario, sin parar el paso.
+
+**4. La omisión por generación**, en la copia caliente y en la previa a la vez, como fijó la revisión del código de E4c-2:
+- **La copia caliente** omite un día sellado *D* si tiene una de las dos alternativas externas de R-E4-01, leídas en la instantánea de la copia:
+  - **la clase 1, como hoy:** su copia de día, verificada en el cubo según el último listado útil;
+  - **la clase 2, nueva:** una generación de *D* elegible. Si las dos existen, usa la clase 2, que no depende de la copia de día; así la copia de día puede salir del cubo.
+- **El manifiesto fija, en la clase 2, la generación elegible,** no «la más nueva» del día. Si hay varias elegibles, la de la elegibilidad más reciente, la misma que tomaría `retire_day`. En la clase 1 no cambia nada.
+- **La copia previa a una actualización** sigue siendo autocontenida (R-E4-01): solo omite la clase 2, fijando su generación, y nunca depende de una copia de día.
+- **La restauración** ya carga desde el Parquet todo día cuyo manifiesto fija una generación (E4c-4a). Copia los archivos de `/srv/kbot/archive` y los compara por SHA-256 con `market.archive_files` antes de leerlos. No cambia.
+- **Lo que cambia frente a la pérdida del servidor.** Con días omitidos por la clase 2 y sus copias de día fuera del cubo, el cubo ya no basta: restaurar en un servidor nuevo necesita las generaciones del disco externo en `/srv/kbot/archive`. La guía (`docs/operacion/restauracion.md`) añade ese procedimiento. La restauración los rechaza si su SHA-256 no es el de la copia autenticada. Es el diseño aprobado de R-E4-01. Este diseño no ensaya ese desastre, como tampoco lo acreditó la integral (§18, 9 dic).
+
+**5. La retirada a los 90 días** (§3.9, punto 5):
+- **Quién:** `kbot_archive` recibe `EXECUTE` sobre `market.retire_day` en la `0005`. Hasta ahora no la tenía nadie, a la espera de la restauración integral, que ya pasó.
+- **Cuándo:** `kbot-retirar.timer`, una vez al día a las 05:10 UTC, fuera de la copia horaria de las :40. Ejecuta `python -m kbot.archive retirar` como `kbot_archive`.
+- **Para cada día que `retire_day` admitiría** (más de 90 días, con una generación elegible y sin retirar), del más antiguo al más nuevo, el servicio comprueba antes, y se detiene en el primero que falle, sin borrar más:
+  - **la prueba sigue en pie:** el resultado que guardó `market.archive_proofs` existe, cumple (c) y su SHA-256 es el guardado;
+  - **el Parquet local sigue entero:** los doce archivos de la generación están en `/srv/kbot/archive` con su SHA-256;
+  - **la base es lo archivado:** en una instantánea `REPEATABLE READ`, la huella canónica de cada una de las doce particiones (§3.9, punto 3) coincide con la de su archivo. `retire_day` solo compara filas.
+- **Después llama a `retire_day`,** que vuelve a comprobar la edad, la elegibilidad, los sellos y las filas, y separa y borra las doce particiones sin `CASCADE` (§3.9). Un día por transacción.
+- **Cuándo empieza:** `retire_day` admite un día anterior a `current_date - 90`. El 19 oct, el primero, entra el 18 ene 2027. Los días del formato 1 están vacíos (§3.9, punto 6).
+
+**6. La salida de las copias de día.** Ya está implementada, a la espera de la elegibilidad:
+- en el cubo, `kbot-upload` aplica el residual de R-E4-01: solo borra la copia de día de *D* si *D* es elegible y cada copia retenida que la fija puede restaurarse sin ella con su propio manifiesto (punto 6 de E4c-2);
+- en el servidor, la retención local borra la copia de día de un día elegible.
+
+E4c-4b solo las activa. Las copias retenidas de D25 que fijan una copia de día la mantienen hasta que salen de la retención, como mucho unas 2 semanas por las semanales (punto 4, «Medición del presupuesto»).
+
+**7. El aviso de la restauración integral.** Solo una integral acredita los días nuevos. Sin ella, la base y el cubo crecen, porque ningún día nuevo sale de las copias ni se retira. `tools/pc/sincronizar.ps1` lee por SFTP el resultado más reciente de `restauracion/resultados/`. Si no hay ninguna integral `completa` en los últimos 30 días, avisa: «haz una restauración integral con la SD». Así la integral pasa a ser mensual, en una visita del disco.
+
+**8. Las pruebas y la aceptación:**
+- **Con PostgreSQL real, en la CI:**
+  - `make_eligible` rechaza una generación sin `verificado_fuera`, una desconocida y una de un día sin sellar; con una ya elegible devuelve 0;
+  - el disparador rechaza la fila elegible sin prueba, la escriba `kbot_archive` o cualquier otro rol;
+  - solo `kbot_archive` ejecuta `make_eligible` y `retire_day`.
+- **El servicio de elegibilidad:** no acreditan nada un ensayo, una `parcial`, una `fallida`, un dueño o un modo distintos, una identidad que no está en `age-recipients.txt`, un día cargado desde su copia de día o desde el volcado, ni otra generación del mismo día.
+- **La omisión:**
+  - una caliente con un día elegible lo omite por la clase 2 y fija la generación elegible, aunque haya otra más nueva;
+  - la previa omite solo los elegibles;
+  - las dos se restauran `completa` en la CI.
+- **La retirada:**
+  - se niega con la prueba borrada o cambiada, con un Parquet que falta o es distinto, o con una huella distinta;
+  - retira cuando todo cuadra;
+  - repetida, no hace nada.
+- **El modelo de averías** (práctica desde el 30 nov): una prueba de Hypothesis combina generaciones nuevas, verificaciones, resultados válidos e inválidos, copias calientes y previas, borrados de copias de día, retiradas, pérdida de un archivo de prueba y del listado. Comprueba tras cada paso:
+  - **I1:** cada copia retenida se restaura completa con lo que sigue existiendo;
+  - **I2:** ninguna partición se borra sin una generación elegible con su prueba en pie, su Parquet entero y la misma huella;
+  - **I3:** ninguna fila elegible sin prueba;
+  - **I4:** ninguna copia previa depende de una copia de día.
+
+  El caso de aceptación de R-E4-01, el día 121 sin Parquet externo verificado, sigue en la prueba.
+
+**9. Lo que no hace:**
+- no cambia D25, ni `verificado_fuera`, ni la restauración de E4c-4a;
+- no ensaya la restauración sin servidor (punto 4);
+- no borra resultados de restauración: son las pruebas de la elegibilidad.
+
+**10. La instalación:** aplica la `0005` e instala los dos pasos. El primer `kbot-archive-daily` acreditará los días que la integral del 8 dic cargó desde su generación y que ya están `verificado_fuera`. Desde la siguiente copia caliente, esos días se omiten por la clase 2, y sus copias de día salen del cubo cuando ninguna copia retenida las necesite. El informe de la instalación medirá el cubo antes y después.
+
 **Revisión del diseño (11 nov 2026): APROBABLE CON CORRECCIONES.** El revisor confirmó el orden instantánea → comprobaciones → `pg_dump --snapshot` y lo contrastó en PostgreSQL 18.6 (una inserción concurrente no aparece ni en el volcado ni en el manifiesto si van en la misma instantánea). Hallazgos, todos incorporados arriba: **E4-D01** (ALTO) un recibo podía acreditar una copia externa inexistente → recibo completo, desafío en una sincronización posterior y parte confiable con garantía acotada; **E4-D02** (MEDIO) `pg_restore` reponía el sello antes de cargar el Parquet (`23514`) → restauración por fases; **E4-D03** (MEDIO) el perfil SFTP permitía reenvíos y `AllowUsers` excluía a `kbot_sync` → bloque `Match` completo con `DisableForwarding`; **E4-D04** (MEDIO) `IPAddressDeny` no acreditaba el aislamiento de metadatos → cortafuegos por usuario, comprobación desde cada contexto real y parada de la instalación si no funciona; **E4-D05** (MEDIO) faltaba el descifrado para la restauración mensual → ensayo automático con clave de prueba y restauración integral descifrada en el PC; **E4-D06** (MEDIO) el bloqueo REST no era escribible con `ProtectSystem=strict` → precreado por `tmpfiles.d` y `ReadWritePaths`; **E4-D07** (MEDIO) la cadencia semanal no garantizaba copias de 3-7 días → copia de cada día sellado una sola vez, medición del presupuesto y antigüedad de la última subida como RPO efectivo.
 
 **Segunda revisión del diseño (11 nov 2026): APROBABLE CON CORRECCIONES.** E4-D01, D02, D03, D05 y D06 resueltos como diseño; D04 y D07 parciales. Hallazgos nuevos, incorporados arriba: **R-E4-01** (ALTO) una copia de día sellado podía caducar a los 120 días mientras una copia caliente aún la necesitaba → nada caduca por edad, el manifiesto fija la dependencia exacta, el servicio comprueba que existe y, si no, el día vuelve a las copias calientes; las copias previas a actualización son autocontenidas; **R-E4-02** (MEDIO) el ciclo de vida por edad daba 24/8/3 copias y unas 120 de días sellados, no las 3/7/2 de D25 → la retención la aplica el servicio, exactamente D25, con `OBJECT_DELETE` pero sin `OBJECT_VERSION_DELETE` ni `OBJECT_OVERWRITE`, versionado del cubo y una ventana de un día de versiones anteriores (una ventana de recuperación limitada: después el ciclo de vida borra esas versiones); la ampliación de D25 se somete al propietario (P-E4-4) y una simulación de 120 días comprueba el presupuesto; **R-E4-03** (MEDIO) el perfil de red de `svc-backup` bloqueaba el servicio de autenticación regional → sin lista blanca por IP para Oracle, los destinos los acota el SDK con sus dos puntos de acceso explícitos, y la prueba crea el firmante, sube, lee y renueva el testigo; **R-E4-04** (MEDIO) faltaba autenticar el volcado recibido y aislar el restaurador → SHA-256 en claro registrado al crear la copia y comprobado sobre una copia privada antes de `pg_restore`, y clúster de restauración de un usuario del sistema propio sin acceso a producción; **R-E4-05** (BAJO) el desafío se describía como prueba de persistencia → es una lectura diferida por un cliente confiable, con el límite documentado y el guion que falla sin el disco.
@@ -5356,3 +5442,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 8 dic 2026 | **Revisión de la corrección de la restauración (commit `aa7019e`): APROBADO,** a fondo, sin hallazgos nuevos: el cambio de concedente es correcto en PostgreSQL 18 y conserva las pertenencias y sus opciones. Queda repetir la restauración integral tras instalar | Revisor |
 | 9 dic 2026 | **La restauración integral, `completa`** (8 dic, de 17:39 a 19:39 UTC, con la clave principal de la SD; `docs/operacion/restauracion_2026-12-08.md`): los diez pasos bien, 47 días cargados, del 19 oct al 4 dic, RPO medido de 59 min 33,6 s frente a un fallo de la base de datos y 2 h 0 min 2 s de recuperación total. F2-A11, demostrado. Desbloquea E4c-4b | Claude |
 | 9 dic 2026 | **Revisión del informe de la restauración integral (commit `d19b993`): APROBADO,** a nivel ligero; F2-A11, demostrado. **E4C4-16** (BAJO, no bloquea): los 0,632 s van de la publicación del pedido a su toma, no solo del candado; corregido al integrar. La aprobación no autoriza los borrados de E4c-4b | Revisor |
+| 9 dic 2026 | **Diseño de detalle de E4c-4b: la elegibilidad** (§13.1, punto 4; rama `fase-2-e4c4b`, pendiente de revisión, a fondo). Una generación es elegible con `verificado_fuera` y una restauración integral `completa` que la cargó desde su Parquet; la escribe solo `market.make_eligible`, con su prueba, y un disparador rechaza cualquier otra. La copia caliente omite por la generación elegible (clase 2) y la previa solo esa; las copias de día salen del cubo con el residual de R-E4-01; `kbot_archive` retira a los 90 días tras comprobar la prueba, el Parquet y la huella; el PC avisa si no hay una integral en 30 días | Claude |

@@ -354,7 +354,7 @@ BEGIN
     -- kbot_backup's. session_user is the role of the connection, which SECURITY DEFINER
     -- does not change.
     IF session_user::text IS DISTINCT FROM
-        CASE p_destination WHEN 'cubo' THEN 'kbot_upload' ELSE 'kbot_backup' END THEN
+        (CASE p_destination WHEN 'cubo' THEN 'kbot_upload' ELSE 'kbot_backup' END) THEN
         RAISE EXCEPTION 'authorize_day_copy_deletion: % does not authorize deletions in %',
             session_user, p_destination
             USING ERRCODE = 'insufficient_privilege';
@@ -450,7 +450,7 @@ BEGIN
         RAISE EXCEPTION 'end_day_copy_deletion: unknown intention %', p_id;
     END IF;
     IF session_user::text IS DISTINCT FROM
-        CASE v_destination WHEN 'cubo' THEN 'kbot_upload' ELSE 'kbot_backup' END THEN
+        (CASE v_destination WHEN 'cubo' THEN 'kbot_upload' ELSE 'kbot_backup' END) THEN
         RAISE EXCEPTION 'end_day_copy_deletion: % does not end deletions in %',
             session_user, v_destination
             USING ERRCODE = 'insufficient_privilege';

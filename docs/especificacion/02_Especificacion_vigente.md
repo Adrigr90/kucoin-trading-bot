@@ -987,18 +987,26 @@ $$E_{mercado} = 10.000 + Res + \sum_A(q_A P^{obs}_A - spot\_cost_A) + \sum_{p\in
 
   Sumar y restar valores de ≤ 18 decimales es exacto, así que la conservación es exacta **sin ninguna cuenta de residuo**.
 
-### 5.8 El ledger (F5-E1) [diseño de detalle del 10 dic 2026, rama `fase-5-e1`. En revisión; nivel a fondo (§18, «Niveles de revisión»)]
+### 5.8 El ledger (F5-E1) [diseño de detalle del 10 dic 2026, rama `fase-5-e1`. Primera revisión en `1d33971`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5E1-01 a F5E1-09, corregidos abajo. En segunda revisión; nivel a fondo (§18, «Niveles de revisión»)]
 
 Desarrolla F5-E1 del alcance (`10` §4) con D24 y D32 decididos (§7, «Fase 5»). Aplica §5.1 a §5.7 sin repetirlos; aquí va solo lo que falta para programarlos. Dos partes, cada una con su revisión de código: **F5-E1a**, la biblioteca pura; **F5-E1b**, su aplicación en PostgreSQL.
 
 #### 5.8.1 Qué es y dónde vive
 
-- **`kbot.ledger`, una biblioteca pura:** sin red, sin base de datos y sin reloj. Usa el contexto contable de `kbot.core.decimal` (precisión 80 y trampa `Inexact`, §5.7). Las únicas cuantizaciones son las de §5.8.4, y cada una deja su suceso en el asiento.
-- **Entrada:** un evento contable tipado, uno por plantilla (§5.8.3), con todos sus datos: cantidades, precios de ejecución, la comisión con su moneda, tipo, fuente y hora (§5.5), y la hora del evento, que llega como dato (P-F5-8).
-- **Salida:** `aplicar(libro, evento) -> (asientos, libro)`. Es determinista: las mismas entradas dan los mismos asientos byte a byte en la serialización canónica (§5.7). Un evento puede dar más de un asiento; por ejemplo, la venta total y el traspaso de su polvo (§5.5.1) salen de un mismo evento y van en una sola transacción.
+- **`kbot.ledger`, una biblioteca pura:** sin red, sin base de datos, sin reloj y sin azar. Usa el contexto contable de `kbot.core.decimal` (precisión 80 y trampa `Inexact`, §5.7). Las únicas cuantizaciones son las de §5.8.4.
+- **La unidad es el evento** (F5E1-04): un evento contable tipado, con todos sus datos y su identidad, que llegan como datos:
+  - `event_id` (UUID, lo genera quien llama, F5-E5) y su clave de idempotencia;
+  - la hora del evento (P-F5-8);
+  - cantidades, precios, la comisión con su moneda, tipo, fuente y hora (§5.5), y el contexto: posición, activo y reserva.
+- **`aplicar(libro, evento) -> (asientos, libro)`:** da el **grupo ordenado** de asientos del evento, con su ordinal 0, 1… La identidad de un asiento es (`event_id`, ordinal). Es determinista: las mismas entradas dan el mismo grupo byte a byte en la serialización canónica (§5.7).
+- **Un evento se asienta entero o nada,** en la biblioteca y en la base (§5.8.6). Los que dan más de un asiento son:
+  - `venta_spot` y, si deja un residuo no negociable, su `traspaso_polvo` (§5.5.1);
+  - una ejecución y su comisión (`compra_spot`, `margen_futures`, `venta_spot`, `cierre_futures`, `cierre_con_deficit`, `liquidacion`, `venta_polvo`, cada una con su `comision` si la hay).
+
+  La comisión va siempre con su ejecución, nunca como evento suelto (§5.5).
 - **Una cuenta simulada** de 10.000 USDT con Spot y Futures (P-F5-3). Todo lleva su `paper_account_id`, pero la F5 usa una sola.
 
-#### 5.8.2 Las cuentas
+#### 5.8.2 Las cuentas y el contexto de cada asiento
 
 **Clave canónica:** el tipo de §5.1 más sus calificadores, separados por `:`. Cada tipo tiene una unidad fija.
 
@@ -1015,64 +1023,92 @@ Desarrolla F5-E1 del alcance (`10` §4) con D24 y D32 decididos (§7, «Fase 5»
 | `realized_pnl`, `fees`, `funding`, `liquidation_loss` | — | USDT | Resultado |
 | `deficit_simulado` | — | USDT | Pasivo |
 
-- **Precisión de §5.1: el Spot va por posición** (`spot_cost:{A}:{pos}`, `spot_qty:{A}:{pos}`). La foto de la F4 (§6.9.2) y el resultado diario (§5.6) valoran cada posición aparte, y dos familias pueden tener a la vez posiciones del mismo activo. El `spot_cost:{A}` de §5.1 es la suma de sus subcuentas. El coste medio de D24 es el de cada posición. El polvo sigue siendo uno por activo, porque es de la cartera residual (§5.5.1).
+- **Precisión de §5.1: el Spot va por posición** (`spot_cost:{A}:{pos}`, `spot_qty:{A}:{pos}`). La foto de la F4 (§6.9.2) y el resultado diario (§5.6) valoran cada posición aparte, y la trazabilidad es por posición. **No autoriza dos posiciones del mismo instrumento:** la ocupación y el combinador de la F3 y la F4 siguen vigentes. El coste medio de D24 es el de cada posición. El polvo sigue siendo uno por activo, porque es de la cartera residual (§5.5.1).
 - **Las cuentas de unidad A son exactamente cuatro:** `spot_qty`, `mercado`, `fees_especie` y `dust`. Así el invariante de §5.1, $spot\_qty_A + dust_A + mercado_A + fees\_especie_A = 0$ (sumando las posiciones), es el cuadre por unidad.
 - **Signo:** un apunte es un importe firmado, positivo al debe y negativo al haber, y el saldo de una cuenta es la suma de sus apuntes. El déficit es $-$saldo de `deficit_simulado`, y $Res = -$(saldo de `realized_pnl` + `fees` + `funding` + `liquidation_loss`): las ganancias van en positivo (§5.2).
-- **Saldos que nunca son negativos:** `cash_free`, `cash_reserved`, `spot_qty`, `spot_cost`, `dust`, `dust_cost` y el déficit. `futures_margin` sí puede serlo, porque el funding se carga contra el margen (§5.4) y la foto lo admite (`margin`, §6.9.2).
+- **Saldos que nunca son negativos:** `cash_free`, `cash_reserved`, `spot_qty`, `spot_cost`, `dust`, `dust_cost` y el déficit. `futures_margin` sí puede serlo, porque el funding se carga contra el margen (§5.4) y la foto lo admite (`margin`, §6.9.2). Lo que deba un margen negativo se paga o pasa a déficit al cerrar o liquidar (§5.8.3); nunca se cancela como resultado.
 - **Cuentas cerradas:** una reserva terminada, el margen de una posición de Futures cerrada y las cuentas Spot de una posición cerrada se cierran con el asiento que las termina. Desde ese momento valen 0 y no admiten apuntes (§5.1, invariantes).
+
+**El contexto de un asiento** (F5E1-06). Cada asiento lleva el de su evento: la cuenta simulada, y si los tiene, la posición, el activo y la reserva. Se exige:
+- todas sus cuentas son de esa cuenta simulada;
+- un calificador `{pos}` es la posición del asiento, `{A}` su activo y `{orden}` su reserva;
+- la etiqueta `posicion` nombra la posición del asiento;
+- la etiqueta `residual` solo va en las cuentas que la plantilla le da (§5.8.3), y en `traspaso_polvo` el asiento guarda la posición de origen;
+- lo que cierra un asiento es de su mismo contexto.
+
+Una venta que use bien las cuentas de la posición B pero etiquete su resultado como A se rechaza, aunque cuadre.
 
 #### 5.8.3 Los asientos y sus plantillas
 
-**Un asiento** tiene: identificador UUIDv7, cuenta simulada, plantilla, hora del evento (RFC 3339 en UTC con 6 decimales), clave de idempotencia, la solicitud canónica (las entradas del evento, en JCS, con los decimales en su forma de §5.7), su SHA-256, los apuntes, las cuentas que cierra y sus sucesos de redondeo.
+**Un asiento** tiene: (`event_id`, ordinal), cuenta simulada, plantilla, contexto, hora del evento (RFC 3339 en UTC con 6 decimales), los apuntes, las cuentas que cierra, su traza de redondeos (§5.8.4) y sus marcas: déficit creado e incidente D32. La solicitud canónica (las entradas del evento, en JCS, con los decimales en su forma de §5.7) y su SHA-256 son del **evento**, no de cada asiento.
 
 **Un apunte** tiene: cuenta, unidad, importe distinto de 0 con 18 decimales como máximo, y su **etiqueta** (§5.1, regla 4):
 - el `position_id` de la posición, en todos los apuntes de una posición;
 - `cuenta`, solo en la apertura;
-- `residual`, en los apuntes de la cartera residual. El asiento guarda además las posiciones de origen del polvo (§5.5.1).
+- `residual`, en los apuntes de la cartera residual.
 
 **La reserva de una entrada lleva ya el `position_id`** de la posición que abrirá: se asigna al crear la reserva. Si caduca sin ejecutarse, la posición nunca abre y su $Res_p$ es 0.
 
-**Cada asiento cuadra por unidad.** Las plantillas son una lista cerrada; cualquier otra necesita su diseño. Notación: $q$ cantidad, $P$ precio de ejecución, $f_b$ comisión en moneda base, $f$ comisión en USDT y $o$ la reserva.
+**Cada asiento cuadra por unidad.** Las plantillas son una lista cerrada; cualquier otra necesita su diseño. Notación: $q$ cantidad, $P$ precio de ejecución, $f_b$ comisión en moneda base, $f$ comisión en USDT, $o$ la reserva, y $\mathrm{Q}(\cdot)$ la cuantización de §5.8.4.
 
 | Plantilla | Apuntes en USDT | Apuntes en A | Cierra | ΔRes |
 |---|---|---|---|---|
 | `apertura` | `cash_free` $+C$; `capital_inicial` $-C$ | — | — | 0 |
 | `reserva` | `cash_free` $-x$; `cash_reserved:o` $+x$ | — | — | 0 |
 | `liberacion` | `cash_reserved:o` $-x$; `cash_free` $+x$ | — | `cash_reserved:o` si es la última | 0 |
-| `compra_spot` | `cash_reserved:o` $-qP$; `spot_cost:A:p` $+(q-f_b)P$; con $f_b$: `fees` $+f_bP$ | `mercado:A` $-q$; `spot_qty:A:p` $+(q-f_b)$; con $f_b$: `fees_especie:A` $+f_b$ | — | $-f_bP$ |
-| `venta_spot` | `cash_free` $+qP$; `spot_cost:A:p` $-c$; con $f_b$: `fees` $+f_bP$; `realized_pnl` $-((q+f_b)P-c)$ | `spot_qty:A:p` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | las de Spot de $p$ si quedan en 0 | $(q+f_b)P-c-f_bP$ |
-| `comision` | `fees` $+f$; `cash_reserved:o` o `cash_free` $-f$ | — | — | $-f$ |
-| `margen_futures` | `cash_reserved:o` $-M$; `futures_margin:p` $+M$ | — | — | 0 |
+| `compra_spot` | `cash_reserved:o` $-I$; `spot_cost:A:p` $+(I-v)$; con $f_b$: `fees` $+v$ | `mercado:A` $-q$; `spot_qty:A:p` $+(q-f_b)$; con $f_b$: `fees_especie:A` $+f_b$ | `cash_reserved:o` si es la última | $-v$ |
+| `venta_spot` | `cash_free` $+I$; `spot_cost:A:p` $-c$; con $f_b$: `fees` $+v$; `realized_pnl` $-(I+v-c)$ | `spot_qty:A:p` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | las de Spot de $p$ si quedan en 0 | $I-c$ |
+| `comision` | `fees` $+f$; de una entrada: `cash_reserved:o` $-f$; de una salida: `cash_free` $-\min(cash\_free, f)$ y `deficit_simulado` $-$el resto | — | `cash_reserved:o` si es la última | $-f$ |
+| `margen_futures` | `cash_reserved:o` $-M$; `futures_margin:p` $+M$ | — | `cash_reserved:o` si es la última | 0 |
 | `funding` | `futures_margin:p` $\mp F$; `funding` $\pm F$ | — | — | $\mp F$ |
 | `cierre_futures` ($\pi \ge -M_r$) | `futures_margin:p` $-M_r$; `cash_free` $+(M_r+\pi)$; `realized_pnl` $-\pi$ | — | `futures_margin:p` si es total | $\pi$ |
 | `cierre_con_deficit` ($\pi < -M_r$, D32) | `realized_pnl` $-\pi$; `futures_margin:p` $-M_r$; `cash_free` $-\min(cash\_free, s)$, con $s = -\pi - M_r$; `deficit_simulado` $-$el resto, que puede ser 0 (RC9 a) | — | `futures_margin:p` si es total | $\pi$ |
-| `liquidacion` | `liquidation_loss` $+M_{rest}$; `futures_margin:p` $-M_{rest}$ | — | `futures_margin:p` | $-M_{rest}$ |
-| `traspaso_polvo` (§5.5.1) | `dust_cost:A` $+r\cdot bid$ (`residual`); `spot_cost:A:p` $-$todo su saldo; `realized_pnl` $-(r\cdot bid - c_r)$ | `dust:A` $+r$ (`residual`); `spot_qty:A:p` $-r$ | las de Spot de $p$ | $r\cdot bid - c_r$ |
-| `venta_polvo` | `cash_free` $+qP$; `dust_cost:A` $-c$; con $f_b$: `fees` $+f_bP$; `realized_pnl` $-((q+f_b)P-c)$, todo `residual` | `dust:A` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | — | como `venta_spot` |
+| `liquidacion` con $M_{rest} \ge 0$ | `liquidation_loss` $+M_{rest}$; `futures_margin:p` $-M_{rest}$ | — | `futures_margin:p` | $-M_{rest}$ |
+| `liquidacion` con $M_{rest} < 0$ | `futures_margin:p` $+\lvert M_{rest}\rvert$; `cash_free` $-\min(cash\_free, \lvert M_{rest}\rvert)$; `deficit_simulado` $-$el resto | — | `futures_margin:p` | 0 |
+| `traspaso_polvo` (§5.5.1) | `dust_cost:A` $+w$ (`residual`); `spot_cost:A:p` $-$todo su saldo $c_r$; `realized_pnl` $-(w - c_r)$ | `dust:A` $+r$ (`residual`); `spot_qty:A:p` $-r$ | las de Spot de $p$ | $w - c_r$ |
+| `venta_polvo` | `cash_free` $+I$; `dust_cost:A` $-c$; con $f_b$: `fees` $+v$; `realized_pnl` $-(I+v-c)$, todo `residual` | `dust:A` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | — | $I-c$ |
 
+Con $I = \mathrm{Q}(qP)$, $v = \mathrm{Q}(f_bP)$ y $w = \mathrm{Q}(r\cdot bid)$ (§5.8.4).
+
+- **Una comisión de salida sin efectivo** (F5E1-02). La comisión de un cierre, una liquidación o una venta se paga de `cash_free`, y lo que falte pasa a `deficit_simulado`. Así se reconoce una sola vez y nunca deja `cash_free` negativo. El cierre elige su plantilla por $\pi$ frente a $-M_r$, como en §5.4; su comisión es el asiento siguiente del mismo evento. Ejemplo: `cash_free` 0, margen 300, $\pi = -300$ y comisión 0,36. `cierre_futures` devuelve 0, y `comision` deja un déficit de 0,36 con su incidente.
+- **Una liquidación con el margen negativo** (F5E1-03). El margen negativo es funding ya reconocido en $Res$ que la posición debe. La liquidación lo paga de `cash_free`, y lo que falte pasa a déficit, sin tocar el resultado. Ejemplo: margen 100, funding pagado de 110, `cash_free` 9.900 y equity 9.890. La liquidación deja `cash_free` 9.890 y margen 0: la equity sigue en 9.890, y nada se condona como beneficio.
+- **Las marcas de incidente D32:**
+  - un `cierre_con_deficit`, también con déficit 0, porque la pérdida pasó del margen aislado;
+  - cualquier asiento que cree déficit.
+
+  El evento las devuelve con el importe. La parada general y la reanudación manual de D32 son efectos de la capa transaccional (F5-E5); el ledger no para nada.
 - **El margen puede ser negativo** por el funding (§5.2, «sin suelo en el margen»). Entonces $M_r < 0$ y un cierre con $\pi \ge 0$ puede cumplir $\pi < -M_r$: por eso `realized_pnl` va con su signo, y no siempre al debe.
-- **`cierre_con_deficit` devuelve la marca de incidente** con el importe del déficit. La parada general y la reanudación manual de D32 son efectos de la capa transaccional (F5-E5); el ledger no para nada.
-- **La comisión de una liquidación** va aparte, con `comision` contra `cash_free` (RC3: margen 300 más 0,36 de comisión, total $-300{,}36$).
 - **Moneda de la comisión:** en el simulado, USDT o la moneda base de Spot; en Futures, USDT. Cualquier otra se rechaza, porque no se puede valorar (§5.5, H05).
 - **Lo que F5-E1 no admite:** los asientos correctivos de §7 (C24) se diseñan con el clasificador, en F5-E2; ninguna plantilla reduce el déficit, y una que lo hiciera tendría su propio diseño.
 
-#### 5.8.4 Las cantidades y sus únicas cuantizaciones
+#### 5.8.4 Las cantidades y sus únicas cuantizaciones (F5E1-01)
 
-**Spot, coste medio ponderado por posición (D24):**
-- La compra suma su coste $(q-f_b)P$ a `spot_cost:A:p`. $\bar P = spot\_cost/q$ es solo un dato de memoria (cociente de §5.7): nunca se apunta.
-- **La baja de coste de una venta** de $q_s = q+f_b$ sobre $q_{ab}$ es $c = spot\_cost\cdot q_s/q_{ab}$, como cociente contable (escala 18, `ROUND_HALF_EVEN`). Si $q_s = q_{ab}$, $c$ es exactamente el saldo (método del resto). Una venta no cambia el coste medio de lo que queda, salvo por ese redondeo, que queda registrado.
+**Las entradas** del evento (cantidades, precios, comisiones, márgenes, funding) llegan con 18 decimales como máximo; si no, el evento se rechaza. **Primitivas y derivadas, como en §6.9.4:**
 
-**Futures lineales (§5.3), sin dividir por $\bar P$:**
-- La posición guarda en memoria $N_{ab}$ y $K^F_{ab}$. Una entrada o ampliación de $N$ a $P_x$ suma $N m P_x$ a $K^F_{ab}$.
-- **Un cierre de $N_c$:** $K_{baja} = K^F_{ab}\cdot N_c/N_{ab}$ y $M_r = M_{act}\cdot N_c/N_{ab}$, como cocientes contables. En el cierre total, los dos son exactamente el resto.
-- $\pi = d\,(N_c m P_x - K_{baja})$. Es la fórmula de §5.3 con $\bar P = K^F_{ab}/(N_{ab}m)$, sin redondear $\bar P$. Así se conservan exactamente el nocional ($K^F_{ab}+K_{baja}=K^F_{ej}$) y el margen.
-- **$U = d\,(N_{ab} m P_{mark} - K^F_{ab})$,** también sin $\bar P$.
+| Magnitud | Clase | Regla |
+|---|---|---|
+| $I = \mathrm{Q}(qP)$, el importe de una ejecución Spot | Primitiva | Escala 18, `ROUND_HALF_EVEN` |
+| $v = \mathrm{Q}(f_bP)$, el valor de una comisión en base | Primitiva | Escala 18, `ROUND_HALF_EVEN` |
+| $\mathrm{Q}(N m P_x)$, el nocional de una ejecución de Futures | Primitiva | Escala 18, `ROUND_HALF_EVEN` |
+| $w = \mathrm{Q}(r\cdot bid)$, el valor de un traspaso de polvo | Primitiva | Escala 18, `ROUND_HALF_EVEN` |
+| $c$, la baja de coste de una venta parcial; $K_{baja}$ y $M_r$ de un cierre parcial | Primitiva (cociente) | Escala 18, `ROUND_HALF_EVEN`, por aritmética entera exacta (`kbot.core.decimal.quotient`), sin una división `Decimal` intermedia |
+| $q$ y $f_b$ de una venta total con comisión en base (RC8) | Primitiva | Al paso: $q$ hacia abajo, $f_b$ hacia arriba (§5.5) |
+| El coste de una compra $I - v$; el realizado $I + v - c$ y $w - c_r$; $\pi = d(\mathrm{Q}(N_c m P_x) - K_{baja})$; el efectivo $M_r + \pi$; las partes del déficit | Derivada | **Exacta:** suma o resta de importes de 18 decimales como máximo |
+| $c$, $K_{baja}$ y $M_r$ de una venta o un cierre **total** | Resto | **Exacto:** el saldo que queda (método del resto, §5.7) |
 
-**Importe de una ejecución:** $qP$ y $N m P_x$ se calculan exactos. Si su escala pasa de 18, se cuantizan a 18 con `ROUND_HALF_EVEN`. Es la única cuantización nueva frente a §5.7, se declara aquí y deja su suceso.
+- **Ninguna pata se redondea por su cuenta.** Por eso todo asiento cuadra exactamente, y ninguna pata ni traza necesita redondearse al serializar. El ejemplo de la revisión (compra de 0,12345678 con comisión de 0,00012346 a 123,456789012345006) da $I$ y $v$ cuantizados, y el coste $I - v$ exacto: el asiento cuadra.
+- **Un importe primario que se cuantiza a 0:**
+  - $I = 0$ en una compra o una venta: el evento se rechaza, porque no hay ejecución sin importe;
+  - $v = 0$: no hay apunte en `fees`, pero `fees_especie` guarda $f_b$;
+  - $w = 0$: no hay apunte en `dust_cost`, y el polvo entra con coste 0.
+- **Futures sin dividir por $\bar P$.** La posición guarda en memoria $N_{ab}$ y $K^F_{ab}$: una entrada o ampliación suma $\mathrm{Q}(N m P_x)$, y un cierre resta $K_{baja}$. Así se conservan exactamente el nocional ($K^F_{ab}+K_{baja}=K^F_{ej}$) y el margen. $U = d\,(N_{ab} m P_{mark} - K^F_{ab})$, también sin $\bar P$. Un cociente como $\bar P$ o el coste medio puede variar una fracción del cuanto tras un reparto cuantizado; lo que se conserva es el total.
+- **La traza de cada redondeo** usa el contrato de §6.9.4 (`TraceRounding`):
+  - el valor exacto antes de redondear, como texto decimal exacto si es un producto, o como fracción exacta si es un cociente;
+  - el resultado en la forma canónica, el paso y la regla.
 
-**La comisión** la calcula el simulador (F5-E2) con las reglas de §5.5, y la venta total con comisión en base, con `cantidades_venta_total(q_ab, r, paso)` de esta biblioteca (RC8). El ledger comprueba que $f_b \ge 0$, $q+f_b \le q_{ab}$ y que el residuo no es negativo.
-
-**El polvo:** si tras una venta total queda un residuo $r$ menor que `minBaseOrderSize`, el mismo evento da `traspaso_polvo` al bid observado (§5.5.1). $c_r$ es todo el saldo que queda en `spot_cost:A:p`. Su salida, `venta_polvo`, da de baja el coste de `dust_cost:A` con la misma regla proporcional y el mismo resto.
+  Va aparte de los importes, y ningún importe operativo lleva más de 18 decimales.
+- **La venta total con comisión en base** usa `cantidades_venta_total(q_ab, r, paso)` de esta biblioteca (RC8); el simulador (F5-E2) la llama. El ledger comprueba que $f_b \ge 0$, que $q + f_b \le q_{ab}$ y que el residuo no es negativo.
+- **El polvo:** si tras una venta queda un residuo $r$ mayor que 0 y menor que `minBaseOrderSize`, el mismo evento da `traspaso_polvo` al bid observado (§5.5.1). $c_r$ es todo el saldo que queda en `spot_cost:A:p`. Su salida, `venta_polvo`, da de baja el coste de `dust_cost:A` con la misma regla proporcional y el mismo resto.
 
 #### 5.8.5 Lo que se deriva del libro
 
@@ -1085,103 +1121,149 @@ Desarrolla F5-E1 del alcance (`10` §4) con D24 y D32 decididos (§7, «Fase 5»
 
   El resto de la foto (stops, familias, versiones, salud) lo pone la capa transaccional (F5-E5).
 - **$Res$, $Res_p$ y $Res_{res}$:** el resultado total, el de cada etiqueta de posición y el de la cartera residual. Se cumple $Res = \sum_p Res_p + Res_{res}$, porque todo apunte de resultado lleva etiqueta de posición o `residual`.
-- **La equity de mercado en sus dos formas de §5.2,** con los precios dados (bid en Spot y mark en Futures). Tienen que salir **exactamente iguales**, y si no, el libro es `invalida`. En la primera forma, como $q_A$ incluye el polvo (§5.2), el coste de A es `spot_cost` de sus posiciones más `dust_cost:A`; si no, las dos formas no coinciden en cuanto hay polvo. **La equity prudente no se calcula aquí:** es de `kbot.risk` (§6.9.7), que la obtiene de la foto.
-- **El resultado diario (§5.6):** $PnL_{p,d} = \Delta Res_{p,d} + \Delta V_{p,d}$. $\Delta Res_{p,d}$ sale de los asientos por el día UTC de la hora del evento. Los $V_p$ de cada corte llegan como datos, porque $C^{est}$ viene del modelo de costes. La biblioteca comprueba $\sum_d PnL_{p,d} = Res_p$ y $\sum_p PnL_{p,d} + PnL_{res,d} = \Delta E^{neta}_d$, con $E^{neta} = 10.000 + Res + \sum_p V_p + V_{res}$.
+- **La equity de mercado en sus dos formas de §5.2,** con los precios dados (bid en Spot y mark en Futures). Tienen que salir **exactamente iguales**, y si no, el libro es `invalida`. En la primera forma, como $q_A$ incluye el polvo (§5.2), el coste total del inventario de A es `spot_cost` de sus posiciones más `dust_cost:A`; no es solo la suma de las subcuentas operativas. **La equity prudente no se calcula aquí:** es de `kbot.risk` (§6.9.7), que la obtiene de la foto.
+- **El resultado diario (§5.6)** (F5E1-05): $PnL_{p,d} = \Delta Res_{p,d} + \Delta V_{p,d}$. $\Delta Res_{p,d}$ sale de los asientos por el día UTC de la hora del evento. Los $V_p$ de cada corte llegan como datos, porque $C^{est}$ viene del modelo de costes.
+  - **Para cualquier intervalo de cortes** se comprueba la identidad telescópica: $\sum_{d} PnL_{p,d} = \Delta Res_p + V_{p,final} - V_{p,inicial}$, también con la posición abierta. En RC1, el primer día: $\Delta Res = -3$, $V$ pasa de 0 a 45,95 y $PnL = 42{,}95$.
+  - **$\sum_d PnL_{p,d} = Res_p$ solo en su dominio:** una vida completa, con $V = 0$ antes de abrir y después de cerrar.
+  - **La cartera residual,** igual, con $V_{res}$ desde el primer traspaso; y $\sum_p PnL_{p,d} + PnL_{res,d} = \Delta E^{neta}_d$ entre dos cortes, con $E^{neta} = 10.000 + Res + \sum_p V_p + V_{res}$.
 
 #### 5.8.6 En PostgreSQL (F5-E1b, migración `0006`)
 
 **Tablas** (los esquemas `trading` y `ledger` existen desde la `0001`):
-- **`trading.paper_accounts`:** `paper_account_id` (`bigint` de identidad, que da el orden de bloqueo de §8), `name` único, `capital` y `created_at`.
+- **`trading.paper_accounts`:** `paper_account_id` (`bigint` de identidad, que da el orden de bloqueo de §8), `name` único, `capital` y `created_at`. Un disparador rechaza todo `UPDATE` y `DELETE`.
 - **`ledger.accounts`:**
-  - columnas: `ledger_account_id`, `paper_account_id`, `kind` (los tipos de §5.8.2), `asset`, `position_id`, `order_id`, `unit`, la clave canónica única por cuenta simulada y `closed_by` (el asiento que la cerró);
-  - un `CHECK` ata la unidad al tipo y los calificadores al tipo.
+  - columnas: `ledger_account_id`, `paper_account_id`, `kind` (los tipos de §5.8.2), `asset`, `position_id`, `order_id`, `unit` y la clave canónica, única por cuenta simulada;
+  - `CHECK`: la unidad y los calificadores, atados al tipo;
+  - únicos para las claves compuestas: (`ledger_account_id`, `paper_account_id`, `unit`) y (`ledger_account_id`, `paper_account_id`, `position_id`, `asset`, `order_id`).
+- **`ledger.events`:**
+  - columnas: `event_id` (lo da quien llama), `paper_account_id`, `kind`, `dedupe_key`, `request` (`jsonb` canónico), `request_sha256`, el contexto (`position_id`, `asset`, `order_id`) y `recorded_at` (`clock_timestamp()`);
+  - únicos: (`paper_account_id`, `kind`, `dedupe_key`), que es la idempotencia de §8, y (`event_id`, `paper_account_id`).
 - **`ledger.journal`:**
-  - columnas: `entry_seq` (de identidad: el orden de aplicación), `entry_id` (UUIDv7), `paper_account_id`, `template`, `event_at`, `recorded_at` (`clock_timestamp()`), `dedupe_key`, `request` (`jsonb` canónico), `request_sha256`, `rounding_events` y `origin_positions`;
-  - único: (`paper_account_id`, `template`, `dedupe_key`), la clave de idempotencia de §8.
+  - columnas: (`event_id`, `ordinal`) como clave, `entry_seq` (de identidad: el orden de aplicación), `paper_account_id`, `template`, el contexto, `event_at`, `rounding` (la traza), `origin_positions`, `deficit` e `incident`;
+  - clave ajena (`event_id`, `paper_account_id`) a `ledger.events`.
 - **`ledger.postings`:**
-  - columnas: (`entry_id`, `line`), `ledger_account_id`, `unit`, `amount` y la etiqueta (`label` con `posicion`, `cuenta` o `residual`, y `label_position_id`);
+  - columnas: (`event_id`, `ordinal`, `line`), `ledger_account_id`, `paper_account_id`, `unit`, `amount` y la etiqueta (`label` con `posicion`, `cuenta` o `residual`, y `label_position_id`);
   - `CHECK`: `amount <> 0`, `min_scale(amount) <= 18`, y `label_position_id` presente si y solo si la etiqueta es `posicion`;
-  - **regla 1 de §5.1:** la clave ajena compuesta (`ledger_account_id`, `unit`) hacia `ledger.accounts`, que rechaza un apunte con otra unidad.
-- **`ledger.template_rules`:** por plantilla, los tipos de cuenta que admite, con su signo, si es obligatorio y su etiqueta. La llena la migración desde las reglas de la biblioteca, y una prueba comprueba que son las mismas.
+  - claves ajenas: (`event_id`, `ordinal`, `paper_account_id`) al asiento, y (`ledger_account_id`, `paper_account_id`, `unit`) a la cuenta. Así un apunte no puede ser de otra unidad (regla 1 de §5.1) ni de la cuenta de otra cuenta simulada.
+- **`ledger.closures`:** (`ledger_account_id` como clave, `event_id`, `ordinal`, `paper_account_id`), solo de inserción, con sus claves ajenas compuestas. Una cuenta se cierra una vez; no hay `UPDATE` de ninguna tabla.
+- **`ledger.template_rules`:** por plantilla, los tipos de cuenta que admite, con su signo, si es obligatorio, su etiqueta y qué calificadores toma del contexto. La llena la migración desde las reglas de la biblioteca, y una prueba comprueba que son las mismas.
 
-**Un solo escritor: `ledger.post_entry(...)`.**
-- Es `SECURITY DEFINER`, de `kbot_owner`, con `search_path` fijo.
-- Bloquea la cuenta simulada con `FOR UPDATE`, que es el primer paso del orden de §8.
-- **Idempotencia:**
-  - con la misma clave y la misma huella, devuelve el asiento que ya existe y no cambia nada;
-  - con la misma clave y otra huella, falla con `conflicto_idempotencia`.
-- Crea las cuentas que falten, inserta el asiento y sus apuntes, y marca las cuentas que cierra.
-- **En F5-E1 nadie más tiene `EXECUTE`:** la llamarán las funciones del PBP de F5-E5, del mismo dueño, y la CI la prueba como dueño.
-- **Nadie tiene `INSERT`, `UPDATE` ni `DELETE` directos.**
+**Un solo escritor por evento: `ledger.post_event(...)`** (F5E1-04, F5E1-06):
+- recibe el evento entero: su identidad, su solicitud y su huella, su contexto y el grupo ordenado de asientos;
+- bloquea la cuenta simulada con `FOR UPDATE`, que es el primer paso del orden de §8;
+- **idempotencia del evento:**
+  - con la misma clave y la misma huella, devuelve el grupo que ya existe sin cambiar nada (una respuesta perdida se repite sin duplicar);
+  - con la misma clave y otra huella, falla con `conflicto_idempotencia`;
+- resuelve cada clave de cuenta **dentro de la cuenta simulada bloqueada**, crea las que falten y comprueba el contexto de §5.8.2: calificadores, etiquetas, cierres y orígenes del polvo;
+- inserta el evento, sus asientos, sus apuntes y sus cierres en la misma transacción: o el grupo entero o nada.
+
+**Su dueño es `kbot_fn_owner`** (§9; F5E1-07), no `kbot_owner`:
+- es `SECURITY DEFINER`, con `search_path = ledger, trading, pg_temp`, nombres con esquema y sin SQL dinámico;
+- se crea, se revoca de `PUBLIC` y se concede en una sola transacción;
+- **concesiones de `kbot_fn_owner`,** las justas para su contrato:
+  - `USAGE` de `ledger` y `trading`;
+  - `SELECT` e `INSERT` en `ledger.events`, `ledger.journal`, `ledger.postings`, `ledger.accounts` y `ledger.closures`;
+  - `SELECT` en `ledger.template_rules` y en `trading.paper_accounts`;
+  - `UPDATE` de una sola columna de `trading.paper_accounts`, solo porque PostgreSQL lo exige para `SELECT … FOR UPDATE` [H, documentación de `SELECT`, «The Locking Clause»]; el disparador de la tabla rechaza cualquier `UPDATE`.
+  - Nada en `config` ni en otros esquemas, sin `CREATE` y sin otras funciones.
+- **En F5-E1 nadie tiene `EXECUTE`:** la llamarán las funciones del PBP de F5-E5, y la CI la prueba con un rol de prueba al que se le concede en la propia prueba.
+- **Los roles de servicio** no tienen `INSERT`, `UPDATE` ni `DELETE` directos en ninguna tabla del ledger.
+- `tools/grant_policy.py` y `tests/db/test_privileges.py` recogen estas concesiones exactas, con la columna del bloqueo.
 
 **Disparadores:**
-- **Solo inserción:** `UPDATE`, `DELETE` y `TRUNCATE` sobre `journal` y `postings` fallan, también para el dueño. De `accounts` solo cambia `closed_by`, de nulo a un asiento, y solo con su escritor.
-- **Antes de insertar un apunte:** se rechaza si la cuenta está cerrada por otro asiento.
+- **Solo inserción:** `UPDATE`, `DELETE` y `TRUNCATE` sobre las tablas del ledger y sobre `trading.paper_accounts` fallan, también para su dueño.
+- **Antes de insertar un apunte:** se rechaza si la cuenta tiene cierre en `ledger.closures`.
 - **Diferido, al confirmar** (`CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED`), por cada asiento nuevo:
   1. el cuadre por unidad;
-  2. la forma de su plantilla, según `ledger.template_rules`: tipos, signos, obligatorios y etiquetas;
+  2. la forma de su plantilla, según `ledger.template_rules`: tipos, signos, obligatorios, etiquetas y calificadores tomados del contexto;
   3. las cuentas que cierra valen 0;
   4. los saldos no negativos de §5.8.2, y `spot_cost` es 0 si y solo si `spot_qty` es 0, en cada posición;
-  5. una sola `apertura` por cuenta simulada, y es el primer asiento.
-- **La base comprueba la forma y los invariantes, no los importes:** los importes los recalcula la reconciliación (§5.8.7).
+  5. una sola `apertura` por cuenta simulada, y es el primer asiento;
+  6. el grupo del evento está entero: ordinales 0, 1… sin huecos.
+- **La base comprueba la estructura y los invariantes, no los importes:** los importes los rehace la reconciliación (§5.8.7).
 - **`sql_guard`** analiza las funciones y los disparadores nuevos (§3).
 
 #### 5.8.7 La reconciliación
 
 **`kbot.ledger.reconciliar`:**
-- lee el diario en una foto `REPEATABLE READ`, sin bloquear, en el orden de `entry_seq`;
-- vuelve a aplicar cada asiento con la biblioteca **desde su `request`**;
-- comprueba que cada asiento reproduce **exactamente** sus apuntes, sus cierres, sus sucesos y su huella, que los saldos coinciden con la suma de los apuntes y que se cumplen los invariantes.
+- lee los eventos y sus asientos en una foto `REPEATABLE READ`, sin bloquear, en el orden de `entry_seq`;
+- **vuelve a aplicar cada evento una sola vez**, reconstruido desde su `request`, sobre el libro que llevan los eventos anteriores;
+- comprueba que el evento da **exactamente** su grupo: el número de asientos, sus ordinales, plantillas, contextos, apuntes, cierres, trazas y marcas; además, que el `request` da la huella guardada, que los saldos coinciden con la suma de los apuntes y que se cumplen los invariantes.
 
-**Resultado:** `consistente`, o la primera discrepancia con su asiento. Alimenta `Health.ledger_consistent` (§6.9.2) y el estado `invalida` de §5.2, y es la condición «el ledger cuadra» del arranque seguro (§4.2). La capa transaccional (F5-E5) lo conecta.
+**Resultado:** `consistente`, o la primera discrepancia con su evento y su ordinal. Alimenta `Health.ledger_consistent` (§6.9.2) y el estado `invalida` de §5.2, y es la condición «el ledger cuadra» del arranque seguro (§4.2). La capa transaccional (F5-E5) lo conecta.
 
 #### 5.8.8 Pruebas, modelo de averías y mutantes (F5-A1 y F5-A2)
 
 **Casos de referencia, con su valor exacto:**
 - RC1 a RC8, RC15 y RC16;
 - la parte del ledger de RC10;
-- **RC9 con su prueba de trayectoria,** pendiente desde §15: en sus tres variantes, $E = 9.680$ antes y después de cada asiento del cierre, con déficit 0, 10 y 20.
+- **RC9 con su prueba de trayectoria,** pendiente desde §15: en sus tres variantes, $E = 9.680$ antes y después de cada asiento del cierre, con déficit 0, 10 y 20;
+- **los ejemplos de la revisión:**
+  - la compra con comisión en base del ejemplo de F5E1-01, y un polvo de $r = 10^{-9}$ al bid 0,123456789012345678;
+  - el cierre sin efectivo con comisión (F5E1-02), con $\pi$ a los dos lados de $-M_r$ y en la igualdad;
+  - la liquidación con margen positivo, cero y negativo y efectivo suficiente, insuficiente y cero (F5E1-03);
+  - RC1 abierto, con la identidad telescópica (F5E1-05);
+  - los empates de `ROUND_HALF_EVEN` en los dos sentidos ($q = 1{,}000000000000000001$, $P = 0{,}5$, y sus vecinos), positivos y negativos (F5E1-08).
 
 **Propiedades con Hypothesis.** Secuencias al azar de eventos:
 - reservas, caducidades y liberaciones;
 - compras y ventas Spot, parciales y totales, con comisión en base o en USDT;
-- entradas, ampliaciones y cierres parciales y totales de Futures;
-- funding de los dos signos, cierres con déficit y liquidaciones;
+- entradas, ampliaciones y cierres parciales y totales de Futures, también sin efectivo;
+- funding de los dos signos, hasta dejar el margen en negativo;
+- cierres con déficit y liquidaciones;
 - traspasos y ventas de polvo.
 
-Los decimales se generan dentro de sus pasos y *ticks*. Tras cada asiento se comprueba:
+Los decimales se generan dentro de sus pasos y *ticks*, y también con más decimales de los que caben, para forzar las cuantizaciones. Tras cada evento se comprueba:
 - el cuadre por unidad y la identidad de A;
 - $Res = \sum_p Res_p + Res_{res}$, y las dos formas de la equity, iguales;
 - la conservación del nocional y del margen;
 - las cuentas cerradas, en 0;
-- las dos identidades del resultado diario;
+- la identidad telescópica del resultado diario;
 - **ningún `Inexact` fuera de las cuantizaciones de §5.8.4:** la trampa está activada, así que cualquier redondeo oculto falla.
 
-**Un oráculo propio** (la lección de E4c-4b, `10` §8):
-- es un modelo con `fractions.Fraction` que sigue los eventos sin usar el estado de la biblioteca: el efectivo, el déficit y, de cada posición, la cantidad, el coste, el nocional y el margen;
-- predice $Res$ y $E_{mercado}$;
-- la diferencia con la biblioteca es 0 cuando no hubo cuantización, y si la hubo, no pasa de $10^{-18}$ por cada suceso registrado.
+**Un oráculo propio** (la lección de E4c-4b, `10` §8; F5E1-08):
+- es un modelo con `fractions.Fraction` que sigue los eventos sin usar el estado de la biblioteca;
+- **cuantiza él mismo** cada primitiva de §5.8.4 por su propio camino: `ROUND_HALF_EVEN` sobre la fracción exacta, y el resto en los totales;
+- compara **exactamente** las patas, los restos y las trazas: el resultado y el original exacto de cada redondeo;
+- como propiedad adicional, compara la economía sin cuantizar con un presupuesto de error que calcula el propio oráculo, nunca con los sucesos que declara el producto.
 
-**Mutantes,** cada uno con la regla que lo caza:
-1. el signo de `realized_pnl`;
-2. la venta total sin el resto exacto;
-3. el coste medio cambiado por una venta;
-4. la comisión en base valorada a otro precio;
-5. el déficit cargado solo al margen, sin tocar `cash_free`;
-6. el déficit restado otra vez en $E_{mercado}$;
-7. el polvo mezclado con una posición nueva;
-8. un apunte sin etiqueta;
-9. una cuenta cerrada que admite apuntes;
-10. el contexto por defecto, sin la trampa;
-11. $\bar P$ recalculado al reducir una posición de Futures;
-12. la huella ignorada en la idempotencia (F5-E1b).
+**Mutantes,** cada uno con la regla independiente que lo caza, y distinguidos de los errores del arnés (como `tools/mutantes_riesgo.py`):
+1. la dirección ignorada en $\pi$;
+2. la venta que no da de baja el coste de las unidades de la comisión;
+3. la comisión en base valorada a otro precio;
+4. el déficit cargado solo al margen, sin tocar `cash_free`;
+5. el déficit restado otra vez en $E_{mercado}$;
+6. el residuo no negociable que se queda en la posición;
+7. el resultado con la etiqueta equivocada;
+8. una cuenta cerrada que admite apuntes;
+9. el contexto por defecto, sin la trampa;
+10. el nocional rehecho al precio de un cierre parcial;
+11. el funding con el signo cambiado;
+12. `ROUND_HALF_EVEN` cambiado a hacia arriba en una primitiva;
+13. una traza cambiada o inventada;
+14. la $V$ omitida en el resultado diario;
+15. la comisión de salida perdida cuando no hay efectivo;
+16. el margen negativo cancelado como resultado en la liquidación;
+17. un evento de varios asientos aplicado otra vez por cada asiento al reconciliar;
+18. la huella ignorada en la idempotencia (F5-E1b).
 
 **En PostgreSQL** (CI con PostgreSQL real):
 - cada plantilla se acepta;
-- **cada regla rechaza su caso:** descuadre por unidad, otra unidad, un tipo o un signo que la plantilla no admite, un apunte sin etiqueta, un apunte a una cuenta cerrada, una cuenta cerrada distinta de 0, `cash_free` negativo, una segunda `apertura`, y `UPDATE` y `DELETE` como dueño;
-- **la idempotencia:** la misma clave con la misma huella devuelve el mismo asiento, y con otra huella da `conflicto_idempotencia`;
+- **cada regla rechaza su caso:**
+  - descuadre por unidad, otra unidad, un tipo o un signo que la plantilla no admite;
+  - un apunte sin etiqueta, un apunte a una cuenta cerrada, una cuenta cerrada distinta de 0;
+  - `cash_free` negativo, una segunda `apertura`, un grupo con un ordinal que falta;
+  - `UPDATE` y `DELETE` como dueño;
+- **el contexto (F5E1-06):** inyecciones que conservan cantidades, tipos, signos y cuadre pero cambian la cuenta simulada, la posición, el activo, la etiqueta o lo que se cierra, se rechazan sin efecto; la venta y el traspaso residual legítimos pasan;
+- **la idempotencia y la atomicidad:**
+  - la misma clave con la misma huella devuelve el mismo grupo, y con otra huella da `conflicto_idempotencia`;
+  - una respuesta perdida se repite sin duplicar;
+  - un fallo a mitad del grupo no deja nada;
 - **la concurrencia:** dos transacciones sobre la misma cuenta se ordenan por el bloqueo y dejan los saldos correctos;
-- **la reconciliación** encuentra un apunte alterado con los disparadores desactivados por el superusuario, que simula una corrupción;
+- **la reconciliación:**
+  - desde cero y tras reiniciar, con eventos de varios asientos;
+  - encuentra un apunte alterado con los disparadores desactivados por el superusuario, que simula una corrupción;
+- **los privilegios efectivos (F5E1-07):** el dueño de la función y sus concesiones exactas; sin autoridad en `config.risk_limits` ni en otras tablas, disparadores o funciones; los servicios no pueden invocarla ni escribir las tablas;
 - las reglas de las plantillas de la migración son las de la biblioteca.
 
 #### 5.8.9 Qué no hace F5-E1
@@ -1189,7 +1271,7 @@ Los decimales se generan dentro de sus pasos y *ticks*. Tras cada asiento se com
 - Las tablas de órdenes, posiciones y reservas: F5-E2 y F5-E5.
 - Las funciones del PBP (§8): F5-E5.
 - El simulador y los asientos correctivos: F5-E2.
-- Los permisos de los roles de servicio: F5-E5 y F5-E6.
+- Los permisos de `EXECUTE` de los roles de servicio: F5-E5 y F5-E6.
 - Reducir el déficit.
 - La equity prudente, que sigue en `kbot.risk`.
 
@@ -6780,3 +6862,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 10 dic 2026 | **E4C4-37, encontrado al instalar E4c-4b y corregido** (§13.1, punto 4, «E4c-4b», punto 6): `09_elegibilidad.sh` se paró en su comprobación de identidades, porque `kbot_retire` con solo el grupo `kbot_archive` no lee `/srv/kbot/archive`, que es `kbot_archive:kbot_sync` desde E4c-3. Su unidad recibe también `kbot_sync`, que solo da lectura (medido en el servidor), y `09` comprueba además que no lee el estado privado del verificador ni escribe en lo público. La instalación había aplicado ya la `0005`, los roles, la copia de globales, el usuario y las unidades; no se borró ni se acreditó nada, y ningún día tiene aún 90 días. |
 | 10 dic 2026 | **Revisión de la corrección E4C4-37 (commit `734cb23`): APROBADO.** Los grupos `kbot_archive` y `kbot_sync`, solo en la unidad de la retirada, sin membresías permanentes ni cambio de su autoridad SQL. El revisor revisó también las identidades de la elegibilidad, el verificador y la subida, y no encontró otro desajuste de permisos; sin candidatos, la retirada no abre ningún Parquet, y el primer día será admisible por edad el 18 ene 2027. Quedan la reinstalación de `09`, `04_verificar.sh` y el informe. |
 | 10 dic 2026 | **Diseño de F5-E1, el ledger** (§5.8): la biblioteca pura `kbot.ledger` (F5-E1a) y su aplicación en PostgreSQL con la `0006` (F5-E1b). El Spot va por posición (precisión de §5.1, por la foto de la F4); trece plantillas cerradas con su forma en `ledger.template_rules`; Futures sin dividir por $\bar P$; una sola cuantización nueva, el importe de una ejecución con más de 18 decimales; un solo escritor `SECURITY DEFINER` con idempotencia y bloqueo de la cuenta; disparadores diferidos de forma e invariantes; la reconciliación rehace cada asiento desde su solicitud. Pruebas: RC1 a RC10, RC15 y RC16, RC9 con su trayectoria, propiedades, un oráculo con fracciones y doce mutantes. En revisión. |
+| 10 dic 2026 | **Primera revisión del diseño de F5-E1 (commit `1d33971`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5E1-01 a F5E1-04 (ALTO): las cuantizaciones sin declarar, que descuadraban una compra con comisión en base y un traspaso de polvo; la comisión de salida sin efectivo; la liquidación con el margen negativo; y el asiento como unidad, cuando la unidad atómica es el evento. F5E1-05 a F5E1-08 (MEDIO): la identidad diaria de una posición abierta, el contexto de cada asiento en la base, el dueño del escritor y el oráculo que no comprobaba el redondeo. F5E1-09 (BAJO): la base del parche de la ronda. Las cuatro decisiones consultadas, aceptadas. |
+| 10 dic 2026 | **Correcciones del diseño de F5-E1** (§5.8): el evento es la unidad de asiento, idempotencia y reconciliación (`ledger.events`, `ledger.post_event`, asientos por (`event_id`, ordinal)); las primitivas cuantizadas a 18 decimales con `ROUND_HALF_EVEN` y las derivadas exactas, con la traza de §6.9.4; la comisión va con su ejecución y, sin efectivo, a `deficit_simulado`; la liquidación con margen negativo paga de `cash_free` o pasa a déficit, sin tocar el resultado; la identidad telescópica del resultado diario; claves ajenas compuestas y el contexto comprobado en la base; el escritor es de `kbot_fn_owner` con sus concesiones exactas; el oráculo cuantiza por su cuenta. Siete mutantes nuevos. La rama, rebasada sobre `287f932`. |

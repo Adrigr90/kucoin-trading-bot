@@ -674,3 +674,37 @@ def test_the_integral_restore_is_reminded_after_30_days(
         assert re.search(r"integral completa: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", done.stdout)
     else:
         assert len(reminders) == 1 and warned in reminders[0], done.stdout
+
+
+@pytest.mark.parametrize(
+    "avisos",
+    [None, b'{"retirados_sin_copia_vigente": []}', "retired", b"{cut"],
+    ids=["old server", "none", "one retired", "unreadable"],
+)
+def test_a_retired_day_without_a_current_copy_is_warned(
+    tmp_path: Path, avisos: bytes | str | None
+) -> None:
+    """E4C4-34: what the server says in avisos.json goes to the owner, one warning for each
+    retired day without a current external copy, with its day and its generation. A server
+    without the file warns of nothing; a file that cannot be read warns of that."""
+    s = archive_of(tmp_path, "avisos", span(9, 5))
+    public = s.base / "publico" / "avisos.json"
+    if avisos == "retired":
+        document = {"retirados_sin_copia_vigente": [{"dia": "2026-09-01", "generacion": "G9"}]}
+        public.write_text(json.dumps(document), encoding="utf-8")
+    elif isinstance(avisos, bytes):
+        public.write_bytes(avisos)
+    done = first_visit(tmp_path / "avisos", s, "-Sftp", str(fake_sftp(tmp_path)))
+    assert done.returncode == 0, done.stdout + done.stderr
+    # Only what has no accent: PowerShell 5.1 writes to the console in its code page.
+    warnings = [
+        line
+        for line in done.stdout.splitlines()
+        if line.startswith("AVISO:") and ("avisos.json" in line or "sin copia externa" in line)
+    ]
+    if avisos == "retired":
+        assert len(warnings) == 1 and "G9" in warnings[0] and "(2026-09-01)" in warnings[0]
+    elif avisos == b"{cut":
+        assert len(warnings) == 1 and "avisos.json" in warnings[0], done.stdout
+    else:
+        assert warnings == [], done.stdout

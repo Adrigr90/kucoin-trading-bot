@@ -91,6 +91,15 @@ def eligibility(connect: archiver.Connect) -> int:
             report = verifier.run()
         for generation in report.revoked:
             print("external copy revoked:", generation)
+        for generation in report.reproved:
+            print("external copy to prove again:", generation)
+        for day, generation in report.retired_without_copy:
+            # Only the Parquet of the server holds that day now (E4C4-34).
+            print(
+                "WARNING retired day without a current external copy:",
+                day.isoformat(),
+                generation,
+            )
         return report
 
     report = elegibilidad.eligibility(

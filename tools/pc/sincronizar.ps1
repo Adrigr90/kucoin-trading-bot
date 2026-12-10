@@ -225,6 +225,7 @@ Invoke-Sftp @(
     "get desafios/generaciones.json $(Quote $meta)/",
     "get desafios/procesados.json $(Quote $meta)/",
     "-get desafios/discos.json $(Quote $meta)/",
+    "-get desafios/avisos.json $(Quote $meta)/",
     "-get recibos/recibo_punto_$Disco.json $(Quote $meta)/ultima_observacion.json",
     "-get recibos/resincronizar_$Disco.json $(Quote $meta)/ultima_resincronizacion.json",
     "-get desafios/desafio_*.json $(Quote $desafiosLocal)/",
@@ -662,6 +663,19 @@ try {
     }
 } catch {
     $Avisos.Add("no se pudieron leer los resultados de las restauraciones ($($_.Exception.Message)): haz una restauración integral con la SD si hace más de 30 días de la última")
+}
+
+# --- 7c. the retired days without a current external copy (E4C4-34) ---------------------------
+# Only the Parquet of the server holds such a day. The server says it in every run while it
+# lasts (avisos.json); the index shows its generation not verified on this disk, so this visit
+# copies it and sends its receipt again, and the server checks it in the next run.
+$avisosServidor = Read-Optional (Join-Path $meta 'avisos.json')
+if ($avisosServidor -is [bool]) {
+    $Avisos.Add('no se puede leer avisos.json del servidor: no se sabe si queda algún día retirado sin copia externa vigente')
+} elseif ($null -ne $avisosServidor -and (Has-Property $avisosServidor 'retirados_sin_copia_vigente')) {
+    foreach ($r in @($avisosServidor.retirados_sin_copia_vigente)) {
+        $Avisos.Add(("generación {0} sin copia externa vigente de un día retirado ({1}): solo la tiene el servidor; esta visita la vuelve a copiar y a enviar a verificar" -f $r.generacion, $r.dia))
+    }
 }
 
 # --- 8. the cache of fingerprints, then the state of the disk, and the summary -----------------

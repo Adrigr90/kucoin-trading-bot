@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 
 from kbot.backup import local
@@ -110,6 +111,44 @@ def test_a_pending_intention_whose_files_are_gone_ends_as_no_existia(tmp_path: P
     assert deletions.authorize(date(2026, 11, 19), objects, ["a" * 64, "b" * 64], ["G0"], 4) == 1
     assert local.day_copies_retention(tmp_path, deletions, set(), set()) == []
     assert deletions.ends == {1: "no_existia"}
+
+
+@pytest.mark.parametrize("changed", [0, 1, 2])
+def test_a_new_intention_ends_with_what_this_run_deleted(tmp_path: Path, changed: int) -> None:
+    """E4C4-35: files rewritten between the authorization and the deletion stay, and the
+    end and the report say what really went: ``borrada`` only if some file of it went."""
+    deletions = local_day_copies(tmp_path)
+    objects = local.server_objects("dia-2026-11-20")
+    authorize = deletions.authorize
+
+    def authorize_then_rewrite(*args: Any) -> int | None:
+        intention = authorize(*args)
+        for relative in objects[:changed]:
+            (tmp_path / relative).write_bytes(b"other bytes")
+        return intention
+
+    deletions.authorize = authorize_then_rewrite  # type: ignore[method-assign]
+    deleted = local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"})
+    assert deletions.ends == {1: "no_existia" if changed == 2 else "borrada"}
+    assert [p.name for p in deleted] == ([] if changed == 2 else ["dia-2026-11-20"])
+    for relative in objects[:changed]:
+        assert (tmp_path / relative).read_bytes() == b"other bytes"
+    for relative in objects[changed:]:
+        assert not (tmp_path / relative).exists()
+
+
+def test_an_intention_whose_end_was_lost_ends_in_the_next_run(tmp_path: Path) -> None:
+    """The files went, and the base did not answer for the end: the next run finds them
+    gone, records ``no_existia`` and reports nothing deleted."""
+    deletions = local_day_copies(tmp_path)
+    deletions.down = {"end"}
+    with pytest.raises(psycopg.OperationalError):
+        local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"})
+    assert not (tmp_path / "dia-2026-11-20").exists() and deletions.ends == {}
+    deletions.down = set()
+    assert local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"}) == []
+    assert deletions.ends == {1: "no_existia"}
+    assert len(deletions.intentions) == 1
 
 
 def test_an_object_outside_the_day_copies_is_refused(tmp_path: Path) -> None:

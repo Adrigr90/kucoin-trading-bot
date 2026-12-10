@@ -15,7 +15,7 @@ import pytest
 
 from kbot.archive import externo
 from kbot.upload import durable
-from tests.unit.archive.test_externo import DISK, GENERATION, OTHER, Setup
+from tests.unit.archive.test_externo import DAY, DISK, GENERATION, OTHER, Setup
 
 
 def challenges(s: Setup) -> list[dict[str, Any]]:
@@ -149,6 +149,144 @@ def test_a_state_that_cannot_be_read_revokes_everything_and_is_kept_apart(
     assert pair["valido"] is True and pair["verificado"] is False and pair["desafio"]
 
 
+class FailingWrite(durable.FileOps):
+    """The write of one file fails, as with a full disk."""
+
+    def __init__(self, name: str, error: int = errno.EIO) -> None:
+        self.name, self.error = name, error
+
+    def write(self, path: Path, data: bytes) -> None:
+        if path.name == self.name:
+            raise OSError(self.error, "the write fails")
+        super().write(path, data)
+
+
+def trues(s: Setup) -> int:
+    return sum(1 for generation, current, _ in s.conn.status if current)
+
+
+def answer_again(s: Setup) -> externo.Report:
+    """The PC answers the challenge that is pending for the disk; a later run checks it."""
+    [challenge] = [c for c in challenges(s) if c["disco"] == DISK]
+    s.send(f"respuesta_{DISK}.json", s.answer(challenge))
+    return s.run()
+
+
+def test_a_revocation_is_not_undone_by_the_entries_left_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C4-30: the false is committed and the save fails; then more entries than one run
+    reads sort before the receipt that revoked. The run that does not reach it writes no
+    true, and the pair, older than the revocation, must be proved again."""
+    s = Setup(tmp_path)
+    verify(s)
+    corrupt(s)
+    s.ops = FailingWrite(".estado.json.tmp")
+    with pytest.raises(durable.PersistenceError):
+        s.run()
+    s.ops = durable.REAL
+    assert last(s) == (GENERATION, False, 0) and trues(s) == 1
+    monkeypatch.setattr(externo, "PER_RUN", 2)
+    for n in range(3):
+        s.send(f"basura_{n}.json", {"tipo": "basura"})  # sorted before recibo_*
+    report = s.run()
+    assert report.complete is False and report.recorded == [] and trues(s) == 1
+    assert report.reproved == [GENERATION]
+    pair = s.state()["pares"][f"{GENERATION}|{DISK}"]
+    assert pair["verificado"] is False and pair["desafio"]
+    assert s.run().recorded == [] and trues(s) == 1  # the receipt that revoked, at last
+    assert s.state()["pares"][f"{GENERATION}|{DISK}"]["valido"] is False
+    # It recovers with new evidence: the right receipt, and the answer to its challenge.
+    s.send(f"recibo_{DISK}.json", s.receipt())
+    assert s.run().recorded == []
+    assert answer_again(s).recorded == [(GENERATION, True)] and trues(s) == 2
+
+
+def test_a_retirement_whose_save_fails_is_not_undone_by_the_old_state(tmp_path: Path) -> None:
+    """E4C4-30, without a queue: retire_disk commits the false and its save fails. The next
+    run loads the state of before the retirement and writes no true from it; the pair is
+    proved again, and only a new answer makes the copy current."""
+    s = Setup(tmp_path)
+    verify(s)
+    s.ops = FailingWrite(".estado.json.tmp")
+    with pytest.raises(durable.PersistenceError):
+        s.verifier().retire_disk(DISK)
+    s.ops = durable.REAL
+    assert last(s) == (GENERATION, False, 0)
+    report = s.run()
+    assert report.recorded == [] and report.reproved == [GENERATION]
+    assert last(s) == (GENERATION, False, 0) and trues(s) == 1
+    [entry] = json.loads((s.base / "publico" / "generaciones.json").read_text(encoding="utf-8"))
+    assert entry["verificada_en_discos"] == []  # the PC proves it again
+    assert s.run().recorded == [] and trues(s) == 1
+    assert answer_again(s).recorded == [(GENERATION, True)]
+
+
+def broken_pairs(state: dict[str, Any]) -> None:
+    del state["pares"]
+
+
+def pairs_as_a_list(state: dict[str, Any]) -> None:
+    state["pares"] = []
+
+
+def valid_as_text(state: dict[str, Any]) -> None:
+    for pair in state["pares"].values():
+        pair["valido"] = "false"
+
+
+@pytest.mark.parametrize("damage", [broken_pairs, pairs_as_a_list, valid_as_text])
+def test_a_state_with_its_marker_but_not_its_structure_counts_as_unreadable(
+    tmp_path: Path, damage: Any
+) -> None:
+    """E4C4-32: a state that keeps its marker but not the structure or the types the
+    verifier reads from it is kept apart, counts as empty, and revokes everything."""
+    s = Setup(tmp_path)
+    verify(s)
+    state = s.state()
+    damage(state)
+    garbage = json.dumps(state).encode()
+    (s.base / "privado" / "estado.json").write_bytes(garbage)
+    report = s.run()
+    assert report.revoked == [GENERATION] and last(s) == (GENERATION, False, 0)
+    [kept] = sorted((s.base / "privado").glob("estado.ilegible-*.json"))
+    assert kept.read_bytes() == garbage
+    assert s.run().recorded == []  # and the evidence it held makes nothing current
+
+
+def test_a_lost_state_revokes_before_any_public_write(tmp_path: Path) -> None:
+    """E4C4-32: with the private state gone, the revocation goes into the base before
+    anything is published, so a full disk under the public files cannot stop it."""
+    s = Setup(tmp_path)
+    verify(s)
+    (s.base / "privado" / "estado.json").unlink()
+    s.ops = FailingWrite(".discos.json.tmp", errno.ENOSPC)
+    with pytest.raises(durable.PersistenceError):
+        s.run()
+    assert last(s) == (GENERATION, False, 0)
+
+
+def test_a_retired_day_without_a_current_copy_is_said_while_it_lasts(tmp_path: Path) -> None:
+    """E4C4-34: a day retired with G, whose external copy is no longer current, goes in
+    every run, for the journal and in avisos.json for the PC, until a disk proves G again."""
+    s = Setup(tmp_path)
+    s.conn.retirements = [(DAY, GENERATION)]
+    verify(s)
+    avisos = s.base / "publico" / "avisos.json"
+    assert json.loads(avisos.read_text(encoding="utf-8")) == {"retirados_sin_copia_vigente": []}
+    corrupt(s)
+    report = s.run()
+    assert report.revoked == [GENERATION]
+    assert report.retired_without_copy == [(DAY, GENERATION)]
+    warning = {"retirados_sin_copia_vigente": [{"dia": DAY.isoformat(), "generacion": GENERATION}]}
+    assert json.loads(avisos.read_text(encoding="utf-8")) == warning
+    assert s.run().retired_without_copy == [(DAY, GENERATION)]  # while it lasts
+    s.send(f"recibo_{DISK}.json", s.receipt())
+    report = s.run()
+    assert report.recorded == [(GENERATION, True)] and report.retired_without_copy == []
+    assert json.loads(avisos.read_text(encoding="utf-8")) == {"retirados_sin_copia_vigente": []}
+
+
 def test_a_crash_after_the_save_only_delays_the_true(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -162,10 +300,12 @@ def test_a_crash_after_the_save_only_delays_the_true(
     s.send(f"respuesta_{DISK}.json", s.answer(challenge))
     original = externo.record_external
 
-    def crash(conn: Any, disks: Any, generations: Any = (), *, revocations_only: bool) -> Any:
+    def crash(
+        conn: Any, disks: Any, generations: Any = (), *, revocations_only: bool, **more: Any
+    ) -> Any:
         if not revocations_only:
             raise RuntimeError("crash before the reconciliation")
-        return original(conn, disks, generations, revocations_only=revocations_only)
+        return original(conn, disks, generations, revocations_only=revocations_only, **more)
 
     monkeypatch.setattr(externo, "record_external", crash)
     with pytest.raises(RuntimeError):

@@ -45,6 +45,7 @@ class FakeConn:
         self.status: list[tuple[str, bool, int]] = []
         self.pending: list[tuple[str, bool, int]] = []
         self.events: list[str] = []
+        self.retirements: list[tuple[date, str]] = []  # market.archive_retirements
         self.lock_fails = False
         self.in_transaction = False
 
@@ -74,11 +75,17 @@ class FakeConn:
             self.events.append("lock")
             return _Rows([])
         if query.startswith("SELECT DISTINCT ON (generation_id) generation_id, vigente"):
-            assert self.in_transaction and self.events[-1:] == ["lock"], self.events
-            last: dict[str, bool] = {}
-            for generation, current, _ in self.status:
-                last[generation] = current
-            return _Rows(sorted(last.items()))
+            assert not self.in_transaction or self.events[-1:] == ["lock"], self.events
+            last: dict[str, tuple[bool, int]] = {}
+            for row, (generation, current, _) in enumerate(self.status, start=1):
+                last[generation] = (current, row)
+            if "vigente, id" not in query:  # without the id, as before E4C4-30
+                return _Rows(sorted((g, c) for g, (c, _) in last.items()))
+            return _Rows(sorted((g, c, r) for g, (c, r) in last.items()))
+        if query.startswith("SELECT coalesce(max(id), 0) FROM market.archive_external_status"):
+            return _Rows([(len(self.status),)])
+        if query.startswith("SELECT day, generation_id FROM market.archive_retirements"):
+            return _Rows(sorted(self.retirements))
         if query.startswith("INSERT INTO market.archive_external_status"):
             assert self.in_transaction, query
             generation, current, disks = params
@@ -108,6 +115,9 @@ class FakeConn:
 class _Rows(list):  # type: ignore[type-arg]
     def fetchall(self) -> list[Any]:
         return list(self)
+
+    def fetchone(self) -> Any:
+        return self[0] if self else None
 
 
 class Setup:

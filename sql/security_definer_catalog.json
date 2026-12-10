@@ -7,7 +7,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "2e1c1e521010063e354b8b2cc94adc66427f717d5ec6de08064743e46a941417"
+    "body_sha256": "48c6036b2029d3fbd8e4f36f437e788f47885081918b5e608d32ff75d866a10b"
   },
   {
     "signature": "market.begin_backup_copy(text)",
@@ -37,7 +37,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "23828fe4f6e902226fad78baca278a8d5ce79166b789793d9c07671e6cdcf11e"
+    "body_sha256": "05296a5178aaeddcfe291515dd4621c55f50e32c6330b006e2cf05d7a6edcff8"
   },
   {
     "signature": "market.make_eligible(uuid,text,text)",

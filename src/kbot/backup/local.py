@@ -1214,6 +1214,25 @@ def _delete_server_objects(
     return removed
 
 
+def _finish_server_intention(
+    directory: Path,
+    authority: borrados.Authority,
+    intention: int,
+    objects: Sequence[str],
+    identities: Sequence[str],
+) -> bool:
+    """The same end for a pending intention and a new one (E4C4-35): each file that still
+    has the SHA-256 of the intention goes; with any of them still there, no end is recorded
+    and the next run tries again. ``borrada`` only if this run deleted some file of it,
+    otherwise ``no_existia``. Whether some file went."""
+    removed = _delete_server_objects(directory, objects, identities)
+    pairs = zip(objects, identities, strict=True)
+    if any(_holds(directory, relative, sha256) for relative, sha256 in pairs):
+        raise BackupError(f"intention {intention}: its files are still there")
+    authority.end(intention, "borrada" if removed else "no_existia")
+    return removed
+
+
 def server_knowledge(dsn: str = DSN) -> tuple[set[date], set[str]]:
     """The days eligible with their external copy current, and the generations with it."""
     with _connect(dsn) as conn, conn.transaction():
@@ -1235,12 +1254,9 @@ def day_copies_retention(
     committed, its files go, each only with the SHA-256 the intention keeps."""
     deleted: list[Path] = []
     for intention in authority.pending():
-        removed = _delete_server_objects(directory, intention.objects, intention.identities)
-        pairs = zip(intention.objects, intention.identities, strict=True)
-        if any(_holds(directory, relative, sha256) for relative, sha256 in pairs):
-            raise BackupError(f"intention {intention.id}: its files are still there")
-        authority.end(intention.id, "borrada" if removed else "no_existia")
-        if removed:
+        if _finish_server_intention(
+            directory, authority, intention.id, intention.objects, intention.identities
+        ):
             deleted.append(_server_file(directory, intention.objects[0]).parent)
     summaries = [
         copy_rules.summary_of(copy.manifest)
@@ -1262,9 +1278,8 @@ def day_copies_retention(
         intention_id = authority.authorize(day, objects, identities, sorted(backups), last_run)
         if intention_id is None:
             continue
-        _delete_server_objects(directory, objects, identities)
-        authority.end(intention_id, "borrada")
-        deleted.append(path)
+        if _finish_server_intention(directory, authority, intention_id, objects, identities):
+            deleted.append(path)
     return deleted
 
 

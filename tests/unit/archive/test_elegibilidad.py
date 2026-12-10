@@ -42,8 +42,8 @@ class FakeConn:
             return _Rows(
                 [(g, d, f"market/{d}/g{g}/x.parquet", 1, 1, "0" * 64) for g, d in self.days.items()]
             )
-        if query.startswith("SELECT DISTINCT ON (generation_id) generation_id, vigente"):
-            return _Rows(sorted(self.current.items()))
+        if query.startswith("SELECT DISTINCT ON (generation_id) generation_id, vigente, id"):
+            return _Rows(sorted((g, c, 1) for g, c in self.current.items()))
         if query.startswith("SELECT market.make_eligible("):
             assert self.in_transaction
             generation, result, sha256 = params

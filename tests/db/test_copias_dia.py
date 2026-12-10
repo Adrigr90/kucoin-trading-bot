@@ -189,7 +189,8 @@ def test_a_deletion_is_authorized_only_with_its_conditions(
         first = authorize(upload, day, objects, [generation], running)
         assert first is not None
         assert authorize(upload, day, objects[1:], [generation], running) is None, "again"
-        on_server = authorize(upload, day, objects[1:], [generation], running, "servidor")
+    with connect("kbot_backup") as backup:
+        on_server = authorize(backup, day, objects[1:], [generation], running, "servidor")
         assert on_server is not None and on_server != first
     rows = admin.execute(
         "SELECT destination, day, objects, identities, generations, last_run"
@@ -275,6 +276,46 @@ def test_an_intention_is_kept_until_its_end_and_its_names_never_come_back(
         assert end(backup, run, "publicada", ["dias/otro.age", objects[0]]) == "fallida"
         later = begin(backup)
         assert end(backup, later, "publicada", ["dias/otro.age"]) == "publicada"
+
+
+def test_each_service_writes_only_the_deletions_of_its_destination(
+    connect: Connect, partitions: Partitions, clean: None
+) -> None:
+    """E4C4-33: kbot_upload authorizes and ends only those of the bucket, and kbot_backup
+    only those of the server, with the permissions the services really have. So no other
+    connection can create an intention of the bucket between the admission of kbot-upload
+    and its upload. kbot_backup still asks whether a name of the bucket has one."""
+    day = date(2019, 12, 24)
+    generation = eligible(connect, partitions, day)
+    bucket = [f"dia/dia-{day}/volcado.age"]
+    server = [f"dia-{day}/volcado.age"]
+    finish = "SELECT market.end_day_copy_deletion(%s, %s)"
+    has = "SELECT market.object_has_deletion_intent(%s, %s)"
+    with connect("kbot_backup") as backup:
+        with pytest.raises(errors.InsufficientPrivilege, match="kbot_backup .* cubo"):
+            authorize(backup, day, bucket, [generation], 0, "cubo")
+    with connect("kbot_upload") as upload:
+        with pytest.raises(errors.InsufficientPrivilege, match="kbot_upload .* servidor"):
+            authorize(upload, day, server, [generation], 0, "servidor")
+        of_bucket = authorize(upload, day, bucket, [generation], 0, "cubo")
+        assert of_bucket is not None
+    with connect("kbot_backup") as backup:
+        of_server = authorize(backup, day, server, [generation], 0, "servidor")
+        assert of_server is not None
+        assert backup.execute(has, ("cubo", bucket[0])).fetchone() == (True,)
+        with pytest.raises(errors.InsufficientPrivilege, match="kbot_backup .* cubo"):
+            backup.execute(finish, (of_bucket, "borrada"))
+    with connect("kbot_upload") as upload:
+        with pytest.raises(errors.InsufficientPrivilege, match="kbot_upload .* servidor"):
+            upload.execute(finish, (of_server, "borrada"))
+        assert upload.execute(finish, (of_bucket, "borrada")).fetchone() == (1,)
+    with connect("kbot_backup") as backup:
+        assert backup.execute(finish, (of_server, "no_existia")).fetchone() == (1,)
+    with connect("postgres") as other:
+        assert other.execute(
+            "SELECT d.destination, e.result FROM market.day_copy_deletions d"
+            " JOIN market.day_copy_deletion_ends e ON e.deletion = d.id ORDER BY d.id"
+        ).fetchall() == [("cubo", "borrada"), ("servidor", "no_existia")]
 
 
 def test_the_authority_of_the_uploads_goes_through_its_role(

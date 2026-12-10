@@ -350,6 +350,15 @@ BEGIN
     IF p_destination IS NULL OR p_destination NOT IN ('cubo', 'servidor') THEN
         RAISE EXCEPTION 'authorize_day_copy_deletion: unknown destination %', p_destination;
     END IF;
+    -- One writer per destination (E4C4-33): the bucket is kbot_upload's, the server
+    -- kbot_backup's. session_user is the role of the connection, which SECURITY DEFINER
+    -- does not change.
+    IF session_user::text IS DISTINCT FROM
+        CASE p_destination WHEN 'cubo' THEN 'kbot_upload' ELSE 'kbot_backup' END THEN
+        RAISE EXCEPTION 'authorize_day_copy_deletion: % does not authorize deletions in %',
+            session_user, p_destination
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF p_day IS NULL OR p_last_run IS NULL OR coalesce(cardinality(p_objects), 0) = 0
         OR cardinality(p_identities) IS DISTINCT FROM cardinality(p_objects)
         OR coalesce(cardinality(p_generations), 0) = 0
@@ -422,7 +431,7 @@ END
 $$;
 
 -- The end of an intention: borrada, or no_existia. Idempotent: an end already there is kept,
--- and the call returns 0.
+-- and the call returns 0. Only the writer of its destination ends it (E4C4-33).
 CREATE FUNCTION market.end_day_copy_deletion(p_id int8, p_result text) RETURNS int4
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -430,12 +439,21 @@ CREATE FUNCTION market.end_day_copy_deletion(p_id int8, p_result text) RETURNS i
     SET TimeZone = 'UTC'
     SET lock_timeout = '5s'
 AS $$
+DECLARE
+    v_destination text;
 BEGIN
     IF p_result IS NULL OR p_result NOT IN ('borrada', 'no_existia') THEN
         RAISE EXCEPTION 'end_day_copy_deletion: an end is borrada or no_existia, not %', p_result;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM market.day_copy_deletions d WHERE d.id = p_id) THEN
+    SELECT d.destination INTO v_destination FROM market.day_copy_deletions d WHERE d.id = p_id;
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'end_day_copy_deletion: unknown intention %', p_id;
+    END IF;
+    IF session_user::text IS DISTINCT FROM
+        CASE v_destination WHEN 'cubo' THEN 'kbot_upload' ELSE 'kbot_backup' END THEN
+        RAISE EXCEPTION 'end_day_copy_deletion: % does not end deletions in %',
+            session_user, v_destination
+            USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF EXISTS (SELECT 1 FROM market.day_copy_deletion_ends e WHERE e.deletion = p_id) THEN
         RETURN 0;

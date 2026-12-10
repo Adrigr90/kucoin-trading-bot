@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from kbot.ops import check
+from tools import grant_policy
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy"
@@ -532,8 +533,17 @@ def test_the_uploads_have_network_and_no_database_and_the_backups_the_opposite()
     assert "kbot.backup" not in unit and "SupplementaryGroups" not in unit
     timer = (DEPLOY / "systemd" / "kbot-upload.timer").read_text(encoding="utf-8")
     assert "OnCalendar=*-*-* *:55:00" in timer
+    # E4c-4b (point 7): a role in PostgreSQL, by peer, that reads no table and executes only
+    # the four functions of the deletions of the day copies.
     roles = (ROOT / "sql" / "roles.sql").read_text(encoding="utf-8")
-    assert "kbot_upload" not in roles  # no role in PostgreSQL
+    assert "CREATE ROLE kbot_upload LOGIN PASSWORD NULL CONNECTION LIMIT 2;" in roles
+    upload = {g for g in grant_policy.ALLOWED_GRANTS if g.role == "kbot_upload"}
+    assert {(g.kind, g.target) for g in upload if g.kind != grant_policy.FUNCTION} == {
+        (grant_policy.SCHEMA, "market")
+    }
+    assert {g.target for g in upload if g.kind == grant_policy.FUNCTION} == (
+        grant_policy.UPLOAD_EXECUTABLE
+    )
     # The user exists before the guard names it: in 01 for a new server, in 05 for this one.
     system = (DEPLOY / "install" / "01_sistema.sh").read_text(encoding="utf-8")
     assert system.index("kbot_backup kbot_upload") < system.index("metadata-guard.nft")

@@ -32,6 +32,8 @@ EXPECTED_ATTRIBUTES: dict[str, tuple[bool, int, list[str]]] = {
     **{role: (True, 5, ["statement_timeout=30s"]) for role in SERVICE_ROLES},
     "kbot_backup": (True, 2, ["statement_timeout=0"]),
     "kbot_archive": (True, 2, ["statement_timeout=1h"]),
+    "kbot_retire": (True, 2, ["statement_timeout=1h"]),
+    "kbot_upload": (True, 2, ["statement_timeout=30s"]),
 }
 CATALOG_QUERY = """
 SELECT p.oid::regprocedure::text,

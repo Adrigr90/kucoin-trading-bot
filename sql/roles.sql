@@ -25,6 +25,12 @@ GRANT pg_read_all_data TO kbot_backup;
 -- tables and calls only the partition functions it is granted. It owns nothing.
 CREATE ROLE kbot_archive LOGIN PASSWORD NULL CONNECTION LIMIT 2;
 
+-- Retirement of the days (phase 2, stage E4c-4b, 02 §13.1, point 4): reads the archive and
+-- retires only through its function. The upload service: only the four functions of the
+-- deletions of the bucket.
+CREATE ROLE kbot_retire LOGIN PASSWORD NULL CONNECTION LIMIT 2;
+CREATE ROLE kbot_upload LOGIN PASSWORD NULL CONNECTION LIMIT 2;
+
 -- Provisional values, to be adjusted with the consumption measured in phase 2.
 ALTER ROLE kbot_ingest SET statement_timeout = '30s';
 ALTER ROLE kbot_news SET statement_timeout = '30s';
@@ -36,6 +42,8 @@ ALTER ROLE kbot_web SET statement_timeout = '30s';
 ALTER ROLE kbot_telegram SET statement_timeout = '30s';
 ALTER ROLE kbot_backup SET statement_timeout = 0;
 ALTER ROLE kbot_archive SET statement_timeout = '1h';
+ALTER ROLE kbot_retire SET statement_timeout = '1h';
+ALTER ROLE kbot_upload SET statement_timeout = '30s';
 
 -- The project database. PUBLIC loses its default CONNECT and TEMPORARY rights, so no
 -- service can create objects even in a temporary schema.
@@ -43,4 +51,5 @@ CREATE DATABASE kbot OWNER kbot_owner;
 REVOKE ALL ON DATABASE kbot FROM PUBLIC;
 GRANT CONNECT ON DATABASE kbot TO
     kbot_ingest, kbot_news, kbot_strategy, kbot_risk, kbot_broker,
-    kbot_watchdog, kbot_web, kbot_telegram, kbot_backup, kbot_archive;
+    kbot_watchdog, kbot_web, kbot_telegram, kbot_backup, kbot_archive,
+    kbot_retire, kbot_upload;

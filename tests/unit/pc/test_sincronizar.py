@@ -623,3 +623,54 @@ def test_no_variable_of_the_script_takes_the_name_of_a_parameter() -> None:
     names = {name.lower() for group in assigned for name in group if name}
     filled_by_the_script = {"sftp", "sftpwindows"}  # E4C3-35
     assert (names & parameters) - filled_by_the_script == set()
+
+
+def result(folder: Path, name: str, kind: str, state: str, ended: datetime) -> None:
+    """A result of a restore as the server offers it in restauracion/resultados/."""
+    folder.mkdir(parents=True, exist_ok=True)
+    document = {
+        "formato": "kbot-restauracion-1",
+        "id": name,
+        "tipo": kind,
+        "estado": state,
+        "tiempos": {"confirmado": ended.isoformat()},
+    }
+    (folder / f"{name}.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("integral_days_ago", "warned"),
+    [(None, "no hay ninguna"), (10, None), (31, "hace 31 d")],
+    ids=["none", "10 days", "31 days"],
+)
+def test_the_integral_restore_is_reminded_after_30_days(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    integral_days_ago: int | None,
+    warned: str | None,
+) -> None:
+    """«E4c-4b», point 8 (E4C4-22): the newest integral that ended completa counts, by its
+    end; a later rehearsal and a later failed integral do not hide it."""
+    s = archive_of(tmp_path, "integral", span(9, 5))
+    folder = tmp_path / "restauracion" / "resultados"
+    now = datetime.now(UTC)
+    if integral_days_ago is not None:
+        result(
+            folder, "a", "integral", "completa", now - timedelta(days=integral_days_ago, hours=1)
+        )
+    result(folder, "b", "ensayo", "parcial", now - timedelta(days=1))
+    result(folder, "c", "integral", "fallida", now - timedelta(hours=2))
+    monkeypatch.setenv("FAKE_SFTP_RESTAURACION", str(tmp_path / "restauracion"))
+    done = first_visit(tmp_path / "integral", s, "-Sftp", str(fake_sftp(tmp_path)))
+    assert done.returncode == 0, done.stdout + done.stderr
+    # Only what has no accent: PowerShell 5.1 writes to the console in its code page.
+    reminders = [
+        line
+        for line in done.stdout.splitlines()
+        if line.startswith("AVISO:") and "integral con la SD" in line
+    ]
+    if warned is None:
+        assert reminders == [], done.stdout
+        assert re.search(r"integral completa: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", done.stdout)
+    else:
+        assert len(reminders) == 1 and warned in reminders[0], done.stdout

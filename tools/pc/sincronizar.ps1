@@ -627,6 +627,43 @@ $presentes = @{}
 foreach ($name in @(Invoke-Sftp @('ls -1 recibos') -Listing)) { $presentes[$name] = $true }
 foreach ($name in @($Subidos.Keys)) { if (-not $presentes.ContainsKey($name)) { $Subidos.Remove($name) } }
 
+# --- 7b. the reminder of the integral restore («E4c-4b», point 8) ----------------------------
+# Only an integral restore credits the new days: without one, the base and the bucket grow,
+# because no new day leaves the copies nor is retired. Every result is read, and the newest
+# integral that ended completa counts, by its end: a later rehearsal or failed integral does
+# not hide it (E4C4-22).
+$IntegralFin = $null
+try {
+    $carpetaResultados = Join-Path $Temporal 'resultados'
+    New-Item -ItemType Directory -Path $carpetaResultados -Force | Out-Null
+    $resultados = @(Invoke-Sftp @('ls -1 restauracion/resultados') -Listing | Where-Object { $_ -match '^[A-Za-z0-9-]+\.json$' })
+    if ($resultados.Count -gt 0) {
+        Invoke-Sftp @($resultados | ForEach-Object { "-get restauracion/resultados/$_ $(Quote (Join-Path $carpetaResultados $_))" })
+    }
+    foreach ($archivo in @(Get-ChildItem -LiteralPath $carpetaResultados -Filter '*.json')) {
+        try { $r = Read-Json $archivo.FullName } catch { continue }
+        if (-not ((Has-Property $r 'tipo') -and (Has-Property $r 'estado') -and (Has-Property $r 'tiempos'))) { continue }
+        if ($r.tipo -ne 'integral' -or $r.estado -ne 'completa' -or -not (Has-Property $r.tiempos 'confirmado')) { continue }
+        $valor = $r.tiempos.confirmado
+        # PowerShell 7 already turns an ISO date into a DateTime; 5.1 leaves the text.
+        if ($valor -is [datetime]) {
+            $fin = $valor.ToUniversalTime()
+        } else {
+            try {
+                $fin = [datetime]::Parse([string]$valor, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
+            } catch { continue }
+        }
+        if ($null -eq $IntegralFin -or $fin -gt $IntegralFin) { $IntegralFin = $fin }
+    }
+    if ($null -eq $IntegralFin) {
+        $Avisos.Add('no hay ninguna restauración integral completa: haz una restauración integral con la SD')
+    } elseif (($Ahora - $IntegralFin).TotalDays -gt 30) {
+        $Avisos.Add(("la última restauración integral completa terminó hace {0:N0} días: haz una restauración integral con la SD" -f [math]::Floor(($Ahora - $IntegralFin).TotalDays)))
+    }
+} catch {
+    $Avisos.Add("no se pudieron leer los resultados de las restauraciones ($($_.Exception.Message)): haz una restauración integral con la SD si hace más de 30 días de la última")
+}
+
 # --- 8. the cache of fingerprints, then the state of the disk, and the summary -----------------
 # A full check keeps in the cache only what it computed: no fingerprint from before it is
 # trusted after it, also of a file it did not need to look at (E4C3-32). The state goes last:
@@ -646,6 +683,7 @@ Write-Host "== kbot: sincronización del disco $Disco"
 Write-Host "Descargado y comprobado: $($Descargados.Count) archivos."
 Write-Host "Recibos enviados: $recibosEscritos de generación$(if ($ContadorFiable) { " y el del punto recuperable (observación $Secuencia)" } else { ', sin el del punto recuperable' })."
 Write-Host "Desafíos respondidos: $respondidos."
+if ($null -ne $IntegralFin) { Write-Host ("Última restauración integral completa: {0:yyyy-MM-dd HH:mm} UTC." -f $IntegralFin) }
 if ($punto) {
     $hora = [datetime]::ParseExact($punto.copia.Substring(9), 'yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
     $edad = $Ahora - $hora

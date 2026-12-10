@@ -291,11 +291,13 @@ def test_each_service_writes_only_the_deletions_of_its_destination(
     server = [f"dia-{day}/volcado.age"]
     finish = "SELECT market.end_day_copy_deletion(%s, %s)"
     has = "SELECT market.object_has_deletion_intent(%s, %s)"
-    with connect("kbot_backup") as backup:
-        with pytest.raises(errors.InsufficientPrivilege, match="kbot_backup .* cubo"):
-            authorize(backup, day, bucket, [generation], 0, "cubo")
+    with (
+        connect("kbot_backup") as backup,
+        pytest.raises(errors.InsufficientPrivilege, match=r"kbot_backup .* cubo"),
+    ):
+        authorize(backup, day, bucket, [generation], 0, "cubo")
     with connect("kbot_upload") as upload:
-        with pytest.raises(errors.InsufficientPrivilege, match="kbot_upload .* servidor"):
+        with pytest.raises(errors.InsufficientPrivilege, match=r"kbot_upload .* servidor"):
             authorize(upload, day, server, [generation], 0, "servidor")
         of_bucket = authorize(upload, day, bucket, [generation], 0, "cubo")
         assert of_bucket is not None
@@ -303,10 +305,10 @@ def test_each_service_writes_only_the_deletions_of_its_destination(
         of_server = authorize(backup, day, server, [generation], 0, "servidor")
         assert of_server is not None
         assert backup.execute(has, ("cubo", bucket[0])).fetchone() == (True,)
-        with pytest.raises(errors.InsufficientPrivilege, match="kbot_backup .* cubo"):
+        with pytest.raises(errors.InsufficientPrivilege, match=r"kbot_backup .* cubo"):
             backup.execute(finish, (of_bucket, "borrada"))
     with connect("kbot_upload") as upload:
-        with pytest.raises(errors.InsufficientPrivilege, match="kbot_upload .* servidor"):
+        with pytest.raises(errors.InsufficientPrivilege, match=r"kbot_upload .* servidor"):
             upload.execute(finish, (of_server, "borrada"))
         assert upload.execute(finish, (of_bucket, "borrada")).fetchone() == (1,)
     with connect("kbot_backup") as backup:

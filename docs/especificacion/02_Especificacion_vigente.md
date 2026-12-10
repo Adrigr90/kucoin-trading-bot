@@ -1045,11 +1045,12 @@ Desarrolla F5-E1 del alcance (`10` §4) con D24 y D32 decididos (§7, «Fase 5»
 | `margen_futures` | `cash_reserved:o` $-M$; `futures_margin:p` $+M$ | — | — | 0 |
 | `funding` | `futures_margin:p` $\mp F$; `funding` $\pm F$ | — | — | $\mp F$ |
 | `cierre_futures` ($\pi \ge -M_r$) | `futures_margin:p` $-M_r$; `cash_free` $+(M_r+\pi)$; `realized_pnl` $-\pi$ | — | `futures_margin:p` si es total | $\pi$ |
-| `cierre_con_deficit` ($\pi < -M_r$, D32) | `realized_pnl` $+\lvert\pi\rvert$; `futures_margin:p` $-M_r$; `cash_free` $-\min(cash\_free, \lvert\pi\rvert-M_r)$; `deficit_simulado` $-$el resto | — | `futures_margin:p` si es total | $\pi$ |
+| `cierre_con_deficit` ($\pi < -M_r$, D32) | `realized_pnl` $-\pi$; `futures_margin:p` $-M_r$; `cash_free` $-\min(cash\_free, s)$, con $s = -\pi - M_r$; `deficit_simulado` $-$el resto, que puede ser 0 (RC9 a) | — | `futures_margin:p` si es total | $\pi$ |
 | `liquidacion` | `liquidation_loss` $+M_{rest}$; `futures_margin:p` $-M_{rest}$ | — | `futures_margin:p` | $-M_{rest}$ |
 | `traspaso_polvo` (§5.5.1) | `dust_cost:A` $+r\cdot bid$ (`residual`); `spot_cost:A:p` $-$todo su saldo; `realized_pnl` $-(r\cdot bid - c_r)$ | `dust:A` $+r$ (`residual`); `spot_qty:A:p` $-r$ | las de Spot de $p$ | $r\cdot bid - c_r$ |
 | `venta_polvo` | `cash_free` $+qP$; `dust_cost:A` $-c$; con $f_b$: `fees` $+f_bP$; `realized_pnl` $-((q+f_b)P-c)$, todo `residual` | `dust:A` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | — | como `venta_spot` |
 
+- **El margen puede ser negativo** por el funding (§5.2, «sin suelo en el margen»). Entonces $M_r < 0$ y un cierre con $\pi \ge 0$ puede cumplir $\pi < -M_r$: por eso `realized_pnl` va con su signo, y no siempre al debe.
 - **`cierre_con_deficit` devuelve la marca de incidente** con el importe del déficit. La parada general y la reanudación manual de D32 son efectos de la capa transaccional (F5-E5); el ledger no para nada.
 - **La comisión de una liquidación** va aparte, con `comision` contra `cash_free` (RC3: margen 300 más 0,36 de comisión, total $-300{,}36$).
 - **Moneda de la comisión:** en el simulado, USDT o la moneda base de Spot; en Futures, USDT. Cualquier otra se rechaza, porque no se puede valorar (§5.5, H05).

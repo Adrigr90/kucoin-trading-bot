@@ -195,7 +195,7 @@ VALUES
     ('compra_spot', 'spot_qty', 'posicion', '+', true, false, 'asset,position'),
     ('compra_spot', 'fees_especie', 'posicion', '+', false, false, 'asset'),
     ('venta_spot', 'cash_free', 'posicion', '+', true, false, ''),
-    ('venta_spot', 'spot_cost', 'posicion', '-', true, true, 'asset,position'),
+    ('venta_spot', 'spot_cost', 'posicion', '-', false, true, 'asset,position'),
     ('venta_spot', 'fees', 'posicion', '+', false, false, ''),
     ('venta_spot', 'realized_pnl', 'posicion', '±', false, false, ''),
     ('venta_spot', 'spot_qty', 'posicion', '-', true, true, 'asset,position'),

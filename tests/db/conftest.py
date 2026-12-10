@@ -139,6 +139,27 @@ def fixed_test_days(connect: Callable[..., psycopg.Connection]) -> None:
         create_partitions(conn, min(FIXED_DAYS), max(FIXED_DAYS))
 
 
+@pytest.fixture(autouse=True)
+def no_current_external_copy(connect: Callable[..., psycopg.Connection]) -> Iterator[None]:
+    """Each test ends with no external copy current (02 §13.1, point 4, «E4c-4b», point 2).
+    The base is shared and a test drops the partitions of its days without retiring them:
+    a generation of its own left eligible and current would be left out of the hot copies
+    of later tests by class 2, with no partitions and no Parquet to restore it from."""
+    yield
+    with connect("kbot_archive") as archive:
+        exists = archive.execute(
+            "SELECT to_regclass('market.archive_external_status') IS NOT NULL"
+        ).fetchone()
+        if exists is None or not exists[0]:
+            return
+        archive.execute(
+            "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+            " SELECT g.generation_id, false, 0 FROM market.archive_generations g"
+            " WHERE (SELECT e.vigente FROM market.archive_external_status e"
+            " WHERE e.generation_id = g.generation_id ORDER BY e.id DESC LIMIT 1) IS TRUE"
+        )
+
+
 @pytest.fixture(scope="session")
 def handed_out() -> list[datetime]:
     return []

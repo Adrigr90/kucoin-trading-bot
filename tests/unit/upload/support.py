@@ -243,9 +243,7 @@ def publish(
             manifest.setdefault("particiones", partitions(name[len(local.DAY_PREFIX) :]))
         if name.startswith((local.HOT_PREFIX, local.PREVIA_PREFIX)):
             manifest.setdefault("dias_excluidos", [])
-            manifest.setdefault(
-                "archivo", {"dias_elegibles": [], "generaciones_verificadas_fuera": []}
-            )
+            manifest.setdefault("archivo", {"dias_elegibles": [], "generaciones_vigentes": []})
         return local._finish(directory, temporary, final, manifest)
 
 

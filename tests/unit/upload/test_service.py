@@ -306,7 +306,7 @@ def test_the_service_applies_the_residual_with_an_index_it_rebuilds(tmp_path: Pa
         moment = START + timedelta(hours=hours)
         knowledge = {
             "dias_elegibles": ["2026-11-27"],
-            "generaciones_verificadas_fuera": [verified_outside],
+            "generaciones_vigentes": [verified_outside],
         }
         # From E4c-3 the hot copy leaves an eligible day out by its generation.
         left_out = [{"dia": "2026-11-27", "copia_de_dia": None, "generacion": "G1"}]

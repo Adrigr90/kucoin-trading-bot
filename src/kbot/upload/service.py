@@ -501,7 +501,7 @@ def _knowledge(copies: dict[str, LocalCopy]) -> tuple[set[date], set[str], set[d
     knowledge = manifest.get("archivo") or {}
     try:
         eligible = {date.fromisoformat(d) for d in knowledge.get("dias_elegibles", [])}
-        generations = {str(g) for g in knowledge.get("generaciones_verificadas_fuera", [])}
+        generations = {str(g) for g in knowledge.get("generaciones_vigentes", [])}
         by_generation = {
             date.fromisoformat(item["dia"])
             for item in manifest.get("dias_excluidos", [])

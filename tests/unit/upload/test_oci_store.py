@@ -13,7 +13,13 @@ from typing import Any
 import pytest
 
 from kbot.upload.oci_store import OciStore
-from kbot.upload.store import AlreadyExists, NotFound, StoreError, Transient
+from kbot.upload.store import (
+    AlreadyExists,
+    NotFound,
+    PreconditionFailed,
+    StoreError,
+    Transient,
+)
 
 NONE = object()  # the NoneRetryStrategy of the SDK
 WHEN = datetime(2026, 12, 1, tzinfo=UTC)
@@ -122,6 +128,7 @@ def test_the_listing_asks_for_every_version_page_by_page() -> None:
         time_modified=WHEN,
         time_created=WHEN,
         is_delete_marker=False,
+        etag="e-1",
     )
     client.answers["list_object_versions"] = SimpleNamespace(
         data=SimpleNamespace(items=[item]), next_page="p2"
@@ -133,6 +140,8 @@ def test_the_listing_asks_for_every_version_page_by_page() -> None:
     first, second = (call[2] for call in client.calls)
     assert "page" not in first and second["page"] == "p2"
     assert first["limit"] == 1000 and first["retry_strategy"] is NONE
+    # The ETag of each version: a DELETE conditioned on it («E4c-4b», point 7).
+    assert "etag" in first["fields"].split(",") and versions[0].etag == "e-1"
 
 
 def test_versioning_and_reading_and_deleting() -> None:
@@ -156,3 +165,18 @@ def test_versioning_and_reading_and_deleting() -> None:
         b"".join(chunks)
     store.delete("ns", "a")
     assert all(call[2]["retry_strategy"] is NONE for call in client.calls)
+    assert "if_match" not in client.calls[-1][2]
+
+
+def test_a_conditioned_delete_sends_the_etag_and_a_412_deletes_nothing() -> None:
+    """«E4c-4b», point 7: the DELETE of a sealed-day copy goes with the ETag its
+    intention keeps; a 412 says that other bytes took the name, not a name in use."""
+    client = Client()
+    store = OciStore(client, NONE)
+    store.delete("ns", "dia/x/volcado.age", if_match="e-1")
+    [(method, args, kwargs)] = client.calls
+    assert method == "delete_object" and args == ("ns", "kbot-backups", "dia/x/volcado.age")
+    assert kwargs == {"retry_strategy": NONE, "if_match": "e-1"}
+    client.answers["delete_object"] = ServiceError(412)
+    with pytest.raises(PreconditionFailed):
+        store.delete("ns", "dia/x/volcado.age", if_match="e-1")

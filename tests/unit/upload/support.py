@@ -7,22 +7,37 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
+
 from kbot.backup import local
+from kbot.upload import borrados, durable
 from kbot.upload import budget as budget_module
-from kbot.upload import durable
-from kbot.upload.store import AlreadyExists, NotFound, StoreError, Transient, Version
+from kbot.upload.store import (
+    AlreadyExists,
+    NotFound,
+    PreconditionFailed,
+    StoreError,
+    Transient,
+    Version,
+)
 
 # The permissions of the policy kbot-copias (docs/operacion/copias_object_storage.md):
 # never OBJECT_OVERWRITE nor OBJECT_VERSION_DELETE.
 POLICY = frozenset({"OBJECT_CREATE", "OBJECT_INSPECT", "OBJECT_READ", "OBJECT_DELETE"})
 NAMESPACE = "frxyz"
 START = datetime(2026, 12, 1, 0, 55, tzinfo=UTC)
+
+
+def etag_of(version_id: str) -> str:
+    """The ETag of a version in the fake bucket: one per version, as OCI gives one per
+    upload."""
+    return f"etag-{version_id}"
 
 
 class Forbidden(StoreError):
@@ -97,7 +112,12 @@ class FakeObjectStorage:
         self._need("OBJECT_INSPECT")
         every = [
             Version(
-                name, stored.version_id, len(stored.data or b""), stored.modified, not stored.data
+                name,
+                stored.version_id,
+                len(stored.data or b""),
+                stored.modified,
+                not stored.data,
+                None if stored.data is None else etag_of(stored.version_id),
             )
             for name in sorted(self.objects)
             for stored in reversed(self.objects[name])
@@ -130,11 +150,14 @@ class FakeObjectStorage:
         chunks = [data[i : i + (1 << 20)] for i in range(0, len(data), 1 << 20)] or [b""]
         return stored.version_id, iter(chunks)
 
-    def delete(self, namespace: str, name: str) -> None:
+    def delete(self, namespace: str, name: str, if_match: str | None = None) -> None:
         self._request("DeleteObject", name)
         self._need("OBJECT_DELETE")
-        if self._current(name) is None:
+        current = self._current(name)
+        if current is None:
             raise NotFound(name)
+        if if_match is not None and etag_of(current.version_id) != if_match:
+            raise PreconditionFailed(f"412: {name} is other bytes")
         self._add(name, None)  # versioning: a delete marker, the data stays as a version
 
     # -- what the policy forbids and the service never calls (E4C2-01) ------------------
@@ -199,6 +222,79 @@ class RecordingOps(durable.FileOps):
     def fsync_directory(self, directory: Path) -> None:
         self._step("fsync_directory", directory)
         super().fsync_directory(directory)
+
+
+class BaseDown(Exception):
+    """The base did not answer (psycopg.OperationalError in the service)."""
+
+
+@dataclass
+class FakeDeletions:
+    """The four functions of the deletions of the bucket, in memory («E4c-4b», point 7):
+    what ``authorize_day_copy_deletion`` checks, the intentions and their ends. ``down``
+    holds the operations that fail as a base that does not answer."""
+
+    eligible: set[date] = field(default_factory=set)  # an eligible generation, current
+    current: dict[str, date] = field(default_factory=dict)  # generation → day, current
+    in_progress: bool = False  # a copy en_curso
+    last_published: int = 0  # the greatest number of a copy publicada
+    intentions: list[dict[str, Any]] = field(default_factory=list)
+    ends: dict[int, str] = field(default_factory=dict)
+    calls: list[tuple[str, Any]] = field(default_factory=list)
+    down: set[str] = field(default_factory=set)
+
+    def _call(self, operation: str, argument: Any) -> None:
+        self.calls.append((operation, argument))
+        if operation in self.down:
+            raise psycopg.OperationalError(f"{operation}: the base did not answer")
+
+    def _named(self) -> set[str]:
+        return {name for i in self.intentions for name in i["objects"]}
+
+    def pending(self) -> list[borrados.Pending]:
+        self._call("pending", None)
+        return [
+            borrados.Pending(i["id"], i["day"], tuple(i["objects"]), tuple(i["identities"]))
+            for i in self.intentions
+            if i["id"] not in self.ends
+        ]
+
+    def authorize(
+        self,
+        day: date,
+        objects: Sequence[str],
+        identities: Sequence[str],
+        generations: Sequence[str],
+        last_run: int,
+    ) -> int | None:
+        self._call("authorize", (day, list(objects), list(identities), list(generations), last_run))
+        if self.in_progress or self.last_published > last_run or day not in self.eligible:
+            return None
+        if not generations or any(self.current.get(g) != day for g in generations):
+            return None
+        if self._named() & set(objects):
+            return None
+        intention = len(self.intentions) + 1
+        self.intentions.append(
+            {
+                "id": intention,
+                "day": day,
+                "objects": list(objects),
+                "identities": list(identities),
+                "generations": list(generations),
+                "last_run": last_run,
+            }
+        )
+        return intention
+
+    def end(self, intention: int, result: str) -> None:
+        self._call("end", (intention, result))
+        assert result in borrados.RESULTS
+        self.ends.setdefault(intention, result)
+
+    def has_intent(self, name: str) -> bool:
+        self._call("has_intent", name)
+        return name in self._named()
 
 
 def counter(directory: Path, used: dict[str, int] | None = None) -> Path:

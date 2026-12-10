@@ -1,21 +1,27 @@
 """The upload cycle, every hour at :55 as kbot_upload (02 §13.1, point 4, E4c-2, point 3).
 
-kbot_upload has no role in PostgreSQL: it reads only the copies kbot-backup already
-published, which are encrypted, and vouches for each with the register of its directory,
-as a restore does. One cycle:
+kbot_upload reads only the copies kbot-backup already published, which are encrypted,
+and vouches for each with the register of its directory, as a restore does. Its role in
+PostgreSQL reads no table: it only runs the four functions of the deletions of sealed-day
+copies (``borrados``; «E4c-4b», point 7). One cycle:
 
 1. checks that the versioning of the bucket is on, writes in its state that a listing
    starts, before the request goes out, and lists every version of the bucket, page after
-   page (E4C2-02);
-2. uploads, in this order, the sealed-day copies the bucket lacks, the newest hot copy of
-   the cadence, the newest global objects and the copies taken before an update: each
-   object in one ``PutObject`` of a new name, never in parts (E4C2-01), and only when it
-   fits in the 19 GB of the budget, versions kept by the lifecycle included (E4-D07);
+   page (E4C2-02); then it finishes the intentions of deletion still without an end,
+   before authorizing anything new;
+2. uploads, after asking the base whether any object the copy fixes by class 1, or its own
+   name, has an intention of deletion (the admission), in this order, the sealed-day
+   copies the bucket lacks, the newest hot copy of the cadence, the newest global objects
+   and the copies taken before an update: each object in one ``PutObject`` of a new name,
+   never in parts (E4C2-01), and only when it fits in the 19 GB of the budget, versions
+   kept by the lifecycle included (E4-D07);
 3. reads every uploaded object again and compares its SHA-256 with the register: only
    then the copy is ``verificada_fuera`` in the state;
 4. applies the retention of D25 to the verified copies, and the residual of R-E4-01 to
    the sealed-day copies (``retention``), with an index of the dependencies kept in
-   /srv/kbot/subidas and rebuilt from the manifests in the bucket when it is missing;
+   /srv/kbot/subidas and rebuilt from the manifests in the bucket when it is missing: a
+   sealed-day copy goes only with the intention the base authorizes, and each ``DELETE``
+   is conditioned on the ETag the intention keeps;
 5. writes its state, durably, with the bytes in the bucket, the requests of the last 32
    days and the moment of the last complete upload, which is the RPO against the loss of
    the server.
@@ -37,11 +43,20 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
+
 from kbot.backup import local
-from kbot.upload import durable, retention
+from kbot.upload import borrados, durable, retention
 from kbot.upload import state as upload_state
 from kbot.upload.budget import BudgetExhausted, CounterUnreadable, RequestBudget
-from kbot.upload.store import AlreadyExists, CountedStore, StoreError, Version
+from kbot.upload.store import (
+    AlreadyExists,
+    CountedStore,
+    NotFound,
+    PreconditionFailed,
+    StoreError,
+    Version,
+)
 
 BUDGET_BYTES = 19 * 10**9
 # The hot copies that go to the bucket: those made at an hour of the day divisible by this,
@@ -121,6 +136,8 @@ class Bucket:
     current: dict[str, Version]
     used: int
     ambiguous: set[str] = field(default_factory=set)
+    # Every (name, ETag) of a version that is not a delete marker, current or not.
+    seen: set[tuple[str, str]] = field(default_factory=set)
 
     @classmethod
     def of(cls, versions: list[Version]) -> Bucket:
@@ -143,7 +160,14 @@ class Bucket:
                 current[name] = latest[0]
             elif not any(v.delete_marker for v in latest):
                 ambiguous.add(name)
-        return cls(current, sum(v.size for v in versions if not v.delete_marker), ambiguous)
+        seen = {(v.name, v.etag) for v in versions if not v.delete_marker and v.etag is not None}
+        return cls(current, sum(v.size for v in versions if not v.delete_marker), ambiguous, seen)
+
+    def holds_bytes(self, name: str, etag: str) -> bool:
+        """Whether these very bytes may still be current: the current version with that
+        ETag, or an object whose current version nothing says."""
+        version = self.current.get(name)
+        return (version is not None and version.etag == etag) or name in self.ambiguous
 
     def has(self, copy: str) -> bool:
         return all(name in self.current for name in objects_of(copy))
@@ -176,6 +200,7 @@ class Bucket:
 class Report:
     uploaded: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
+    not_admitted: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -184,6 +209,7 @@ class Uploader:
         self,
         store: CountedStore,
         *,
+        deletions: borrados.Authority,
         backups: Path = local.BACKUP_DIR,
         globals_dir: Path = local.GLOBALS_DIR,
         directory: Path = upload_state.UPLOAD_DIR,
@@ -192,6 +218,7 @@ class Uploader:
         hot_every_hours: int = HOT_UPLOAD_HOURS,
     ) -> None:
         self.store = store
+        self.deletions = deletions
         self.budget: RequestBudget = store.budget
         self.backups = backups
         self.globals_dir = globals_dir
@@ -250,8 +277,11 @@ class Uploader:
         hot = sorted((n for n in verified if n.startswith(local.HOT_PREFIX)), reverse=True)
 
         def restorable(name: str) -> bool:
-            for item in index[name]:
-                dependency = retention.Dependency(**item)
+            try:
+                summary = retention.Summary.of_entry(name, index[name])
+            except (ValueError, KeyError, TypeError):
+                return False
+            for dependency in summary.dependencies:
                 entry = verified.get(dependency.day_copy)
                 if entry is None or None in dependency.identity():
                     return False
@@ -290,8 +320,12 @@ class Uploader:
                 del verified[name]
         self.state["ocupado"] = bucket.used
         self._save()
+        # Before anything new: the intentions without an end (point 7). Without them read,
+        # nothing is authorized in this run.
+        may_authorize = self._finish_deletions(namespace, bucket, report)
 
         copies = local_copies(self.backups, self.globals_dir)
+        self._forget_gone(copies)
         saving = self.budget.saving()
         wanted = self._wanted(copies, verified, saving)
         if saving:
@@ -308,24 +342,42 @@ class Uploader:
             if not self.budget.covers(4):
                 report.errors.append(f"{copy.name}: not enough requests left to upload it")
                 break
+            # The admission, just before the upload and never before the whole run (E4C4-28).
+            if not self._admitted(copy, report):
+                continue
             if self._upload(namespace, copy, bucket, report):
                 report.uploaded.append(copy.name)
         if not saving:
-            self._retention(namespace, bucket, copies, report)
-            # The index must know every retained hot copy for the recoverable point: what
-            # it lacks is read from the manifests in the bucket (E4C2-09).
-            retained = {n for n in self.state["verificadas"] if n.startswith(local.HOT_PREFIX)}
-            self._dependencies(namespace, retained)
+            self._retention(namespace, bucket, copies, report, may_authorize)
+            # The index must know every retained copy, for the recoverable point and for the
+            # backups: what it lacks is read from the manifests in the bucket (E4C2-09).
+            self._dependencies(namespace, _retained(self.state["verificadas"]))
         self.state["ocupado"] = bucket.used
         return not saving
 
     def _wanted(
         self, copies: dict[str, LocalCopy], verified: dict[str, Any], saving: bool
     ) -> list[LocalCopy]:
+        intended = set(self.state.get("con_intencion", []))
+        refused = set(self.state.get("no_admitidas", []))
+
         def missing(prefix: str) -> list[LocalCopy]:
             return [
-                c for n, c in sorted(copies.items()) if c.prefix == prefix and n not in verified
+                c
+                for n, c in sorted(copies.items())
+                if c.prefix == prefix
+                and n not in verified
+                and n not in refused
+                and not intended & set(objects_of(n))
             ]
+
+        def after_refused(found: list[LocalCopy]) -> list[LocalCopy]:
+            """A copy that was not admitted is replaced by the next ones, never by an
+            older one of its class."""
+            newest = max(
+                (n for n in refused if found and n.startswith(found[0].prefix)), default=""
+            )
+            return [c for c in found if c.name > newest]
 
         # A day already eligible is not uploaded again: its copy may just have left the bucket.
         eligible, _, _ = _knowledge(copies)
@@ -339,7 +391,7 @@ class Uploader:
         uploaded_hot = [n for n in verified if n.startswith(local.HOT_PREFIX)]
         cadence = [
             c
-            for c in missing(local.HOT_PREFIX)
+            for c in after_refused(missing(local.HOT_PREFIX))
             if retention.copy_time(c.name, local.HOT_PREFIX).hour % self.hot_every_hours == 0
         ]
         if cadence and (not uploaded_hot or cadence[-1].name > max(uploaded_hot)):
@@ -350,7 +402,7 @@ class Uploader:
             not uploaded_globals or newest_globals[0].name > max(uploaded_globals)
         ):
             wanted += newest_globals
-        wanted += missing(local.PREVIA_PREFIX)[-retention.PREVIA :]
+        wanted += after_refused(missing(local.PREVIA_PREFIX))[-retention.PREVIA :]
         return wanted
 
     def _upload(self, namespace: str, copy: LocalCopy, bucket: Bucket, report: Report) -> bool:
@@ -396,14 +448,19 @@ class Uploader:
             entry["particiones"] = upload_state.partitions_digest(copy.manifest["particiones"])
         self.state["verificadas"][copy.name] = entry
         self._save()
-        if copy.prefix == local.HOT_PREFIX:
+        if copy.prefix in (local.HOT_PREFIX, local.PREVIA_PREFIX):
             index = self._load_index() or {}
-            index[copy.name] = [d.__dict__ for d in retention.dependencies_of(copy.manifest)]
+            index[copy.name] = retention.summary_of(copy.manifest).entry()
             self._save_index(index)
         return True
 
     def _retention(
-        self, namespace: str, bucket: Bucket, copies: dict[str, LocalCopy], report: Report
+        self,
+        namespace: str,
+        bucket: Bucket,
+        copies: dict[str, LocalCopy],
+        report: Report,
+        may_authorize: bool,
     ) -> None:
         verified: dict[str, dict[str, Any]] = self.state["verificadas"]
         hot = [
@@ -434,50 +491,178 @@ class Uploader:
         }
         for copy in sorted(leftovers):
             self._delete(namespace, copy, bucket, report)
-        self._day_copies(namespace, bucket, copies, report)
+        if may_authorize:
+            self._day_copies(namespace, bucket, copies, report)
 
     def _day_copies(
         self, namespace: str, bucket: Bucket, copies: dict[str, LocalCopy], report: Report
     ) -> None:
-        """The residual of R-E4-01: a sealed-day copy goes only when its day is eligible and
-        every retained copy that relies on it can be restored without it. And only once the
-        newest hot copy already leaves the day out without it, by its generation: otherwise
-        the next hot copies would carry the day again until it leaves PostgreSQL."""
+        """The residual of R-E4-01 with the authorization of the base («E4c-4b», point 7).
+        A sealed-day copy *S* of a day *D* is a candidate only when *D* is eligible and the
+        newest hot copy already leaves *D* out by its generation: otherwise the next hot
+        copies would carry the day again. Its backups come from every copy examined: the
+        retained ones in the bucket, by the index, and the published ones of the register;
+        the greatest number among them is ``p_last_run`` (E4C4-29). The base decides; with
+        its intention committed, *S* counts as deleted, and each ``DELETE`` goes with the
+        ETag the intention keeps."""
         verified: dict[str, dict[str, Any]] = self.state["verificadas"]
         days = sorted(n for n in verified if n.startswith(local.DAY_PREFIX))
         eligible, generations, by_generation = _knowledge(copies)
         if not days or not (eligible & by_generation):
             return
-        retained = {n for n in verified if n.startswith(local.HOT_PREFIX)}
-        dependencies = self._dependencies(namespace, retained)
+        summaries = self._dependencies(namespace, _retained(verified))
+        for name, copy in copies.items():
+            if copy.prefix in (local.HOT_PREFIX, local.PREVIA_PREFIX):
+                try:
+                    summaries[name] = retention.summary_of(copy.manifest)
+                except (ValueError, KeyError, TypeError) as error:
+                    report.errors.append(f"{name}: its manifest says no backups ({error})")
+                    return  # a copy not examined could rely on any of them
+        examined = list(summaries.values())
+        last_run = retention.last_run(examined)
         for name in days:
             day = date.fromisoformat(name[len(local.DAY_PREFIX) :])
-            if day not in by_generation:
+            if day not in by_generation or day not in eligible:
                 continue
-            if retention.day_copy_may_go(name, day, dependencies, retained, eligible, generations):
-                self._delete(namespace, name, bucket, report)
+            found = retention.backups(name, day, examined)
+            if not found or not found <= generations:
+                continue  # the base would refuse it: no request is spent
+            objects = objects_of(name)
+            identities = [
+                version.etag if (version := bucket.current.get(o)) is not None else None
+                for o in objects
+            ]
+            if any(i is None for i in identities):
+                continue
+            if not self.budget.covers(len(objects)):
+                report.errors.append(f"{name}: not enough requests left to delete it")
+                return
+            try:
+                intention = self.deletions.authorize(
+                    day, objects, [str(i) for i in identities], sorted(found), last_run
+                )
+            except (psycopg.Error, ValueError) as error:
+                report.errors.append(f"{name}: the base did not answer for its deletion: {error}")
+                return
+            if intention is None:
+                continue
+            # From the intention on, S counts as deleted, however the requests end.
+            verified.pop(name, None)
+            self._remember_intention(objects)
+            self._send_deletes(namespace, objects, [str(i) for i in identities], bucket)
+            report.deleted.append(name)
 
-    def _dependencies(self, namespace: str, retained: set[str]) -> list[retention.Dependency]:
-        """The index of the dependencies of the retained hot copies; whatever it lacks is
-        read again from the manifests in the bucket."""
+    def _finish_deletions(self, namespace: str, bucket: Bucket, report: Report) -> bool:
+        """Every intention without an end, before anything new is authorized: the
+        ``DELETE`` of each object still there with its identity, the manifest first, and
+        the end once a listing shows none of them. Whether the intentions were read."""
+        try:
+            pending = self.deletions.pending()
+        except (psycopg.Error, ValueError) as error:
+            report.errors.append(f"the pending deletions could not be read: {error}")
+            return False
+        for intention in pending:
+            self._remember_intention(intention.objects)
+            for name in intention.objects:
+                copy = copy_of(name)
+                if copy is not None:
+                    self.state["verificadas"].pop(copy, None)
+            self._save()
+            pairs = list(zip(intention.objects, intention.identities, strict=True))
+            if any(bucket.holds_bytes(name, identity) for name, identity in pairs):
+                self._send_deletes(
+                    namespace, list(intention.objects), list(intention.identities), bucket
+                )
+                continue  # the next listing says whether they are gone
+            result = "borrada" if any(pair in bucket.seen for pair in pairs) else "no_existia"
+            try:
+                self.deletions.end(intention.id, result)
+            except (psycopg.Error, ValueError) as error:
+                report.errors.append(f"intention {intention.id}: its end was not recorded: {error}")
+                return False
+        return True
+
+    def _send_deletes(
+        self, namespace: str, objects: list[str], identities: list[str], bucket: Bucket
+    ) -> None:
+        """The ``DELETE`` of each object that may still be those bytes, the manifest first,
+        each conditioned on its ETag: a retry never reaches other bytes with that name."""
+        pairs = sorted(
+            zip(objects, identities, strict=True), key=lambda p: not p[0].endswith(local.MANIFEST)
+        )
+        for name, identity in pairs:
+            if not bucket.holds_bytes(name, identity):
+                continue
+            with contextlib.suppress(NotFound, PreconditionFailed):
+                self.store.delete(namespace, name, if_match=identity)
+            bucket.current.pop(name, None)
+            bucket.ambiguous.discard(name)
+
+    def _remember_intention(self, objects: tuple[str, ...] | list[str]) -> None:
+        """An intention is never undone: its names are never uploaded again."""
+        known = set(self.state.get("con_intencion", []))
+        if not set(objects) <= known:
+            self.state["con_intencion"] = sorted(known | set(objects))
+            self._save()
+
+    def _admitted(self, copy: LocalCopy, report: Report) -> bool:
+        """The admission (E4C4-28, fifth review): a sealed-day copy whose name has an
+        intention, or a copy that fixes by class 1 an object with one, never goes up. A
+        refused hot copy or copy before an update stays in ``no_admitidas``, and the next
+        ones replace it. Without an answer of the base, the copy waits."""
+        if copy.prefix == local.GLOBALS_PREFIX:
+            return True
+        if copy.prefix == local.DAY_PREFIX:
+            names = set(objects_of(copy.name))
+        else:
+            names = set()
+            for dependency in retention.dependencies_of(copy.manifest):
+                names |= set(objects_of(dependency.day_copy))
+                names |= {n for n in (dependency.objeto, dependency.objeto_manifiesto) if n}
+        try:
+            with_intention = sorted(n for n in names if self.deletions.has_intent(n))
+        except (psycopg.Error, ValueError) as error:
+            report.errors.append(f"{copy.name}: the base did not say whether it may go up: {error}")
+            return False
+        if not with_intention:
+            return True
+        if copy.prefix == local.DAY_PREFIX:
+            self._remember_intention(with_intention)
+        else:
+            self.state["no_admitidas"] = sorted({*self.state.get("no_admitidas", []), copy.name})
+            self._save()
+            report.not_admitted.append(copy.name)
+        return False
+
+    def _forget_gone(self, copies: dict[str, LocalCopy]) -> None:
+        """A refused copy that left the register no longer needs remembering."""
+        refused = self.state.get("no_admitidas", [])
+        kept = [n for n in refused if n in copies]
+        if kept != refused:
+            self.state["no_admitidas"] = kept
+            self._save()
+
+    def _dependencies(self, namespace: str, retained: set[str]) -> dict[str, retention.Summary]:
+        """The index of the retained hot copies and copies before an update: their numbers,
+        their class-1 dependencies and their class-2 days. Whatever it lacks, or holds in a
+        form of before «E4c-4b» or E4C2-09, is read again from the manifests in the bucket."""
         index = self._load_index() or {}
+        summaries: dict[str, retention.Summary] = {}
         changed = False
-        incomplete = {
-            name
-            for name, items in index.items()
-            if any("sha256" not in item for item in items)  # an index of before E4C2-09
-        }
-        for name in sorted((retained - set(index)) | (incomplete & retained)):
-            content, _ = self.store.read_bytes(namespace, objects_of(name)[1])
-            manifest = json.loads(content)
-            index[name] = [d.__dict__ for d in retention.dependencies_of(manifest)]
-            changed = True
+        for name in sorted(retained):
+            try:
+                summaries[name] = retention.Summary.of_entry(name, index.get(name))
+            except (ValueError, KeyError, TypeError):
+                content, _ = self.store.read_bytes(namespace, objects_of(name)[1])
+                summaries[name] = retention.summary_of(json.loads(content))
+                index[name] = summaries[name].entry()
+                changed = True
         for name in set(index) - retained:
             del index[name]
             changed = True
         if changed:
             self._save_index(index)
-        return [retention.Dependency(**item) for name in sorted(retained) for item in index[name]]
+        return summaries
 
     def _delete(self, namespace: str, copy: str, bucket: Bucket, report: Report) -> None:
         for name in objects_of(copy):
@@ -489,11 +674,15 @@ class Uploader:
         report.deleted.append(copy)
 
 
+def _retained(verified: dict[str, dict[str, Any]]) -> set[str]:
+    """The retained copies whose manifests can leave days out: hot and before an update."""
+    return {n for n in verified if n.startswith((local.HOT_PREFIX, local.PREVIA_PREFIX))}
+
+
 def _knowledge(copies: dict[str, LocalCopy]) -> tuple[set[date], set[str], set[date]]:
-    """What the newest hot copy read in its snapshot, since kbot_upload has no access to
-    the database: the eligible days, the generations verified outside, and the days it
-    left out without a sealed-day copy, by their generation (alternative 2 of point 4,
-    which stage E4c-3 brings)."""
+    """What the newest hot copy read in its snapshot: the days eligible with their external
+    copy current, the generations with their external copy current, and the days it left
+    out by their generation (class 2). It only spares requests: the base decides."""
     hot = sorted(n for n in copies if n.startswith(local.HOT_PREFIX))
     if not hot:
         return set(), set(), set()

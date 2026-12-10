@@ -4,8 +4,10 @@ point 4, E4c-2, points 2, 3 and 5).
 ``ObjectStore`` is the whole surface the service uses, and each method is exactly one
 request: the namespace, the versioning of the bucket, one page of the listing of every
 version, one ``PutObject`` of a new name (never in parts, E4C2-01), one ``GetObject`` and
-one ``DeleteObject``. ``oci_store.OciStore`` implements it with the SDK of Oracle; the
-tests use a fake one in memory with the versioning and the permissions of the policy.
+one ``DeleteObject``, conditioned on the ETag of the object when it is a sealed-day copy
+with an intention of deletion («E4c-4b», point 7). ``oci_store.OciStore`` implements it
+with the SDK of Oracle; the tests use a fake one in memory with the versioning and the
+permissions of the policy.
 
 ``CountedStore`` reserves every request in the budget before sending it, every page and
 every retry included, and retries only a transient failure (E4C2-03).
@@ -44,6 +46,11 @@ class NotFound(StoreError):
     """The object does not exist (404)."""
 
 
+class PreconditionFailed(StoreError):
+    """A ``DeleteObject`` with ``If-Match`` found other bytes under the name (412): it
+    deletes nothing («E4c-4b», point 7)."""
+
+
 @dataclass(frozen=True)
 class Version:
     """One version of an object, as the listing of every version gives it."""
@@ -53,6 +60,9 @@ class Version:
     size: int
     modified: datetime
     delete_marker: bool
+    # What identifies the bytes of this version: a DELETE conditioned on it never
+    # reaches other bytes with the same name («E4c-4b», point 7).
+    etag: str | None = None
 
 
 class ObjectStore(Protocol):
@@ -68,7 +78,7 @@ class ObjectStore(Protocol):
 
     def read(self, namespace: str, name: str) -> tuple[str | None, Iterator[bytes]]: ...
 
-    def delete(self, namespace: str, name: str) -> None: ...
+    def delete(self, namespace: str, name: str, if_match: str | None = None) -> None: ...
 
 
 class CountedStore:
@@ -128,5 +138,5 @@ class CountedStore:
 
         return self._call(read)
 
-    def delete(self, namespace: str, name: str) -> None:
-        self._call(lambda: self._store.delete(namespace, name))
+    def delete(self, namespace: str, name: str, if_match: str | None = None) -> None:
+        self._call(lambda: self._store.delete(namespace, name, if_match))

@@ -20,6 +20,7 @@ from tests.unit.upload.support import (
     NAMESPACE,
     START,
     Clock,
+    FakeDeletions,
     FakeObjectStorage,
     Forbidden,
     counter,
@@ -48,12 +49,14 @@ class Setup:
         for directory in (self.backups, self.globals_dir, self.uploads):
             directory.mkdir(parents=True, exist_ok=True)
         self.storage = FakeObjectStorage(clock=self.clock, **fake)  # type: ignore[arg-type]
+        self.deletions = FakeDeletions()
         counter(self.uploads, used)
         self.budget = RequestBudget(self.uploads / "peticiones.json", clock=self.clock)
 
     def uploader(self, hot_every_hours: int = 1) -> service.Uploader:
         return service.Uploader(
             CountedStore(self.storage, self.budget),
+            deletions=self.deletions,
             backups=self.backups,
             globals_dir=self.globals_dir,
             directory=self.uploads,
@@ -266,18 +269,30 @@ def test_the_retention_keeps_the_first_of_each_day_and_week_over_30_days() -> No
     assert len(keep) == 11  # the Monday of the last week is daily and weekly at once
 
 
-def test_a_sealed_day_copy_goes_only_when_the_copies_that_rely_on_it_can_do_without_it() -> None:
-    """The acceptance case of the residual of R-E4-01: a retained hot copy H fixes S and
-    G1. With G2 eligible and G1 not, S stays until H expires; with G1 verified, it goes."""
+def test_the_backups_of_a_sealed_day_copy_are_the_generations_the_copies_rely_on() -> None:
+    """«E4c-4b», point 7 (E4C4-25): the backups of S are the generations of its day that
+    the copies leaving the day out by class 2 fix, and, of each copy that fixes S by class
+    1, the generation its own manifest gives; a copy that fixes S without one keeps it."""
     day = date(2026, 11, 27)
-    h = retention.Dependency(copy="caliente-H", day_copy="dia-2026-11-27", generation="G1")
-    may_go = retention.day_copy_may_go
-    assert not may_go("dia-2026-11-27", day, [h], {"caliente-H"}, set(), {"G1"})
-    assert not may_go("dia-2026-11-27", day, [h], {"caliente-H"}, {day}, {"G2"})
-    assert may_go("dia-2026-11-27", day, [h], {"caliente-H"}, {day}, {"G1"})
-    assert may_go("dia-2026-11-27", day, [h], set(), {day}, {"G2"})  # H expired
-    no_generation = retention.Dependency("caliente-H", "dia-2026-11-27", None)
-    assert not may_go("dia-2026-11-27", day, [no_generation], {"caliente-H"}, {day}, {"G1"})
+    h = retention.Summary(
+        "caliente-H",
+        4,
+        (retention.Dependency("caliente-H", "dia-2026-11-27", "G1"),),
+        (),
+    )
+    k = retention.Summary("caliente-K", 9, (), (("2026-11-27", "G2"), ("2026-11-28", "G3")))
+    assert retention.backups("dia-2026-11-27", day, [h, k]) == {"G1", "G2"}
+    assert retention.backups("dia-2026-11-27", day, [k]) == {"G2"}  # H expired
+    no_generation = retention.Summary(
+        "caliente-N", 5, (retention.Dependency("caliente-N", "dia-2026-11-27", None),), ()
+    )
+    assert retention.backups("dia-2026-11-27", day, [h, k, no_generation]) is None
+    assert retention.last_run([h, k, no_generation]) == 9
+    assert retention.last_run([retention.Summary("caliente-old", None, (), ())]) == 0
+    # The entry of the index keeps all of it, and an entry of before E4c-4b is read again.
+    assert retention.Summary.of_entry("caliente-K", k.entry()) == k
+    with pytest.raises(ValueError, match="before E4c-4b"):
+        retention.Summary.of_entry("caliente-H", [h.dependencies[0].__dict__])
 
 
 def test_the_service_applies_the_residual_with_an_index_it_rebuilds(tmp_path: Path) -> None:
@@ -286,6 +301,9 @@ def test_the_service_applies_the_residual_with_an_index_it_rebuilds(tmp_path: Pa
     dependencies is lost and rebuilt from the manifest of H in the bucket; once G1 is
     verified outside, S leaves the bucket."""
     s = Setup(tmp_path)
+    # The base: the day eligible, G1 and G2 of the day with their external copy current.
+    s.deletions.eligible = {date(2026, 11, 27)}
+    s.deletions.current = {"G1": date(2026, 11, 27), "G2": date(2026, 11, 27)}
     day_copy = publish(s.backups, "dia-2026-11-27", b"day")
     dependency = {
         "dia": "2026-11-27",
@@ -299,7 +317,13 @@ def test_the_service_applies_the_residual_with_an_index_it_rebuilds(tmp_path: Pa
     index = json.loads((s.uploads / upload_state.DEPENDENCIES).read_text(encoding="utf-8"))
     no_identity = dict.fromkeys(upload_state.IDENTITY[:4])  # the test fixes only the name
     assert index == {
-        h: [{"copy": h, "day_copy": "dia-2026-11-27", "generation": "G1", **no_identity}]
+        h: {
+            "numero_copia": None,
+            "dependencias": [
+                {"copy": h, "day_copy": "dia-2026-11-27", "generation": "G1", **no_identity}
+            ],
+            "clase2": [],
+        }
     }
 
     def cycle(hours: int, verified_outside: str, by_generation: bool = True) -> None:
@@ -331,7 +355,15 @@ def test_the_service_applies_the_residual_with_an_index_it_rebuilds(tmp_path: Pa
     assert f"caliente/{h}/{local.MANIFEST}" in s.storage.sent("GetObject")[-3:]
     assert "dia/dia-2026-11-27/volcado.age" not in s.storage.current_names()
     assert "dia-2026-11-27" not in s.state()["verificadas"]  # type: ignore[operator]
+    # The intention keeps the backups and the ETags of the last listing, and the DELETEs
+    # went with them, the manifest first.
+    [intention] = s.deletions.intentions
+    assert intention["generations"] == ["G1"] and intention["day"] == date(2026, 11, 27)
+    dump, manifest = service.objects_of("dia-2026-11-27")
+    assert intention["objects"] == [dump, manifest]
+    assert s.storage.sent("DeleteObject")[-2:] == [manifest, dump]
     cycle(4, "G1")  # the local copy of an eligible day is never uploaded again
+    assert s.deletions.ends == {1: "borrada"}  # the next listing showed both gone
     assert s.storage.sent("PutObject").count("dia/dia-2026-11-27/volcado.age") == 1
 
 

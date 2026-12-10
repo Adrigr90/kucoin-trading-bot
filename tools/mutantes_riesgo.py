@@ -22,7 +22,9 @@ group, nested or not, is only their container. The outcomes:
   ``XPASS(strict)``, a failed collection), pytest ended with anything but 0 or 1, or the run's
   close is missing or does not match: the plugin writes it last, with pytest's exit status and
   its count of failing reports, so a run cut short (``os._exit``, a crash) or with a failure
-  left unwritten measures nothing (F4E3-22, fourth review).
+  left unwritten measures nothing (F4E3-22, fourth review). Neither does a run that was
+  interrupted (``pytest.exit``, also with 0), that collected no test, that did not take every
+  collected test to its teardown, or that ended with 0 and failures written (fifth review).
 
 The tool ends with 2 if any measure is an ``ERROR``, with 1 if a mutant escapes both measures or
 the traces do not catch it with its own rule, and with 0 otherwise.
@@ -349,6 +351,18 @@ def classify(returncode: int, stdout: str, failures: list[Failure], rule: str, h
         return Measure(
             "ERROR", (), f"pytest contó {end['fallos']} fallos y hay {len(failures)} anotados"
         )
+    if end["interrumpida"]:
+        return Measure("ERROR", (), f"pytest se interrumpió y terminó con {returncode}")
+    if end["recogidas"] == 0:
+        return Measure("ERROR", (), "pytest no recogió ninguna prueba")
+    if end["terminadas"] != end["recogidas"]:
+        return Measure(
+            "ERROR",
+            (),
+            f"pytest llevó {end['terminadas']} de {end['recogidas']} pruebas hasta el final",
+        )
+    if returncode == 0 and failures:
+        return Measure("ERROR", (), f"pytest terminó con 0 y hay {len(failures)} fallos anotados")
     if returncode == 0:
         return Measure("ESCAPA", (), "")
     if returncode != 1:

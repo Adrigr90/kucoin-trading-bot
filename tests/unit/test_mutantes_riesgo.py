@@ -6,8 +6,10 @@ every failing report written measures anything."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -29,9 +31,23 @@ def failure(test: str, *causes: tuple[str, str], phase: str = "call") -> tool.Fa
     }
 
 
+def close(returncode: int, failures: int, tests: int = 1, **changes: object) -> tool.Failure:
+    """The close of a whole run: every collected test reached its teardown."""
+    line: tool.Failure = {
+        "fin": True,
+        "estado": returncode,
+        "fallos": failures,
+        "recogidas": tests,
+        "terminadas": tests,
+        "interrumpida": False,
+    }
+    return {**line, **changes}
+
+
 def closed(returncode: int, failures: list[tool.Failure]) -> list[tool.Failure]:
     """The lines of a run that ended with ``returncode``, its close after ``failures``."""
-    return [*failures, {"fin": True, "estado": returncode, "fallos": len(failures)}]
+    tests = max(1, len({line["test"] for line in failures}))
+    return [*failures, close(returncode, len(failures), tests)]
 
 
 @pytest.mark.parametrize(
@@ -62,7 +78,7 @@ def test_each_outcome(returncode, failures, how, outcome, rules) -> None:
 
 
 CAUGHT = [failure("test_trace_g5", RULE_G5)]
-END = {"fin": True, "estado": 1, "fallos": 1}
+END = close(1, 1)
 
 
 @pytest.mark.parametrize(
@@ -75,6 +91,12 @@ END = {"fin": True, "estado": 1, "fallos": 1}
         (1, [*CAUGHT, {**END, "estado": 0}]),  # the close and pytest disagree on the end
         (1, [*CAUGHT, {**END, "fallos": 2}]),  # a failing report that was not written
         (1, [*CAUGHT, *CAUGHT, END]),  # a line written twice
+        # the fifth review: a run that did not run whole, whatever its exit status
+        (0, [*CAUGHT, close(0, 1)]),  # pytest.exit(returncode=0) after a failure
+        (0, [close(0, 0, 0, interrumpida=True)]),  # pytest.exit before any test
+        (1, [*CAUGHT, close(1, 1, interrumpida=True)]),  # interrupted after a rule
+        (0, [close(0, 0, 0)]),  # nothing collected
+        (1, [*CAUGHT, close(1, 1, 2, terminadas=1)]),  # a collected test never ended
     ],
 )
 def test_a_run_without_its_close_or_with_another_count_measures_nothing(
@@ -137,9 +159,17 @@ def _real_pytest(tmp_path: Path, raised: str) -> tuple[int, str, list[tool.Failu
     return _real_pytest_on(tmp_path, TEST_FILE.format(raised=raised))
 
 
-def _real_pytest_on(tmp_path: Path, source: str) -> tuple[int, str, list[tool.Failure]]:
-    """What a real pytest, with the tool's plugin, writes for the test file ``source``."""
+def _real_pytest_on(
+    tmp_path: Path, source: str, conftest: str | None = None
+) -> tuple[int, str, list[tool.Failure]]:
+    """What a real pytest, with the tool's plugin, writes for the test file ``source``.
+
+    The child pytest has its own empty configuration in ``tmp_path``, which is also its root,
+    so its test ids do not depend on where ``tmp_path`` is (F4E3-27)."""
     (tmp_path / "test_causa.py").write_text(source, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    if conftest is not None:
+        (tmp_path / "conftest.py").write_text(conftest, encoding="utf-8")
     written = tmp_path / "causas.jsonl"
     path = os.pathsep.join(p for p in (str(REPO), os.environ.get("PYTHONPATH")) if p)
     done = subprocess.run(
@@ -154,6 +184,10 @@ def _real_pytest_on(tmp_path: Path, source: str) -> tuple[int, str, list[tool.Fa
             "no:randomly",
             "-p",
             tool.PLUGIN,
+            "-c",
+            "pytest.ini",
+            "--rootdir",
+            ".",
             "test_causa.py",
         ],
         capture_output=True,
@@ -285,12 +319,57 @@ def test_a_real_run_with_a_failure_beside_the_rule_or_cut_short_measures_nothing
     assert target.read_bytes() == b"value = 1\n"
 
 
-def test_a_real_xpass_is_written_without_causes(tmp_path: Path) -> None:
-    returncode, stdout, lines = _real_pytest_on(
-        tmp_path, "import pytest\n\n\n" + XPASS.format(name="a")
-    )
+@pytest.mark.parametrize("inside", [False, True], ids=["fuera", "dentro_del_repositorio"])
+def test_a_real_xpass_is_written_without_causes(tmp_path: Path, inside: bool) -> None:
+    # F4E3-27: the same ids with the temporary folder outside the repository and inside it
+    where = Path(tempfile.mkdtemp(dir=REPO, prefix=".kbot-causas-")) if inside else tmp_path
+    try:
+        returncode, stdout, lines = _real_pytest_on(
+            where, "import pytest\n\n\n" + XPASS.format(name="a")
+        )
+    finally:
+        if inside:
+            shutil.rmtree(where)
     assert returncode == 1, stdout
-    assert lines == [
-        {"test": "test_causa.py::test_a", "fase": "call", "causas": []},
-        {"fin": True, "estado": 1, "fallos": 1},
-    ]
+    assert lines == [{"test": "test_causa.py::test_a", "fase": "call", "causas": []}, close(1, 1)]
+
+
+# the fifth review of F4E3-22: pytest.exit with 0 after a defect, and before any test runs (in a
+# hook of the collection, so the test file itself is collected whole)
+PASSING = "def test_a():\n    pass\n"
+EXITS = {
+    "defecto_y_salida_0": (
+        'import pytest\n\n\ndef test_a():\n    raise TypeError("defecto")\n\n\n'
+        'def test_b():\n    pytest.exit("fin", returncode=0)\n',
+        None,
+    ),
+    "salida_0_antes_de_las_pruebas": (
+        PASSING,
+        "import pytest\n\n\ndef pytest_collection_finish(session):\n"
+        '    pytest.exit("antes", returncode=0)\n',
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "conftest"), EXITS.values(), ids=EXITS.keys())
+def test_a_real_exit_with_0_measures_nothing_even_beside_a_good_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, conftest: str | None
+) -> None:
+    run = _real_pytest_on(tmp_path, source, conftest)
+    returncode, stdout, lines = run
+    assert returncode == 0, stdout
+    assert lines[-1]["interrumpida"] is True
+    assert tool.classify(*run, "G5", "azar").outcome == "ERROR"
+    trace = (1, "", closed(1, [failure("test_trace_g5", RULE_G5)]))
+    target = tmp_path / "modulo.py"
+    target.write_bytes(b"value = 1\n")
+    mutant = tool.Mutant("prueba", "G5", (tool.Edit(target, "value = 1\n", "value = 2\n"),))
+    monkeypatch.setattr(tool, "MUTANTS", (mutant,))
+    monkeypatch.setattr(
+        tool,
+        "_run",
+        lambda selection, examples, stats: trace if "not TestGateStates" in selection else run,
+    )
+    # the traces catch it with its rule, and still the tool ends with 2
+    assert tool.main(["--how", "fijas,azar"]) == 2
+    assert target.read_bytes() == b"value = 1\n"

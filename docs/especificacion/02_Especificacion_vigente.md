@@ -2261,7 +2261,7 @@ Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisió
 - **No ejecuta órdenes ni stops:** eso es el simulador de la F5.
 - **No fija los valores de los parámetros:** eso es F4-E4.
 
-#### 6.10.12 Implementado en F4-E3 [código del 5 dic 2026, rama `fase-4-e3`. Primera revisión del código en `1bce718`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-16 a F4E3-24, corregidos abajo. Segunda revisión en `5c7b4c2`: APROBABLE CON CORRECCIONES DE CÓDIGO, con seis resueltos, los residuales de F4E3-16, F4E3-20 y F4E3-22 y los nuevos F4E3-25 y F4E3-26, corregidos abajo. Tercera revisión en `c09568e`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-16, F4E3-20 y F4E3-25 resueltos y los residuales de F4E3-22 y F4E3-26, corregidos abajo. Cuarta revisión en `4660d7a`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-26 resuelto y un residual de F4E3-22, corregido abajo. Quinta revisión: pendiente; nivel a fondo]
+#### 6.10.12 Implementado en F4-E3 [código del 5 dic 2026, rama `fase-4-e3`. Primera revisión del código en `1bce718`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-16 a F4E3-24, corregidos abajo. Segunda revisión en `5c7b4c2`: APROBABLE CON CORRECCIONES DE CÓDIGO, con seis resueltos, los residuales de F4E3-16, F4E3-20 y F4E3-22 y los nuevos F4E3-25 y F4E3-26, corregidos abajo. Tercera revisión en `c09568e`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-16, F4E3-20 y F4E3-25 resueltos y los residuales de F4E3-22 y F4E3-26, corregidos abajo. Cuarta revisión en `4660d7a`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-26 resuelto y un residual de F4E3-22, corregido abajo. Quinta revisión en `4242b18`: APROBABLE CON CORRECCIONES DE CÓDIGO, con un residual de F4E3-22 y F4E3-27, corregidos abajo. Sexta revisión: pendiente; nivel a fondo]
 
 **Dónde:**
 - `src/kbot/risk/states.py`: `RiskState`, `OwnerAction`, `evaluar`, los bloqueos, el corte, las acciones del propietario y los efectos.
@@ -2320,35 +2320,35 @@ Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisió
 - **En la CI** corren 30 ejemplos de hasta 50 pasos (`KBOT_GATE_EXAMPLES`) y las 21 trazas.
 - **Lo que alcanza la búsqueda con el código bueno.** Medido en una ejecución de 1000 ejemplos sin ningún fallo (y 44 descartados), con `--hypothesis-show-statistics`, sobre el código de la cuarta ronda, como porcentaje de ejemplos en que aparece: el 2 % que empieza, 16,19 %; `HALT_DD` que empieza, 6,13 %; una alerta de liquidación, 14,66 %; una entrada reducida por B2, 2,01 %; una entrada rechazada por `sin_capacidad_b2`, 0,77 %; y por `halt_dd`, 3,26 %.
 
-**Los mutantes** (`python -m tools.mutantes_riesgo --repeat 3 --examples 300`, del 9 dic 2026 a las 23:41 al 10 dic a las 00:48 UTC, sobre el código de la quinta ronda, con las causas y el cierre de cada ejecución escritos por `tools/mutantes_causas.py`). Son los 19 de §6.10.8 y tres de la primera revisión del código (F4E3-17, F4E3-18 y F4E3-21). Cada mutante se mide aparte: por las 21 trazas fijas y por tres búsquedas aleatorias de 300 ejemplos, cada una con su base de Hypothesis vacía y sin reducir el ejemplo que falla. Solo cuenta un fallo por reglas G (F4E3-22). La tabla da las reglas que fallaron y, en la búsqueda, el ejemplo de la fase de generación en que falló:
+**Los mutantes** (`python -m tools.mutantes_riesgo --repeat 3 --examples 300`, el 10 dic 2026 de 02:04 a 04:06 UTC, sobre el código de la sexta ronda, con las causas y el cierre de cada ejecución escritos por `tools/mutantes_causas.py`). Son los 19 de §6.10.8 y tres de la primera revisión del código (F4E3-17, F4E3-18 y F4E3-21). Cada mutante se mide aparte: por las 21 trazas fijas y por tres búsquedas aleatorias de 300 ejemplos, cada una con su base de Hypothesis vacía y sin reducir el ejemplo que falla. Solo cuenta un fallo por reglas G (F4E3-22). La tabla da las reglas que fallaron y, en la búsqueda, el ejemplo de la fase de generación en que falló:
 
 | Mutante | Regla | Trazas fijas | Búsqueda aleatoria |
 |---|---|---|---|
-| Aprobar entradas con `limite_diario` | G1 | 1 traza: G1, G10 y G15 | 3 de 3, por G15 (80, 63 y 212) |
-| Saltarse el presupuesto $Cap_{B2}$ | G2 | 1 traza: G2 y G15 | 2 de 3, por G2 y G15 (26 y 118) |
-| No mirar D20 | G3 | 1 traza: G3 y G15 | 3 de 3, por G3 y G15 o G15 (163, 68 y 159) |
-| Rechazar un cierre válido en `HALT_DD` | G4 | 1 traza: G4 | 1 de 3, por G4 (67) |
-| Permitir una ampliación | G5 | 1 traza: G5 | 3 de 3, por G5 (12, 12 y 11) |
-| No cancelar las reservas al empezar `limite_diario` | G6 | 5 trazas: G6 | 3 de 3, por G6 (62, 109 y 10) |
-| Levantar `halt_dd` en el corte | G7 | 1 traza: G7 | 2 de 3, por G7 (220 y 40) |
-| Partir del estado inicial al perder el estado | G7 | 2 trazas: G2, G6, G7, G8, G9 y G16 | 3 de 3, por G2, G6, G7, G8, G9 y G16 (3, 3 y 3) |
-| $E_0$ desde una equity anterior al corte | G8 | 2 trazas: G2, G6, G7, G8 y G16 | 3 de 3, por G2, G6 y G8 (3, 3 y 3) |
-| Pico con precios antiguos | G9 | 1 traza: G7 y G9 | 0 de 3 |
-| Deshacer `reiniciar_pico` con el capital inicial | G9 | 1 traza: G7 y G9 | 3 de 3, por G7 y G9 (8, 5 y 3) |
-| Ignorar el heartbeat del watchdog | G10 | 1 traza: G10, G15 y G16 | 3 de 3, por G16 (3, 3 y 7) |
+| Aprobar entradas con `limite_diario` | G1 | 1 traza: G1, G10 y G15 | 3 de 3, por G15 (3, 3 y 57) |
+| Saltarse el presupuesto $Cap_{B2}$ | G2 | 1 traza: G2 y G15 | 3 de 3, por G2 y G15 (8, 52 y 77) |
+| No mirar D20 | G3 | 1 traza: G3 y G15 | 3 de 3, por G3 y G15 o G15 (57, 3 y 30) |
+| Rechazar un cierre válido en `HALT_DD` | G4 | 1 traza: G4 | 0 de 3 |
+| Permitir una ampliación | G5 | 1 traza: G5 | 3 de 3, por G5 (4, 3 y 3) |
+| No cancelar las reservas al empezar `limite_diario` | G6 | 5 trazas: G6 | 3 de 3, por G6 (45, 9 y 41) |
+| Levantar `halt_dd` en el corte | G7 | 1 traza: G7 | 2 de 3, por G7 (174 y 5) |
+| Partir del estado inicial al perder el estado | G7 | 2 trazas: G2, G6, G7, G8, G9 y G16 | 3 de 3, por G7, G9 y G16 o G2, G6, G7, G8, G9 y G16 (8, 3 y 3) |
+| $E_0$ desde una equity anterior al corte | G8 | 2 trazas: G2, G6, G7, G8 y G16 | 3 de 3, por G2, G6 y G8 o G2, G6, G8 y G16 (8, 3 y 3) |
+| Pico con precios antiguos | G9 | 1 traza: G7 y G9 | 1 de 3, por G7 y G9 (3) |
+| Deshacer `reiniciar_pico` con el capital inicial | G9 | 1 traza: G7 y G9 | 3 de 3, por G7 y G9 (5, 29 y 42) |
+| Ignorar el heartbeat del watchdog | G10 | 1 traza: G10, G15 y G16 | 3 de 3, por G16 (3, 9 y 14) |
 | Repetir los efectos de transición en cada evaluación | G12 | 18 trazas: G12 | 3 de 3, por G12 (2, 2 y 2) |
-| Omitir la alerta de liquidación | G13 | 2 trazas: G13 | 3 de 3, por G13 (7, 6 y 50) |
-| Omitir la caducidad | G14 | 1 traza: G14 | 3 de 3, por G14 (3, 42 y 5) |
+| Omitir la alerta de liquidación | G13 | 2 trazas: G13 | 3 de 3, por G13 (9, 8 y 25) |
+| Omitir la caducidad | G14 | 1 traza: G14 | 3 de 3, por G14 (5, 7 y 108) |
 | Rechazar todas las entradas que no se reducen | G15 | 15 trazas: G15 | 3 de 3, por G15 (2, 2 y 2) |
-| Omitir la parada general | G16 | 1 traza: G6, G7 y G16 | 3 de 3, por G6, G7 y G16 (59, 11 y 6) |
-| No levantar un bloqueo transitorio al desaparecer su causa | G16 | 1 traza: G16 | 3 de 3, por G16 (31, 3 y 103) |
-| Aprobar una segunda entrada con una reserva vigente | G17 | 2 trazas: G16, G3, G15 y G17 | 3 de 3, por G16 (5, 5 y 23) |
-| Declarar cumplida siempre la condición de §6.3 (F4E3-21) | G13 | 2 trazas: G13 | 3 de 3, por G13 (5, 12 y 9) |
-| Ignorar la calidad de las entradas de §6.3 (F4E3-18) | G13 | 1 traza: G13 | 3 de 3, por G13 (29, 68 y 8) |
-| Aceptar un estado guardado con referencias futuras (F4E3-17) | G7 | 1 traza: G2, G6, G7, G8, G9 y G16 | 3 de 3, por G16 o G2, G6, G7, G8, G9 y G16 (37, 3 y 3) |
+| Omitir la parada general | G16 | 1 traza: G6, G7 y G16 | 3 de 3, por G6, G7 y G16 (3, 12 y 3) |
+| No levantar un bloqueo transitorio al desaparecer su causa | G16 | 1 traza: G16 | 3 de 3, por G16 (10, 66 y 7) |
+| Aprobar una segunda entrada con una reserva vigente | G17 | 2 trazas: G16, G3, G15 y G17 | 3 de 3, por G16 o G15 y G16 (3, 3 y 5) |
+| Declarar cumplida siempre la condición de §6.3 (F4E3-21) | G13 | 2 trazas: G13 | 3 de 3, por G13 (130, 59 y 3) |
+| Ignorar la calidad de las entradas de §6.3 (F4E3-18) | G13 | 1 traza: G13 | 3 de 3, por G13 (52, 6 y 91) |
+| Aceptar un estado guardado con referencias futuras (F4E3-17) | G7 | 1 traza: G2, G6, G7, G8, G9 y G16 | 3 de 3, por G2, G6, G7, G8, G9 y G16 o G16 o G7, G9, G13 y G16 (30, 5 y 5) |
 
 - **Las trazas** cazan los 22 mutantes, cada uno con la regla que le corresponde.
-- **La búsqueda** caza 18 en las tres repeticiones, 2 en dos (saltarse el presupuesto `Cap_B2` y levantar `halt_dd` en el corte) y 1 en una (el cierre rechazado en `HALT_DD`). De los 18, cinco salen alguna vez primero por otra regla: aprobar entradas con `limite_diario`, ignorar el heartbeat del watchdog y aprobar una segunda entrada con una reserva vigente, en las tres; y no mirar D20 y aceptar un estado guardado con referencias futuras, en dos. **El pico con precios antiguos no lo caza en ninguna de las tres,** como en las medidas de la tercera y la cuarta ronda; en la de la segunda lo cazó en una. Cuántas repeticiones caza cada uno de los otros tres cambia de una medida a otra: en la de la cuarta ronda eran 2 el cierre en `HALT_DD` y 1 levantar `halt_dd`. Los que no caza siempre necesitan una secuencia larga: `HALT_DD` y después un corte o un cierre, un precio que envejece y sube con una posición abierta, o una entrada que agote `Cap_B2`. Las trazas cazan los 22 con su regla, así que ninguno escapa a las dos medidas.
+- **La búsqueda** caza 19 en las tres repeticiones, 1 en dos (levantar `halt_dd` en el corte) y 1 en una (el pico con precios antiguos). **El cierre rechazado en `HALT_DD` no lo caza en ninguna de las tres;** en las medidas de la cuarta y la quinta ronda lo cazó en dos y en una. De los 19, cinco salen alguna vez primero por otra regla: aprobar entradas con `limite_diario`, ignorar el heartbeat del watchdog y aprobar una segunda entrada con una reserva vigente, en las tres; y no mirar D20 y aceptar un estado guardado con referencias futuras, en una. El pico con precios antiguos no lo cazó en ninguna en las medidas de la tercera, la cuarta y la quinta ronda, y en una en la de la segunda. Cuántas repeticiones caza cada uno de estos tres cambia de una medida a otra. Los que no caza siempre necesitan una secuencia larga: `HALT_DD` y después un corte o un cierre, un precio que envejece y sube con una posición abierta, o una entrada que agote `Cap_B2`. Las trazas cazan los 22 con su regla, así que ninguno escapa a las dos medidas.
 - **En la búsqueda, a veces lo caza antes otra regla:**
   - en el heartbeat ignorado y en la segunda entrada, G16, que ve en la evaluación anterior a la entrada el bloqueo que falta;
   - en `limite_diario`, G15, porque el mutante rechaza la entrada con otro motivo antes de llegar a aprobarla;
@@ -2394,6 +2394,14 @@ Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisió
 - **F4E3-22, residual:** cada causa de cada fallo, también las de un grupo de excepciones, anidado o no, tiene que ser una regla G. Un grupo mixto es un `ERROR`, y la herramienta termina con 2. Las pruebas ejecutan pytest de verdad con un fallo de cada clase.
 - **F4E3-25:** los acoplamientos y la exposición por activo base solo ven las reservas de entrada vigentes (`expires_at` > `at`).
 - **F4E3-26:** la exposición de una reserva, y la de la propuesta, se valora a $P^{val}$ de su lado (§6.9.13): el mark en Futures, el bid en Spot y el precio prudente si el precio es antiguo. `exposure_by_base` recibe los parámetros para ello.
+
+**Correcciones de la quinta revisión del código (residual de F4E3-22 y F4E3-27):**
+- **Una ejecución que no corre entera no mide nada, con el estado de salida que sea.**
+  - El cierre del complemento lleva además las pruebas recogidas, las que llegaron a su desmontaje (`teardown`) y si la sesión se interrumpió: pytest llama a `pytest_keyboard_interrupt` con Ctrl+C y con `pytest.exit`, también con `returncode=0`.
+  - La herramienta da `ERROR` si la sesión se interrumpió, si no recogió ninguna prueba, si no llevó todas las recogidas hasta su desmontaje o si terminó con 0 y hay fallos anotados. Un `ERROR` da salida 2 aunque la otra medida cace el mutante.
+  - Las pruebas ejecutan pytest de verdad: un `TypeError` seguido de `pytest.exit(..., returncode=0)`, junto a una traza buena, da `ERROR` y salida 2, y una salida anticipada antes de ejecutar ninguna prueba, también. Con datos hechos a mano: el cierre 0 con un fallo anotado, interrumpido, sin pruebas recogidas y con menos desmontajes que pruebas.
+- **F4E3-27: la prueba del `XPASS` ya no depende de la raíz de pytest.** El pytest hijo fija su raíz (`--rootdir`) en su carpeta temporal, y la prueba se ejecuta con esa carpeta fuera del repositorio y dentro de él.
+- **La medida de los 22 mutantes se repitió con la herramienta corregida** (arriba): ningún `ERROR`, y las trazas cazan los 22 con su regla, con las mismas reglas y recuentos.
 
 **Correcciones de la cuarta revisión del código (residual de F4E3-22):**
 - **Un informe que falla sin excepción también se anota,** y la ejecución tiene que cerrar con sus informes completos.
@@ -5897,3 +5905,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 9 dic 2026 | **Corregidos los residuales de F4E3-22 y F4E3-26** (§6.10.12): las causas de cada fallo las escribe un complemento de pytest desde los objetos de excepción, y la parte de la exposición sin precio conocido se nombra con su motivo (`exposure_unknown`). Los 22 mutantes, medidos de nuevo. Cuarta revisión pendiente | Claude |
 | 10 dic 2026 | **Cuarta revisión del código de F4-E3 (commit `4660d7a`): APROBABLE CON CORRECCIONES DE CÓDIGO.** F4E3-26, resuelto. **F4E3-22** (MEDIO, residual): el complemento solo anotaba los fallos con excepción, así que un `XPASS(strict)` junto a un fallo por G5, o un `os._exit(1)` tras él, acreditaban el mutante con salida 0. Sin más hallazgos | Revisor |
 | 10 dic 2026 | **El residual de F4E3-22, corregido** (§6.10.12): el complemento anota todo informe fallido, también sin excepción, y escribe al final un cierre con el estado de salida y la cuenta de pytest; sin cierre, o con otra cuenta, la medida es un `ERROR`. Los 22 mutantes, medidos otra vez: las trazas los cazan todos con su regla, y ningún `ERROR` | Claude |
+| 10 dic 2026 | **Quinta revisión del código de F4-E3 (commit `4242b18`): APROBABLE CON CORRECCIONES DE CÓDIGO.** **F4E3-22** (MEDIO, residual): tras un fallo, `pytest.exit(..., returncode=0)` dejaba un cierre válido con estado 0 y la medida salía ESCAPA; una salida antes de ejecutar las pruebas, también. **F4E3-27** (BAJO): la prueba del `XPASS` dependía de la raíz de pytest. Sin más hallazgos | Revisor |
+| 10 dic 2026 | **El residual de F4E3-22 y F4E3-27, corregidos** (§6.10.12): el cierre lleva las pruebas recogidas, las terminadas y la interrupción, y una ejecución interrumpida, vacía, incompleta o con 0 y fallos es un `ERROR`; el pytest hijo fija su raíz. Los 22 mutantes, medidos otra vez: las trazas los cazan todos con su regla, y ningún `ERROR` | Claude |

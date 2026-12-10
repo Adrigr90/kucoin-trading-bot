@@ -82,6 +82,7 @@ def _eth_reservation(expires: object) -> Reservation:
         reservation_id="r-eth",
         kind="entrada",
         family="tendencia",
+        strategy_version="v",
         symbol="ETH-USDT",
         direction=1,
         exposure=D("1"),

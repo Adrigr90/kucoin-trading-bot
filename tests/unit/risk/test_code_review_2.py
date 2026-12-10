@@ -50,6 +50,7 @@ def _entry(snap, symbol="XBTUSDTM", stop="59100"):
         direction=1,
         stop=D(stop),
         family="tendencia",
+        strategy_version="v",
         params=p,
         limits=LIMITS,
         trace=trace,

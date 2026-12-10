@@ -368,6 +368,7 @@ def _entry(
         direction=direction,
         stop=stop,
         family=family,
+        strategy_version=intent.strategy_version,
         params=params,
         limits=limits,
         trace=Trace(),
@@ -379,6 +380,7 @@ def _entry(
         direction=direction,
         stop=stop,
         family=family,
+        strategy_version=intent.strategy_version,
         params=params,
         limits=limits,
         trace=trace,
@@ -417,6 +419,7 @@ def _entry(
         reservation_id=f"propuesta:{intent.intent_id}",
         kind="entrada",
         family=family,
+        strategy_version=intent.strategy_version or "",
         symbol=instrument.symbol,
         direction=direction,
         exposure=sizing_b2.exposure,  # type: ignore[arg-type]

@@ -55,6 +55,7 @@ def _entry(snap, symbol="XBTUSDTM", direction=1, stop="59100", p=None):
         direction=direction,
         stop=D(stop),
         family="tendencia",
+        strategy_version="v",
         params=p,
         limits=LIMITS,
         trace=trace,
@@ -116,6 +117,7 @@ def test_every_result_serializes_whole_with_exact_diagnostics() -> None:
         direction=1,
         stop=D("59100"),
         family="tendencia",
+        strategy_version="v",
         params=p,
         limits=LIMITS,
         trace=trace,
@@ -170,6 +172,7 @@ def test_a_sized_planned_risk_goes_into_a_reservation_as_it_is() -> None:
             reservation_id="r",
             kind="entrada",
             family="tendencia",
+            strategy_version="v",
             symbol="ETH-USDT",
             direction=1,
             exposure=D("1"),
@@ -182,6 +185,7 @@ def test_a_sized_planned_risk_goes_into_a_reservation_as_it_is() -> None:
             reservation_id="r",
             kind="entrada",
             family="tendencia",
+            strategy_version="v",
             symbol="ETH-USDT",
             direction=1,
             exposure=D("1"),
@@ -332,7 +336,7 @@ def test_the_bisection_matches_an_independent_enumeration() -> None:
         s_out = slippage(instrument, q, stop, exit_side(1), AT, p, Trace(), for_entry=True)
         if s_in.value is None or s_out.value is None:
             break
-        s_x = stress_exit(s_out.value, p, Trace())
+        s_x, _ = stress_exit(s_out.value, "ETH-USDT", p, Trace())
         r_plan = up18(
             q * ((entry - stop) + entry * (fee + s_in.value) + stop * (fee + s_x)),
             reason="x",
@@ -402,6 +406,10 @@ def test_parameter_maps_cannot_change() -> None:
         p.g_1m,
         p.b_d,
         p.t_max_seconds,
+        p.t_max_seconds["tendencia"],
+        p.s_min,
+        p.kappa,
+        p.k_atr,
         p.spot_fee_table.pairs,
         p.spot_fee_table.class_rates,
     ):

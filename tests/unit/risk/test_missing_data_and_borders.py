@@ -35,6 +35,7 @@ def _size(instrument, direction=1, stop="59100", family="tendencia", **changes):
         direction=direction,
         stop=D(stop),
         family=family,
+        strategy_version="v",
         params=p,
         limits=LIMITS,
         trace=Trace(),
@@ -44,9 +45,9 @@ def _size(instrument, direction=1, stop="59100", family="tendencia", **changes):
 @pytest.mark.parametrize(
     ("instrument", "changes", "family", "reason"),
     [
-        (futures_instrument(), {"g_1m": {}}, "tendencia", "parametro_ausente: g_1m"),
+        (futures_instrument(), {"g_1m": {}, "b_d": {}}, "tendencia", "parametro_ausente: g_1m"),
         (futures_instrument(), {"b_d": {}}, "tendencia", "parametro_ausente: b_d"),
-        (futures_instrument(), {}, "scalping", "parametro_ausente: t_max[scalping]"),
+        (futures_instrument(), {}, "scalping", "parametro_ausente: t_max[scalping v]"),
         (futures_instrument(tiers=None), {}, "tendencia", "parametro_ausente: tabla_de_tramos"),
         (futures_instrument(cap=None), {}, "tendencia", "tope_funding_ausente"),
         (futures_instrument(taker=None), {}, "tendencia", "comision_no_verificada"),

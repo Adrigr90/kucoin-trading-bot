@@ -59,6 +59,15 @@ Si `age` no está en el `PATH`, añade su ruta: `-Age C:\ruta\age.exe -AgeKeygen
 | `Antigüedad de la copia al empezar` | Los datos que se habrían perdido si la base hubiera fallado justo al empezar |
 | `Tiempo total de recuperación` | Desde que empezaste hasta que el servidor confirmó, con la espera si la hubo. El objetivo es de 2 a 4 horas |
 | `Días cargado: N` | Cuántos días sellados se restauraron y comprobaron |
+| `Días retirado: N` | Días de más de 90 días que ya salieron de la base del servidor y están solo en su archivo Parquet (desde E4c-4b). Es normal: la copia ya no los lleva |
+
+## Cada cuánto (desde E4c-4b)
+
+Solo una restauración integral `completa` permite al servidor dejar de copiar los días antiguos y borrar las copias que ya no hacen falta. Sin ella, la base y el cubo siguen creciendo. Por eso, cuando ejecutas `sincronizar.ps1` con el disco externo, el guion te dice la fecha de la última integral completa, y te avisa si no hay ninguna o si han pasado más de 30 días:
+
+`AVISO: la última restauración integral completa terminó hace N días: haz una restauración integral con la SD`
+
+Cuando lo veas, repite estos pasos con la SD. No hace falta hacerlo ese mismo día: esperar no pierde datos, solo hace que las copias ocupen más.
 
 ## El ensayo mensual (no tienes que hacer nada)
 

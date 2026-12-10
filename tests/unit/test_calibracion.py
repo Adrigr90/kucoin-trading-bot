@@ -154,3 +154,24 @@ def test_a_window_is_made_of_utc_minutes() -> None:
         Ventana(_at(2026, 1, 1, 0, 0, 1), _at(2026, 1, 2))
     with pytest.raises(ValueError):
         Ventana(datetime(2026, 1, 1), datetime(2026, 1, 2))
+
+
+def test_the_exact_sort_breaks_float_ties_exactly() -> None:
+    import random
+
+    from tools.calibracion.estadisticos import exact_sorted
+
+    big = 10**20
+    close = [Fraction(big + d, big) for d in (2, -1, 1, 0, 3)]  # one float, five values
+    assert float(close[0]) == float(close[1])
+    assert exact_sorted(close) == sorted(close)
+    rng = random.Random(7)
+    for _ in range(200):
+        values = [
+            Fraction(rng.randrange(-5, 5), rng.choice((1, 3, 10))) + Fraction(rng.randrange(3), big)
+            for _ in range(rng.randrange(0, 30))
+        ]
+        assert exact_sorted(list(values)) == sorted(values)
+    # the quantile takes the exact sample, not one with its float
+    samples = [Fraction(big + 1, big), Fraction(big + 2, big), Fraction(1)]
+    assert quantile(samples, Fraction(1)).value == Fraction(big + 2, big)

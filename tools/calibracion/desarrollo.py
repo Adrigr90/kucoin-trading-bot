@@ -17,7 +17,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from fractions import Fraction
 from pathlib import Path
 
 from kbot.backtest.explore import Reader, evaluate
@@ -26,6 +25,7 @@ from kbot.backtest.partitions import DEVELOPMENT
 from kbot.backtest.reader import Read, read_minutes
 from kbot.history.coverage import Eligibility, EligibilitySpan, Presence, eligibility
 from kbot.strategies.ficha import Ficha
+from tools.calibracion.estadisticos import exact
 from tools.calibracion.horizonte import Operacion
 from tools.calibracion.lector import VENTANAS, Lector
 from tools.calibracion.medidas import Vela
@@ -78,7 +78,7 @@ def series(
             contradictions += 1
         excluded.append(out)
         candles.append(
-            Vela(Fraction(candle.high), Fraction(candle.low), Fraction(candle.close))
+            Vela(exact(candle.high), exact(candle.low), exact(candle.close))
             if usable and not out and candle is not None
             else None
         )

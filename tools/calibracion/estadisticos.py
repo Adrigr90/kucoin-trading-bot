@@ -49,6 +49,11 @@ class Quantile:
 
 def exact(value: Decimal | float | int) -> Fraction:
     """``value`` as a ``Fraction`` without any loss: a float keeps its binary value."""
+    kind = type(value)
+    if kind is Decimal or kind is float:  # the common cases, without the abstract checks
+        if not value.is_finite() if kind is Decimal else not math.isfinite(value):  # type: ignore[union-attr, arg-type]
+            raise ValueError(f"not a finite number: {value}")
+        return Fraction(*value.as_integer_ratio())
     if isinstance(value, Decimal) and not value.is_finite():
         raise ValueError(f"not a finite number: {value}")
     if isinstance(value, float) and not math.isfinite(value):
@@ -56,12 +61,29 @@ def exact(value: Decimal | float | int) -> Fraction:
     return Fraction(value)
 
 
+def exact_sorted(values: list[Fraction]) -> list[Fraction]:
+    """``sorted(values)``, exact, without comparing every pair of fractions: first by their
+    float, which never inverts two values (correct rounding is monotonic, so ``a < b`` gives
+    ``float(a) <= float(b)``), then exactly inside each run of equal floats."""
+    keyed = sorted(zip(map(float, values), range(len(values)), strict=True))
+    out: list[Fraction] = []
+    start = 0
+    while start < len(keyed):
+        end = start + 1
+        while end < len(keyed) and keyed[end][0] == keyed[start][0]:
+            end += 1
+        run = [values[i] for _, i in keyed[start:end]]
+        out.extend(sorted(run) if len(run) > 1 else run)
+        start = end
+    return out
+
+
 def quantile(samples: Iterable[Sample], p: Fraction) -> Quantile:
     """``q_p = x_(ceil(p·n))`` with censored samples as ``+inf`` (§6.11.4)."""
     if not 0 < p <= 1:
         raise ValueError(f"p out of (0, 1]: {p}")
     items = list(samples)
-    measured = sorted(s for s in items if isinstance(s, Fraction))
+    measured = exact_sorted([s for s in items if isinstance(s, Fraction)])
     if len(measured) + sum(1 for s in items if s is CENSURADA) != len(items):
         raise TypeError("a sample is a Fraction or CENSURADA")
     n = len(items)

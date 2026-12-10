@@ -22,9 +22,9 @@ from fractions import Fraction
 from pathlib import Path
 
 from kbot.history.coverage import Eligibility, EligibilitySpan, eligibility
-from tools.calibracion.estadisticos import Sample
+from tools.calibracion.estadisticos import Sample, exact
 from tools.calibracion.lector import VENTANAS, Lector
-from tools.calibracion.medidas import Vela, book_cost, levels, multiplier_at
+from tools.calibracion.medidas import LazyLevels, Vela, book_cost, multiplier_at
 
 SOURCE = "grabador"
 WINDOW = VENTANAS[SOURCE]
@@ -95,9 +95,9 @@ def load_candles(
             serie.contradictions += 1
         elif row["state"] in CLOSED:
             serie.candles[i] = Vela(
-                Fraction(Decimal(row["high"])),
-                Fraction(Decimal(row["low"])),
-                Fraction(Decimal(row["close"])),
+                exact(Decimal(row["high"])),
+                exact(Decimal(row["low"])),
+                exact(Decimal(row["close"])),
             )
     for row in days(folder, "velas_mark"):
         key = (row["market"], row["symbol"])
@@ -107,7 +107,7 @@ def load_candles(
             raise ValueError(f"a mark candle of an instrument outside the universe: {key}")
         i = _index(minute)
         if not serie.excluded[i] and row["state"] in CLOSED:
-            serie.marks[i] = Fraction(Decimal(row["close"]))
+            serie.marks[i] = exact(Decimal(row["close"]))
     return out
 
 
@@ -150,8 +150,8 @@ def book_costs(
         multiplier = multiplier_at(instant(row["published_at"]), observations.get(key, []))
         if multiplier is None:
             continue  # its reading is not accredited: no sample (§6.11.3)
-        bids = levels(json.loads(row["bids"]), multiplier)
-        asks = levels(json.loads(row["asks"]), multiplier)
+        bids = LazyLevels(json.loads(row["bids"]), multiplier)
+        asks = LazyLevels(json.loads(row["asks"]), multiplier)
         cost = book_cost(bids, asks, capital)
         if cost is None:
             continue

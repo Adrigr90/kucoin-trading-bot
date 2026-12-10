@@ -7,8 +7,9 @@ rounded, upwards to 6 decimals, by the caller (``estadisticos.round_up_6``).
 from __future__ import annotations
 
 import itertools
+import math
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -49,35 +50,65 @@ class Level:
     size: Fraction  # base units
 
 
-def levels(raw: Sequence[Sequence[str]], multiplier: Fraction) -> tuple[Level, ...]:
-    """The levels of one side as stored (``[price, size]`` texts), in base units."""
-    out = []
-    for entry in raw:
-        if len(entry) != 2:
-            raise ValueError(f"a level is [price, size]: {entry!r}")
+def level(entry: Sequence[str], multiplier: Fraction) -> Level:
+    """One level as stored (``[price, size]`` texts), in base units."""
+    if len(entry) != 2:
+        raise ValueError(f"a level is [price, size]: {entry!r}")
+    try:
         price, size = (exact(Decimal(text)) for text in entry)
-        if price <= 0 or size <= 0:
-            raise ValueError(f"a level has a positive price and size: {entry!r}")
-        out.append(Level(price, size * multiplier))
-    return tuple(out)
+    except (ArithmeticError, ValueError, TypeError) as error:
+        raise ValueError(f"a level of texts that are not numbers: {entry!r}") from error
+    if price <= 0 or size <= 0:
+        raise ValueError(f"a level has a positive price and size: {entry!r}")
+    return Level(price, size * multiplier)
 
 
-def _impact(side: tuple[Level, ...], quantity: Fraction, mid: Fraction) -> Fraction | None:
+def levels(raw: Sequence[Sequence[str]], multiplier: Fraction) -> tuple[Level, ...]:
+    """The levels of one side as stored, in base units."""
+    return tuple(level(entry, multiplier) for entry in raw)
+
+
+class LazyLevels:
+    """The levels of one side, each read from its texts only when it is reached: the walk
+    for ``X_ref`` stops at the level that covers it, and the deeper ones of a 50-level book
+    are never parsed. Each level read is checked as ``level`` does."""
+
+    def __init__(self, raw: Sequence[Sequence[str]], multiplier: Fraction) -> None:
+        self._raw = raw
+        self._multiplier = multiplier
+        self._read: list[Level] = []
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def __getitem__(self, index: int) -> Level:
+        if not 0 <= index < len(self._raw):
+            raise IndexError(index)
+        while len(self._read) <= index:
+            self._read.append(level(self._raw[len(self._read)], self._multiplier))
+        return self._read[index]
+
+    def __iter__(self) -> Iterator[Level]:
+        for index in range(len(self._raw)):
+            yield self[index]
+
+
+def _impact(side: Sequence[Level], quantity: Fraction, mid: Fraction) -> Fraction | None:
     """``|notional - best·X| / (X·mid)`` walking ``side`` for ``X``; ``None`` if it does not
     reach ``X``. The same formula as the gate's ``s_mod`` impact (§6.9.5), without rounding."""
     taken = notional = Fraction(0)
-    for level in side:
-        if taken >= quantity:
-            break
+    for level in side:  # stops at the level that covers it: a lazy side reads no deeper
         take = min(level.size, quantity - taken)
         notional += take * level.price
         taken += take
+        if taken >= quantity:
+            break
     if taken < quantity:
         return None
     return abs(notional - side[0].price * quantity) / (quantity * mid)
 
 
-def book_cost(bids: tuple[Level, ...], asks: tuple[Level, ...], capital: Fraction) -> Sample | None:
+def book_cost(bids: Sequence[Level], asks: Sequence[Level], capital: Fraction) -> Sample | None:
     """``c_t = max(spread/(2·mid), impact(X_ref)/mid)`` with the worse side, ``X_ref`` being
     ``capital/mid`` in base units (§6.11.5). ``CENSURADA`` if a side does not cover
     ``X_ref``; ``None`` if the book has no two sides or is crossed: then it is no sample."""
@@ -149,6 +180,18 @@ def range_samples(
     the ``k`` minutes. Sliding maxima and minima keep it linear in the number of minutes."""
     if k < 1 or len(candles) != len(excluded):
         raise ValueError("k >= 1 and one exclusion flag per minute")
+    # Every price over one common denominator, as integers: the comparisons of the sliding
+    # extremes are then between integers, and each sample is the same exact fraction.
+    present = [c for c in candles if c is not None]
+    scale = math.lcm(*(x.denominator for c in present for x in (c.high, c.low, c.close)))
+    high = [0] * len(candles)
+    low = [0] * len(candles)
+    close = [0] * len(candles)
+    for i, c in enumerate(candles):
+        if c is not None:
+            high[i] = c.high.numerator * (scale // c.high.denominator)
+            low[i] = c.low.numerator * (scale // c.low.denominator)
+            close[i] = c.close.numerator * (scale // c.close.denominator)
     samples: list[Fraction] = []
     highs: deque[int] = deque()
     lows: deque[int] = deque()
@@ -156,10 +199,10 @@ def range_samples(
     for i, candle in enumerate(candles):
         run = run + 1 if candle is not None and not excluded[i] else 0
         if candle is not None:
-            while highs and candles[highs[-1]].high <= candle.high:  # type: ignore[union-attr]
+            while highs and high[highs[-1]] <= high[i]:
                 highs.pop()
             highs.append(i)
-            while lows and candles[lows[-1]].low >= candle.low:  # type: ignore[union-attr]
+            while lows and low[lows[-1]] >= low[i]:
                 lows.pop()
             lows.append(i)
         start = i - k + 1  # the window [start, i]
@@ -169,11 +212,10 @@ def range_samples(
             lows.popleft()
         if start < 1 or run < k + 1:
             continue
-        previous = candles[start - 1]
-        top = max(candles[highs[0]].high, previous.close)  # type: ignore[union-attr]
-        bottom = min(candles[lows[0]].low, previous.close)  # type: ignore[union-attr]
+        top = max(high[highs[0]], close[start - 1])
+        bottom = min(low[lows[0]], close[start - 1])
         if bottom > 0:
-            samples.append((top - bottom) / bottom)
+            samples.append(Fraction(top - bottom, bottom))
     return samples
 
 

@@ -12,6 +12,7 @@ from kbot.risk.costs import _walk
 from kbot.risk.snapshot import BookLevel
 from tools.calibracion.estadisticos import CENSURADA
 from tools.calibracion.medidas import (
+    LazyLevels,
     atr_ratio,
     b_d,
     basis,
@@ -60,6 +61,22 @@ def test_the_book_cost_is_the_larger_of_the_spread_and_the_worse_impact() -> Non
     assert book_cost(_side(("99", "5")), asks, CAPITAL) is CENSURADA  # 5 < X_ref = 10
     assert book_cost(_side(("101", "1")), asks, CAPITAL) is None  # crossed
     assert book_cost((), asks, CAPITAL) is None
+
+
+def test_a_lazy_side_reads_only_the_levels_it_reaches() -> None:
+    bids = [["99", "4"], ["98", "4"], ["no", "1"]]
+    asks = [["101", "4"], ["102", "4"], ["103", "x"]]
+    # X_ref = 500/100 = 5 is covered by two levels: the third is never read
+    lazy = book_cost(LazyLevels(bids, F(1)), LazyLevels(asks, F(1)), F(500))
+    assert lazy == book_cost(levels(bids[:2], F(1)), levels(asks[:2], F(1)), F(500))
+    # X_ref = 10 needs the third, which is checked as levels() checks it
+    with pytest.raises(ValueError, match="level"):
+        book_cost(LazyLevels(bids, F(1)), LazyLevels(asks, F(1)), F(1000))
+    side = LazyLevels([["1.5", "2"], ["1.4", "3"]], F(Decimal("0.01")))
+    assert len(side) == 2
+    assert list(side) == list(levels([["1.5", "2"], ["1.4", "3"]], F(Decimal("0.01"))))
+    with pytest.raises(IndexError):
+        side[2]
 
 
 def test_the_impact_is_the_formula_of_the_gate() -> None:
@@ -150,8 +167,9 @@ def test_the_sliding_ranges_match_a_direct_computation(seed: int) -> None:
         if rng.random() < 0.1:
             candles.append(None)
             continue
-        low = F(rng.randrange(90, 110))
-        high = low + F(rng.randrange(0, 10))
+        # mixed denominators: the sliding extremes compare them over a common one
+        low = F(rng.randrange(900, 1100), rng.choice((1, 3, 7, 10, 1024)))
+        high = low + F(rng.randrange(0, 10), rng.choice((1, 3, 100)))
         candles.append(Vela(high, low, low + (high - low) * F(rng.randrange(0, 5), 4)))
     excluded = [rng.random() < 0.05 for _ in range(n)]
     for k in (1, 2, 5, 15):

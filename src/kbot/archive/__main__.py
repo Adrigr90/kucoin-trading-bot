@@ -1,5 +1,5 @@
-"""Run the archive: ``python -m kbot.archive prepare|seal|verify|archive|check|elegibilidad``
-(02 §3.9).
+"""Run the archive: ``python -m kbot.archive
+prepare|seal|verify|archive|check|elegibilidad|retirar`` (02 §3.9).
 
 On the server (E4) a timer runs it as kbot_archive over the Unix socket with peer
 authentication; ``KBOT_ARCHIVE_DSN`` and ``--root`` change where it connects and writes.
@@ -17,6 +17,10 @@ verifier of the external disk, with its entries, and then ``market.make_eligible
 day that an authentic integral restore loaded from a generation with its external copy
 current. A result that is not authentic, or a call the base refuses, is noted and the step
 goes on.
+
+``retirar`` is the retirement at 90 days (point 6 of «E4c-4b»), as ``kbot_retire`` over its
+own peer connection (``KBOT_RETIRE_DSN``): it checks the proof, the Parquet and the base of
+each day by itself before ``market.retire_day``, and stops at the first that fails (exit 1).
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from pathlib import Path
 import psycopg
 
 from kbot.archive import archiver
-from kbot.db.roles import ARCHIVE, DATABASE, SOCKET_DIR
+from kbot.db.roles import ARCHIVE, DATABASE, RETIRE, SOCKET_DIR
 
 # A day is sealed 72 h after it ends and archived in that same run: the newest archived day
 # is normally 4 or 5 days old, and a sealed day waits minutes, not hours (02 §3.9, format 3).
@@ -104,10 +108,35 @@ def eligibility(connect: archiver.Connect) -> int:
     return 0
 
 
+def retirement(dsn: str) -> int:
+    """The step of point 6 of «E4c-4b», on the server: as kbot_retire."""
+    import grp  # only on the server, which is Linux
+
+    from kbot.archive import elegibilidad, retirada
+
+    def connect() -> psycopg.Connection:
+        return psycopg.connect(dsn, autocommit=True)
+
+    report = retirada.retire(
+        connect,
+        recipients=elegibilidad.keys(),
+        owner=0,
+        group=grp.getgrnam("kbot_archive").gr_gid,
+    )
+    for day, generation in report.retired:
+        print("retired:", day.isoformat(), generation)
+    if report.stopped is not None:
+        print("STOPPED", report.stopped)
+        return 1
+    print("days retired:", len(report.retired))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Historical archive of the market data")
     parser.add_argument(
-        "step", choices=("prepare", "seal", "archive", "verify", "check", "elegibilidad")
+        "step",
+        choices=("prepare", "seal", "archive", "verify", "check", "elegibilidad", "retirar"),
     )
     parser.add_argument("--root", type=Path, default=Path("/var/lib/kbot/archive"))
     parser.add_argument("--max-age-days", type=int, default=MAX_AGE_DAYS)
@@ -137,6 +166,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif arguments.step == "elegibilidad":
         return eligibility(connect)
+    elif arguments.step == "retirar":
+        return retirement(
+            os.environ.get("KBOT_RETIRE_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user={RETIRE}")
+        )
     else:
         try:
             generations = archiver.archive_pending(connect, arguments.root)

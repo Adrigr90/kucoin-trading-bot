@@ -851,8 +851,11 @@ def booked_at(precision: int) -> Book:
     from decimal import Context, localcontext
 
     with localcontext(Context(prec=precision)):
-        r = Run()
-        r.post(Reserva(day(0), r.key(), "o", "p", D("0.123456789012345678")))
+        try:
+            r = Run()
+            r.post(Reserva(day(0), r.key(), "o", "p", D("0.123456789012345678")))
+        except (LedgerError, EntryError) as error:
+            raise AssertionError(f"L12 | aplicar at precision {precision}: {error}") from None
         return r.book
 
 

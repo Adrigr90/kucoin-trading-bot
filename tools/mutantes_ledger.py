@@ -186,9 +186,9 @@ MUTANTS = (
             Edit(
                 BOOK,
                 "            value, MAX_SCALE, ROUND_HALF_EVEN, reason=reason,"
-                " recorder=events.append\n",
+                " recorder=events.append, publish=False\n",
                 "            value, MAX_SCALE, ROUND_CEILING, reason=reason,"
-                " recorder=events.append\n",
+                " recorder=events.append, publish=False\n",
             ),
         ),
     ),

@@ -59,8 +59,9 @@ decided:
   while a disk in use has given, for G, a right receipt and an answer, and one of them after
   the last ``false`` of G; a lost or broken state, and a retirement, forget the evidence.
   Only what a run read counts, which the model works out on its own (E4C4-36): the entries
-  in recibos/, seen in the directory itself by their bytes, also those it did not write;
-  each run reads, in the order of their names, those not read since they were written, up
+  in recibos/, seen in the directory itself by their identity as files (``identity_of``),
+  not by their bytes, also those it did not write, and never a name no longer there;
+  each run reads, in the order of their names, those not read since they were put there, up
   to the quota; a run that does not end, none; a lost state makes them all unread again.
 
 At the end the faults stop and the disks prove what they hold: each generation held whole by
@@ -140,6 +141,27 @@ def check(condition: bool, rule_name: str, detail: str) -> None:
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def identity_of(path: Path) -> tuple[Any, ...]:
+    """What the file system says an entry of recibos/ is, read by the model itself: its
+    device, its inode with the inode's generation where the file system gives one (ext4
+    gives a new one each time it allocates an inode, so a file made after another is deleted
+    never takes its identity), its size and its time. A file put in place anew is another
+    one, also with the bytes and the time of the one before; one changed in place changes
+    its size or its time."""
+    info = os.lstat(path)
+    generation = None
+    if LINUX and stat.S_ISREG(info.st_mode):
+        import fcntl  # only on Linux
+
+        with contextlib.suppress(OSError):
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                generation = fcntl.ioctl(descriptor, 0x80087601, bytes(8))  # FS_IOC_GETVERSION
+            finally:
+                os.close(descriptor)
+    return (info.st_dev, info.st_ino, generation, info.st_size, info.st_mtime_ns)
 
 
 @dataclass
@@ -367,7 +389,7 @@ class Joint(RuleBasedStateMachine):
         self.receipt: dict[str, tuple[str, bool]] = {}  # placed and not yet processed
         self.placed: dict[str, tuple[str, bool]] = {}  # the receipt in place, per disk
         self.unread: set[str] = set()  # entries in recibos/ not read since last written
-        self.written: dict[str, str] = {}  # each entry the model has seen, by its bytes
+        self.seen: dict[str, tuple[Any, ...]] = {}  # each entry in recibos/, by identity_of
         self.answer: dict[str, str] = {}
         self.valid: dict[tuple[str, str], int] = {}  # a right receipt processed, when
         self.answered: dict[tuple[str, str], int] = {}  # an answer processed, when
@@ -540,19 +562,25 @@ class Joint(RuleBasedStateMachine):
     def _send(self, name: str, document: dict[str, Any]) -> None:
         """An entry put in recibos/: unread until a run that ends reads it."""
         self.s.send(name, document)
-        self.written[name] = sha((self.s.receipts / name).read_bytes())
+        self.seen[name] = identity_of(self.s.receipts / name)
         self.unread.add(name)
 
     def _look(self) -> None:
-        """Entries put in recibos/ by anyone else, or written again: the model sees them in
-        the directory itself, by their bytes, never in the state of the verifier."""
-        for path in self.s.receipts.iterdir():
-            if path.name.startswith(".") or not path.is_file():
-                continue
-            digest = sha(path.read_bytes())
-            if self.written.get(path.name) != digest:
-                self.written[path.name] = digest
-                self.unread.add(path.name)
+        """The directory as the verifier will find it, seen by the model itself, never in the
+        state of the verifier: an entry put there by anyone else, or put in place again (a
+        new file, also with the bytes and the time of the one before), is unread; a name no
+        longer there is not read at all (E4C4-36)."""
+        present = {
+            path.name: identity_of(path)
+            for path in self.s.receipts.iterdir()
+            if not path.name.startswith(".")
+        }
+        self.seen = {name: seen for name, seen in self.seen.items() if name in present}
+        self.unread &= set(present)
+        for name, identity in present.items():
+            if self.seen.get(name) != identity:
+                self.seen[name] = identity
+                self.unread.add(name)
 
     def _verify(self) -> None:
         """One run of the verifier with the fault chosen; the evidence the model gave counts
@@ -960,6 +988,8 @@ class Joint(RuleBasedStateMachine):
         wanted = {g for disk in self.in_use for g in self.holds[disk] if g not in self.damaged}
         # First the verifier works through what is pending, a quota per run: after a lost
         # state every entry in recibos/ is read again, and the receipts sort after the junk.
+        # As many runs as the entries in the directory not yet read need (E4C4-36).
+        self._look()
         for _ in range(-(-len(self.unread) // externo.PER_RUN)):
             with self.watched():
                 self._step()
@@ -1316,6 +1346,89 @@ def test_v_does_not_count_a_receipt_the_run_did_not_read() -> None:
             m.send_answer(DISK, G1)
             m._verify()
         assert m.base.last_status(G1) is True
+
+
+@contextlib.contextmanager
+def reads(names: list[str]) -> Iterator[None]:
+    """The names the verifier reads in the run, only to check what the test says of them:
+    the oracle never sees them."""
+    original = externo.Verifier._one
+
+    def one(self: externo.Verifier, conn: Any, name: str, *args: Any) -> None:
+        names.append(name)
+        original(self, conn, name, *args)
+
+    with mock.patch.object(externo.Verifier, "_one", one):
+        yield
+
+
+@pytest.mark.parametrize("how", ["renamed with its bytes and time", "made again", "new bytes"])
+def test_v_does_not_count_a_receipt_behind_entries_put_in_place_again(how: str) -> None:
+    """Entries read once and then put in place again by someone else, as the PC publishes
+    (a new file renamed over the name, with the bytes and the time of the one before), made
+    again after being deleted, or with new bytes: each is a new entry, read before the
+    receipt behind it. So a true then breaks V; the next runs read the receipt and its
+    answer, and the true is evidence (E4C4-36)."""
+    with alone() as m:
+        m.prove(DISK, G1)
+        m.retire_a_disk(DISK, save_fails=True)
+        names = [f"aaa_{n}.json" for n in range(externo.PER_RUN)]
+        for name in names:
+            m.s.send(name, {"tipo": "basura"})
+        m._verify()
+        assert not m.unread and not m._evidence(G1)
+        for name in names:
+            path = m.s.receipts / name
+            data, info = path.read_bytes(), path.stat()
+            if how == "renamed with its bytes and time":
+                temporary = path.with_name(f".{name}")
+                temporary.write_bytes(data)
+                os.utime(temporary, ns=(info.st_atime_ns, info.st_mtime_ns))
+                os.replace(temporary, path)
+            elif how == "made again":
+                path.unlink()
+                path.write_bytes(data)
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            else:
+                path.write_bytes(data + b" ")
+        m.send_receipt(DISK, G1, right=True)
+        read: list[str] = []
+        with reads(read):
+            m._verify()
+        assert read == names and f"recibo_{DISK}.json" in m.unread and not m._evidence(G1)
+        rows = len(m.base.status)
+        m.base.status.append((G1, True, m.base.status[-1][2]))  # a wrong reconciliation
+        with pytest.raises(Oracle, match=r"^V: "):
+            m._rows(rows)
+        del m.base.status[rows:]
+        with m.watched():
+            m._verify()
+            m.send_answer(DISK, G1)
+            m._verify()
+        assert m.base.last_status(G1) is True
+
+
+@pytest.mark.parametrize("by_the_model", [True, False])
+def test_v_counts_the_answer_read_when_the_entries_before_it_are_gone(by_the_model: bool) -> None:
+    """Entries put before a right answer and deleted before the run: the verifier does not
+    find them, so the run reads the answer and writes the true, and V accepts it."""
+    with alone() as m:
+        m.prove(DISK, G1)
+        m.retire_a_disk(DISK, save_fails=True)
+        m._verify()  # the pair, proved before the false, gets a new challenge
+        assert m.base.last_status(G1) is False
+        m.send_answer(DISK, G1)
+        for n in range(externo.PER_RUN):
+            name = f"aaa_{n}.json"
+            if by_the_model:
+                m._send(name, {"tipo": "basura"})
+            else:
+                m.s.send(name, {"tipo": "basura"})
+            (m.s.receipts / name).unlink()
+        read: list[str] = []
+        with reads(read), m.watched():
+            m._verify()
+        assert f"respuesta_{DISK}.json" in read and m.base.last_status(G1) is True
 
 
 def test_i5_sees_a_new_intention_of_one_destination_after_one_of_the_other() -> None:

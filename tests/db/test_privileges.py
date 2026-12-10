@@ -114,9 +114,12 @@ def test_effective_column_privileges(admin: psycopg.Connection) -> None:
     ).fetchall()
     assert set(granted) == {(FUNCTION_OWNER, LOCK_COLUMN, "UPDATE")}
     assert privileges.column_problems(admin, []) != []
-    assert privileges.column_problems(
-        admin, [(g.role, g.privilege, g.kind, g.target) for g in ALLOWED_GRANTS]
-    ) == []
+    assert (
+        privileges.column_problems(
+            admin, [(g.role, g.privilege, g.kind, g.target) for g in ALLOWED_GRANTS]
+        )
+        == []
+    )
 
 
 def test_effective_schema_privileges(admin: psycopg.Connection) -> None:

@@ -1,7 +1,8 @@
 """The expectations of a restore by the head of its hot copy (E4C4-31): the current head is
 checked against the installed code, 0005 and 0004 against their snapshots, which are what Git
-had at their base commits (F5E1-11), and any other head is refused. The later roles are tolerated only with their
-own attributes. The restores themselves, with PostgreSQL, are in tests/db/test_restore_heads.py.
+had at their base commits (F5E1-11), and any other head is refused. The later roles are
+tolerated only with their own attributes. The restores themselves, with PostgreSQL, are in
+tests/db/test_restore_heads.py.
 """
 
 from __future__ import annotations

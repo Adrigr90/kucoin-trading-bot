@@ -63,9 +63,7 @@ COLUMN_TYPES = frozenset(
     {"int2", "int4", "int8", "numeric", "text", "bool", "timestamptz", "date", "uuid", "jsonb"}
 )
 # F5-E1b: || builds the canonical key of a ledger account in its CHECK (02 §5.8.6).
-EXPRESSION_OPERATORS = frozenset(
-    {"=", "<>", "<", ">", "<=", ">=", "~", "+", "-", "*", "/", "||"}
-)
+EXPRESSION_OPERATORS = frozenset({"=", "<>", "<", ">", "<=", ">=", "~", "+", "-", "*", "/", "||"})
 EXPRESSION_KINDS = frozenset(
     {
         A_Expr_Kind.AEXPR_OP,
@@ -719,9 +717,7 @@ def _grants_outside_the_matrix(stmt: pg.GrantStmt, targets: list[tuple[str, str]
                     grant = Grant(str(_role_name(grantee)), privilege.priv_name, object_kind, name)
                     if grant in ALLOWED_GRANTS:
                         continue
-                    reason = (
-                        section_9_conflict(grant) or "not in the role matrix (grant_policy.py)"
-                    )
+                    reason = section_9_conflict(grant) or "not in the role matrix (grant_policy.py)"
                     problems.append(f"grant not allowed: {grant}: {reason}")
     return problems
 
@@ -937,9 +933,7 @@ def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[V
             given[signature] = number
             before = items[number - 2] if number >= 2 else None
             after = items[number] if number < len(items) else None
-            if not (
-                _is_role_switch(before, reset=True) and _is_role_switch(after, reset=False)
-            ):
+            if not (_is_role_switch(before, reset=True) and _is_role_switch(after, reset=False)):
                 problems.append(
                     Violation(
                         source, number, "ALTER ... OWNER goes between RESET ROLE and SET ROLE"

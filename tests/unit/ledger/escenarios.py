@@ -75,14 +75,28 @@ def spot(prefix: str) -> Libro:
     )
     r.post(
         VentaSpot(
-            day(0, 1), r.key(), "p", "BTC", D("0.05"), D("61000"), fee("1.83"), D("0.0001"),
+            day(0, 1),
+            r.key(),
+            "p",
+            "BTC",
+            D("0.05"),
+            D("61000"),
+            fee("1.83"),
+            D("0.0001"),
             D("61000"),
         )
     )
     r.post(
         VentaSpot(
-            day(0, 2), r.key(), "p", "BTC", D("0.04985"), D("61000"), fee("1.8"),
-            D("0.0001"), D("61000"),
+            day(0, 2),
+            r.key(),
+            "p",
+            "BTC",
+            D("0.04985"),
+            D("61000"),
+            fee("1.8"),
+            D("0.0001"),
+            D("61000"),
         )
     )
     r.post(VentaPolvo(day(1), r.key(), "BTC", D("0.00005"), D("62000"), fee("0.01")))
@@ -97,7 +111,17 @@ def futuros(prefix: str) -> Libro:
     r.post(Reserva(day(0), r.key(), "o1", "p", D("300.36")))
     r.post(
         MargenFutures(
-            day(0), r.key(), "o1", "p", "XBTUSDTM", 1, M, 10, D("60000"), D("300"), True,
+            day(0),
+            r.key(),
+            "o1",
+            "p",
+            "XBTUSDTM",
+            1,
+            M,
+            10,
+            D("60000"),
+            D("300"),
+            True,
             fee("0.36"),
         )
     )
@@ -115,9 +139,7 @@ def deficit(prefix: str) -> Libro:
         MargenFutures(day(0), r.key(), "oa", "a", "AUSDTM", 1, M, 10, D("60000"), D("300"), True)
     )
     r.post(Reserva(day(0), r.key(), "ob", "b", D("9700")))
-    r.post(
-        MargenFutures(day(0), r.key(), "ob", "b", "BUSDTM", 1, M, 1, D("1000"), D("9700"), True)
-    )
+    r.post(MargenFutures(day(0), r.key(), "ob", "b", "BUSDTM", 1, M, 1, D("1000"), D("9700"), True))
     r.post(CierreFutures(day(0, 1), r.key(), "a", 10, D("28000")))
     return r
 
@@ -129,7 +151,17 @@ def liquidacion(prefix: str) -> Libro:
     r.post(Reserva(day(0), r.key(), "o1", "p", D("300.36")))
     r.post(
         MargenFutures(
-            day(0), r.key(), "o1", "p", "XBTUSDTM", 1, M, 10, D("60000"), D("300"), True,
+            day(0),
+            r.key(),
+            "o1",
+            "p",
+            "XBTUSDTM",
+            1,
+            M,
+            10,
+            D("60000"),
+            D("300"),
+            True,
             fee("0.36"),
         )
     )

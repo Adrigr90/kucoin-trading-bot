@@ -1164,7 +1164,7 @@ Con $I = \mathrm{Q}(qP)$, $v = \mathrm{Q}(f_bP)$ y $w = \mathrm{Q}(r\cdot bid)$ 
   - `USAGE` de `ledger` y `trading`;
   - `SELECT` e `INSERT` en `ledger.events`, `ledger.journal`, `ledger.postings`, `ledger.accounts` y `ledger.closures`;
   - `SELECT` en `ledger.template_rules` y en `trading.paper_accounts`;
-  - `UPDATE` de una sola columna de `trading.paper_accounts`, solo porque PostgreSQL lo exige para `SELECT … FOR UPDATE` [H, documentación de `SELECT`, «The Locking Clause»]; el disparador de la tabla rechaza cualquier `UPDATE`.
+  - `UPDATE` de una sola columna de `trading.paper_accounts`, solo porque PostgreSQL lo exige para `SELECT … FOR UPDATE` [H, documentación de `SELECT` de PostgreSQL: `FOR UPDATE` exige el privilegio `UPDATE` en al menos una columna de la tabla]; el disparador de la tabla rechaza cualquier `UPDATE`.
   - Nada en `config` ni en otros esquemas, sin `CREATE` y sin otras funciones.
 - **En F5-E1 nadie tiene `EXECUTE`:** la llamarán las funciones del PBP de F5-E5, y la CI la prueba con un rol de prueba al que se le concede en la propia prueba.
 - **Los roles de servicio** no tienen `INSERT`, `UPDATE` ni `DELETE` directos en ninguna tabla del ledger.

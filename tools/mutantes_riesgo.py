@@ -18,8 +18,11 @@ group, nested or not, is only their container. The outcomes:
   rule may see the bug first (02 §6.10.12); in the traces it does not, because each trace is
   written for the rule of its mutant;
 * ``ESCAPA``: no test fails;
-* ``ERROR``: a cause that is not a rule G, a failure without any cause written, or pytest ended
-  with anything but 0 or 1.
+* ``ERROR``: a cause that is not a rule G, a failure without any cause written (an
+  ``XPASS(strict)``, a failed collection), pytest ended with anything but 0 or 1, or the run's
+  close is missing or does not match: the plugin writes it last, with pytest's exit status and
+  its count of failing reports, so a run cut short (``os._exit``, a crash) or with a failure
+  left unwritten measures nothing (F4E3-22, fourth review).
 
 The tool ends with 2 if any measure is an ``ERROR``, with 1 if a mutant escapes both measures or
 the traces do not catch it with its own rule, and with 0 otherwise.
@@ -316,7 +319,7 @@ RULE_KIND = "builtins.AssertionError"
 GENERATE = re.compile(r"(\d+) passing, (\d+) failing")
 PLUGIN = "tools.mutantes_causas"
 
-# one failing test phase, as tools/mutantes_causas.py writes it
+# one line of tools/mutantes_causas.py: a failing report, or the run's close (``fin``)
 Failure = dict[str, Any]
 
 
@@ -331,8 +334,21 @@ class Measure:
 
 def classify(returncode: int, stdout: str, failures: list[Failure], rule: str, how: str) -> Measure:
     """What one pytest run says of a mutant (F4E3-22): every cause of every failure must be an
-    ``AssertionError`` whose message names rules G. ``failures`` are the phases the plugin wrote;
-    ``stdout`` only gives the example of the search."""
+    ``AssertionError`` whose message names rules G. ``failures`` are the lines the plugin wrote,
+    its close last; ``stdout`` only gives the example of the search."""
+    ends = [line for line in failures if line.get("fin")]
+    if len(ends) != 1 or failures[-1] is not ends[0]:
+        return Measure("ERROR", (), "pytest no cerró la sesión: falta el cierre del complemento")
+    end = ends[0]
+    failures = failures[:-1]
+    if end["estado"] != returncode:
+        return Measure(
+            "ERROR", (), f"el cierre dice {end['estado']} y pytest terminó con {returncode}"
+        )
+    if end["fallos"] != len(failures):
+        return Measure(
+            "ERROR", (), f"pytest contó {end['fallos']} fallos y hay {len(failures)} anotados"
+        )
     if returncode == 0:
         return Measure("ESCAPA", (), "")
     if returncode != 1:

@@ -6,14 +6,21 @@ A plain exception group (``ExceptionGroup`` or ``BaseExceptionGroup``) is only a
 causes are those of its members, nested or not. Any other exception is a cause, a group of
 another kind included (Hypothesis' ``FlakyFailure``).
 
-It writes only when ``KBOT_CAUSAS`` names a file: one JSON line per failing phase, with the test,
-the phase and its causes (``tipo``, module and qualified name, and ``mensaje``)."""
+It writes only when ``KBOT_CAUSAS`` names a file, one JSON line each:
+
+* each failing report, of a test phase or of the collection, with the test, the phase and its
+  causes (``tipo``, module and qualified name, and ``mensaje``). A failing report without an
+  exception, such as an ``XPASS(strict)`` or a failed collection, has no causes;
+* at the very end of the session, its close: ``fin``, the exit status and pytest's own count of
+  failing reports. A run that ends without it (``os._exit``, a crash) did not end, and one whose
+  count differs from the lines written is incomplete (F4E3-22, fourth review)."""
 
 from __future__ import annotations
 
 import json
 import os
 from collections.abc import Generator, Iterator
+from typing import Any
 
 import pytest
 
@@ -29,21 +36,40 @@ def causes(error: BaseException) -> Iterator[BaseException]:
         yield error
 
 
-@pytest.hookimpl(wrapper=True)
+def _write(line: dict[str, Any]) -> None:
+    path = os.environ.get("KBOT_CAUSAS")
+    if path:
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+
+# the outermost wrapper, so it sees the report as the other plugins leave it (an XPASS(strict)
+# becomes a failure in the wrapper of pytest's own skipping plugin)
+@pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_makereport(
     item: pytest.Item, call: pytest.CallInfo[None]
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     report = yield
-    path = os.environ.get("KBOT_CAUSAS")
-    if path and report.failed and call.excinfo is not None:
-        line = {
-            "test": item.nodeid,
-            "fase": call.when,
-            "causas": [
-                {"tipo": f"{type(e).__module__}.{type(e).__qualname__}", "mensaje": str(e)}
-                for e in causes(call.excinfo.value)
-            ],
-        }
-        with open(path, "a", encoding="utf-8") as out:
-            out.write(json.dumps(line, ensure_ascii=False) + "\n")
+    if report.failed:
+        found = () if call.excinfo is None else causes(call.excinfo.value)
+        _write(
+            {
+                "test": item.nodeid,
+                "fase": call.when,
+                "causas": [
+                    {"tipo": f"{type(e).__module__}.{type(e).__qualname__}", "mensaje": str(e)}
+                    for e in found
+                ],
+            }
+        )
     return report
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    if report.failed:
+        _write({"test": report.nodeid, "fase": "collect", "causas": []})
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    _write({"fin": True, "estado": int(exitstatus), "fallos": session.testsfailed})

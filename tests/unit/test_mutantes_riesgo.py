@@ -1,6 +1,7 @@
 """How the mutation tool of F4-E3 classifies a measure (F4E3-22): only a failure whose every
 cause is a rule G catches a mutant. The causes come from the exception objects, written by the
-plugin tools/mutantes_causas.py, not from what pytest prints."""
+plugin tools/mutantes_causas.py, not from what pytest prints, and only a run that closed with
+every failing report written measures anything."""
 
 from __future__ import annotations
 
@@ -28,6 +29,11 @@ def failure(test: str, *causes: tuple[str, str], phase: str = "call") -> tool.Fa
     }
 
 
+def closed(returncode: int, failures: list[tool.Failure]) -> list[tool.Failure]:
+    """The lines of a run that ended with ``returncode``, its close after ``failures``."""
+    return [*failures, {"fin": True, "estado": returncode, "fallos": len(failures)}]
+
+
 @pytest.mark.parametrize(
     ("returncode", "failures", "how", "outcome", "rules"),
     [
@@ -51,12 +57,34 @@ def failure(test: str, *causes: tuple[str, str], phase: str = "call") -> tool.Fa
     ],
 )
 def test_each_outcome(returncode, failures, how, outcome, rules) -> None:
-    measure = tool.classify(returncode, "", failures, "G5", how)
+    measure = tool.classify(returncode, "", closed(returncode, failures), "G5", how)
     assert (measure.outcome, measure.rules) == (outcome, rules)
 
 
+CAUGHT = [failure("test_trace_g5", RULE_G5)]
+END = {"fin": True, "estado": 1, "fallos": 1}
+
+
+@pytest.mark.parametrize(
+    ("returncode", "lines"),
+    [
+        (1, CAUGHT),  # cut short: no close
+        (0, []),  # not even an escape counts without a close
+        (1, [*CAUGHT, END, END]),  # two closes
+        (1, [END, *CAUGHT]),  # a close that is not the last line
+        (1, [*CAUGHT, {**END, "estado": 0}]),  # the close and pytest disagree on the end
+        (1, [*CAUGHT, {**END, "fallos": 2}]),  # a failing report that was not written
+        (1, [*CAUGHT, *CAUGHT, END]),  # a line written twice
+    ],
+)
+def test_a_run_without_its_close_or_with_another_count_measures_nothing(
+    returncode: int, lines: list[tool.Failure]
+) -> None:
+    assert tool.classify(returncode, "", lines, "G5", "fijas").outcome == "ERROR"
+
+
 def test_the_example_of_the_search_is_read_from_the_generate_phase() -> None:
-    failures = [failure("TestGateStates::runTest", RULE_G5)]
+    failures = closed(1, [failure("TestGateStates::runTest", RULE_G5)])
     measure = tool.classify(1, "  - 41 passing, 1 failing\n", failures, "G5", "azar")
     assert (measure.outcome, measure.example) == ("CAZADO", 42)
 
@@ -80,7 +108,7 @@ def test_main_never_ends_well_on_a_defect_and_restores_the_file(
 
     def run(selection: list[str], examples: int, stats: bool) -> tuple[int, str, list]:
         seen.append(target.read_bytes().decode("utf-8"))
-        return 1, "", failures
+        return 1, "", closed(1, failures)
 
     monkeypatch.setattr(tool, "_run", run)
     assert tool.main(["--how", "fijas"]) == code
@@ -106,7 +134,12 @@ def test_causa():
 
 def _real_pytest(tmp_path: Path, raised: str) -> tuple[int, str, list[tool.Failure]]:
     """What a real pytest, with the tool's plugin, writes for a test that raises ``raised``."""
-    (tmp_path / "test_causa.py").write_text(TEST_FILE.format(raised=raised), encoding="utf-8")
+    return _real_pytest_on(tmp_path, TEST_FILE.format(raised=raised))
+
+
+def _real_pytest_on(tmp_path: Path, source: str) -> tuple[int, str, list[tool.Failure]]:
+    """What a real pytest, with the tool's plugin, writes for the test file ``source``."""
+    (tmp_path / "test_causa.py").write_text(source, encoding="utf-8")
     written = tmp_path / "causas.jsonl"
     path = os.pathsep.join(p for p in (str(REPO), os.environ.get("PYTHONPATH")) if p)
     done = subprocess.run(
@@ -206,3 +239,58 @@ def test_main_ends_with_0_on_a_real_group_of_rules(
     monkeypatch.setattr(tool, "MUTANTS", (mutant,))
     monkeypatch.setattr(tool, "_run", lambda selection, examples, stats: run)
     assert tool.main(["--how", "azar"]) == 0
+
+
+RULE = 'raise AssertionError("G5 | G5: ampliacion aprobada")'
+XPASS = """@pytest.mark.xfail(strict=True)
+def test_{name}():
+    pass
+"""
+BY_RULE = """def test_{name}():
+    {RULE}
+"""
+
+# the fourth review of F4E3-22: a failure by a rule next to a failing report without an
+# exception, in both orders, and a run cut short after a failure by a rule
+INCOMPLETE = {
+    "regla_y_xpass": "import pytest\n\n\n"
+    + BY_RULE.format(name="a", RULE=RULE)
+    + "\n\n"
+    + XPASS.format(name="b"),
+    "xpass_y_regla": "import pytest\n\n\n"
+    + XPASS.format(name="a")
+    + "\n\n"
+    + BY_RULE.format(name="b", RULE=RULE),
+    "regla_y_corte": "import os\n\n\n"
+    + BY_RULE.format(name="a", RULE=RULE)
+    + "\n\ndef test_b():\n    os._exit(1)\n",
+}
+
+
+@pytest.mark.parametrize("source", INCOMPLETE.values(), ids=INCOMPLETE.keys())
+def test_a_real_run_with_a_failure_beside_the_rule_or_cut_short_measures_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    run = _real_pytest_on(tmp_path, source)
+    returncode, stdout, lines = run
+    assert returncode == 1, stdout
+    assert any(line.get("causas") for line in lines)  # the rule G5 was written
+    assert tool.classify(*run, "G5", "fijas").outcome == "ERROR"
+    target = tmp_path / "modulo.py"
+    target.write_bytes(b"value = 1\n")
+    mutant = tool.Mutant("prueba", "G5", (tool.Edit(target, "value = 1\n", "value = 2\n"),))
+    monkeypatch.setattr(tool, "MUTANTS", (mutant,))
+    monkeypatch.setattr(tool, "_run", lambda selection, examples, stats: run)
+    assert tool.main(["--how", "fijas"]) == 2
+    assert target.read_bytes() == b"value = 1\n"
+
+
+def test_a_real_xpass_is_written_without_causes(tmp_path: Path) -> None:
+    returncode, stdout, lines = _real_pytest_on(
+        tmp_path, "import pytest\n\n\n" + XPASS.format(name="a")
+    )
+    assert returncode == 1, stdout
+    assert lines == [
+        {"test": "test_causa.py::test_a", "fase": "call", "causas": []},
+        {"fin": True, "estado": 1, "fallos": 1},
+    ]

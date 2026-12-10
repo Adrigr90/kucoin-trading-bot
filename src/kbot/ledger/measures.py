@@ -25,7 +25,8 @@ def res(book: Book) -> Decimal:
 
 
 def deficit(book: Book) -> Decimal:
-    return -book.balance(acc.DEFICIT)
+    with accounting():  # F5E1A-02
+        return -book.balance(acc.DEFICIT)
 
 
 def _check_labels(book: Book) -> None:
@@ -90,13 +91,14 @@ def check_equity(
     book: Book, capital: Decimal, bids: Mapping[str, Decimal], marks: Mapping[str, Decimal]
 ) -> Decimal:
     """The market equity, or ``MeasureError`` if its two forms differ: the book is ``invalida``."""
-    _check_labels(book)
-    value = equity(book, capital, bids, marks)
-    if value.by_result != value.direct:
-        raise MeasureError(
-            f"the two forms of the equity differ: {value.by_result} and {value.direct}"
-        )
-    return value.direct
+    with accounting():
+        _check_labels(book)
+        value = equity(book, capital, bids, marks)
+        if value.by_result != value.direct:
+            raise MeasureError(
+                f"the two forms of the equity differ: {value.by_result} and {value.direct}"
+            )
+        return value.direct
 
 
 def pnl_diario(
@@ -159,6 +161,11 @@ class Views:
 
 
 def views(book: Book) -> Views:
+    with accounting():  # F5E1A-02
+        return _views(book)
+
+
+def _views(book: Book) -> Views:
     spot: dict[str, tuple[str, Decimal, Decimal]] = {}
     dust: dict[str, tuple[Decimal, Decimal]] = {}
     reserved: dict[str, Decimal] = {}

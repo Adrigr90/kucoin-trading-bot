@@ -295,3 +295,46 @@ def _reference_multiple(ratio: Fraction, mode: str) -> int:
     if mode == ROUND_HALF_DOWN:
         return toward_zero
     return floor if floor % 2 == 0 else ceiling
+
+
+class _Published:
+    """A logger of kbot.core.decimal that records what is published."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def info(self, event: str, **fields: object) -> None:
+        self.calls.append({"event": event, **fields})
+
+
+@pytest.mark.parametrize("publish", [True, False])
+def test_a_rounding_is_published_only_when_asked(
+    publish: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F5E1A-07: by default a rounding goes to the recorder and to the log; with
+    ``publish=False`` (the pure ledger) only to the recorder."""
+    from kbot.core import decimal as module
+
+    log = _Published()
+    monkeypatch.setattr(module, "_log", log)
+    events: list[RoundingEvent] = []
+    kwargs = {"recorder": events.append, "publish": publish}
+    quantize_to_step(Decimal("1.25"), Decimal("0.1"), ROUND_HALF_EVEN, reason="a", **kwargs)
+    quantize_scale(Decimal("1.25"), 1, ROUND_HALF_EVEN, reason="b", **kwargs)
+    quotient(Decimal("1"), Decimal("3"), reason="c", **kwargs)
+    assert [e.reason for e in events] == ["a", "b", "c"]
+    assert [c["reason"] for c in log.calls] == (["a", "b", "c"] if publish else [])
+
+
+def test_the_default_still_publishes_for_the_other_consumers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kbot.core import decimal as module
+    from kbot.risk.quantize import Trace, quantize
+
+    log = _Published()
+    monkeypatch.setattr(module, "_log", log)
+    trace = Trace()
+    quantize(Decimal("1.25"), Decimal("0.1"), ROUND_HALF_EVEN, reason="riesgo", trace=trace)
+    quantize_scale(Decimal("1.25"), 1, ROUND_HALF_EVEN, reason="medida")
+    assert [c["reason"] for c in log.calls] == ["riesgo", "medida"]

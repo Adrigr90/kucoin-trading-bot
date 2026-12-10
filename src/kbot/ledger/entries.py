@@ -20,7 +20,7 @@ from enum import StrEnum
 from typing import Any
 
 from kbot.core import jcs
-from kbot.core.decimal import MAX_SCALE, to_canonical
+from kbot.core.decimal import MAX_SCALE, accounting, to_canonical
 from kbot.ledger.accounts import Account, Kind
 
 
@@ -84,7 +84,7 @@ RULES: dict[Template, tuple[Rule, ...]] = {
     Template.VENTA_SPOT: _rules(
         _P,
         (K.CASH_FREE, _D, True),
-        (K.SPOT_COST, _H, True),
+        (K.SPOT_COST, _H, False),  # F5E1A-01: a partial sale may take off a cost of 0
         (K.FEES, _D, False),
         (K.REALIZED_PNL, _X, False),
         (K.SPOT_QTY, _H, True),
@@ -307,8 +307,15 @@ class EventRecord:
 
 
 def _scale(value: Decimal) -> int:
-    exponent = value.normalize().as_tuple().exponent
-    return max(0, -exponent) if isinstance(exponent, int) else 0
+    """The decimals of a finite value by its digits, without ``normalize``, which rounds to
+    the precision of the current context (F5E1A-02)."""
+    _, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):
+        return 0
+    trailing = 0
+    while trailing < len(digits) - 1 and digits[len(digits) - 1 - trailing] == 0:
+        trailing += 1
+    return max(0, -(exponent + trailing))
 
 
 def _check_context(entry: Entry, account: Account) -> None:
@@ -323,7 +330,13 @@ def _check_context(entry: Entry, account: Account) -> None:
 
 
 def check_entry(entry: Entry) -> None:
-    """The shape of the entry by its template, its context, its labels and its balance."""
+    """The shape of the entry by its template, its context, its labels and its balance, in
+    the accounting context whatever the context of the caller (F5E1A-02)."""
+    with accounting():
+        _check_entry(entry)
+
+
+def _check_entry(entry: Entry) -> None:
     rules = {(r.kind, r.label): r for r in RULES[entry.template]}
     seen: set[tuple[Kind, LabelKind]] = set()
     labels: set[LabelKind] = set()

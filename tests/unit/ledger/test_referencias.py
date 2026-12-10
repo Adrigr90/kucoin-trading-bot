@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_EVEN
+from decimal import ROUND_FLOOR, ROUND_HALF_EVEN
 from decimal import Decimal as D
 from fractions import Fraction as F
 
@@ -769,3 +769,255 @@ def test_the_round_half_even_oracle_is_its_own() -> None:
     assert half_even(F(5, 10**19)) == 0 and half_even(F(15, 10**19)) == D("2E-18"), "L13"
     assert half_even(F(-5, 10**19)) == 0 and half_even(F(-25, 10**19)) == D("-2E-18"), "L13"
     assert D("0.5000000000000000005").quantize(D("1E-18"), ROUND_HALF_EVEN) == D("0.5"), "L13"
+
+
+# The corrections of the first code review (F5E1A-01 to -04 and -07) -----------------------
+
+TINY = D("0.000000000000000001")
+
+
+def tiny_position(r: Run) -> None:
+    """Quantity 1 with a cost of 1e-18: every partial cost quantizes or is capped to 0."""
+    r.post(Reserva(day(0), r.key(), "o", "p", D("1")))
+    r.post(CompraSpot(day(0), r.key(), "o", "p", "BTC", D("1"), TINY, None, False))
+
+
+def spot_view(r: Run) -> tuple[D, D]:
+    """L10: the Spot view of the position, valid for the risk snapshot (Positive)."""
+    _, qty, cost = views(r.book).spot["p"]
+    try:
+        TypeAdapter(Positive).validate_python(qty)
+        TypeAdapter(Positive).validate_python(cost)
+    except ValidationError:
+        raise AssertionError(f"L10 | the view q {qty} with spot_cost {cost}") from None
+    return qty, cost
+
+
+@pytest.mark.parametrize("ending", ["total", "polvo"])
+@pytest.mark.parametrize("base_fee", [False, True], ids=["sin-comision", "comision-en-base"])
+@pytest.mark.parametrize("sold", ["0.1", "0.9"])
+def test_a_partial_sale_may_take_off_no_cost(sold: str, base_fee: bool, ending: str) -> None:
+    """F5E1A-01: the partial cost is 0 (quantized, or capped by F5E1-10); the sale books
+    without a spot_cost posting, keeps the cost and reconciles, up to the close or dust."""
+    r = Run()
+    tiny_position(r)
+    paid = fee("0.001", "BTC", "0.001") if base_fee else None
+    try:
+        group = r.post(
+            VentaSpot(day(0), r.key(), "p", "BTC", D(sold), D("1"), paid, D("0.01"), D("1"))
+        )
+    except (LedgerError, EntryError) as error:
+        raise AssertionError(f"L10 | the partial sale was refused: {error}") from None
+    kinds = [p.account.kind for p in group[0].postings]
+    assert acc.Kind.SPOT_COST not in kinds, f"L10 | a cost of 0 was posted: {kinds}"
+    left = 1 - D(sold) - (D("0.001") if base_fee else 0)
+    assert spot_view(r) == (left, TINY), "L10 | the cost of 1e-18 stays with the quantity"
+    if ending == "total":
+        last = r.post(VentaSpot(day(1), r.key(), "p", "BTC", left, D("1"), None, D("0.01"), D("1")))
+    else:
+        last = r.post(
+            VentaSpot(day(1), r.key(), "p", "BTC", left - D("0.005"), D("1"), None, left, D("1"))
+        )
+        assert last[-1].template is Template.TRASPASO_POLVO, "L10 | the residue is dust"
+    closed = {acc.spot_cost("BTC", "p"), acc.spot_qty("BTC", "p")}
+    assert closed <= r.book.closed, "L10 | the position closes with its cost"
+    assert r.bal(acc.spot_cost("BTC", "p")) == 0, "L10 | the cost of 1e-18 is taken off"
+    saved = [stored(rec, rec.request) for rec in r.records]
+    assert reconciliar(saved).consistente, f"L15 | {reconciliar(saved)}"
+
+
+def test_every_rounding_is_traced_with_its_step_and_rule() -> None:
+    """F5E1A-05: the primitives at step 1e-18 with ROUND_HALF_EVEN, the caps with ROUND_FLOOR:
+    a product, a quotient and the cap of a partial cost."""
+    r = Run()
+    tiny_position(r)
+    sale = r.post(VentaSpot(day(0), r.key(), "p", "BTC", D("0.9"), D("1"), None, D("0.01"), D("1")))
+    r.post(Reserva(day(0), r.key(), "o2", "p2", D("1")))
+    buy = r.post(
+        CompraSpot(
+            day(0), r.key(), "o2", "p2", "ETH", D("0.123456789"), D("0.123456789012345678"),
+            None, False,
+        )
+    )  # fmt: skip
+    roundings = [x for group in (sale, buy) for e in group for x in e.rounding]
+    reasons = {x.reason for x in roundings}
+    assert {"coste_baja", "coste_baja_tope", "importe_ejecucion"} <= reasons, f"L13 | {reasons}"
+    for x in roundings:
+        rule = ROUND_FLOOR if x.reason.endswith("_tope") else ROUND_HALF_EVEN
+        assert (x.step, x.rounding) == (TINY, rule), f"L13 | {x.reason}: {x.step} {x.rounding}"
+
+
+def booked_at(precision: int) -> Book:
+    from decimal import Context, localcontext
+
+    with localcontext(Context(prec=precision)):
+        r = Run()
+        r.post(Reserva(day(0), r.key(), "o", "p", D("0.123456789012345678")))
+        return r.book
+
+
+@pytest.mark.parametrize("precision", [3, 28, 60, 80])
+def test_the_context_of_the_caller_changes_nothing(precision: int) -> None:
+    """F5E1A-02: check_entry, the deficit and the views compute in the accounting context,
+    and the scale of an amount is measured by its digits, never rounded."""
+    from decimal import Context, localcontext
+
+    a, b = D("123456.789012345678901234"), D("123456.789012345678901233")
+    long = D("0.1234567890123456789")
+    entry = Run().post(Reserva(day(0), "k", "o", "p", D("1")))[0]
+    unbalanced = dataclasses.replace(
+        entry,
+        postings=(
+            dataclasses.replace(entry.postings[0], amount=-a),
+            dataclasses.replace(entry.postings[1], amount=b),
+        ),
+    )
+    too_long = dataclasses.replace(
+        entry,
+        postings=(
+            dataclasses.replace(entry.postings[0], amount=-long),
+            dataclasses.replace(entry.postings[1], amount=long),
+        ),
+    )
+    deficit_book = dataclasses.replace(
+        Book(), opened=True, balances={acc.DEFICIT: D("-123.456789012345678")}
+    )
+    with localcontext(Context(prec=precision)):
+        for broken in (unbalanced, too_long):
+            try:
+                check_entry(broken)
+            except EntryError:
+                pass
+            else:
+                raise AssertionError(f"L12 | check_entry accepted {broken.postings} at {precision}")
+        check_entry(entry)
+        from kbot.ledger.measures import deficit
+
+        assert deficit(deficit_book) == D("123.456789012345678"), "L12 | the deficit rounded"
+        assert views(deficit_book).deficit == D("123.456789012345678"), "L12 | the view rounded"
+    assert booked_at(precision).balances == booked_at(80).balances, "L12 | aplicar rounded"
+
+
+@pytest.mark.parametrize(
+    ("q_ab", "trace"),
+    [
+        ("1.002001", [("venta_total_cantidad_tope", "1.001", D("1"))]),
+        (
+            "1.0021",
+            [
+                ("venta_total_cantidad", "1.0021/1.001", D("1.001")),
+                ("venta_total_cantidad_tope", "1.001", D("1")),
+            ],
+        ),
+    ],
+    ids=["exacta-y-baja", "redondeada-y-baja"],
+)
+def test_a_total_sale_traces_its_way_down_to_the_quantity(q_ab: str, trace: list) -> None:
+    """F5E1A-03: rate 0.001, step 0.001; the fee does not fit at the floor and q goes one
+    step down. The trace explains every step from q_ab to the final q."""
+    q, f_b, rounding = cantidades_venta_total(D(q_ab), D("0.001"), D("0.001"))
+    assert (q, f_b) == (D("1"), D("0.001")), f"L10 | q {q} and f_b {f_b}"
+    expected = [
+        (reason, fraction_or_text(exact_value), result) for reason, exact_value, result in trace
+    ]
+    got = [(x.reason, x.exact, x.result) for x in rounding if x.reason != "venta_total_comision"]
+    assert got == expected, f"L13 | the trace of the quantity {got}"
+    assert all(x.step == D("0.001") for x in rounding), "L13 | the step of the trace"
+    floor_rules = {x.rounding for x in rounding if x.reason != "venta_total_comision"}
+    assert floor_rules == {ROUND_FLOOR}, f"L13 | the rule of the trace {floor_rules}"
+
+
+def fraction_or_text(value: str) -> str:
+    if "/" not in value:
+        return value
+    n, d = (F(D(part)) for part in value.split("/"))
+    exact_value = n / d
+    return f"{exact_value.numerator}/{exact_value.denominator}"
+
+
+NAIVE = datetime(2026, 12, 1)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        CierreFutures(day(0), "k", "f", D("1.5"), D("60000")),  # type: ignore[arg-type]
+        CierreFutures(day(0), "k", "f", 2**53, D("60000")),
+        CierreFutures(day(0), "k", "f", True, D("60000")),
+        CierreFutures(
+            day(0), "k", "f", 1, D("60000"), Fee(D("0.1"), "USDT", D("0.0006"), "m", NAIVE)
+        ),
+        CierreFutures(day(0), "k", "f", 1, D("60000"), Fee(D("0.1"), "", D("0.0006"), "m", T0)),
+        CierreFutures(day(0), "k", "f", 1, D("NaN")),
+        CierreFutures(NAIVE, "k", "f", 1, D("60000")),
+        CierreFutures(day(0), "k", "", 1, D("60000")),
+        Funding(day(0), "k", "f", 5),  # type: ignore[arg-type]
+        Liberacion(day(0), "k", "of", "f", D("1"), 1),  # type: ignore[arg-type]
+    ],
+    ids=[
+        "contratos-decimales",
+        "contratos-2-53",
+        "contratos-bool",
+        "comision-sin-zona",
+        "moneda-vacia",
+        "precio-nan",
+        "hora-sin-zona",
+        "posicion-vacia",
+        "pago-entero",
+        "final-entero",
+    ],
+)
+def test_an_event_that_cannot_be_stored_is_refused(event: Event) -> None:
+    """F5E1A-04: every field by its declared type, before the book changes: whatever is
+    admitted can be canonicalized, stored and replayed by the reconciliation."""
+    r = Run()
+    long_futures(r, "f", "100", contracts=2)
+    before = r.book
+    try:
+        r.post(event)
+    except LedgerError:
+        pass
+    else:
+        raise AssertionError(f"L11 | an event that cannot be stored was booked: {event}")
+    assert r.book is before, "L11 | the book changed"
+
+
+def test_a_stored_request_of_another_shape_is_a_discrepancy() -> None:
+    """F5E1A-04: a request whose fee is not an object fails the replay as a discrepancy,
+    never as an exception of the reconciliation."""
+    from kbot.ledger.entries import request_sha256
+
+    r = Run()
+    long_futures(r, "f", "100", contracts=2)
+    r.post(CierreFutures(day(0), r.key(), "f", 1, D("59000"), fee("0.04")))
+    saved = [stored(rec, rec.request) for rec in r.records]
+    request = {**saved[-1]["request"], "fee": "0.04"}
+    saved[-1] = {**saved[-1], "request": request, "request_sha256": request_sha256(request)}
+    try:
+        result = reconciliar(saved)
+    except Exception as error:  # the rule is that nothing escapes
+        raise AssertionError(f"L15 | the reconciliation raised {error!r}") from None
+    assert (result.consistente, result.event_id) == (False, r.records[-1].event_id), (
+        f"L15 | {result}"
+    )
+
+
+def test_the_ledger_never_publishes_its_roundings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F5E1A-07: the pure library collects its roundings in the trace; a log that fails (or
+    a blocked clock behind it) cannot interrupt aplicar."""
+    from kbot.core import decimal as module
+
+    class Broken:
+        def info(self, *_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("el log no está disponible")
+
+    monkeypatch.setattr(module, "_log", Broken())
+    r = Run()
+    try:
+        sale_with_dust_and_fee(r)
+        long_futures(r, "f", "100", contracts=3)
+        group = r.post(CierreFutures(day(0), r.key(), "f", 1, D("59000.3")))
+        cantidades_venta_total(D("1.0021"), D("0.001"), D("0.001"))
+    except RuntimeError as error:
+        raise AssertionError(f"L13 | the ledger published a rounding: {error}") from None
+    assert any(e.rounding for e in group), "L13 | the roundings stay in the trace"

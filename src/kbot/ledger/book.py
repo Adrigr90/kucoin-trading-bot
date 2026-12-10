@@ -7,13 +7,15 @@ amount is an exact sum or difference of them, so every entry balances exactly.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 from fractions import Fraction
 from types import MappingProxyType
 
+from kbot.core import jcs
 from kbot.core.decimal import (
     MAX_SCALE,
     RoundingEvent,
@@ -21,6 +23,7 @@ from kbot.core.decimal import (
     quantize_scale,
     quantize_to_step,
     quotient,
+    to_canonical,
 )
 from kbot.ledger import accounts as acc
 from kbot.ledger.accounts import NON_NEGATIVE, NON_POSITIVE, RESULT, USDT, Account, Kind
@@ -49,6 +52,7 @@ from kbot.ledger.events import (
     Reserva,
     VentaPolvo,
     VentaSpot,
+    from_request,
 )
 
 ZERO = Decimal(0)
@@ -109,7 +113,7 @@ class _Trace:
         """A primitive product at scale 18 with ROUND_HALF_EVEN; the exact value is traced."""
         events: list[RoundingEvent] = []
         result = quantize_scale(
-            value, MAX_SCALE, ROUND_HALF_EVEN, reason=reason, recorder=events.append
+            value, MAX_SCALE, ROUND_HALF_EVEN, reason=reason, recorder=events.append, publish=False
         )
         if events:
             self.items.append(Rounding(reason, exact_text(value), result, STEP_18, ROUND_HALF_EVEN))
@@ -123,7 +127,9 @@ class _Trace:
     def quotient(self, numerator: Decimal, denominator: Decimal, reason: str) -> Decimal:
         """A primitive quotient at scale 18 with ROUND_HALF_EVEN, by exact integers."""
         events: list[RoundingEvent] = []
-        result = quotient(numerator, denominator, reason=reason, recorder=events.append)
+        result = quotient(
+            numerator, denominator, reason=reason, recorder=events.append, publish=False
+        )
         if events:
             exact = Fraction(numerator) / Fraction(denominator)
             self.items.append(
@@ -179,14 +185,24 @@ def cantidades_venta_total(
             trace.append(
                 Rounding("venta_total_cantidad", fraction_text(exact), q, step, ROUND_FLOOR)
             )
+        floored = q
         while True:
             events: list[RoundingEvent] = []
             f_b = quantize_to_step(
-                r * q, step, ROUND_CEILING, reason="venta_total_comision", recorder=events.append
+                r * q,
+                step,
+                ROUND_CEILING,
+                reason="venta_total_comision",
+                recorder=events.append,
+                publish=False,
             )
             if q + f_b <= q_ab:
                 break
             q -= step
+        if q != floored:  # steps down so that the fee fits (F5E1A-03)
+            trace.append(
+                Rounding("venta_total_cantidad_tope", exact_text(floored), q, step, ROUND_FLOOR)
+            )
         if events:
             trace.append(
                 Rounding("venta_total_comision", exact_text(r * q), f_b, step, ROUND_CEILING)
@@ -194,6 +210,63 @@ def cantidades_venta_total(
         if q <= 0:
             raise LedgerError("the total sale leaves no quantity")
         return q, f_b, trace
+
+
+# F5E1A-04: the shape of every field of an event, by its declared type, so that whatever
+# aplicar admits can be stored, canonicalized and replayed by the reconciliation.
+_IDENTITY = ("key", "event_id")
+
+
+def _field(name: str, kind: str, value: object) -> None:
+    if kind == "Fee | None":
+        if value is None:
+            return
+        if type(value) is not Fee:
+            raise LedgerError(f"{name}: not a Fee")
+        for part, part_kind in (
+            ("amount", "Decimal"),
+            ("currency", "str"),
+            ("rate", "Decimal"),
+            ("source", "str"),
+            ("at", "datetime"),
+        ):
+            _field(f"{name}.{part}", part_kind, getattr(value, part))
+    elif kind == "str":
+        if type(value) is not str or not value:
+            raise LedgerError(f"{name}: not a non-empty text")
+    elif kind == "bool":
+        if type(value) is not bool:
+            raise LedgerError(f"{name}: not a bool")
+    elif kind == "int":
+        if type(value) is not int or abs(value) > jcs.MAX_SAFE_INTEGER:
+            raise LedgerError(f"{name}: not an integer within ±(2**53 - 1)")
+    elif kind == "Decimal":
+        if type(value) is not Decimal or not value.is_finite():
+            raise LedgerError(f"{name}: not a finite decimal")
+        try:
+            to_canonical(value)
+        except ValueError as error:
+            raise LedgerError(f"{name}: {error}") from error
+    elif kind == "datetime":
+        if type(value) is not datetime or value.utcoffset() is None:
+            raise LedgerError(f"{name}: not an aware instant")
+    else:
+        raise LedgerError(f"{name}: a field of type {kind} has no rule")
+
+
+def _shape(event: Event) -> None:
+    for name in _IDENTITY:
+        _field(name, "str", getattr(event, name))
+    for item in fields(event):
+        if item.name not in _IDENTITY:
+            _field(item.name, str(item.type), getattr(event, item.name))
+    try:
+        canonical = json.loads(jcs.canonicalize(event.request()))
+        again = from_request(event.key, event.event_id, canonical)
+    except (ValueError, TypeError, KeyError) as error:
+        raise LedgerError(f"the request of the event is not canonical: {error}") from error
+    if again != event:
+        raise LedgerError("the event does not come back from its canonical request")
 
 
 class _Draft:
@@ -604,8 +677,7 @@ def aplicar(book: Book, event: Event) -> tuple[EventRecord, Book]:
     handler = _HANDLERS.get(type(event))
     if handler is None:
         raise LedgerError(f"no template for {type(event).__name__}")
-    if not event.event_id or not event.key:
-        raise LedgerError("an event needs its event_id and its idempotency key")
+    _shape(event)
     with accounting():
         work = _Apply(book, event)
         getattr(work, handler)(event)
@@ -617,4 +689,8 @@ def aplicar(book: Book, event: Event) -> tuple[EventRecord, Book]:
             context=work.context,
             entries=tuple(work.posted),
         )
+        try:
+            jcs.canonicalize(record.record())
+        except ValueError as error:
+            raise LedgerError(f"the record of the event is not canonical: {error}") from error
         return record, work.book

@@ -291,6 +291,108 @@ MUTANTS = (
             ),
         ),
     ),
+    # F5E1A-05: what the oracle did not see in the first round
+    Mutant(
+        "la reserva aparta el doble de lo pedido",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                '        amount = _input(ev.amount, "amount")\n'
+                "        d.add(acc.CASH_FREE, -amount, of(ev.position))\n",
+                '        amount = 2 * _input(ev.amount, "amount")\n'
+                "        d.add(acc.CASH_FREE, -amount, of(ev.position))\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "la traza de un producto con otro paso",
+        "L13",
+        (
+            Edit(
+                BOOK,
+                "Rounding(reason, exact_text(value), result, STEP_18, ROUND_HALF_EVEN)",
+                'Rounding(reason, exact_text(value), result, Decimal("1E-17"), ROUND_HALF_EVEN)',
+            ),
+        ),
+    ),
+    Mutant(
+        "la traza de un cociente con otra regla",
+        "L13",
+        (
+            Edit(
+                BOOK,
+                "Rounding(reason, fraction_text(exact), result, STEP_18, ROUND_HALF_EVEN)",
+                'Rounding(reason, fraction_text(exact), result, STEP_18, "ROUND_HALF_UP")',
+            ),
+        ),
+    ),
+    # The corrections of F5E1A-01 to -04 and -07, undone one at a time
+    Mutant(
+        "la venta parcial exige un apunte de coste",
+        "L10",
+        (
+            Edit(
+                ENTRIES,
+                "(K.SPOT_COST, _H, False),  # F5E1A-01",
+                "(K.SPOT_COST, _H, True),  # F5E1A-01",
+            ),
+        ),
+    ),
+    Mutant(
+        "check_entry en el contexto de quien llama",
+        "L12",
+        (
+            Edit(
+                ENTRIES,
+                "    with accounting():\n        _check_entry(entry)\n",
+                "    _check_entry(entry)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el déficit en el contexto de quien llama",
+        "L12",
+        (
+            Edit(
+                MEASURES,
+                "    with accounting():  # F5E1A-02\n        return -book.balance(acc.DEFICIT)\n",
+                "    return -book.balance(acc.DEFICIT)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "la bajada de la cantidad de la venta total sin traza",
+        "L13",
+        (Edit(BOOK, "        if q != floored:", "        if q != floored and False:"),),
+    ),
+    Mutant(
+        "el evento sin comprobar la forma de sus campos",
+        "L11",
+        (Edit(BOOK, "    _shape(event)\n    with accounting():\n", "    with accounting():\n"),),
+    ),
+    Mutant(
+        "la reconciliación deja escapar un TypeError",
+        "L15",
+        (
+            Edit(
+                RECONCILE,
+                "except (EntryError, ValueError, KeyError, TypeError) as error:",
+                "except (EntryError, ValueError, KeyError) as error:",
+            ),
+        ),
+    ),
+    Mutant(
+        "la biblioteca publica sus redondeos en el log",
+        "L13",
+        (
+            Edit(
+                BOOK,
+                "ROUND_HALF_EVEN, reason=reason, recorder=events.append, publish=False",
+                "ROUND_HALF_EVEN, reason=reason, recorder=events.append, publish=True",
+            ),
+        ),
+    ),
 )
 
 RULES_L = re.compile(r"^(L\d+(?:, L\d+)*) \| (.*)")
@@ -342,11 +444,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--only", nargs="*", default=[])
     args = parser.parse_args(argv)
-    base.RULES = RULES_L  # classify() reads the rule pattern from its module
+    # F5E1A-06: every term of --only must select a mutant by itself; an empty term would
+    # select them all, so it is rejected too, before any file is touched
+    unmatched = [o for o in args.only if not o or not any(o in m.label for m in MUTANTS)]
     selected = [m for m in MUTANTS if not args.only or any(o in m.label for o in args.only)]
-    if args.repeat < 1 or args.examples < 1 or not selected:
-        print("NO SE MIDE  opciones sin ninguna medida")
+    problems = [
+        *([f"--repeat {args.repeat}: al menos 1"] if args.repeat < 1 else []),
+        *([f"--examples {args.examples}: al menos 1"] if args.examples < 1 else []),
+        *([f"--only: términos vacíos o sin mutante {unmatched}"] if unmatched else []),
+        *(["no hay ningún mutante que medir"] if not selected else []),
+    ]
+    if problems:
+        print("NO SE MIDE  " + "; ".join(problems))
         return 2
+    base.RULES = RULES_L  # classify() reads the rule pattern from its module
     runs = {"fijas": [FIXED], "azar": [SEARCH]}
     escaped = errors = 0
     for mutant in selected:

@@ -44,7 +44,7 @@ def reconciliar(events: Iterable[dict[str, Any]]) -> Resultado:
         try:
             event = from_request(saved["dedupe_key"], event_id, saved["request"])
             replayed, book = aplicar(book, event)
-        except (EntryError, ValueError, KeyError) as error:
+        except (EntryError, ValueError, KeyError, TypeError) as error:
             return Resultado(False, event_id, None, f"the event does not apply again: {error}")
         again = replayed.record()
         entries, stored_entries = again.pop("entries"), saved["entries"]

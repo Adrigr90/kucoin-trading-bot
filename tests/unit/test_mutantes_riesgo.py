@@ -40,6 +40,7 @@ def close(returncode: int, failures: int, tests: int = 1, **changes: object) -> 
         "recogidas": tests,
         "terminadas": tests,
         "interrumpida": False,
+        "omitidas": [],
     }
     return {**line, **changes}
 
@@ -372,4 +373,124 @@ def test_a_real_exit_with_0_measures_nothing_even_beside_a_good_trace(
     )
     # the traces catch it with its rule, and still the tool ends with 2
     assert tool.main(["--how", "fijas,azar"]) == 2
+    assert target.read_bytes() == b"value = 1\n"
+
+
+# F4E3-28: an omitted test reaches its teardown without running; every test of a measure is
+# required, so an omission is an ERROR, also beside a rule G and beside a good measure
+OMISSIONS = {
+    "busqueda_omitida_en_la_preparacion": (
+        "import pytest\n\n\n@pytest.mark.skip(reason='no disponible')\n"
+        "def test_a():\n    raise TypeError('nunca llega')\n",
+        0,
+    ),
+    "omitida_desde_el_cuerpo": (
+        "import pytest\n\n\ndef test_a():\n    pytest.skip('a medias')\n",
+        0,
+    ),
+    "xfail_esperado": (
+        "import pytest\n\n\n@pytest.mark.xfail(strict=True)\n"
+        "def test_a():\n    raise TypeError('esperado')\n",
+        0,
+    ),
+    "regla_junto_a_otra_omitida": (
+        f"import pytest\n\n\ndef test_a():\n    {RULE}\n\n\n"
+        "@pytest.mark.skip(reason='no disponible')\ndef test_b():\n    pass\n",
+        1,
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "code"), OMISSIONS.values(), ids=OMISSIONS.keys())
+def test_a_real_omission_measures_nothing_even_beside_a_good_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, code: int
+) -> None:
+    run = _real_pytest_on(tmp_path, source)
+    returncode, stdout, lines = run
+    assert returncode == code, stdout
+    assert lines[-1]["omitidas"] and lines[-1]["terminadas"] == lines[-1]["recogidas"]
+    measure = tool.classify(*run, "G5", "azar")
+    assert measure.outcome == "ERROR" and "omitió" in measure.detail
+    trace = (1, "", closed(1, [failure("test_trace_g5", RULE_G5)]))
+    target = tmp_path / "modulo.py"
+    target.write_bytes(b"value = 1\n")
+    mutant = tool.Mutant("prueba", "G5", (tool.Edit(target, "value = 1\n", "value = 2\n"),))
+    monkeypatch.setattr(tool, "MUTANTS", (mutant,))
+    monkeypatch.setattr(
+        tool,
+        "_run",
+        lambda selection, examples, stats: trace if "not TestGateStates" in selection else run,
+    )
+    assert tool.main(["--how", "fijas,azar"]) == 2
+    assert target.read_bytes() == b"value = 1\n"
+
+
+def test_a_whole_real_run_is_still_measured(tmp_path: Path) -> None:
+    """A complete run without omissions keeps its outcome: ESCAPA, or CAZADO by its rule."""
+    (tmp_path / "pasa").mkdir()
+    passing = _real_pytest_on(tmp_path / "pasa", PASSING)
+    assert passing[2][-1]["omitidas"] == []
+    assert tool.classify(*passing, "G5", "azar").outcome == "ESCAPA"
+    (tmp_path / "caza").mkdir()
+    caught = _real_pytest_on(tmp_path / "caza", f"def test_a():\n    {RULE}\n")
+    assert tool.classify(*caught, "G5", "azar").outcome == "CAZADO"
+
+
+# F4E3-29: options that would measure nothing end with 2 without running pytest once
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--how", "azar", "--repeat", "0"],
+        ["--how", "azar", "--repeat", "-1"],
+        ["--how", "azar", "--examples", "0"],
+        ["--how", "azra"],
+        ["--how", "fijas,azra"],
+        ["--how", ""],
+        ["--only", "no hay tal mutante"],
+        ["--only", "G5", "no hay tal mutante"],
+    ],
+)
+def test_options_that_measure_nothing_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    target = tmp_path / "modulo.py"
+    target.write_bytes(b"value = 1\n")
+    mutant = tool.Mutant("prueba", "G5", (tool.Edit(target, "value = 1\n", "value = 2\n"),))
+    monkeypatch.setattr(tool, "MUTANTS", (mutant,))
+    calls: list[list[str]] = []
+
+    def spy(
+        selection: list[str], examples: int, stats: bool
+    ) -> tuple[int, str, list[tool.Failure]]:
+        calls.append(selection)
+        return 1, "", closed(1, [failure("test_trace_g5", RULE_G5)])
+
+    monkeypatch.setattr(tool, "_run", spy)
+    assert tool.main(argv) == 2
+    assert calls == []
+    assert target.read_bytes() == b"value = 1\n"
+
+
+def test_valid_selections_still_measure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "modulo.py"
+    target.write_bytes(b"value = 1\n")
+    mutants = (
+        tool.Mutant("primero", "G5", (tool.Edit(target, "value = 1\n", "value = 2\n"),)),
+        tool.Mutant("segundo", "G16", (tool.Edit(target, "value = 1\n", "value = 3\n"),)),
+    )
+    monkeypatch.setattr(tool, "MUTANTS", mutants)
+    calls: list[list[str]] = []
+
+    def spy(
+        selection: list[str], examples: int, stats: bool
+    ) -> tuple[int, str, list[tool.Failure]]:
+        calls.append(selection)
+        return 1, "", closed(1, [failure("test_trace_g5", RULE_G5)])
+
+    monkeypatch.setattr(tool, "_run", spy)
+    assert tool.main(["--how", "fijas", "--only", "primero"]) == 0
+    assert len(calls) == 1
+    calls.clear()
+    assert tool.main(["--how", "azar", "--repeat", "2", "--only", "G5"]) == 0
+    assert len(calls) == 2
     assert target.read_bytes() == b"value = 1\n"

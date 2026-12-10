@@ -24,10 +24,13 @@ group, nested or not, is only their container. The outcomes:
   its count of failing reports, so a run cut short (``os._exit``, a crash) or with a failure
   left unwritten measures nothing (F4E3-22, fourth review). Neither does a run that was
   interrupted (``pytest.exit``, also with 0), that collected no test, that did not take every
-  collected test to its teardown, or that ended with 0 and failures written (fifth review).
+  collected test to its teardown, or that ended with 0 and failures written (fifth review), or
+  that omitted any of its tests, all of them required, with a skip or an xfail (F4E3-28).
 
-The tool ends with 2 if any measure is an ``ERROR``, with 1 if a mutant escapes both measures or
-the traces do not catch it with its own rule, and with 0 otherwise.
+The tool ends with 2 if any measure is an ``ERROR`` or if its options would measure nothing
+(F4E3-29: no repetition or example, an unknown measure, a filter that leaves no mutant, or fewer
+runs than asked), with 1 if a mutant escapes both measures or the traces do not catch it with its
+own rule, and with 0 otherwise.
 
 Usage, from the repository root (it restores every file it touches, also when stopped with
 Ctrl+C; never while another test is running on the same checkout)::
@@ -361,6 +364,10 @@ def classify(returncode: int, stdout: str, failures: list[Failure], rule: str, h
             (),
             f"pytest llevó {end['terminadas']} de {end['recogidas']} pruebas hasta el final",
         )
+    if end["omitidas"]:
+        return Measure(
+            "ERROR", (), f"pytest omitió {len(end['omitidas'])}: {', '.join(end['omitidas'])}"
+        )
     if returncode == 0 and failures:
         return Measure("ERROR", (), f"pytest terminó con 0 y hay {len(failures)} fallos anotados")
     if returncode == 0:
@@ -453,17 +460,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", nargs="*", default=[])
     parser.add_argument("--how", default="fijas,azar")
     args = parser.parse_args(argv)
-    hows = set(args.how.split(","))
+    hows = args.how.split(",")
     runs = {
         "fijas": ([TEST, "-k", "not TestGateStates"], False),
         "azar": ([TEST, "-k", "TestGateStates"], True),
     }
+    # F4E3-29: options that would measure nothing are a usage error, never a success
+    unknown = sorted(set(hows) - set(runs))
+    selected = [
+        m for m in MUTANTS if not args.only or any(o in m.label or o == m.rule for o in args.only)
+    ]
+    unmatched = [o for o in args.only if not any(o in m.label or o == m.rule for m in MUTANTS)]
+    problems = [
+        *([f"--repeat {args.repeat}: al menos 1"] if args.repeat < 1 else []),
+        *([f"--examples {args.examples}: al menos 1"] if args.examples < 1 else []),
+        *([f"--how: medidas desconocidas {unknown}"] if unknown else []),
+        *([f"--only: no selecciona ningún mutante {unmatched}"] if unmatched else []),
+        *(["no hay ningún mutante que medir"] if not selected else []),
+    ]
+    if problems:
+        print("NO SE MIDE  " + "; ".join(problems))
+        return 2
     # mutants that no measure catches, traces that miss the mutant's own rule, and measures
     # that measured nothing
-    escaped = wrong_rule = errors = 0
-    for mutant in MUTANTS:
-        if args.only and not any(o in mutant.label or o == mutant.rule for o in args.only):
-            continue
+    escaped = wrong_rule = errors = done = 0
+    for mutant in selected:
         originals = {edit.path: edit.path.read_bytes() for edit in mutant.edits}
         texts = {path: data.decode("utf-8") for path, data in originals.items()}
         for edit in mutant.edits:
@@ -482,10 +503,11 @@ def main(argv: list[str] | None = None) -> int:
                 outcomes = []
                 for n in range(times):
                     measure = classify(*_run(selection, args.examples, stats), mutant.rule, how)
+                    done += 1
                     outcomes.append(measure.outcome)
                     where = how if times == 1 else f"{how} {n + 1}/{times}"
                     print(_line(where, mutant, measure), flush=True)
-                if "ERROR" in outcomes:
+                if not outcomes or "ERROR" in outcomes:
                     errors += 1
                     continue
                 measured = True
@@ -500,6 +522,10 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             for path, data in originals.items():
                 path.write_bytes(data)
+    asked = len(selected) * sum(args.repeat if how == "azar" else 1 for how in set(hows))
+    if done != asked:
+        print(f"NO SE MIDE  se pidieron {asked} ejecuciones y se hicieron {done}")
+        return 2
     if errors:
         return 2
     return 1 if escaped or wrong_rule else 0

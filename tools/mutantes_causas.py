@@ -16,7 +16,9 @@ It writes only when ``KBOT_CAUSAS`` names a file, one JSON line each:
   the session was interrupted (``pytest.exit``, Ctrl+C). A run that ends without it
   (``os._exit``, a crash) did not end, and one whose count differs from the lines written is
   incomplete (F4E3-22, fourth review). One that was interrupted, or that did not take every
-  collected test to its teardown, did not run whole, whatever its exit status (fifth review)."""
+  collected test to its teardown, did not run whole, whatever its exit status (fifth review).
+  The close also names every omitted report (``omitidas``: a skip in any phase, or an expected
+  failure), since an omitted test also reaches its teardown without running (F4E3-28)."""
 
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ def causes(error: BaseException) -> Iterator[BaseException]:
 
 
 # what the close needs to know of the whole session (one pytest process loads the plugin once)
-_session: dict[str, Any] = {"interrumpida": False, "terminadas": 0}
+_session: dict[str, Any] = {"interrumpida": False, "terminadas": 0, "omitidas": []}
 
 
 def _write(line: dict[str, Any]) -> None:
@@ -78,6 +80,10 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # a skip in setup or from the body, and an xfail, are skipped reports: none of them ran
+    # its test, and every test of a measure is required (F4E3-28)
+    if report.skipped:
+        _session["omitidas"].append(f"{report.nodeid} {report.when}")
     if report.when == "teardown":
         _session["terminadas"] += 1
 
@@ -97,5 +103,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             "recogidas": session.testscollected,
             "terminadas": _session["terminadas"],
             "interrumpida": _session["interrumpida"],
+            "omitidas": list(_session["omitidas"]),
         }
     )

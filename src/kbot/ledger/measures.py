@@ -48,7 +48,9 @@ def unrealized(book: Book, position: str, mark: Decimal) -> Decimal:
         return memory.direction * (memory.contracts * memory.multiplier * mark - memory.notional)
 
 
-def equity(book: Book, capital: Decimal, bids: Mapping[str, Decimal], marks: Mapping[str, Decimal]) -> Equity:
+def equity(
+    book: Book, capital: Decimal, bids: Mapping[str, Decimal], marks: Mapping[str, Decimal]
+) -> Equity:
     """The market equity in its two forms, which must be exactly equal (§5.8.5).
 
     ``bids`` by asset A, ``marks`` by Futures symbol. In the first form the cost of A is
@@ -84,12 +86,16 @@ def equity(book: Book, capital: Decimal, bids: Mapping[str, Decimal], marks: Map
         return Equity(by_result, direct)
 
 
-def check_equity(book: Book, capital: Decimal, bids: Mapping[str, Decimal], marks: Mapping[str, Decimal]) -> Decimal:
+def check_equity(
+    book: Book, capital: Decimal, bids: Mapping[str, Decimal], marks: Mapping[str, Decimal]
+) -> Decimal:
     """The market equity, or ``MeasureError`` if its two forms differ: the book is ``invalida``."""
     _check_labels(book)
     value = equity(book, capital, bids, marks)
     if value.by_result != value.direct:
-        raise MeasureError(f"the two forms of the equity differ: {value.by_result} and {value.direct}")
+        raise MeasureError(
+            f"the two forms of the equity differ: {value.by_result} and {value.direct}"
+        )
     return value.direct
 
 
@@ -137,15 +143,13 @@ def views(book: Book) -> Views:
         if account in book.closed:
             continue
         if account.kind is Kind.SPOT_QTY and value != 0:
-            assert account.asset is not None and account.position is not None
-            cost = book.balance(acc.spot_cost(account.asset, account.position))
-            spot[account.position] = (account.asset, value, cost)
+            asset, position = str(account.asset), str(account.position)
+            spot[position] = (asset, value, book.balance(acc.spot_cost(asset, position)))
         elif account.kind is Kind.DUST and value != 0:
-            assert account.asset is not None
-            dust[account.asset] = (value, book.balance(acc.dust_cost(account.asset)))
+            asset = str(account.asset)
+            dust[asset] = (value, book.balance(acc.dust_cost(asset)))
         elif account.kind is Kind.CASH_RESERVED:
-            assert account.order is not None
-            reserved[account.order] = value
+            reserved[str(account.order)] = value
     futures = {
         position: (m.contracts, m.notional, book.balance(acc.margin(position)))
         for position, m in book.futures.items()

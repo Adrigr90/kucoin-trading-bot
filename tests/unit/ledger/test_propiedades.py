@@ -1,5 +1,12 @@
 """Random sequences of events against the invariants and an oracle of its own (02 §5.8.8).
 
+Each check names its rule, for ``tools/mutantes_ledger.py``: L1 the balance by unit of each
+entry; L2 the identity of each asset; L3 Res is the sum of its labels; L4 the two forms of
+the market equity; L5 Res against the oracle; L6 cash, deficit and equity against the
+oracle; L7 the memory of Futures against the oracle; L8 closed accounts are 0; L9 the daily
+result; L10 the reference cases; L11 an event that breaks a rule changes nothing; L12 no
+silent rounding.
+
 The oracle follows the events with ``fractions.Fraction`` and never reads the state of the
 library: cash, deficit and, for each position, quantity, cost, notional and margin. It
 predicts Res and the market equity; the library may differ only by the declared
@@ -8,13 +15,14 @@ quantizations, at most 1e-18 for each rounding event it recorded.
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from fractions import Fraction as F
 
 import hypothesis.strategies as st
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, Phase, settings
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
 from kbot.ledger import accounts as acc
@@ -35,7 +43,7 @@ from kbot.ledger.events import (
     VentaPolvo,
     VentaSpot,
 )
-from kbot.ledger.measures import check_equity, pnl_diario, res
+from kbot.ledger.measures import equity, pnl_diario, res
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 CAPITAL = D("10000")
@@ -100,7 +108,7 @@ class LedgerMachine(RuleBasedStateMachine):
             totals: dict[str, D] = defaultdict(D)
             for posting in entry.postings:
                 totals[posting.unit] += posting.amount
-            assert all(v == 0 for v in totals.values()), (entry.template, totals)
+            assert all(v == 0 for v in totals.values()), f"L1 | {entry.template} {dict(totals)}"
         return entries
 
     @initialize()
@@ -111,7 +119,7 @@ class LedgerMachine(RuleBasedStateMachine):
 
     @rule(
         asset=st.sampled_from(ASSETS),
-        q=st.integers(20, 2000),
+        q=st.integers(20, 40000),
         price=st.integers(100, 9000),
         base_fee=st.booleans(),
     )
@@ -128,7 +136,16 @@ class LedgerMachine(RuleBasedStateMachine):
         fee = Fee(fee_b, asset, D("0.001"), "modelo", T0) if base_fee else None
         self.post(CompraSpot(self.at(), self.key(), order, pos, asset, qty, p, fee, False))
         if quote_fee:
-            self.post(Comision(self.at(), self.key(), pos, Fee(quote_fee, "USDT", D("0.001"), "modelo", T0), order, False))
+            self.post(
+                Comision(
+                    self.at(),
+                    self.key(),
+                    pos,
+                    Fee(quote_fee, "USDT", D("0.001"), "modelo", T0),
+                    order,
+                    False,
+                )
+            )
         left = self.book.balance(acc.reserved(order))
         self.post(Liberacion(self.at(), self.key(), order, pos, left, True))
         self.o.cash -= F(cost) + F(quote_fee)
@@ -144,7 +161,9 @@ class LedgerMachine(RuleBasedStateMachine):
         p = dec(price, 1)
         rate = D("0.001") if base_fee else D(0)
         if total:
-            q = (D(held.numerator) / D(held.denominator) / (1 + rate)).quantize(STEP, rounding="ROUND_FLOOR")
+            q = (D(held.numerator) / D(held.denominator) / (1 + rate)).quantize(
+                STEP, rounding="ROUND_FLOOR"
+            )
             q -= data.draw(st.sampled_from([D(0), D(0), STEP / 10]))  # sometimes leave dust
         else:
             q = (D(held.numerator) / D(held.denominator) / 2).quantize(STEP, rounding="ROUND_FLOOR")
@@ -155,7 +174,17 @@ class LedgerMachine(RuleBasedStateMachine):
             return
         bid = p - D("0.1")
         entries = self.post(
-            VentaSpot(self.at(), self.key(), pos, asset, q, p, Fee(fee_b, asset, rate, "modelo", T0) if base_fee else None, MIN_BASE, bid)
+            VentaSpot(
+                self.at(),
+                self.key(),
+                pos,
+                asset,
+                q,
+                p,
+                Fee(fee_b, asset, rate, "modelo", T0) if base_fee else None,
+                MIN_BASE,
+                bid,
+            )
         )
         sold = F(q) + F(fee_b)
         c = cost if sold == held else cost * sold / held
@@ -165,7 +194,9 @@ class LedgerMachine(RuleBasedStateMachine):
         if left_q == 0:
             del self.o.spot[pos]
         elif F(left_q) < F(MIN_BASE):
-            assert entries[-1].template is Template.TRASPASO_POLVO
+            assert entries[-1].template is Template.TRASPASO_POLVO, (
+                "L5 | the residue stayed in the position"
+            )
             value = left_q * F(bid)
             self.o.res += value - left_c
             self.o.dust[asset][0] += left_q
@@ -177,7 +208,9 @@ class LedgerMachine(RuleBasedStateMachine):
     @precondition(lambda self: any(q >= F(MIN_BASE) for q, _ in self.o.dust.values()))
     @rule(data=st.data(), price=st.integers(100, 9000))
     def sell_dust(self, data, price: int) -> None:
-        asset = data.draw(st.sampled_from(sorted(a for a, (q, _) in self.o.dust.items() if q >= F(MIN_BASE))))
+        asset = data.draw(
+            st.sampled_from(sorted(a for a, (q, _) in self.o.dust.items() if q >= F(MIN_BASE)))
+        )
         q_d, c_d = self.o.dust[asset]
         q = D(q_d.numerator) / D(q_d.denominator)
         p = dec(price, 1)
@@ -188,19 +221,52 @@ class LedgerMachine(RuleBasedStateMachine):
 
     # Futures ------------------------------------------------------------------------
 
-    @rule(symbol=st.sampled_from(SYMBOLS), direction=st.sampled_from([1, -1]), n=st.integers(1, 20), price=st.integers(10000, 90000))
-    def open_futures(self, symbol: str, direction: int, n: int, price: int) -> None:
+    @rule(
+        symbol=st.sampled_from(SYMBOLS),
+        direction=st.sampled_from([1, -1]),
+        n=st.integers(1, 100),
+        price=st.integers(10000, 90000),
+        leverage=st.sampled_from([1, 3]),
+    )
+    def open_futures(self, symbol: str, direction: int, n: int, price: int, leverage: int) -> None:
         notional = n * M * dec(price, 0)
-        margin = (notional / 3).quantize(D("0.0001"))
+        margin = (notional / leverage).quantize(D("0.0001"))
         fee = (notional * D("0.0006")).quantize(D("0.000001"))
         reserve = margin + fee + D(1)
         if F(reserve) > self.o.cash:
             return
         pos, order = f"f{self.n}", f"o{self.n}"
         self.post(Reserva(self.at(), self.key(), order, pos, reserve))
-        self.post(MargenFutures(self.at(), self.key(), order, pos, symbol, direction, M, n, dec(price, 0), margin, False))
-        self.post(Comision(self.at(), self.key(), pos, Fee(fee, "USDT", D("0.0006"), "modelo", T0), order, False))
-        self.post(Liberacion(self.at(), self.key(), order, pos, self.book.balance(acc.reserved(order)), True))
+        self.post(
+            MargenFutures(
+                self.at(),
+                self.key(),
+                order,
+                pos,
+                symbol,
+                direction,
+                M,
+                n,
+                dec(price, 0),
+                margin,
+                False,
+            )
+        )
+        self.post(
+            Comision(
+                self.at(),
+                self.key(),
+                pos,
+                Fee(fee, "USDT", D("0.0006"), "modelo", T0),
+                order,
+                False,
+            )
+        )
+        self.post(
+            Liberacion(
+                self.at(), self.key(), order, pos, self.book.balance(acc.reserved(order)), True
+            )
+        )
         self.o.cash -= F(margin) + F(fee)
         self.o.res -= F(fee)
         self.o.fut[pos] = [symbol, direction, n, F(notional), F(margin)]
@@ -228,7 +294,9 @@ class LedgerMachine(RuleBasedStateMachine):
         if pi >= -m_r:
             self.o.cash += m_r + pi
         else:
-            assert entries[0].template is Template.CIERRE_CON_DEFICIT
+            assert entries[0].template is Template.CIERRE_CON_DEFICIT, (
+                "L6 | a loss beyond the margin without D32"
+            )
             shortfall = -pi - m_r
             taken = min(self.o.cash, shortfall)
             self.o.cash -= taken
@@ -254,8 +322,8 @@ class LedgerMachine(RuleBasedStateMachine):
         except LedgerError:
             pass
         else:
-            raise AssertionError("a reservation above cash_free was booked")
-        assert self.book is before
+            raise AssertionError("L11 | a reservation above cash_free was booked")
+        assert self.book is before, "L11 | the book changed"
 
     # Invariants ---------------------------------------------------------------------
 
@@ -268,34 +336,43 @@ class LedgerMachine(RuleBasedStateMachine):
         for account, value in self.book.balances.items():
             if account.kind in acc.ASSET_UNIT:
                 totals[account.unit] += value
-        assert all(v == 0 for v in totals.values()), totals
+        assert all(v == 0 for v in totals.values()), f"L2 | {dict(totals)}"
 
     @invariant()
     def closed_accounts_are_zero(self) -> None:
         for account in self.book.closed:
-            assert self.book.balance(account) == 0, account.key
+            assert self.book.balance(account) == 0, f"L8 | {account.key}"
 
     @invariant()
     def res_and_equity_match_the_oracle(self) -> None:
         if not self.book.opened:
             return
-        assert abs(F(res(self.book)) - self.o.res) <= self.tolerance()
-        assert sum(self.book.res.values(), D(0)) == res(self.book)
+        assert abs(F(res(self.book)) - self.o.res) <= self.tolerance(), (
+            f"L5 | Res {res(self.book)} and the oracle {float(self.o.res)}"
+        )
+        assert sum(self.book.res.values(), D(0)) == res(self.book), "L3 | Res by label"
         bids = {a: D(1000) for a in ASSETS}
         marks = {s: D(50000) for s in SYMBOLS}
-        value = check_equity(self.book, CAPITAL, bids, marks)  # the two forms are equal
-        assert abs(F(value) - self.o.equity(bids, marks)) <= self.tolerance()
-        assert abs(F(self.book.balance(acc.CASH_FREE)) - self.o.cash) <= self.tolerance()
-        assert abs(F(-self.book.balance(acc.DEFICIT)) - self.o.deficit) <= self.tolerance()
+        value = equity(self.book, CAPITAL, bids, marks)
+        assert value.by_result == value.direct, f"L4 | {value.by_result} and {value.direct}"
+        assert abs(F(value.direct) - self.o.equity(bids, marks)) <= self.tolerance(), "L6 | equity"
+        assert abs(F(self.book.balance(acc.CASH_FREE)) - self.o.cash) <= self.tolerance(), (
+            "L6 | cash"
+        )
+        assert abs(F(-self.book.balance(acc.DEFICIT)) - self.o.deficit) <= self.tolerance(), (
+            "L6 | deficit"
+        )
 
     @invariant()
     def futures_memory_matches_the_oracle(self) -> None:
-        assert set(self.book.futures) == set(self.o.fut)
+        assert set(self.book.futures) == set(self.o.fut), "L7 | open positions"
         for pos, memory in self.book.futures.items():
             _, _, n, k, margin = self.o.fut[pos]
-            assert memory.contracts == n
-            assert abs(F(memory.notional) - k) <= self.tolerance()
-            assert abs(F(self.book.balance(acc.margin(pos))) - margin) <= self.tolerance()
+            assert memory.contracts == n, "L7 | contracts"
+            assert abs(F(memory.notional) - k) <= self.tolerance(), "L7 | notional"
+            assert abs(F(self.book.balance(acc.margin(pos))) - margin) <= self.tolerance(), (
+                "L7 | margin"
+            )
 
     @invariant()
     def the_daily_result_adds_up(self) -> None:
@@ -306,12 +383,14 @@ class LedgerMachine(RuleBasedStateMachine):
         pnl = pnl_diario(self.book, self.days, valuations)
         for label in labels:
             total = sum((pnl[(label, d)] for d in self.days), D(0))
-            assert total == self.book.res.get(label, D(0)) + valuations[self.days[-1]].get(label, D(0))
+            assert total == self.book.res.get(label, D(0)) + valuations[self.days[-1]].get(
+                label, D(0)
+            ), f"L9 | {label}"
         previous = D(0)
         for d in self.days:
             day_total = sum((pnl[(label, d)] for label in labels), D(0))
             e_neta = res_through(self.book, d) + sum(valuations[d].values(), D(0))
-            assert day_total == e_neta - previous
+            assert day_total == e_neta - previous, f"L9 | {d}"
             previous = e_neta
 
 
@@ -319,15 +398,32 @@ def res_through(book: Book, day) -> D:
     return sum((v for (_, d), v in book.res_day.items() if d <= day), D(0))
 
 
+SHRINK = os.environ.get("KBOT_LEDGER_SHRINK", "1") == "1"
 LedgerMachine.TestCase.settings = settings(
-    max_examples=150, stateful_step_count=40, deadline=None, suppress_health_check=[HealthCheck.too_slow]
+    max_examples=int(os.environ.get("KBOT_LEDGER_EXAMPLES", "150")),
+    stateful_step_count=40,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+    phases=tuple(p for p in Phase if SHRINK or p not in (Phase.shrink, Phase.explain)),
 )
 TestLedger = LedgerMachine.TestCase
 
 
 def test_kind_list_is_the_chart_of_accounts() -> None:
     assert {k.value for k in Kind} == {
-        "cash_free", "cash_reserved", "futures_margin", "spot_cost", "spot_qty", "mercado",
-        "fees_especie", "dust", "dust_cost", "capital_inicial", "realized_pnl", "fees",
-        "funding", "liquidation_loss", "deficit_simulado",
+        "cash_free",
+        "cash_reserved",
+        "futures_margin",
+        "spot_cost",
+        "spot_qty",
+        "mercado",
+        "fees_especie",
+        "dust",
+        "dust_cost",
+        "capital_inicial",
+        "realized_pnl",
+        "fees",
+        "funding",
+        "liquidation_loss",
+        "deficit_simulado",
     }

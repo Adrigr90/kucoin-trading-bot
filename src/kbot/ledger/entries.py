@@ -90,9 +90,7 @@ RULES: dict[Template, tuple[Rule, ...]] = {
     Template.COMISION: _rules(
         _P, (K.FEES, _D, True), (K.CASH_RESERVED, _H, False), (K.CASH_FREE, _H, False)
     ),
-    Template.MARGEN_FUTURES: _rules(
-        _P, (K.CASH_RESERVED, _H, True), (K.FUTURES_MARGIN, _D, True)
-    ),
+    Template.MARGEN_FUTURES: _rules(_P, (K.CASH_RESERVED, _H, True), (K.FUTURES_MARGIN, _D, True)),
     Template.FUNDING: _rules(_P, (K.FUTURES_MARGIN, _X, True), (K.FUNDING, _X, True)),
     Template.CIERRE_FUTURES: _rules(
         _P,
@@ -245,11 +243,14 @@ def check_entry(entry: Entry) -> None:
         if not amount.is_finite() or amount == 0:
             raise EntryError(f"{entry.template}: amount {amount} on {posting.account.key}")
         if _scale(amount) > MAX_SCALE:
-            raise EntryError(f"{entry.template}: more than {MAX_SCALE} decimals on {posting.account.key}")
+            raise EntryError(
+                f"{entry.template}: more than {MAX_SCALE} decimals on {posting.account.key}"
+            )
         rule = rules.get((posting.account.kind, posting.label.kind))
         if rule is None:
             raise EntryError(
-                f"{entry.template}: {posting.account.kind} with label {posting.label.kind} not allowed"
+                f"{entry.template}: {posting.account.kind} with label"
+                f" {posting.label.kind} not allowed"
             )
         if (rule.sign is Sign.DEBE and amount < 0) or (rule.sign is Sign.HABER and amount > 0):
             raise EntryError(f"{entry.template}: wrong sign on {posting.account.key}")
@@ -263,7 +264,9 @@ def check_entry(entry: Entry) -> None:
             if own is not None and own != posting.label.position:
                 raise EntryError(f"{posting.account.key} labelled {posting.label.position}")
         totals[posting.unit] += amount
-    missing = [r.kind for r in RULES[entry.template] if r.required and (r.kind, r.label) not in seen]
+    missing = [
+        r.kind for r in RULES[entry.template] if r.required and (r.kind, r.label) not in seen
+    ]
     if missing:
         raise EntryError(f"{entry.template}: missing {', '.join(map(str, missing))}")
     if len(positions) > 1:

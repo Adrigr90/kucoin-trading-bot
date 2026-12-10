@@ -1,0 +1,277 @@
+"""Mutation testing of the ledger of F5-E1a (02 §5.8.8): it puts back, one at a time, the bugs
+the design lists, and checks that the tests catch each one by its rule L.
+
+The classification is the one of ``tools/mutantes_riesgo.py`` (F4E3-22), with rules L instead
+of G: every cause of every failing test must be an ``AssertionError`` whose message starts with
+``L<n> | ``; any other cause (an ``EntryError`` of the library itself, a ``TypeError``, an
+interrupted run) measures nothing. Two measures, each on a clean Hypothesis database:
+
+* ``fijas``: the reference cases and the fixed traces (``test_referencias.py``);
+* ``azar``: the random sequences against the oracle (``TestLedger``), ``--repeat`` times,
+  without shrinking.
+
+A mutant is caught if the fixed traces catch it with its own rule, or if every repetition of
+the search catches it by some rule L. It ends with 2 if any measure measured nothing or the
+options measure nothing, with 1 if a mutant escapes, and with 0 otherwise.
+
+Usage, from the repository root (it restores every file it touches; never while another test
+runs on the same checkout)::
+
+    python -m tools.mutantes_ledger [--examples N] [--repeat N] [--only TEXT ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from tools import mutantes_riesgo as base
+from tools.mutantes_riesgo import Edit, Failure, Mutant
+
+REPO = Path(__file__).resolve().parents[1]
+LEDGER = REPO / "src" / "kbot" / "ledger"
+BOOK = LEDGER / "book.py"
+MEASURES = LEDGER / "measures.py"
+FIXED = "tests/unit/ledger/test_referencias.py"
+SEARCH = "tests/unit/ledger/test_propiedades.py::TestLedger"
+
+MUTANTS = (
+    Mutant(
+        "la dirección ignorada en el resultado de Futures",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "        pi = memory.direction * (executed - k_baja)\n",
+                "        pi = executed - k_baja\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "la venta no da de baja el coste de las unidades de la comisión",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "            c = quotient(held_cost * q_s, q_ab,"
+                ' reason="coste_baja", recorder=d.rounding)\n',
+                "            c = quotient(held_cost * q, q_ab,"
+                ' reason="coste_baja", recorder=d.rounding)\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "la comisión en base valorada a otro precio",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                '        fee_value = _execution(f_b * price, "importe_ejecucion", d.rounding)\n'
+                "        p = of(ev.position)\n",
+                '        fee_value = _execution(f_b * price * 2, "importe_ejecucion", d.rounding)\n'
+                "        p = of(ev.position)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el déficit cargado solo al margen, sin tocar cash_free",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "            taken = min(self.bal(acc.CASH_FREE), shortfall)\n",
+                "            taken = ZERO\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el déficit restado dos veces en la equity",
+        "L10",
+        (
+            Edit(
+                MEASURES,
+                "        direct = cash + inventory + margin_and_u + u_total - deficit(book)\n",
+                "        direct = cash + inventory + margin_and_u + u_total - 2 * deficit(book)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el residuo no negociable se queda en la posición",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "        if residue == 0 or residue >= min_base:\n",
+                "        if True:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el resultado con la etiqueta equivocada",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "            parts[posting.label.text]"
+                " = parts.get(posting.label.text, ZERO) - posting.amount\n",
+                '            parts["cuenta"] = parts.get("cuenta", ZERO) - posting.amount\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "una cuenta cerrada que admite apuntes",
+        "L11",
+        (
+            Edit(
+                BOOK,
+                "            if posting.account in self.book.closed:\n",
+                "            if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el contexto por defecto, sin la trampa",
+        "L12",
+        (
+            Edit(
+                BOOK,
+                "    with accounting():\n        work = _Apply(book)\n",
+                "    with localcontext():\n        work = _Apply(book)\n",
+            ),
+            Edit(
+                BOOK,
+                "from fractions import Fraction\n",
+                "from decimal import localcontext\nfrom fractions import Fraction\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el nocional rehecho al precio del cierre parcial",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "                memory, contracts=memory.contracts - ev.contracts,"
+                " notional=memory.notional - k_baja\n",
+                "                memory,\n"
+                "                contracts=memory.contracts - ev.contracts,\n"
+                "                notional=(memory.contracts - ev.contracts)"
+                " * memory.multiplier * price,\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el funding con el signo cambiado",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "        d.add(acc.margin(ev.position), -paid, of(ev.position))\n"
+                "        d.add(acc.FUNDING, paid, of(ev.position))\n",
+                "        d.add(acc.margin(ev.position), paid, of(ev.position))\n"
+                "        d.add(acc.FUNDING, -paid, of(ev.position))\n",
+            ),
+        ),
+    ),
+)
+
+RULES_L = re.compile(r"^(L\d+(?:, L\d+)*) \| (.*)")
+
+
+def _run(selection: list[str], examples: int) -> tuple[int, str, list[Failure]]:
+    shutil.rmtree(REPO / ".hypothesis", ignore_errors=True)
+    handle, name = tempfile.mkstemp(prefix="kbot-causas-", suffix=".jsonl")
+    os.close(handle)
+    written = Path(name)
+    env = dict(
+        os.environ,
+        PYTHONDONTWRITEBYTECODE="1",
+        KBOT_LEDGER_EXAMPLES=str(examples),
+        KBOT_LEDGER_SHRINK="0",
+        KBOT_CAUSAS=name,
+    )
+    try:
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-p",
+                "no:randomly",
+                "-p",
+                base.PLUGIN,
+                *selection,
+            ],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            check=False,
+        )
+        return done.returncode, done.stdout, base.read_failures(written)
+    finally:
+        written.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--examples", type=int, default=150)
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--only", nargs="*", default=[])
+    args = parser.parse_args(argv)
+    base.RULES = RULES_L  # classify() reads the rule pattern from its module
+    selected = [m for m in MUTANTS if not args.only or any(o in m.label for o in args.only)]
+    if args.repeat < 1 or args.examples < 1 or not selected:
+        print("NO SE MIDE  opciones sin ninguna medida")
+        return 2
+    runs = {"fijas": [FIXED], "azar": [SEARCH]}
+    escaped = errors = 0
+    for mutant in selected:
+        originals = {edit.path: edit.path.read_bytes() for edit in mutant.edits}
+        texts = {path: data.decode("utf-8") for path, data in originals.items()}
+        for edit in mutant.edits:
+            if texts[edit.path].count(edit.old) != 1:
+                print(f"NO SE APLICA  {mutant.label}: el texto que muta no está una sola vez")
+                return 2
+            texts[edit.path] = texts[edit.path].replace(edit.old, edit.new)
+        try:
+            for path, text in texts.items():
+                path.write_bytes(text.encode("utf-8"))
+            caught = False
+            for how, selection in runs.items():
+                times = args.repeat if how == "azar" else 1
+                outcomes = []
+                for n in range(times):
+                    measure = base.classify(*_run(selection, args.examples), mutant.rule, how)
+                    outcomes.append(measure.outcome)
+                    where = how if times == 1 else f"{how} {n + 1}/{times}"
+                    print(base._line(where, mutant, measure), flush=True)
+                if "ERROR" in outcomes:
+                    errors += 1
+                    continue
+                if how == "fijas":
+                    caught = caught or outcomes == ["CAZADO"]
+                else:
+                    caught = caught or all(o in ("CAZADO", "OTRA_REGLA") for o in outcomes)
+            escaped += not caught
+        finally:
+            for path, data in originals.items():
+                path.write_bytes(data)
+    if errors:
+        return 2
+    return 1 if escaped else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1084,7 +1084,7 @@ Desarrolla F5-E1 del alcance (`10` §4) con D24 y D32 decididos (§7, «Fase 5»
 
   El resto de la foto (stops, familias, versiones, salud) lo pone la capa transaccional (F5-E5).
 - **$Res$, $Res_p$ y $Res_{res}$:** el resultado total, el de cada etiqueta de posición y el de la cartera residual. Se cumple $Res = \sum_p Res_p + Res_{res}$, porque todo apunte de resultado lleva etiqueta de posición o `residual`.
-- **La equity de mercado en sus dos formas de §5.2,** con los precios dados (bid en Spot y mark en Futures). Tienen que salir **exactamente iguales**, y si no, el libro es `invalida`. **La equity prudente no se calcula aquí:** es de `kbot.risk` (§6.9.7), que la obtiene de la foto.
+- **La equity de mercado en sus dos formas de §5.2,** con los precios dados (bid en Spot y mark en Futures). Tienen que salir **exactamente iguales**, y si no, el libro es `invalida`. En la primera forma, como $q_A$ incluye el polvo (§5.2), el coste de A es `spot_cost` de sus posiciones más `dust_cost:A`; si no, las dos formas no coinciden en cuanto hay polvo. **La equity prudente no se calcula aquí:** es de `kbot.risk` (§6.9.7), que la obtiene de la foto.
 - **El resultado diario (§5.6):** $PnL_{p,d} = \Delta Res_{p,d} + \Delta V_{p,d}$. $\Delta Res_{p,d}$ sale de los asientos por el día UTC de la hora del evento. Los $V_p$ de cada corte llegan como datos, porque $C^{est}$ viene del modelo de costes. La biblioteca comprueba $\sum_d PnL_{p,d} = Res_p$ y $\sum_p PnL_{p,d} + PnL_{res,d} = \Delta E^{neta}_d$, con $E^{neta} = 10.000 + Res + \sum_p V_p + V_{res}$.
 
 #### 5.8.6 En PostgreSQL (F5-E1b, migración `0006`)

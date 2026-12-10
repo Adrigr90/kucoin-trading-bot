@@ -137,7 +137,10 @@ def closing_cost(
         flags.append(fee.reason or "comision_no_verificada")
         quality = "cota_inferior"
         rate = Decimal(0)
-    s_x = stress_exit(slip.value or Decimal(0), params, trace)
+    s_x, missing = stress_exit(slip.value or Decimal(0), instrument.symbol, params, trace)
+    if missing is not None:
+        flags.append(missing)
+        quality = "cota_inferior"
     return exit_cost(quantity, price, rate, s_x), quality, tuple(flags)
 
 

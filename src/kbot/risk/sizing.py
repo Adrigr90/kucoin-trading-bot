@@ -92,6 +92,7 @@ def size_entry(
     direction: int,
     stop: Decimal,
     family: str,
+    strategy_version: str | None,
     params: RiskParameters,
     limits: RiskLimits,
     trace: Trace,
@@ -149,12 +150,11 @@ def size_entry(
     if fee.rate is None:
         return reject(fee.reason or "comision_no_verificada", r_max=r_max)
     f = fee.rate
-    g = params.g_1m.get(symbol)
-    if g is None:
-        return reject("parametro_ausente: g_1m", r_max=r_max)
-    t_max = params.t_max_seconds.get(family)
-    if t_max is None:
-        return reject(f"parametro_ausente: t_max[{family}]", r_max=r_max)
+    # an instrument outside the set has none of its parameters (§6.11.4, §6.11.9)
+    for name in ("g_1m", "s_min", "kappa", "k_atr"):
+        if symbol not in getattr(params, name):
+            return reject(f"parametro_ausente: {name}", r_max=r_max)
+    g = params.g_1m[symbol]
 
     flags: list[str] = []
     funding_cost_per_unit = Decimal(0)
@@ -166,6 +166,10 @@ def size_entry(
     if isinstance(metadata, FuturesMetadata):
         if instrument.funding is None:
             return reject("funding_ausente", r_max=r_max)
+        # the funding horizon only exists in Futures; Spot never needs it (F4E4-13)
+        t_max = params.t_max_for(family, strategy_version)
+        if t_max is None:
+            return reject(f"parametro_ausente: t_max[{family} {strategy_version}]", r_max=r_max)
         rate = funding_mod.projected_rate(instrument.funding, metadata, direction, at, params)
         rate_reason = rate.reason
         if rate.rate is None:
@@ -241,7 +245,8 @@ def size_entry(
         )
         if s_in.value is None or s_out.value is None:
             return None
-        return s_in, s_out, stress_exit(s_out.value, params, probe)
+        s_x, _ = stress_exit(s_out.value, instrument.symbol, params, probe)
+        return s_in, s_out, s_x
 
     def per_unit(s_e: Decimal, s_x: Decimal) -> Decimal:
         price_part = direction * (entry - stop) + entry * (f + s_e) + stop * (f + s_x)

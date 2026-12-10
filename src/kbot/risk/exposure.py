@@ -158,7 +158,10 @@ def _open_risk(
     flags.extend(slip.flags)
     if slip.quality == "cota_inferior":
         quality = "cota_inferior"
-    s_x = stress_exit(slip.value or Decimal(0), params, trace)
+    s_x, missing = stress_exit(slip.value or Decimal(0), position.symbol, params, trace)
+    if missing is not None:
+        flags.append(missing)
+        quality = "cota_inferior"
     fee_rate = rate if rate is not None else Decimal(0)
     if not crossed:
         value = (
@@ -251,9 +254,9 @@ def _position_funding(
         return ProjectedFunding(
             Decimal(0), Decimal(0), None, None, None, "cota_inferior", ("funding_ausente",)
         )
-    t_max = params.t_max_seconds.get(position.family)
+    t_max = params.t_max_for(position.family, position.strategy_version)
     if t_max is None:
-        flag = f"parametro_ausente: t_max[{position.family}]"
+        flag = f"parametro_ausente: t_max[{position.family} {position.strategy_version}]"
         return ProjectedFunding(Decimal(0), Decimal(0), None, None, None, "cota_inferior", (flag,))
     rate = funding_mod.projected_rate(
         instrument.funding, metadata, position.direction, snapshot.at, params

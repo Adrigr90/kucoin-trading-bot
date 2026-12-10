@@ -45,6 +45,7 @@ def _size(snap, symbol, direction, stop, p=None):
         direction=direction,
         stop=D(stop),
         family="tendencia",
+        strategy_version="v",
         params=p,
         limits=LIMITS,
         trace=trace,

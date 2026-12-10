@@ -150,6 +150,7 @@ def test_every_route_is_public_market_data() -> None:
     for route in ROUTES.values():
         assert route.host in (UTA_HOST, FUTURES_HOST)
         assert route.path.startswith(("/api/ua/v2/market/",)) or route.path in (
+            "/api/v1/market/allTickers",  # Spot, F4-E4 (B29)
             "/api/v1/contracts/active",
             "/api/v1/contracts/risk-limit/{symbol}",
             "/api/v1/mark-price/{symbol}/current",

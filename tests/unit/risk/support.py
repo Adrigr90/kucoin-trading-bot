@@ -72,7 +72,11 @@ def params(**changes: object) -> RiskParameters:
         "tau_indet_seconds": 3600,
         "w_rho_seconds": 30 * 86400,
         "c_min_pct": D("80"),
-        "t_max_seconds": {"tendencia": 86400, "breakout": 86400, "reversion_media": 86400},
+        "t_max_seconds": {
+            "tendencia": {"v": 86400},
+            "breakout": {"v": 86400},
+            "reversion_media": {"v": 86400},
+        },
         "spot_fee_table": SpotFeeTable(
             source="prueba",
             fetched_at="2026-12-01T00:00:00Z",
@@ -83,6 +87,11 @@ def params(**changes: object) -> RiskParameters:
         "tau_exec_seconds": 5,
     }
     values.update(changes)
+    # s_min, κ and k_ATR go per instrument since F4-E4 (§6.11.9): a single value given here is
+    # the one of every instrument of the set, the keys of g_1m
+    for name in ("s_min", "kappa", "k_atr"):
+        if isinstance(values[name], D):
+            values[name] = dict.fromkeys(values["g_1m"], values[name])  # type: ignore[call-overload]
     return RiskParameters(**values)  # type: ignore[arg-type]
 
 
@@ -289,6 +298,7 @@ def futures_position(
     values: dict[str, object] = {
         "position_id": "p-fut",
         "family": "tendencia",
+        "strategy_version": "v",
         "symbol": "XBTUSDTM",
         "direction": direction,
         "contracts": contracts,

@@ -3,8 +3,10 @@
 Spec 02 §2 and §3.2. Every weight was measured on 6 November 2026 with the
 ``gw-ratelimit-remaining`` header of real responses; the contract tests check them against
 the recorded fixtures (docs/kucoin/matriz_v1_v2.md). D04 (approved on 7 November 2026): UTA V2
-plus Classic Futures; the V1 routes are not listed. Order-book REST endpoints are left out
-on purpose: depth comes from the WebSocket snapshots (02 §3.1).
+plus Classic Futures; the V1 routes are not listed, except Spot «Get All Tickers» (F4-E4,
+02 §6.11.7): B29 needs its basic ``takerFeeRate`` and ``takerCoefficient`` per pair, which no
+V2 route gives; its weight, 15, was measured on 10 December 2026. Order-book REST endpoints
+are left out on purpose: depth comes from the WebSocket snapshots (02 §3.1).
 """
 
 from __future__ import annotations
@@ -68,6 +70,7 @@ _ROUTES = (
     _uta("trades", "v2", "trade", 3, "tradeType", "symbol"),
     _uta("funding", "v2", "funding-rate", 2, "symbol", "productType"),
     _uta("funding_history", "v2", "funding-rate-history", 5, "symbol", "startAt", "endAt"),
+    Route("spot.all_tickers", UTA_HOST, "/api/v1/market/allTickers", 15),
     Route("futures.contracts", FUTURES_HOST, "/api/v1/contracts/active", 3),
     Route("futures.risk_limit", FUTURES_HOST, "/api/v1/contracts/risk-limit/{symbol}", 5),
     Route("futures.mark_price", FUTURES_HOST, "/api/v1/mark-price/{symbol}/current", 3),

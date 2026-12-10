@@ -142,12 +142,20 @@ def slippage(
             return Slippage(None, spread_term, None, None, quality, tuple(flags))
 
     atr_term: Decimal | None = None
-    if instrument.atr_1m is not None:
+    k_atr = params.k_atr.get(instrument.symbol)
+    if k_atr is None:
+        # an instrument outside the set (§6.11.9): an entry never gets here, the sizing rejects
+        # it first; for an open position the term is left out, and the cost is a lower bound
+        flags.append("parametro_ausente: k_atr")
+        if for_entry:
+            return Slippage(None, spread_term, impact_term, None, quality, tuple(flags))
+        quality = "cota_inferior"
+    elif instrument.atr_1m is not None:
         atr = from_float_up(instrument.atr_1m.value, reason="atr_1m", trace=trace)
         if atr < 0:
             raise ValueError("ATR cannot be negative")
         atr_term = directed_quotient(
-            params.k_atr * atr, price, SCALE_18, UP, reason="s_mod.atr", trace=trace
+            k_atr * atr, price, SCALE_18, UP, reason="s_mod.atr", trace=trace
         )
     else:
         flags.append("atr_ausente")
@@ -162,9 +170,19 @@ def slippage(
 
 
 @exact
-def stress_exit(s_mod: Decimal, params: RiskParameters, trace: Trace) -> Decimal:
-    """``s_x^est = max(s_min, κ·s^mod)``, a quantized primitive (§6.9.4)."""
-    return max(params.s_min, up18(params.kappa * s_mod, reason="s_x_est", trace=trace))
+def stress_exit(
+    s_mod: Decimal, symbol: str, params: RiskParameters, trace: Trace
+) -> tuple[Decimal, str | None]:
+    """``s_x^est = max(s_min, κ·s^mod)`` of the instrument, a quantized primitive (§6.9.4).
+
+    Without ``s_min`` or ``κ`` for the instrument (§6.11.9), it gives ``s^mod`` itself with the
+    flag ``parametro_ausente``: a lower bound, because ``κ >= 1`` and ``s_min >= 0``. The sizing
+    rejects an entry before, so only an open position can get here."""
+    s_min = params.s_min.get(symbol)
+    kappa = params.kappa.get(symbol)
+    if s_min is None or kappa is None:
+        return s_mod, f"parametro_ausente: {'s_min' if s_min is None else 'kappa'}"
+    return max(s_min, up18(kappa * s_mod, reason="s_x_est", trace=trace)), None
 
 
 @dataclass(frozen=True)

@@ -568,6 +568,7 @@ class World:
                 reservation_id=identifier,
                 kind="entrada",
                 family="tendencia",
+                strategy_version="v",
                 symbol=sizing.symbol,
                 direction=sizing.direction,  # type: ignore[arg-type]
                 exposure=sizing.exposure,
@@ -619,6 +620,7 @@ class World:
             self.futures[symbol] = FuturesPosition(
                 position_id=self.next_id("p"),
                 family="tendencia",
+                strategy_version="v",
                 symbol=symbol,
                 direction=direction,
                 contracts=contracts,
@@ -1143,6 +1145,7 @@ class GateStates(RuleBasedStateMachine):
                 direction=direction,
                 stop=dec(stop),
                 family="tendencia",
+                strategy_version="v",
                 params=params,
                 limits=LIMITS,
                 trace=Trace(),

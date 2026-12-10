@@ -2,18 +2,34 @@
 
 Nothing here has a default value. A parameter that a computation needs and does not find gives
 the result ``parametro_ausente`` with its name, and the gate of F4-E3 rejects the entry.
+
+Since F4-E4 (§6.11.9) a set covers a list of instruments, the keys of its maps per instrument,
+which all have the same keys (``b_d``, those of Futures among them): an instrument is in the set
+whole or not at all. ``t_max`` goes by family and strategy version, and a version never takes
+the horizon of another.
+
+In ``kbot.risk`` a strategy version is always its **version for the risk** (§6.11.12, F4E4-17):
+``<code identity>+<hash of the parameters>`` (``kbot.strategies.version.risk_version``), the
+one under which ``T_max`` was measured. The service that builds an intent, a position or a
+reservation converts the version of the signal (``<commit>+<hash>``, §12.3.3) with
+``risk_version_of``; publishing a set does not change it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from decimal import Decimal
-from typing import Annotated, Any, Literal, NoReturn
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, model_validator
 
 from kbot.core.jcs import canonicalize
 from kbot.risk.quantize import significant_scale
+
+if TYPE_CHECKING:
+    from kbot.risk.snapshot import Snapshot
 
 
 def _rate(value: Decimal) -> Decimal:
@@ -40,6 +56,8 @@ def _freeze(value: dict) -> FrozenMap:  # type: ignore[type-arg]
 
 
 Rate = Annotated[Decimal, AfterValidator(_rate)]
+RatesBySymbol = Annotated[dict[str, Rate], AfterValidator(_freeze)]
+SecondsByVersion = Annotated[dict[str, int], AfterValidator(_freeze)]
 
 
 class _Frozen(BaseModel):
@@ -81,11 +99,11 @@ class RiskParameters(_Frozen):
     """D22 and D30, the spot fee table, the reservation lifetime and the execution delay."""
 
     version: str
-    s_min: Rate
-    kappa: Rate
-    k_atr: Rate
+    s_min: RatesBySymbol
+    kappa: RatesBySymbol
+    k_atr: RatesBySymbol
     b_d: Annotated[dict[str, SideValues], AfterValidator(_freeze)]
-    g_1m: Annotated[dict[str, Rate], AfterValidator(_freeze)]
+    g_1m: RatesBySymbol
     m_safe: Rate
     g_tau: tuple[GTauPoint, ...]
     g_val: Rate
@@ -95,15 +113,21 @@ class RiskParameters(_Frozen):
     tau_indet_seconds: int
     w_rho_seconds: int
     c_min_pct: Rate
-    t_max_seconds: Annotated[dict[str, int], AfterValidator(_freeze)]
+    # family -> version for the risk -> seconds (F4E4-08, F4E4-17)
+    t_max_seconds: Annotated[dict[str, SecondsByVersion], AfterValidator(_freeze)]
     spot_fee_table: SpotFeeTable
     reservation_ttl_seconds: int
     tau_exec_seconds: int
 
     @model_validator(mode="after")
     def _check(self) -> RiskParameters:
-        if self.kappa < 1:
+        if any(value < 1 for value in self.kappa.values()):
             raise ValueError("kappa must be >= 1")
+        symbols = set(self.g_1m)
+        if any(set(m) != symbols for m in (self.s_min, self.kappa, self.k_atr)):
+            raise ValueError("g_1m, s_min, kappa and k_atr must cover the same instruments")
+        if not set(self.b_d) <= symbols:
+            raise ValueError("b_d can only cover instruments of the set")
         if not 0 < self.tau_fresh_seconds < self.tau_max_seconds < self.tau_indet_seconds:
             raise ValueError("tau_fresh < tau_max < tau_indet, all positive")
         if not self.g_tau:
@@ -123,9 +147,55 @@ class RiskParameters(_Frozen):
             raise ValueError("windows and lifetimes must be positive")
         if self.tau_exec_seconds < 0:
             raise ValueError("tau_exec must be >= 0")
-        if any(value <= 0 for value in self.t_max_seconds.values()):
+        if any(s <= 0 for versions in self.t_max_seconds.values() for s in versions.values()):
             raise ValueError("t_max must be positive")
         return self
+
+    def covers(self, symbol: str) -> bool:
+        """Whether ``symbol`` is one of the instruments of the set (§6.11.4)."""
+        return symbol in self.g_1m
+
+    def t_max_for(self, family: str, strategy_version: str | None) -> int | None:
+        """``T_max`` of the family in that version for the risk; never the one of another."""
+        if strategy_version is None:
+            return None
+        return self.t_max_seconds.get(family, {}).get(strategy_version)
+
+    def uncovered(self, snapshot: Snapshot) -> tuple[str, ...]:
+        """Each life of ``snapshot`` that this set does not cover (§6.11.8): a position, an entry
+        reservation still alive at ``snapshot.at`` or dust whose instrument is not in the set, and
+        a Futures position or reservation whose family and version have no ``T_max``. The F5
+        only changes to this set when the list is empty."""
+        futures = {i.symbol for i in snapshot.instruments if i.market == "FUTURES"}
+        found: list[str] = []
+
+        def instrument(kind: str, ident: str, symbol: str) -> None:
+            if not self.covers(symbol) or (symbol in futures and symbol not in self.b_d):
+                found.append(f"{kind} {ident}: instrumento {symbol} fuera del conjunto")
+
+        def horizon(kind: str, ident: str, family: str, version: str) -> None:
+            if self.t_max_for(family, version) is None:
+                found.append(f"{kind} {ident}: sin t_max para {family} {version}")
+
+        for spot in snapshot.spot_positions:
+            instrument("posicion", spot.position_id, spot.symbol)
+        for position in snapshot.futures_positions:
+            instrument("posicion", position.position_id, position.symbol)
+            horizon("posicion", position.position_id, position.family, position.strategy_version)
+        for reservation in snapshot.reservations:
+            if reservation.kind != "entrada" or reservation.expires_at <= snapshot.at:
+                continue
+            instrument("reserva", reservation.reservation_id, reservation.symbol)
+            if reservation.symbol in futures:
+                horizon(
+                    "reserva",
+                    reservation.reservation_id,
+                    reservation.family,
+                    reservation.strategy_version,
+                )
+        for dust in snapshot.dust:
+            instrument("polvo", dust.asset, dust.symbol)
+        return tuple(found)
 
     def fingerprint(self) -> str:
         """SHA-256 (hex) of the RFC 8785 canonical JSON of the set."""
@@ -141,3 +211,44 @@ class RiskParameters(_Frozen):
             if point.tau_seconds >= tau_seconds:
                 return point.g, True
         return self.g_tau[-1].g, False
+
+
+class NotApproved(Exception):
+    """The set is not one of the approved versions: nothing is loaded (§6.11.8)."""
+
+
+def load_approved(set_path: Path, approved_path: Path) -> RiskParameters:
+    """The parameter set of ``set_path`` if, and only if, it is approved (§6.11.8).
+
+    The file must be exactly the canonical JSON of a valid ``RiskParameters`` (RFC 8785), and
+    its fingerprint must be listed in ``approved_path`` (``config/riesgo/aprobados.json``) for
+    its version, with the commit of the reviewer's verdict. Anything else raises
+    ``NotApproved``: without parameters there are no entries, never a default set.
+    """
+    raw = set_path.read_bytes()
+    try:
+        params = RiskParameters.model_validate_json(raw)
+    except ValueError as error:
+        raise NotApproved(f"{set_path.name}: not a valid parameter set: {error}") from error
+    if canonicalize(params.model_dump()) != raw:
+        raise NotApproved(f"{set_path.name}: not the canonical JSON of its set")
+    fingerprint = params.fingerprint()
+    try:
+        listed = json.loads(approved_path.read_text(encoding="utf-8"))["aprobados"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise NotApproved(f"{approved_path.name}: unreadable list of approvals") from error
+    matches = [
+        entry
+        for entry in listed
+        if isinstance(entry, dict)
+        and entry.get("version") == params.version
+        and entry.get("huella") == fingerprint
+        and isinstance(entry.get("dictamen"), str)
+        and entry["dictamen"]
+    ]
+    if len(matches) != 1:
+        raise NotApproved(
+            f"{set_path.name}: version {params.version} with fingerprint {fingerprint} is not"
+            " approved exactly once"
+        )
+    return params

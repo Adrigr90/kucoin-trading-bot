@@ -1288,6 +1288,8 @@ Los decimales se generan dentro de sus pasos y *ticks*, y también con más deci
 
   `tools/mutantes_ledger.py` rechaza con salida 2, antes de tocar ningún archivo, un término de `--only` vacío o que no selecciona ningún mutante (F5E1A-06).
 
+  **Medida en la rama** (150 ejemplos y 3 repeticiones de la búsqueda al azar, sin encoger): las trazas fijas cazan los 30 mutantes de la biblioteca, cada uno con su regla. La búsqueda al azar caza 19 en al menos una repetición; no caza el 5, el 8, el 20 y el 22 (como en la primera ronda), ni del 27 al 33, cuyos casos no genera (un coste de $10^{-18}$, otro contexto decimal, la venta total con comisión en base, eventos o solicitudes guardadas de otra forma, el log). El 15 lo caza en 2 de 3.
+
 **En PostgreSQL** (CI con PostgreSQL real):
 - cada plantilla se acepta;
 - **cada regla rechaza su caso:**

@@ -628,10 +628,14 @@ def test_an_opening_without_a_notional_is_refused() -> None:
     m = D("0.000000000000000001")
     r.post(Reserva(day(0), r.key(), "o", "p", D("1")))
     before = r.book
-    with pytest.raises(LedgerError):
+    try:
         r.post(
             MargenFutures(day(0), r.key(), "o", "p", "TINYUSDTM", 1, m, 1, D("0.2"), D("1"), True)
         )
+    except LedgerError:
+        pass
+    else:
+        raise AssertionError("L10 | an opening without a notional was booked")
     assert r.book is before, "L11 | the book changed"
 
 

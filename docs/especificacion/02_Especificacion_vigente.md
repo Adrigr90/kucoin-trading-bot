@@ -2715,6 +2715,17 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 
 ## 7. Simulador
 
+**Fase 5 (10 dic 2026).** Alcance **APROBADO** (`10_Fase5_Alcance.md` del paquete), en su segunda revisión previa, con F5-AL-01 a F5-AL-11 resueltos. **Decisiones de Claude por delegación** (P-F5-1 a P-F5-9, D24 y D32; texto en `03`):
+- D24: coste medio ponderado en Spot; D32: la pérdida mayor que el margen aislado, a la cuenta como déficit, con parada general, hasta verificar KuCoin;
+- una sola biblioteca de ejecución, la del simulador, salvo el motor de la F3 congelado para sus informes y para la calibración de $T_{max}$;
+- una cuenta de 10.000 USDT con Spot y Futures; órdenes a mercado, limitadas y stop a mercado;
+- sin profundidad válida, ni ejecución ni asiento; ningún respaldo por defecto;
+- los stops, con el last mientras B12 siga abierto; `acotada` solo con un rango justificado;
+- los tiempos de D26 aparte de la latencia de la orden y de la confirmación, que mide la F5;
+- el simulado en el servidor dentro de la F5, con un conjunto aprobado que cubra la versión instalada.
+
+Siete etapas: el ledger, el simulador y el clasificador, la alimentación, el puente de las señales, la capa transaccional del riesgo, los procesos y el simulado de punta a punta.
+
 **Series:** last, mark (canal UTA `mark-price`, que trae mark e index cada segundo; la API UTA no da velas de mark con `klineType` [H, E1]) e index. **Fuente de las velas de mark e index** [decisión del propietario, 7 nov 2026]: velas propias de 1 minuto construidas con el canal `mark-price`, solo desde que el grabador está en marcha. Los huecos del index se reconstruyen con el histórico de Classic; los del mark quedan como hueco (3.7).
 
 **Liquidación:** se comprueba con el mark **antes** que el stop, según el orden de los mensajes. Supone la pérdida de todo el margen.
@@ -6558,3 +6569,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 10 dic 2026 | **Tercera revisión del código de E4c-4b (commit `1a593d0`): APROBABLE CON CORRECCIONES.** E4C4-30, E4C4-32 y E4C4-34, resueltos; de E4C4-36, los cursores y los respaldos de I5, conformes, y la explicación de la barrera de completitud, válida. Queda el residual de V: el modelo reconocía las entradas por sus bytes, así que no veía una puesta otra vez en su sitio con los mismos bytes y acreditaba un recibo no leído, y contaba en el cupo nombres que ya no estaban, rechazando una respuesta legítima. |
 | 10 dic 2026 | **El residual de V, corregido** (§13.1, punto 4, «Implementado en E4c-4b», E4C4-36): el modelo reconoce cada entrada de `recibos/` por su identidad de archivo, con la generación del inodo donde la hay, y los nombres que ya no están no cuentan; con las dos secuencias de la revisión como pruebas del oráculo, en sus variantes, la recuperación contada sobre el directorio y la medida de los mutantes repetida. |
 | 10 dic 2026 | **Cuarta revisión del código de E4c-4b (commit `78197d1`): APROBADO.** E4C4-36, resuelto; sin hallazgos nuevos. El revisor repitió las 25 pruebas del modelo con 300 secuencias e hizo seis comprobaciones propias. Quedan la integración, la instalación y su informe: la primera acreditación real y el cubo medido antes y después (punto 11). |
+| 10 dic 2026 | **Revisión previa del alcance de la Fase 5 (sobre `81fd721`): APROBABLE CON CORRECCIONES DE ALCANCE.** F5-AL-01 a F5-AL-11: la alimentación viva, el puente de las señales, el contrato operativo de F4-E4 y las ventanas de la reproducción (ALTO); la excepción del motor de la F3 para $T_{max}$, la ejecución separada de la clasificación, los tiempos de D26, la actuación del watchdog, la aceptación en el servidor y D24 y D32 (MEDIO); el estado de E4c-4b (BAJO). Corregidos en el alcance: siete etapas y F5-A1 a F5-A17. |
+| 10 dic 2026 | **Segunda revisión previa del alcance de la Fase 5: APROBADO.** F5-AL-01 a F5-AL-11, resueltos; el orden de las siete etapas, coherente. **Decisiones de Claude por delegación:** P-F5-1 a P-F5-9, D24 y D32 (§7, «Fase 5»; texto en `03`). Empieza el diseño de F5-E1. |

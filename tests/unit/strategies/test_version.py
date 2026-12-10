@@ -3,8 +3,11 @@ fichas, the text of a version, and no version with uncommitted changes."""
 
 from __future__ import annotations
 
+import hashlib
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -161,6 +164,62 @@ def test_the_code_identity_ignores_a_publication_and_sees_the_code(tmp_path: Pat
         changed = code_identity(tmp_path, commit_all(tmp_path, f"R {name}"))
         assert changed != code, name
         code = changed
+
+
+IDENTITY_IN_A_CHILD = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "from kbot.strategies.version import code_identity\n"
+    "print(code_identity(Path(sys.argv[1]), sys.argv[2]))\n"
+)
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"PYTHONUTF8": "1"},
+        # Not UTF-8: ASCII on Linux (the C locale, not coerced), cp1252 on Windows.
+        {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C", "LANG": "C"},
+    ],
+    ids=["utf-8", "locale"],
+)
+def test_the_code_identity_is_of_the_raw_bytes_of_git(
+    tmp_path: Path, environment: dict[str, str]
+) -> None:
+    """F4E4-18: with a path that is not ASCII, the identity is the SHA-256 of the bytes git
+    writes, the same with UTF-8 and with the encoding of the locale."""
+    commit = code_repository(tmp_path)
+    put(tmp_path, "src/kbot/señales.py", "A = 1\n")
+    commit = commit_all(tmp_path, "señales")
+    listing = subprocess.run(
+        [
+            shutil.which("git") or "git",
+            "-C",
+            str(tmp_path),
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            "src",
+            "pyproject.toml",
+            "uv.lock",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    assert "señales".encode() in listing
+    expected = hashlib.sha256(listing).hexdigest()
+    assert code_identity(tmp_path, commit) == expected
+    done = subprocess.run(
+        [sys.executable, "-c", IDENTITY_IN_A_CHILD, str(tmp_path), commit],
+        capture_output=True,
+        check=False,
+        env={**os.environ, **environment},
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode("ascii").strip() == expected
 
 
 def test_the_version_for_the_risk_of_a_strategy_version(tmp_path: Path) -> None:

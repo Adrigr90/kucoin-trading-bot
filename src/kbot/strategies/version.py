@@ -51,16 +51,21 @@ def strategy_version(commit: str, params: Mapping[str, object]) -> str:
 
 def code_identity(repository: Path, commit: str) -> str:
     """SHA-256 of ``git ls-tree -r -z --full-tree <commit> -- src pyproject.toml uv.lock``:
-    the mode, the type, the object and the path of every file of the executable code."""
+    the mode, the type, the object and the path of every file of the executable code.
+
+    Of the very bytes git writes, never decoded nor stripped (F4E4-18): a path that is not
+    ASCII gives the same identity whatever the encoding of the machine."""
     if not COMMIT.fullmatch(commit):
         raise ValueError(f"a commit is 40 lowercase hexadecimal characters, got {commit!r}")
     git = shutil.which("git")
     if git is None:
         raise NoVersion("git is not available, so the code cannot be known")
-    listing = _git(git, repository, "ls-tree", "-r", "-z", "--full-tree", commit, "--", *CODE_PATHS)
+    listing = _git_bytes(
+        git, repository, "ls-tree", "-r", "-z", "--full-tree", commit, "--", *CODE_PATHS
+    )
     if not listing:
         raise NoVersion(f"{commit} has no executable code under {', '.join(CODE_PATHS)}")
-    return hashlib.sha256(listing.encode("utf-8")).hexdigest()
+    return hashlib.sha256(listing).hexdigest()
 
 
 def risk_version(code: str, params: Mapping[str, object]) -> str:
@@ -91,6 +96,17 @@ def repository_commit(repository: Path) -> str:
     if not COMMIT.fullmatch(commit):
         raise NoVersion(f"unexpected commit {commit!r}")
     return commit
+
+
+def _git_bytes(git: str, repository: Path, *arguments: str) -> bytes:
+    """What git writes, byte for byte."""
+    done = subprocess.run(  # noqa: S603 - git found by shutil.which, fixed arguments
+        [git, "-C", str(repository), *arguments], capture_output=True, check=False
+    )
+    if done.returncode != 0:
+        error = done.stderr.decode("utf-8", errors="replace").strip()
+        raise NoVersion(f"git {' '.join(arguments)} failed: {error}")
+    return done.stdout
 
 
 def _git(git: str, repository: Path, *arguments: str) -> str:

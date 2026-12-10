@@ -79,6 +79,7 @@ def test_the_step_makes_eligible_what_an_authentic_result_credits(
             {**others(archive, mine), credited: ["a" * 32]},
             mine,
             revocations_only=False,
+            evidence={credited: externo.status_horizon(archive)},  # proved now (E4C4-30)
         )
     assert sorted(written) == sorted([(credited, True), (without_copy, False)])
     assert status(connect, credited) == [(True, 1)]
@@ -150,7 +151,11 @@ def test_a_revocation_waits_for_a_decision_and_gives_up_without_the_lock(
     with connect("kbot_archive") as archive:
         kept = others(archive, [generation])
         externo.record_external(
-            archive, {**kept, generation: ["a" * 32]}, [generation], revocations_only=False
+            archive,
+            {**kept, generation: ["a" * 32]},
+            [generation],
+            revocations_only=False,
+            evidence={generation: externo.status_horizon(archive)},
         )
     with connect("kbot_archive", autocommit=False) as decision:
         decision.execute("SELECT pg_advisory_xact_lock_shared(9302)")

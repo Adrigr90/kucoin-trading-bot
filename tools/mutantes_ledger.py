@@ -277,6 +277,20 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "el tope del nocional quitado",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "            if k_baja == memory.notional:"
+                "  # contracts stay: keep a notional (F5E1-13)\n"
+                "                k_baja = trace.cap(k_baja, memory.notional - STEP_18,"
+                ' "nocional_baja_tope")\n',
+                "",
+            ),
+        ),
+    ),
 )
 
 RULES_L = re.compile(r"^(L\d+(?:, L\d+)*) \| (.*)")

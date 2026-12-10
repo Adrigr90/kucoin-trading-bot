@@ -14,6 +14,7 @@ from decimal import Decimal as D
 from fractions import Fraction as F
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from kbot.ledger import accounts as acc
 from kbot.ledger.book import Book, LedgerError, aplicar, cantidades_venta_total
@@ -40,6 +41,7 @@ from kbot.ledger.measures import (
     views,
 )
 from kbot.ledger.reconcile import reconciliar, stored
+from kbot.risk.snapshot import Positive
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 CAPITAL = D("10000")
@@ -596,6 +598,41 @@ def test_a_partial_cost_never_takes_the_whole_cost(sold: str, min_base: str, dus
     else:
         assert qty > 0 and cost > 0, f"L10 | quantity {qty} with cost {cost}"
         assert qty + D(sold) == 1, "L10 | no quantity is lost"
+
+
+def test_a_partial_close_keeps_a_positive_notional() -> None:
+    """F5E1-13: N = 3, m = 1e-18, price 0.2: the notional is 1e-18; closing 2 keeps 1e-18."""
+    r = Run()
+    m = D("0.000000000000000001")
+    r.post(Reserva(day(0), r.key(), "o", "p", D("1")))
+    r.post(MargenFutures(day(0), r.key(), "o", "p", "TINYUSDTM", 1, m, 3, D("0.2"), D("1"), True))
+    assert r.book.futures["p"].notional == m, "L10 | Q(3 * 1e-18 * 0.2) = 1e-18"
+    try:
+        group = r.post(CierreFutures(day(0), r.key(), "p", 2, D("0.2")))
+    except LedgerError as error:
+        raise AssertionError(f"L10 | the partial close was refused: {error}") from None
+    memory = r.book.futures["p"]
+    try:
+        TypeAdapter(Positive).validate_python(memory.notional)
+    except ValidationError:
+        raise AssertionError(f"L10 | entry_notional {memory.notional} with contracts") from None
+    assert (memory.contracts, memory.notional) == (1, m), "L10 | one contract, notional 1e-18"
+    assert "nocional_baja_tope" in [x.reason for x in group[0].rounding], "L13 | the cap traced"
+    r.post(CierreFutures(day(0), r.key(), "p", 1, D("0.2")))
+    assert "p" not in r.book.futures, "L10 | the total close takes the rest"
+
+
+def test_an_opening_without_a_notional_is_refused() -> None:
+    """F5E1-13: Q(1 * 1e-18 * 0.2) = 0: no execution without a notional."""
+    r = Run()
+    m = D("0.000000000000000001")
+    r.post(Reserva(day(0), r.key(), "o", "p", D("1")))
+    before = r.book
+    with pytest.raises(LedgerError):
+        r.post(
+            MargenFutures(day(0), r.key(), "o", "p", "TINYUSDTM", 1, m, 1, D("0.2"), D("1"), True)
+        )
+    assert r.book is before, "L11 | the book changed"
 
 
 # Context, rules and reconciliation -----------------------------------------------------

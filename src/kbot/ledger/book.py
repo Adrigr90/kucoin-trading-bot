@@ -390,6 +390,8 @@ class _Apply:
         amount = _input(ev.margin, "margin")
         _, f_usdt = _fee(ev.fee, (USDT,))
         added = d.trace.product(ev.contracts * m * price, "nocional_ejecucion")
+        if added == 0:
+            raise LedgerError("a Futures execution without a notional (F5E1-13)")
         memory = self.futures.get(ev.position)
         if memory is None:
             if acc.margin(ev.position) in self.book.closed:
@@ -440,6 +442,8 @@ class _Apply:
         else:
             open_contracts = Decimal(memory.contracts)
             k_baja = trace.quotient(memory.notional * ev.contracts, open_contracts, "nocional_baja")
+            if k_baja == memory.notional:  # contracts stay: keep a notional (F5E1-13)
+                k_baja = trace.cap(k_baja, memory.notional - STEP_18, "nocional_baja_tope")
             m_r = trace.quotient(held * ev.contracts, open_contracts, "margen_liberado")
         pi = memory.direction * (executed - k_baja)
         p = of(ev.position)

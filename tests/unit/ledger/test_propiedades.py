@@ -27,6 +27,7 @@ from fractions import Fraction as F
 import hypothesis.strategies as st
 from hypothesis import HealthCheck, Phase, settings
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
+from pydantic import TypeAdapter, ValidationError
 
 from kbot.ledger import accounts as acc
 from kbot.ledger.accounts import Kind
@@ -47,6 +48,7 @@ from kbot.ledger.events import (
 )
 from kbot.ledger.measures import MeasureError, equity, identidad_diaria, pnl_diario, res
 from kbot.ledger.reconcile import reconciliar, stored
+from kbot.risk.snapshot import Positive
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 CAPITAL = D("10000")
@@ -56,6 +58,7 @@ SYMBOLS = ("XBTUSDTM", "ETHUSDTM")
 STEP = D("0.0001")
 MIN_BASE = D("0.001")
 EPS = F(1, 10**18)
+POSITIVE = TypeAdapter(Positive)  # the validator of entry_notional in the F4 snapshot
 
 
 def dec(units: int, places: int) -> D:
@@ -364,6 +367,9 @@ class LedgerMachine(RuleBasedStateMachine):
                 k_b, m_r = k, margin
             else:
                 k_b = o.quotient(k * n_c / n, "nocional_baja")
+                if k_b == k and o.quantize:
+                    o.trace.append(("nocional_baja_tope", exact(k_b), as_dec(k_b - EPS)))
+                    k_b -= EPS
                 m_r = o.quotient(margin * n_c / n, "margen_liberado")
             pi = d * (executed - k_b)
             o.result(pos, pi - F(exit_fee))
@@ -457,6 +463,10 @@ class LedgerMachine(RuleBasedStateMachine):
     def positions_match_the_oracle(self) -> None:
         assert set(self.book.futures) == set(self.o.fut), "L7 | open positions"
         for pos, memory in self.book.futures.items():
+            try:
+                POSITIVE.validate_python(memory.notional)
+            except ValidationError:
+                raise AssertionError(f"L7 | entry_notional {memory.notional}") from None
             _, _, n, k, margin = self.o.fut[pos]
             assert memory.contracts == n, "L7 | contracts"
             assert F(memory.notional) == k, "L7 | notional"

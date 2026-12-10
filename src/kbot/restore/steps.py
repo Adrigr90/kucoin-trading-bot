@@ -381,7 +381,27 @@ def _days(
                 raise StepFailed(3, f"{found.partition} does not match the manifest")
         state["estado"] = "cargado"
         report[day.isoformat()] = state
+    # A retired day (E4C4-21): nothing of it is restored. Step 6 checks that the base has
+    # exactly these retirements and none of their partitions; it never counts as cargado.
+    for day, generation in _retired(i.manifest).items():
+        if day in report:
+            raise StepFailed(3, f"{day} is both left out and retired in the manifest")
+        report[day] = {"generacion": generation, "formato": formats.get(generation)}
+        report[day]["estado"] = "retirado"
     return report
+
+
+def _retired(manifest: Mapping[str, Any]) -> dict[str, str]:
+    """The retired days of a manifest with their generations (``dias_retirados``)."""
+    found = manifest.get("dias_retirados", [])
+    if not isinstance(found, list):
+        raise StepFailed(3, "dias_retirados is not a list")
+    retired: dict[str, str] = {}
+    for entry in found:
+        if not isinstance(entry, dict) or not isinstance(entry.get("generacion"), str):
+            raise StepFailed(3, f"not a retired day: {entry!r}")
+        retired[date.fromisoformat(str(entry["dia"])).isoformat()] = entry["generacion"]
+    return retired
 
 
 def _relations(conn: psycopg.Connection) -> list[tuple[str, str, str | None]]:
@@ -431,6 +451,18 @@ def _reconcile(
     ]
     if sealed != sorted(manifest.get("dias_sellados", [])):
         raise StepFailed(6, "archive_seals are not the sealed days of the manifest")
+    retirements = {
+        row[0].isoformat(): str(row[1])
+        for row in conn.execute("SELECT day, generation_id FROM market.archive_retirements")
+    }
+    if retirements != _retired(manifest):
+        raise StepFailed(6, "archive_retirements are not the retired days of the manifest")
+    for day in retirements:
+        for table in days.LOAD_ORDER:
+            name = days.partition(table, date.fromisoformat(day))
+            row = conn.execute("SELECT to_regclass(%s)", (f"market.{name}",)).fetchone()
+            if row is not None and row[0] is not None:
+                raise StepFailed(6, f"market.{name} exists, but {day} is retired")
     for day, state in report.items():
         generation = state.get("generacion")
         if not generation:
@@ -556,7 +588,7 @@ def run(
             result["pasos"].append({"paso": 9, "nombre": "servicios", "estado": "no_aplica"})
             guard.check()  # what the watcher saw during the last steps counts too
         guard.check()  # and what it saw before it stopped
-        complete = all(s.get("estado") == "cargado" for s in result["dias"].values())
+        complete = all(s.get("estado") in ("cargado", "retirado") for s in result["dias"].values())
         result["estado"] = "completa" if complete and not i.sample else "parcial"
     except StepFailed as error:
         result["estado"] = "fallida"

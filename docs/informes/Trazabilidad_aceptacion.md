@@ -2,7 +2,7 @@
 
 Única tabla del proyecto que une cada criterio de aceptación con las pruebas que lo comprueban y su estado. Las definiciones completas están en el alcance de cada fase (`05_Fase1_Alcance.md` §4 y `07_Fase2_Alcance.md` §4, en el paquete de contexto); el detalle de cada revisión, en `07` §10 y en [`Informe_Fase1.md`](Informe_Fase1.md).
 
-**Identificadores por fase** (auditoría de E2, hallazgo E2-05, 8 de noviembre de 2026): **F1-A1 a F1-A10** para la Fase 1, **F2-A1 a F2-A15** para la Fase 2 **F3-A1 a F3-A12** para la Fase 3 (`08_Fase3_Alcance.md` §5) y **F4-A1 a F4-A12** para la Fase 4 (`09_Fase4_Alcance.md` §6). Los criterios de la Fase 2 son de toda la fase, no de una etapa: E1 cerró F2-A2, F2-A3 y F2-A4, y E2 responde de F2-A1 y de F2-A5 a F2-A8.
+**Identificadores por fase** (auditoría de E2, hallazgo E2-05, 8 de noviembre de 2026): **F1-A1 a F1-A10** para la Fase 1, **F2-A1 a F2-A15** para la Fase 2 **F3-A1 a F3-A12** para la Fase 3 (`08_Fase3_Alcance.md` §5) **F4-A1 a F4-A12** para la Fase 4 (`09_Fase4_Alcance.md` §6) y **F5-A1 a F5-A17** para la Fase 5 (`10_Fase5_Alcance.md` §6). Los criterios de la Fase 2 son de toda la fase, no de una etapa: E1 cerró F2-A2, F2-A3 y F2-A4, y E2 responde de F2-A1 y de F2-A5 a F2-A8.
 
 **Registros anteriores al 8 de noviembre de 2026** (registro de cambios de `02` y revisiones de E1 y E2) citan los criterios sin prefijo: «A#» es F1-A# en lo que se refiere a la Fase 1 y F2-A# en lo que se refiere a la Fase 2. Los nombres A2-01, A3-01 y A4-01 son hallazgos de la revisión de E1, no criterios.
 
@@ -76,5 +76,29 @@ Definiciones completas en `09_Fase4_Alcance.md` §6, en el paquete de contexto.
 | F4-A10 | Biblioteca sin base, sin red y sin reloj | `tests/unit/risk/test_purity_and_properties.py` | F4-E2: **APROBADO** en `33dd2c4` (diseño en `22a0558`) |
 | F4-A11 | Contrato con la F5 escrito; cuantizaciones declaradas y serialización canónica sin más redondeos | `tests/unit/risk/test_quantize_and_form.py` | F4-E2: la foto, la cuantización y la traza, **APROBADAS** en `33dd2c4`; la decisión y la evaluación, en F4-E3: código: primera revisión en `1bce718`, con F4E3-16 a F4E3-24 corregidos; segunda en `5c7b4c2`, con tres residuales y F4E3-25 y F4E3-26, corregidos; tercera en `c09568e`, con los residuales de F4E3-22 y F4E3-26, corregidos; cuarta en `4660d7a`, con el residual de F4E3-22 corregido; quinta en `4242b18`, con el residual de F4E3-22 y F4E3-27 corregidos; sexta en `a7fca4e`, con F4E3-28 y F4E3-29 corregidos; séptima: **APROBADO** en `53d94fb`, integrado en `main`, con `to_record` en cada paso de la prueba de estados (G11) |
 | F4-A12 | Coste 0 € | — | Pendiente |
+
+## Fase 5: simulador Spot y Futures (alcance aprobado el 10 de diciembre de 2026)
+
+Definiciones completas en `10_Fase5_Alcance.md` §6, en el paquete de contexto.
+
+| ID | Criterio | Pruebas | Estado |
+|---|---|---|---|
+| F5-A1 | El ledger: asientos cuadrados por unidad e identidades de §5.2 y §5.6 al azar; RC9; D24 y D32 decididos antes de F5-E1 | — | Pendiente (F5-E1; D24 y D32, decididas el 10 dic 2026) |
+| F5-A2 | Los decimales: cuantizaciones declaradas, método del resto y serialización canónica | — | Pendiente (F5-E1) |
+| F5-A3 | El simulador: casos de referencia exactos, entradas obligatorias del modelo y sus faltas, con el ledger, la exposición y el riesgo | — | Pendiente (F5-E2) |
+| F5-A4 | El clasificador: solo su función, con auditoría y precedencia; `acotada` con rango justificado; `provisional` fuera de las estadísticas | — | Pendiente (F5-E2) |
+| F5-A5 | La autorización atómica y C22 con concurrencia real | — | Pendiente (F5-E5) |
+| F5-A6 | La idempotencia y `conflicto_idempotencia` | — | Pendiente (F5-E5) |
+| F5-A7 | Los eventos: un efecto por evento y la cola de fallidos | — | Pendiente (F5-E5) |
+| F5-A8 | El arranque y las averías, con el modelo de averías de los procesos | — | Pendiente (F5-E6) |
+| F5-A9 | El watchdog aplica la protección, también sin PostgreSQL, y se reconcilia al volver | — | Pendiente (F5-E6) |
+| F5-A10 | La reproducción: ventanas autorizadas con lector espía, disponibilidad por recepción, determinismo y `trade_journal` | — | Pendiente (F5-E7) |
+| F5-A11 | La seguridad: sin `UPDATE` ni `DELETE` directos; `svc-risk` y `svc-broker` sin red | — | Pendiente |
+| F5-A12 | Los pendientes de la F5 en `04` cerrados, y B7, B9 y B12 cerrados o con su límite | — | Pendiente |
+| F5-A13 | La alimentación: stops intraminuto, caídas, instrumentos fuera del universo con vidas y mensajes tardíos | — | Pendiente (F5-E3) |
+| F5-A14 | El puente de las señales: conflictos, salidas, arrastre y sin ejecuciones retrospectivas | — | Pendiente (F5-E4) |
+| F5-A15 | El contrato operativo de F4-E4: conjuntos, versiones, `uncovered` y comisiones vigentes | — | Pendiente (F5-E5) |
+| F5-A16 | El recorrido de salida frente a $\tau_{ejec}$, con la confirmación medida aparte | — | Pendiente (F5-E2 y F5-E6) |
+| F5-A17 | El simulado en el servidor: ventana de 72 h o más con su informe reproducible | — | Pendiente (F5-E7) |
 
 Los resultados de la CI los comunica el propietario o los lee Claude en GitHub; el revisor independiente los contrasta con el código en cada revisión, pero no sustituyen a una auditoría de todos los puntos de parada posibles.

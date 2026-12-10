@@ -17,8 +17,11 @@ from kbot.strategies.mean_reversion import MeanReversion
 from kbot.strategies.trend import Trend, TrendParams
 from kbot.strategies.version import (
     NoVersion,
+    code_identity,
     params_hash,
     repository_commit,
+    risk_version,
+    risk_version_of,
     strategy_version,
 )
 
@@ -101,6 +104,90 @@ def test_the_commit_of_a_repository_and_no_version_with_uncommitted_changes(
     (tmp_path / "ficha.py").write_text("A = 2\n", encoding="utf-8")
     with pytest.raises(NoVersion, match="uncommitted"):
         repository_commit(tmp_path)
+
+
+def commit_all(repository: Path, message: str) -> str:
+    git(repository, "add", "-A")
+    git(
+        repository,
+        "-c",
+        "user.name=kbot",
+        "-c",
+        "user.email=kbot@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    )
+    return git(repository, "rev-parse", "HEAD")
+
+
+def put(repository: Path, name: str, text: str) -> None:
+    path = repository / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def code_repository(root: Path) -> str:
+    git(root, "init", "--quiet")
+    put(root, "src/kbot/estrategia.py", "A = 1\n")
+    put(root, "pyproject.toml", "[project]\nname = 'kbot'\n")
+    put(root, "uv.lock", "version = 1\n")
+    return commit_all(root, "C")
+
+
+def test_the_code_identity_ignores_a_publication_and_sees_the_code(tmp_path: Path) -> None:
+    """F4E4-17: a set, its record, its approval, a report, a migration, a tool or a test
+    leave the identity as it was; a change of ``src/``, ``pyproject.toml`` or ``uv.lock``
+    changes it."""
+    code = code_identity(tmp_path, code_repository(tmp_path))
+    for name in (
+        "config/riesgo/parametros_v1.json",
+        "config/riesgo/aprobados.json",
+        "docs/informes/calibracion/registro_v1.json",
+        "migrations/versions/0009_aprobacion.sql",
+        "tools/calibrar_riesgo.py",
+        "tests/unit/test_x.py",
+    ):
+        put(tmp_path, name, "{}\n")
+        assert code_identity(tmp_path, commit_all(tmp_path, f"P {name}")) == code, name
+    for name, text in (
+        ("src/kbot/estrategia.py", "A = 2\n"),
+        ("src/kbot/nuevo.py", "B = 1\n"),
+        ("pyproject.toml", "[project]\nname = 'otro'\n"),
+        ("uv.lock", "version = 2\n"),
+    ):
+        put(tmp_path, name, text)
+        changed = code_identity(tmp_path, commit_all(tmp_path, f"R {name}"))
+        assert changed != code, name
+        code = changed
+
+
+def test_the_version_for_the_risk_of_a_strategy_version(tmp_path: Path) -> None:
+    commit = code_repository(tmp_path)
+    params = Trend().params.as_json()
+    expected = f"{code_identity(tmp_path, commit)}+{APPROVED['tendencia']}"
+    assert risk_version(code_identity(tmp_path, commit), params) == expected
+    assert risk_version_of(tmp_path, strategy_version(commit, params)) == expected
+    for wrong in (
+        "",
+        commit,
+        f"{commit}+",
+        f"{commit}+{'x' * 64}",
+        f"{'g' * 40}+{APPROVED['tendencia']}",
+    ):
+        with pytest.raises(ValueError):
+            risk_version_of(tmp_path, wrong)
+    with pytest.raises(ValueError):
+        risk_version("A" * 64, params)
+    with pytest.raises(NoVersion):
+        code_identity(tmp_path, "0" * 40)  # not a commit of the repository
+    empty = tmp_path / "vacio"
+    empty.mkdir()
+    git(empty, "init", "--quiet")
+    put(empty, "docs/nota.md", "x\n")
+    with pytest.raises(NoVersion, match="no executable code"):
+        code_identity(empty, commit_all(empty, "docs"))
 
 
 def test_no_version_without_a_commit(tmp_path: Path) -> None:

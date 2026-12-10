@@ -13,7 +13,9 @@ capture of fees and the development of F3 to the versioned set, its record and i
 
 Use: ``python -m tools.calibrar_riesgo --version v1 --extraccion <carpeta> --captura <carpeta>
 --historico <carpeta> --commit-extraccion <commit>``, from a clean checkout (its commit is the
-one of the tool and of the F3 engine).
+one of the tool and of the F3 engine; ``T_max`` goes by the version for the risk of each
+family, the identity of the executable code of that commit and the hash of its parameters,
+§6.11.12).
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -36,6 +38,7 @@ from kbot.backtest.fees import Fee
 from kbot.backtest.partitions import DEVELOPMENT, HISTORY_END, segments
 from kbot.backtest.reader import read_minutes
 from kbot.core.jcs import canonicalize
+from kbot.history import store
 from kbot.history.__main__ import CONTRACTS, load_contracts
 from kbot.history.coverage import EligibilitySpan
 from kbot.history.universe import evidence as f3_evidence
@@ -43,7 +46,15 @@ from kbot.history.universe import load
 from kbot.limits import parse_dm_limits
 from kbot.market.timeutil import EPOCH
 from kbot.risk.params import GTauPoint, RiskParameters, SideValues
-from kbot.strategies.version import NoVersion, params_hash, repository_commit, strategy_version
+from kbot.strategies.version import (
+    SHA256,
+    NoVersion,
+    code_identity,
+    params_hash,
+    repository_commit,
+    risk_version,
+    strategy_version,
+)
 from tools.calibracion import comisiones, desarrollo, grabador, horizonte, nucleo
 from tools.calibracion.estadisticos import CENSURADA, round_up_6
 from tools.calibracion.lector import CORTE, VENTANAS, FueraDeVentana, Lector
@@ -83,6 +94,7 @@ class Entradas:
     historico: Path
     repositorio: Path  # the Documento Maestro, the exploratory reports and the F3 universes
     commit: str  # the code that runs: this tool and the F3 engine
+    codigo: str  # the identity of the executable code of ``commit`` (§6.11.12, F4E4-17)
     commit_extraccion: str
 
 
@@ -193,17 +205,45 @@ def evidence_of(
     ]
 
 
-def history_files(root: Path, instruments: Sequence[tuple[str, str]]) -> dict[str, object]:
-    """Per instrument read from the F3 history, the number of its files and one SHA-256 over
-    the sorted list of their names and SHA-256; and the file of the contract openings."""
+DAY: Final = timedelta(days=1)
+MINUTE: Final = timedelta(minutes=1)
+
+
+def history_files(root: Path, requests: Sequence[desarrollo.Request]) -> dict[str, object]:
+    """The files of the F3 history the reader opened, and no other (F4E4-15).
+
+    The days of each span asked of the reader, as it walks them; each one checked inside the
+    development **before** any of its files is opened, or the tool stops. Per instrument: its
+    days, one SHA-256 over the sorted names and SHA-256 of their ``.parquet`` and ``.json``,
+    and apart the SHA-256 of its requested windows (``solicitado.json``, structural, which the
+    reader reads); and the file of the contract openings."""
+    window = VENTANAS[desarrollo.SOURCE]
+    chosen: dict[tuple[str, str], set[date]] = {}
+    for market, symbol, start, end in requests:
+        day = start.astimezone(UTC).date()
+        while (opening := datetime.combine(day, time(), UTC)) < end:
+            if not (window.contiene(opening) and window.contiene(opening + DAY - MINUTE)):
+                raise FueraDeVentana(f"histórico {market} {symbol}: {day} no es del desarrollo")
+            chosen.setdefault((market, symbol), set()).add(day)
+            day += DAY
     out: dict[str, object] = {}
-    for market, symbol in sorted(set(instruments)):
-        folder = root / market / symbol
-        files = sorted(p for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
-        listing = "".join(f"{p.name} {sha256(p)}\n" for p in files)
+    for (market, symbol), days in sorted(chosen.items()):
+        listing = [
+            f"{path.name} {sha256(path)}\n"
+            for day in sorted(days)
+            for path in store.paths(root, market, symbol, day)
+            if path.exists()
+        ]
+        requested = root / market / symbol / store.REQUESTED
         out[f"{market} {symbol}"] = {
-            "archivos": len(files),
-            "huella": hashlib.sha256(listing.encode("utf-8")).hexdigest() if files else None,
+            "dias": len(days),
+            "primero": min(days).isoformat(),
+            "ultimo": max(days).isoformat(),
+            "archivos": len(listing),
+            "huella": (
+                hashlib.sha256("".join(listing).encode("utf-8")).hexdigest() if listing else None
+            ),
+            "solicitado": sha256(requested) if requested.exists() else None,
         }
     contracts = root / CONTRACTS
     out[CONTRACTS] = sha256(contracts) if contracts.exists() else None
@@ -258,22 +298,24 @@ def _spans_match(data: Mapping[str, object]) -> bool:
 
 def horizons(
     e: Entradas, lector: Lector, inner: Reader
-) -> tuple[dict[str, dict[str, int]], dict[str, object], list[tuple[str, str]]]:
-    """``T_max`` of each family in the version of ``e.commit`` (§6.11.6): its Futures trades
-    over the universe and the development spans of its exploratory report."""
+) -> tuple[dict[str, dict[str, int]], dict[str, object]]:
+    """``T_max`` of each family (§6.11.6): its Futures trades over the universe and the
+    development spans of its exploratory report, run by the engine of ``e.commit``, under the
+    version for the risk of the family (``e.codigo`` and the hash, §6.11.12)."""
     t_max: dict[str, dict[str, int]] = {}
     record: dict[str, object] = {}
-    read: list[tuple[str, str]] = []
     opened = load_contracts(e.historico)
     for family, make in FAMILIES.items():
         ficha = make()
         params = ficha.params.as_json()
         hashed = params_hash(params)
-        version = strategy_version(e.commit, params)
+        engine_version = strategy_version(e.commit, params)
+        version = risk_version(e.codigo, params)
         path = _report(e.repositorio, family, hashed)
         if path is None:
             record[family] = {
                 "version": version,
+                "version_motor": engine_version,
                 "hash_parametros": hashed,
                 "segundos": None,
                 "razon": "sin_informe_exploratorio",
@@ -310,13 +352,13 @@ def horizons(
             evidence=evidence,
             lector=lector,
             inner=inner,
-        ).get((family, version), [])
+        ).get((family, engine_version), [])
         found = horizonte.t_max(trades)
         if found.seconds is not None:
             t_max[family] = {version: found.seconds}
-        read.extend(instruments)
         record[family] = {
             "version": version,
+            "version_motor": engine_version,
             "hash_parametros": hashed,
             "informe": {
                 "archivo": path.relative_to(e.repositorio).as_posix(),
@@ -329,7 +371,7 @@ def horizons(
             "segundos": found.seconds,
             "razon": found.reason,
         }
-    return t_max, record, read
+    return t_max, record
 
 
 # --- the calibration ----------------------------------------------------------------------
@@ -360,7 +402,11 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
     for name, commit in (("commit", e.commit), ("commit de la extracción", e.commit_extraccion)):
         if not COMMIT.fullmatch(commit):
             raise EntradaNoValida(f"{name}: 40 caracteres hexadecimales, no {commit!r}")
+    if not SHA256.fullmatch(e.codigo):
+        raise EntradaNoValida(f"identidad del código: 64 caracteres hexadecimales, no {e.codigo!r}")
     lector = Lector()
+    requests: list[desarrollo.Request] = []
+    inner = desarrollo.recording(inner, requests)  # the days read, for the record (F4E4-15)
     extraction = extraction_files(e.extraccion)
     captured = comisiones.instruments(e.captura)
     members = universe(e.extraccion)
@@ -370,7 +416,7 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
     limits = parse_dm_limits(dm.read_text("utf-8"))
     capital = Fraction(limits.initial_capital_usdt)
     # T_max first: the engine reads only the development, and holds nothing afterwards
-    t_max, t_max_record, t_max_read = horizons(e, lector, inner)
+    t_max, t_max_record = horizons(e, lector, inner)
 
     recorded = grabador.load_candles(e.extraccion, lector, evidence, set(members))
     chosen = {k: v for k, v in grabador.channels(e.extraccion).items() if k in set(members)}
@@ -453,7 +499,6 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
         if RiskParameters.model_validate_json(conjunto).fingerprint() != huella:
             raise AssertionError("the set does not round-trip through its canonical JSON")
 
-    read_history = sorted(set(members) | set(t_max_read))
     registro: dict[str, object] = {
         "formato": FORMAT,
         "version": e.version,
@@ -464,7 +509,7 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
         "corte": CORTE.isoformat(),
         "extraccion": {"commit": e.commit_extraccion, "archivos": extraction},
         "captura": capture_record(e.captura),
-        "historico": history_files(e.historico, read_history),
+        "historico": history_files(e.historico, requests),
         "limites": {
             "archivo": DM.as_posix(),
             "sha256": sha256(dm),
@@ -535,6 +580,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         commit = repository_commit(arguments.repositorio)
+        codigo = code_identity(arguments.repositorio, commit)
     except NoVersion as error:
         print(f"sin versión no hay calibración: {error}", file=sys.stderr)
         return 2
@@ -545,6 +591,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         arguments.historico,
         arguments.repositorio,
         commit,
+        codigo,
         arguments.commit_extraccion,
     )
     try:

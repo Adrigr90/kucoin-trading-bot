@@ -5,6 +5,8 @@ at all, ``g_1m`` is of Spot and of Futures, ``T_max`` goes by family and version
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,6 +21,8 @@ from kbot.risk.quantize import Trace
 from kbot.risk.sizing import size_entry
 from kbot.risk.snapshot import Reservation
 from kbot.risk.valuation import value_account
+from kbot.strategies.trend import Trend
+from kbot.strategies.version import code_identity, risk_version, risk_version_of, strategy_version
 from tests.unit.risk.support import (
     AT,
     LIMITS,
@@ -231,3 +235,79 @@ def test_only_an_approved_canonical_set_loads(tmp_path: Path) -> None:
 def test_the_repository_has_no_approved_set_yet() -> None:
     approved = json.loads(Path("config/riesgo/aprobados.json").read_text(encoding="utf-8"))
     assert approved == {"aprobados": []}
+
+
+def _git(repository: Path, *arguments: str) -> str:
+    executable = shutil.which("git")
+    assert executable is not None, "the publication is a sequence of commits: it needs git"
+    done = subprocess.run(
+        [executable, "-C", str(repository), *arguments], capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
+def _commit(repository: Path, message: str) -> str:
+    _git(repository, "add", "-A")
+    _git(
+        repository,
+        "-c",
+        "user.name=kbot",
+        "-c",
+        "user.email=k@example.invalid",
+        "commit",
+        "-qm",
+        message,
+    )
+    return _git(repository, "rev-parse", "HEAD")
+
+
+def test_publishing_the_set_keeps_the_version_it_measured(tmp_path: Path) -> None:
+    """F4E4-17: T_max measured at a clean commit C; the set, its record and its approval
+    committed (P); the strategy that runs at P signs with P, and its version for the risk finds
+    T_max and sizes. A real change of the code (R) has none and is rejected; the position and
+    the reservation opened at P keep theirs."""
+    repo = tmp_path / "repositorio"
+    repo.mkdir()
+    _git(repo, "init", "--quiet")
+    (repo / "src" / "kbot").mkdir(parents=True)
+    (repo / "src" / "kbot" / "estrategia.py").write_text("A = 1\n", encoding="utf-8")
+    (repo / "pyproject.toml").write_text("[project]\nname = 'kbot'\n", encoding="utf-8")
+    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    measured = _commit(repo, "C")
+    ficha = Trend().params.as_json()
+    # what the calibration of C writes: T_max under the version for the risk of the family
+    key = risk_version(code_identity(repo, measured), ficha)
+    p = params(t_max_seconds={"tendencia": {key: 3600}})
+    entry = {"version": p.version, "huella": p.fingerprint(), "dictamen": "abc1234"}
+    (repo / "config" / "riesgo").mkdir(parents=True)
+    set_path, approved_path = _write_set(repo / "config" / "riesgo", p, [entry])
+    record = repo / "docs" / "informes" / "calibracion" / f"registro_{p.version}.json"
+    record.parent.mkdir(parents=True)
+    record.write_text("{}\n", encoding="utf-8")
+    published = _commit(repo, "P: el conjunto, su registro y su aprobación")
+    assert published != measured
+    loaded = load_approved(set_path, approved_path)
+    running = risk_version_of(repo, strategy_version(published, ficha))
+    assert running == key
+    sized = _size(futures_instrument(), loaded, stop="59100", version=running)
+    assert sized.quantity is not None and sized.quantity > 0
+    # a real change of the code: another version for the risk, without T_max
+    (repo / "src" / "kbot" / "estrategia.py").write_text("A = 2\n", encoding="utf-8")
+    other = risk_version_of(repo, strategy_version(_commit(repo, "R"), ficha))
+    assert other != key
+    rejected = _size(futures_instrument(), loaded, stop="59100", version=other)
+    assert (rejected.quantity, rejected.reason) == (
+        None,
+        f"parametro_ausente: t_max[tendencia {other}]",
+    )
+    # what was opened at P keeps its version and its horizon
+    snap = snapshot(
+        (futures_instrument(), futures_instrument("ETHUSDTM", "2999.9", "3000")),
+        futures_positions=(futures_position(strategy_version=running),),
+        reservations=(_reservation("r", "ETHUSDTM", running),),
+    )
+    assert loaded.uncovered(snap) == ()
+    assert params(t_max_seconds={"tendencia": {other: 3600}}).uncovered(snap) == (
+        f"posicion p-fut: sin t_max para tendencia {running}",
+        f"reserva r: sin t_max para tendencia {running}",
+    )

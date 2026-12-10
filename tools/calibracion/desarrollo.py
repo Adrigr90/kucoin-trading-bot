@@ -34,6 +34,20 @@ MINUTE = timedelta(minutes=1)
 SOURCE = "desarrollo"
 
 
+Request = tuple[str, str, datetime, datetime]
+
+
+def recording(inner: Reader, requests: list[Request]) -> Reader:
+    """``inner``, noting each span asked of it (market, symbol, start, end): the days the F3
+    reader opens are those of these spans, and only their files enter the record (F4E4-15)."""
+
+    def read(root: Path, market: str, symbol: str, start: datetime, end: datetime) -> Read:
+        requests.append((market, symbol, start, end))
+        return inner(root, market, symbol, start, end)
+
+    return read
+
+
 def reader_through(lector: Lector, inner: Reader = read_minutes) -> Reader:
     """``inner`` with every minute it returns checked and counted by ``lector``."""
 

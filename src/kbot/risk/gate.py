@@ -78,7 +78,7 @@ class Intent(BaseModel):
     origin: Origin
     created_at: Instant
     family: str | None = None
-    strategy_version: str | None = None
+    strategy_version: str | None = None  # its version for the risk (§6.11.12)
     signal_id: str | None = None
     symbol: str | None = None
     direction: Literal[1, -1] | None = None

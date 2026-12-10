@@ -144,9 +144,11 @@ def book_costs(
     out: dict[tuple[str, str], list[Coste]] = {key: [] for key in chosen}
     for row in days(folder, "libros"):
         key = (row["market"], row["symbol"])
+        # every row read passes the window first, of either channel and of any instrument
+        # (F4E4-16): the choice of the channel is a statistical one, after the control
+        minute = lector.leer(SOURCE, row["symbol"], instant(row["minute_start"]))
         if chosen.get(key) != int(row["depth"]):
             continue
-        minute = lector.leer(SOURCE, row["symbol"], instant(row["minute_start"]))
         multiplier = multiplier_at(instant(row["published_at"]), observations.get(key, []))
         if multiplier is None:
             continue  # its reading is not accredited: no sample (§6.11.3)

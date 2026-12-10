@@ -1,9 +1,11 @@
 """The calibration tool from end to end (02 §6.11.2 and §6.11.10, F4-A9): the spy reader over
 the six zones, also in the F3 engine of T_max, the stop without writing anything, and the
-repetition without network and without the clock."""
+repetition without network and without the clock. No file of a reserved day of the history is
+ever opened, not even for its SHA-256 (F4E4-15)."""
 
 from __future__ import annotations
 
+import builtins
 import csv
 import gzip
 import hashlib
@@ -13,6 +15,7 @@ import re
 import shutil
 import socket
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -23,6 +26,7 @@ import pytest
 
 from kbot.backtest.partitions import TEST_START, VALIDATION_START
 from kbot.backtest.reader import Read, read_minutes
+from kbot.history import store
 from kbot.history.timeframes import historical_minute
 from kbot.market.last_candles import Ohlcv
 from kbot.risk.params import RiskParameters
@@ -165,6 +169,7 @@ class Mundo:
             "historico": self.historico,
             "repositorio": REPO,
             "commit": "a" * 40,
+            "codigo": "c" * 64,
             "commit_extraccion": "b" * 40,
         }
         values.update(changes)
@@ -191,6 +196,56 @@ def mundo(tmp_path_factory: pytest.TempPathFactory) -> Mundo:
     return Mundo(base / "extraccion", _capture_folder(base), base / "historico", allowed)
 
 
+# The files of the days of the validation and of the test in the history: never opened.
+RESERVED = frozenset(
+    f"{day.isoformat()}{suffix}"
+    for days in ZONES.values()
+    for day in days
+    if not DEVELOPMENT.contiene(datetime.combine(day, time(), UTC))
+    for suffix in (".parquet", ".json")
+)
+
+
+@contextmanager
+def no_reserved_file(patch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Fails on any attempt to name or open a file of a reserved day: through the store of
+    the history (the Parquet files are opened by pyarrow, from a path of ``store.paths``) and
+    through Python's own reading, also for a SHA-256."""
+    attempts: list[str] = []
+
+    def guard(target: object) -> None:
+        name = Path(str(target)).name
+        if name in RESERVED:
+            attempts.append(name)
+            raise AssertionError(f"a file of a reserved day: {target}")
+
+    original_paths = store.paths
+
+    def paths(root: Path, market: str, symbol: str, day: date) -> tuple[Path, Path]:
+        found = original_paths(root, market, symbol, day)
+        for target in found:
+            guard(target)
+        return found
+
+    patch.setattr(store, "paths", paths)
+    for method in ("open", "read_bytes", "read_text"):
+        original = getattr(Path, method)
+
+        def spy(self: Path, *args: object, _original: Any = original, **kwargs: object) -> Any:
+            guard(self)
+            return _original(self, *args, **kwargs)
+
+        patch.setattr(Path, method, spy)
+    real_open = builtins.open
+
+    def opening(file: Any, *args: Any, **kwargs: Any) -> Any:
+        guard(file)
+        return real_open(file, *args, **kwargs)
+
+    patch.setattr(builtins, "open", opening)
+    yield attempts
+
+
 class _Espia(Lector):
     seen: list[tuple[str, str, datetime]]
 
@@ -208,9 +263,10 @@ class Primera:
 @pytest.fixture(scope="module")
 def primera(mundo: Mundo) -> Iterator[Primera]:
     _Espia.seen = []
-    with pytest.MonkeyPatch.context() as patch:
+    with pytest.MonkeyPatch.context() as patch, no_reserved_file(patch) as attempts:
         patch.setattr(calibrar_riesgo, "Lector", _Espia)
         out = calibrar_riesgo.calibrate(mundo.entradas())
+    assert attempts == []
     yield Primera(out, list(_Espia.seen))
 
 
@@ -260,11 +316,13 @@ def test_only_the_instrument_with_every_coverage_is_in_the_set(primera: Primera)
     assert not rows[OLD]["dentro"]
     assert any(w.startswith("g desarrollo") for w in rows[OLD]["por_que_fuera"])
     assert any(w.startswith("s_min grabador") for w in rows[OLD]["por_que_fuera"])
-    # T_max: the three families, each in the version of the commit, from its F3 report
+    # T_max: the three families, each under its version for the risk (the identity of the
+    # code and the hash, F4E4-17), run by the engine of the commit, from its F3 report
     families = out.registro["t_max"]["familias"]  # type: ignore[index]
     assert set(families) == {"tendencia", "breakout", "reversion_media"}
     for family, record in families.items():
-        assert record["version"].startswith("a" * 40 + "+")
+        assert record["version"] == "c" * 64 + "+" + record["hash_parametros"]
+        assert record["version_motor"] == "a" * 40 + "+" + record["hash_parametros"]
         assert record["informe"]["archivo"].startswith(f"docs/informes/exploratorio/{family}_")
         assert (record["segundos"] is None) == (record["razon"] is not None)
         if record["segundos"] is None:
@@ -279,7 +337,18 @@ def test_the_same_inputs_give_the_same_bytes_without_network(
 
     monkeypatch.setattr(socket.socket, "connect", no_network)
     monkeypatch.setattr(socket, "create_connection", no_network)
-    again, written = calibrar_riesgo.run(mundo.entradas(), tmp_path)
+    # every file of a reserved day changed (F4E4-15): it is never opened, so nothing changes
+    history = tmp_path / "historico"
+    shutil.copytree(mundo.historico, history)
+    changed = [p for p in history.rglob("*") if p.name in RESERVED]
+    assert len(changed) == 2 * 4  # the .parquet and the .json of four reserved days
+    for target in changed:
+        target.write_bytes(b"otro contenido")
+    out_root = tmp_path / "salida"
+    with no_reserved_file(monkeypatch) as attempts:
+        again, written = calibrar_riesgo.run(mundo.entradas(historico=history), out_root)
+    assert attempts == []
+    tmp_path = out_root
     assert again.conjunto == primera.out.conjunto
     assert again.huella == primera.out.huella
     assert calibrar_riesgo._json(again.registro) == calibrar_riesgo._json(primera.out.registro)
@@ -313,23 +382,41 @@ def test_another_capture_changes_the_recorded_input(tmp_path: Path, mundo: Mundo
     assert first["archivos"]["tabla_vip.html"] != second["archivos"]["tabla_vip.html"]  # type: ignore[index]
 
 
+BEFORE = datetime(2026, 11, 19, 22, 9, tzinfo=UTC)  # recorded from 17 to 19 Nov: the test
+C = datetime(2026, 12, 20, tzinfo=UTC)
+
+
 @pytest.mark.parametrize(
-    "minute",
+    ("kind", "symbol", "depth", "minute"),
     [
-        datetime(2026, 11, 19, 22, 9, tzinfo=UTC),  # recorded from 17 to 19 Nov: the test
-        datetime(2026, 12, 20, tzinfo=UTC),  # C itself
+        ("velas_last", NEW, None, BEFORE),
+        ("velas_last", NEW, None, C),
+        # F4E4-16: a book is checked before its channel is chosen: of the chosen channel, of
+        # the discarded one and of an instrument outside the universe, at C and before
+        ("libros", NEW, "5", C),
+        ("libros", NEW, "50", C),
+        ("libros", NEW, "50", BEFORE),
+        ("libros", "GONEUSDTM", "5", C),
     ],
 )
 def test_a_recorder_minute_outside_its_window_stops_without_writing(
-    mundo: Mundo, tmp_path: Path, minute: datetime
+    mundo: Mundo, tmp_path: Path, kind: str, symbol: str, depth: str | None, minute: datetime
 ) -> None:
     folder = tmp_path / "extraccion"
     shutil.copytree(mundo.extraccion, folder)
-    _gz(
-        folder / "velas_last" / "extra.csv.gz",
-        "market,symbol,open_time,open,high,low,close,state",
-        [["FUTURES", NEW, _pg(minute), "1", "1", "1", "1", "cerrada_rest"]],
-    )
+    if kind == "velas_last":
+        _gz(
+            folder / "velas_last" / "extra.csv.gz",
+            "market,symbol,open_time,open,high,low,close,state",
+            [["FUTURES", symbol, _pg(minute), "1", "1", "1", "1", "cerrada_rest"]],
+        )
+    else:
+        slot = _pg(minute + timedelta(seconds=50))
+        _gz(
+            folder / "libros" / "extra.csv.gz",
+            "market,symbol,depth,minute_start,slot_start,sequence,published_at,bids,asks",
+            [["FUTURES", symbol, depth, _pg(minute), slot, "1", slot, "[]", "[]"]],
+        )
     _hashes(folder)
     root = tmp_path / "salida"
     with pytest.raises(FueraDeVentana):
@@ -373,11 +460,44 @@ def test_a_history_minute_outside_the_development_stops_without_writing(
     assert not root.exists()
 
 
+def test_the_history_record_checks_each_day_before_opening_it(
+    mundo: Mundo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F4E4-15: the record names only the days of the spans asked of the reader, and a span
+    that reaches a reserved day stops before any file is opened."""
+    named: list[tuple[str, date]] = []
+    original = store.paths
+
+    def paths(root: Path, market: str, symbol: str, day: date) -> tuple[Path, Path]:
+        named.append((symbol, day))
+        return original(root, market, symbol, day)
+
+    monkeypatch.setattr(store, "paths", paths)
+    day = datetime(2025, 1, 1, tzinfo=UTC)
+    record = calibrar_riesgo.history_files(
+        mundo.historico, [("SPOT", OLD, day + timedelta(hours=1), day + timedelta(hours=2))]
+    )
+    entry = record[f"SPOT {OLD}"]
+    assert (entry["dias"], entry["primero"], entry["archivos"]) == (1, "2025-01-01", 2)  # type: ignore[index]
+    assert entry["solicitado"] is not None  # type: ignore[index]
+    assert named == [(OLD, date(2025, 1, 1))]
+    named.clear()
+    for start, end in (
+        (VALIDATION_START, VALIDATION_START + timedelta(days=1)),
+        (VALIDATION_START - timedelta(hours=1), VALIDATION_START + M),  # across the edge
+    ):
+        with pytest.raises(FueraDeVentana, match="no es del desarrollo"):
+            calibrar_riesgo.history_files(mundo.historico, [("SPOT", OLD, start, end)])
+        assert named == []
+
+
 def test_a_bad_extraction_or_version_stops_before_reading(mundo: Mundo, tmp_path: Path) -> None:
     with pytest.raises(calibrar_riesgo.EntradaNoValida):
         calibrar_riesgo.calibrate(mundo.entradas(version="1"))
     with pytest.raises(calibrar_riesgo.EntradaNoValida):
         calibrar_riesgo.calibrate(mundo.entradas(commit_extraccion="abc"))
+    with pytest.raises(calibrar_riesgo.EntradaNoValida):
+        calibrar_riesgo.calibrate(mundo.entradas(codigo="a" * 40))
     folder = tmp_path / "extraccion"
     shutil.copytree(mundo.extraccion, folder)
     (folder / "huellas.txt").write_text("", encoding="utf-8")

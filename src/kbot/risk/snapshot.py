@@ -293,7 +293,7 @@ class SpotPosition(_Frozen):
 class FuturesPosition(_Frozen):
     position_id: str
     family: str
-    strategy_version: str  # of the intent that opened it (§6.11.9)
+    strategy_version: str  # for the risk, of the intent that opened it (§6.11.9, §6.11.12)
     symbol: str
     direction: Direction
     contracts: int
@@ -327,7 +327,7 @@ class Reservation(_Frozen):
     reservation_id: str
     kind: Literal["entrada", "cierre"]
     family: str
-    strategy_version: str  # of the intent that created it (§6.11.9)
+    strategy_version: str  # for the risk, of the intent that created it (§6.11.9, §6.11.12)
     symbol: str
     direction: Direction
     exposure: Positive

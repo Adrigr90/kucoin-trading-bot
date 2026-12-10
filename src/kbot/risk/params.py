@@ -7,6 +7,12 @@ Since F4-E4 (§6.11.9) a set covers a list of instruments, the keys of its maps 
 which all have the same keys (``b_d``, those of Futures among them): an instrument is in the set
 whole or not at all. ``t_max`` goes by family and strategy version, and a version never takes
 the horizon of another.
+
+In ``kbot.risk`` a strategy version is always its **version for the risk** (§6.11.12, F4E4-17):
+``<code identity>+<hash of the parameters>`` (``kbot.strategies.version.risk_version``), the
+one under which ``T_max`` was measured. The service that builds an intent, a position or a
+reservation converts the version of the signal (``<commit>+<hash>``, §12.3.3) with
+``risk_version_of``; publishing a set does not change it.
 """
 
 from __future__ import annotations
@@ -107,7 +113,7 @@ class RiskParameters(_Frozen):
     tau_indet_seconds: int
     w_rho_seconds: int
     c_min_pct: Rate
-    # family -> strategy version -> seconds (F4E4-08)
+    # family -> version for the risk -> seconds (F4E4-08, F4E4-17)
     t_max_seconds: Annotated[dict[str, SecondsByVersion], AfterValidator(_freeze)]
     spot_fee_table: SpotFeeTable
     reservation_ttl_seconds: int
@@ -150,7 +156,7 @@ class RiskParameters(_Frozen):
         return symbol in self.g_1m
 
     def t_max_for(self, family: str, strategy_version: str | None) -> int | None:
-        """``T_max`` of the family in that strategy version; never the one of another version."""
+        """``T_max`` of the family in that version for the risk; never the one of another."""
         if strategy_version is None:
             return None
         return self.t_max_seconds.get(family, {}).get(strategy_version)

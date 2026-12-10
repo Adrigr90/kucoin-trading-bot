@@ -342,7 +342,7 @@ def _the_ledger_survives(conn: psycopg.Connection) -> None:
         result = reconciliar_cuenta(conn, paper)
         assert result.consistente, (paper, result)
     paper = papers[-1]
-    group = stored_events(conn, paper)[-1]
+    group = stored_events(conn, paper)[0]  # the opening: its accounts are never closed
     before = counts(conn, paper)
     again = conn.execute("SELECT ledger.post_event(%s, %s)", (paper, Jsonb(group))).fetchone()
     assert again is not None and again[0] == group

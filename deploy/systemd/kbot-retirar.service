@@ -3,8 +3,9 @@
 # market.retire_day, and only with the generation it checked itself, without trusting what
 # kbot_archive wrote: the authentic result of the integral restore, the twelve Parquet files
 # with their SHA-256, and the canonical fingerprint of each partition in the base. It stops
-# at the first day that fails. It gets the group kbot_archive, only in this unit, to read the
-# results of the restores and the Parquet; it writes nowhere. No network at all.
+# at the first day that fails. It gets, only in this unit, the group kbot_archive to read the
+# results of the restores and the group kbot_sync to read the Parquet, whose directory is
+# kbot_archive:kbot_sync since E4c-3 (E4C4-37); it writes nowhere. No network at all.
 [Unit]
 Description=kbot: retirement of the archived days older than 90 days
 Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
@@ -15,7 +16,7 @@ Requires=postgresql.service
 Type=oneshot
 User=kbot_retire
 Group=kbot_retire
-SupplementaryGroups=kbot_archive
+SupplementaryGroups=kbot_archive kbot_sync
 WorkingDirectory=/opt/kbot
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive retirar

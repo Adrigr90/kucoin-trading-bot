@@ -32,8 +32,8 @@ as() {
   shift
   setpriv --reuid="$user" --regid="$user" --init-groups -- "$@"
 }
-# kbot_retire with the group its unit gives it, and only that one.
-as_retire() { setpriv --reuid=kbot_retire --regid=kbot_retire --groups=kbot_archive -- "$@"; }
+# kbot_retire with the groups its unit gives it, and only those (E4C4-37).
+as_retire() { setpriv --reuid=kbot_retire --regid=kbot_retire --groups=kbot_archive,kbot_sync -- "$@"; }
 must_fail() {
   if "$@" 2>/dev/null; then
     echo "allowed, and it must not be: $*" >&2
@@ -113,6 +113,10 @@ as_retire ls "$data/restore/resultados" >/dev/null
 as_retire ls "$data/archive" >/dev/null
 must_fail as_retire touch "$data/archive/x"
 must_fail as_retire touch "$data/restore/resultados/x"
+# The group kbot_sync gives it only what kbot_sync reads: never the private state of the
+# verifier, and nothing to write in what kbot_archive publishes (E4C4-37).
+must_fail as_retire ls "$data/externo/privado"
+must_fail as_retire touch "$data/externo/publico/x"
 
 step "the current external copy, seeded from the saved state of the verifier"
 systemctl start kbot-archive-externo.service

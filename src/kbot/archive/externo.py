@@ -151,6 +151,67 @@ def _pair(key: object, pair: object) -> bool:
     )
 
 
+def _optional(record: Mapping[str, Any], key: str, check: Callable[[object], bool]) -> bool:
+    return key not in record or check(record[key])
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _text_or_none(value: object) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _disk_id(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 32 and set(value) <= _DISK
+
+
+def _disk_record(key: object, record: object) -> bool:
+    """An admitted disk as the verifier writes it: each field it reads, of its type."""
+    if not (_disk_id(key) and isinstance(record, dict)):
+        return False
+    point = record.get("punto")
+    return (
+        _optional(record, "observacion", _count)
+        and all(
+            _optional(record, k, _text_or_none)
+            for k in (
+                "admitido",
+                "ultima_visita",
+                "ultima_sin_errores",
+                "sha256_observacion",
+                "resincronizacion",
+            )
+        )
+        and (point is None or (isinstance(point, dict) and _text(point.get("copia"))))
+    )
+
+
+def _retired_record(key: object, record: object) -> bool:
+    """A retired disk: its last observation and its barrier of identities."""
+    if not (_disk_id(key) and isinstance(record, dict)):
+        return False
+    barrier = record.get("barrera", [])
+    return (
+        _optional(record, "observacion", _count)
+        and isinstance(barrier, list)
+        and all(_text(s) for s in barrier)
+    )
+
+
+def _processed_record(key: object, record: object) -> bool:
+    """An entry of recibos/ processed: its stamp, its digest and its day."""
+    return (
+        _text(key)
+        and isinstance(record, dict)
+        and _optional(record, "sello", _text)
+        and _optional(record, "sha256", _text_or_none)
+        and _optional(record, "fecha", _text)
+        and _optional(record, "por_discos", lambda v: isinstance(v, bool))
+    )
+
+
 def well_formed(value: object) -> bool:
     """Whether a loaded state can be used as evidence (E4C4-32): its marker, and the
     structure and types of what the verifier reads from it. Anything else counts as a state
@@ -165,15 +226,18 @@ def well_formed(value: object) -> bool:
     for key in ("retirados", "ilegibles"):
         if key in value and not isinstance(value[key], dict):
             return False
-    if not all(
-        isinstance(v, dict)
-        for k in ("discos", "procesados", "retirados")
-        for v in value.get(k, {}).values()
-    ):
+    disks = value["discos"]
+    if not all(_disk_record(k, r) for k, r in disks.items()):
         return False
-    if not all(_count(v) for v in value.get("ilegibles", {}).values()):
+    if not all(_retired_record(k, r) for k, r in value.get("retirados", {}).items()):
         return False
-    return all(_pair(k, p) for k, p in value["pares"].items())
+    if not all(_processed_record(k, r) for k, r in value["procesados"].items()):
+        return False
+    if not all(_text(k) and _count(v) for k, v in value.get("ilegibles", {}).items()):
+        return False
+    # Each pair is of a disk admitted (E4C4-32): a pair whose disk is not there proves
+    # nothing, and the state that holds one is not used as evidence.
+    return all(_pair(k, p) and k.split("|")[1] in disks for k, p in value["pares"].items())
 
 
 def _disk(value: object) -> str:
@@ -617,6 +681,10 @@ class Verifier:
                     break
                 reads -= 1
                 self._one(conn, name, generations, states, report)
+            # Complete only if every entry listed is now processed and unchanged (E4C4-30):
+            # one left unreadable, postponed, not recorded or rewritten during the run is
+            # still pending, as one never reached. A refusal is recorded, so it is not.
+            complete = complete and all(self._unchanged(name) for name in names)
             self._prune()
             report.reproved = self._prove_again(conn, generations)
             # The order of 02 §13.1, point 4, «E4c-4b», point 2. First the revocations,

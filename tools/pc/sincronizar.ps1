@@ -669,11 +669,26 @@ try {
 # Only the Parquet of the server holds such a day. The server says it in every run while it
 # lasts (avisos.json); the index shows its generation not verified on this disk, so this visit
 # copies it and sends its receipt again, and the server checks it in the next run.
+# A file that is missing, that cannot be read, or that has not that shape says nothing: the
+# owner is told it is not known (E4C4-34). Since E4c-4b the server publishes it in every run.
 $avisosServidor = Read-Optional (Join-Path $meta 'avisos.json')
-if ($avisosServidor -is [bool]) {
-    $Avisos.Add('no se puede leer avisos.json del servidor: no se sabe si queda algún día retirado sin copia externa vigente')
-} elseif ($null -ne $avisosServidor -and (Has-Property $avisosServidor 'retirados_sin_copia_vigente')) {
-    foreach ($r in @($avisosServidor.retirados_sin_copia_vigente)) {
+$retiradosSinCopia = $null
+if ($avisosServidor -isnot [bool] -and $null -ne $avisosServidor -and (Has-Property $avisosServidor 'retirados_sin_copia_vigente')) {
+    $lista = $avisosServidor.retirados_sin_copia_vigente
+    if ($lista -is [System.Array]) {
+        $retiradosSinCopia = @($lista)
+        foreach ($r in $retiradosSinCopia) {
+            if (-not ((Has-Property $r 'dia') -and (Has-Property $r 'generacion') -and $r.dia -is [string] -and $r.generacion -is [string])) {
+                $retiradosSinCopia = $null
+                break
+            }
+        }
+    }
+}
+if ($null -eq $retiradosSinCopia) {
+    $Avisos.Add('avisos.json del servidor falta, no se puede leer o no tiene la forma esperada: no se sabe si queda algún día retirado sin copia externa vigente')
+} else {
+    foreach ($r in $retiradosSinCopia) {
         $Avisos.Add(("generación {0} sin copia externa vigente de un día retirado ({1}): solo la tiene el servidor; esta visita la vuelve a copiar y a enviar a verificar" -f $r.generacion, $r.dia))
     }
 }

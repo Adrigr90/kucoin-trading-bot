@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -235,7 +236,44 @@ def valid_as_text(state: dict[str, Any]) -> None:
         pair["valido"] = "false"
 
 
-@pytest.mark.parametrize("damage", [broken_pairs, pairs_as_a_list, valid_as_text])
+def observation_as_text(state: dict[str, Any]) -> None:
+    state["discos"][DISK]["observacion"] = "broken"
+
+
+def no_disks(state: dict[str, Any]) -> None:
+    state["discos"] = {}  # the pair stays, of a disk no longer admitted
+
+
+def point_without_its_copy(state: dict[str, Any]) -> None:
+    state["discos"][DISK]["punto"] = {"hora": "2026-12-10T00:00:00+00:00"}
+
+
+def visit_as_a_number(state: dict[str, Any]) -> None:
+    state["discos"][DISK]["ultima_visita"] = 5
+
+
+def a_retired_barrier_as_text(state: dict[str, Any]) -> None:
+    state["retirados"] = {OTHER: {"observacion": 0, "barrera": "x"}}
+
+
+def a_stamp_as_a_number(state: dict[str, Any]) -> None:
+    next(iter(state["procesados"].values()))["sello"] = 5
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        broken_pairs,
+        pairs_as_a_list,
+        valid_as_text,
+        observation_as_text,
+        no_disks,
+        point_without_its_copy,
+        visit_as_a_number,
+        a_retired_barrier_as_text,
+        a_stamp_as_a_number,
+    ],
+)
 def test_a_state_with_its_marker_but_not_its_structure_counts_as_unreadable(
     tmp_path: Path, damage: Any
 ) -> None:
@@ -252,6 +290,100 @@ def test_a_state_with_its_marker_but_not_its_structure_counts_as_unreadable(
     [kept] = sorted((s.base / "privado").glob("estado.ilegible-*.json"))
     assert kept.read_bytes() == garbage
     assert s.run().recorded == []  # and the evidence it held makes nothing current
+
+
+def test_the_state_as_the_server_holds_it_is_still_well_formed() -> None:
+    """E4C4-32: the shape of the state of the server, read on 10 Dec 2026 (one disk with a
+    point, pairs without ``base`` from before E4c-4b, entries with a digest or none, no
+    retired disks), is still accepted, so the installation revokes nothing by itself."""
+    state = {
+        "formato": externo.FORMAT,
+        "ejecucion": 1200,
+        "discos": {
+            DISK: {
+                "admitido": "2026-12-02T10:00:00+00:00",
+                "observacion": 14,
+                "punto": {"copia": "caliente-20261209T120000Z", "hora": "2026-12-09T12:05:00Z"},
+                "sha256_observacion": "a" * 64,
+                "ultima_sin_errores": "2026-12-09T12:05:00+00:00",
+                "ultima_visita": "2026-12-09T12:05:00+00:00",
+            }
+        },
+        "pares": {
+            f"{GENERATION}|{DISK}": {
+                "desafio": None,
+                "recibo": "b" * 64,
+                "valido": True,
+                "verificado": True,
+            }
+        },
+        "procesados": {
+            "punto_0001.json": {"fecha": "2026-12-09", "sello": "1:2:3", "sha256": None},
+            f"recibo_{DISK}.json": {"fecha": "2026-12-09", "sello": "4:5:6", "sha256": "c" * 64},
+        },
+        "ilegibles": {},
+    }
+    assert externo.well_formed(state)
+
+
+def test_an_entry_still_unreadable_leaves_the_run_without_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C4-30: a right answer is read in the same run as an entry that cannot be read, and
+    stays unreadable in the second pass and in the next run. While it is pending no true is
+    written; once it can be read, the copy becomes current."""
+    s = Setup(tmp_path)
+    s.run()
+    s.send(f"recibo_{DISK}.json", s.receipt())
+    s.run()
+    [challenge] = challenges(s)
+    s.send(f"respuesta_{DISK}.json", s.answer(challenge))
+    s.send("basura_0000.json", {"tipo": "basura"})
+    real_open = os.open
+
+    def opening(path: Any, *args: Any, **kwargs: Any) -> int:
+        if Path(path).name == "basura_0000.json":
+            raise OSError(errno.EIO, "Input/output error", str(path))
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(externo.os, "open", opening)
+        report = s.run()
+        assert report.verified == [GENERATION]  # the answer was read
+        assert report.complete is False and report.recorded == [] and trues(s) == 0
+        assert "basura_0000.json" in s.state()["ilegibles"]
+        report = s.run()  # still unreadable, in the first pass and in the second
+        assert report.complete is False and report.recorded == [] and trues(s) == 0
+    report = s.run()  # it can be read: rejected and recorded, nothing is pending
+    assert report.complete is True and report.recorded == [(GENERATION, True)]
+
+
+def test_an_entry_postponed_leaves_the_run_without_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4C4-30: an entry the verifier postpones is not processed, so the run that reads the
+    answer beside it is incomplete; the next one, with nothing pending, makes it current."""
+    s = Setup(tmp_path)
+    s.run()
+    s.send(f"recibo_{DISK}.json", s.receipt())
+    s.run()
+    [challenge] = challenges(s)
+    s.send(f"respuesta_{DISK}.json", s.answer(challenge))
+    s.send("basura_0000.json", {"tipo": "basura"})
+    real_one = externo.Verifier._one
+
+    def postponing(self: externo.Verifier, conn: Any, name: str, *args: Any) -> None:
+        if name == "basura_0000.json":
+            self.state["procesados"].pop(name, None)
+            return
+        real_one(self, conn, name, *args)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(externo.Verifier, "_one", postponing)
+        report = s.run()
+        assert report.verified == [GENERATION] and report.complete is False
+        assert report.recorded == [] and trues(s) == 0
+    assert s.run().recorded == [(GENERATION, True)]
 
 
 def test_a_lost_state_revokes_before_any_public_write(tmp_path: Path) -> None:

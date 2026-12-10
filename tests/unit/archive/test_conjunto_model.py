@@ -48,12 +48,20 @@ decided:
   result the model wrote as authentic, with its bytes, crediting the day and the generation.
 - **I4:** no copy before an update depends on a day copy.
 - **I5:** a copy leaves out by class 2 only generations whose external copy is current when it
-  is made; an intention of deletion is given only with its backups current, no copy en
-  curso and no copy published that the service did not see; and no copy published after an
-  intention of the bucket fixes its objects by class 1.
+  is made; an intention of deletion, of either destination, is given only with its backups
+  current, no copy en curso and no copy published that the service did not see; and no copy
+  published after an intention of the bucket fixes its objects by class 1. The backups are
+  those the copies kept need, from the model's own record of the copies it published (each
+  generation one of them fixes D with, by class 1 or class 2), not only those the intention
+  names; one that fixes D by class 1 without a generation allows no intention (E4C4-36).
+  Each new intention of each queue is checked, from a cursor of its own.
 - **V** (the evidence of the verifier, E4C4-30 and E4C4-32): a ``true`` for G is written only
   while a disk in use has given, for G, a right receipt and an answer, and one of them after
   the last ``false`` of G; a lost or broken state, and a retirement, forget the evidence.
+  Only what a run read counts, which the model works out on its own (E4C4-36): the entries
+  in recibos/, seen in the directory itself by their bytes, also those it did not write;
+  each run reads, in the order of their names, those not read since they were written, up
+  to the quota; a run that does not end, none; a lost state makes them all unread again.
 
 At the end the faults stop and the disks prove what they hold: each generation held whole by
 a disk in use becomes current again (the recovery).
@@ -63,9 +71,11 @@ them: the two counterexamples of E4C4-30, the one of E4C4-32, a proof lost, rewr
 with its Parquet damaged before the retirement, a compromised ``make_eligible`` (with a
 result that does not exist, and with one in place that does not credit the generation), the
 two generations, the lost ends of the copies, a copy while a ``DELETE`` of the bucket is
-pending, a copy by class 1 before the day has a generation, a retired day whose day copy is
-still in the bucket, and the whole sequence. The
-mutants of the code against this model, and what kills each, are in 02 (E4C4-36).
+pending, a copy by class 1 before the day has a generation, a copy by class 1 with a
+generation that never becomes current, a retired day whose day copy is still in the bucket,
+and the whole sequence. Three tests of the oracle itself inject what a wrong component would
+write and expect its rule. The mutants of the code against this model, and what kills each,
+are in 02 (E4C4-36).
 """
 
 from __future__ import annotations
@@ -356,6 +366,8 @@ class Joint(RuleBasedStateMachine):
         self.listing = True
         self.receipt: dict[str, tuple[str, bool]] = {}  # placed and not yet processed
         self.placed: dict[str, tuple[str, bool]] = {}  # the receipt in place, per disk
+        self.unread: set[str] = set()  # entries in recibos/ not read since last written
+        self.written: dict[str, str] = {}  # each entry the model has seen, by its bytes
         self.answer: dict[str, str] = {}
         self.valid: dict[tuple[str, str], int] = {}  # a right receipt processed, when
         self.answered: dict[tuple[str, str], int] = {}  # an answer processed, when
@@ -451,19 +463,41 @@ class Joint(RuleBasedStateMachine):
 
     @contextlib.contextmanager
     def watched(self) -> Iterator[None]:
-        """Every intention a step gives, checked against I5 when it is given."""
-        intentions = len(self.base.server.intentions) + len(self.base.bucket.intentions)
+        """Every intention a step gives, of each destination, checked against I5 when it is
+        given: the backups the model's own copies need, not only those the request names."""
+        server, bucket = len(self.base.server.intentions), len(self.base.bucket.intentions)
         try:
             yield
         finally:
-            new = (self.base.server.intentions + self.base.bucket.intentions)[intentions:]
+            new = self.base.server.intentions[server:] + self.base.bucket.intentions[bucket:]
             for intention in new:
-                for generation in intention["generations"]:
+                needed = self._backups_needed()
+                check(
+                    needed is not None,
+                    "I5",
+                    f"{intention}: a copy kept fixes {DAY_COPY} by class 1 without a generation",
+                )
+                for generation in sorted((needed or set()) | set(intention["generations"])):
                     current = self.base.last_status(generation) is True
                     check(current, "I5", f"{intention}: {generation} not current")
                 check(not self.base.in_progress(), "I5", f"{intention}: a copy en curso")
                 unseen = self.base.last_published() > intention["last_run"]
                 check(not unseen, "I5", f"{intention}: a copy published unseen")
+
+    def _backups_needed(self) -> set[str] | None:
+        """The generations the copies kept need to restore D without its day copy (E4C4-25),
+        from the model's own record of the copies it published: the one each copy fixes for
+        D, by class 1 or by class 2. None if one fixes the day copy by class 1 without a
+        generation: then nothing may take the day copy."""
+        needed: set[str] = set()
+        for made in self.kept:
+            for entry in made.manifest["dias_excluidos"]:
+                if entry["dia"] != D.isoformat():
+                    continue
+                if entry["generacion"] is None:
+                    return None
+                needed.add(entry["generacion"])
+        return needed
 
     def _rows(self, since: int) -> None:
         """The rows of the external status written since ``since``, in their order: each
@@ -491,10 +525,11 @@ class Joint(RuleBasedStateMachine):
             del self.answered[key]
 
     def _state_gone(self) -> None:
-        """The state is lost: the evidence goes with it, and the receipts still in place in
-        recibos/ are read again by the next run, as new."""
+        """The state is lost: the evidence goes with it, and every entry still in place in
+        recibos/ is read again, as new: the receipts in place give again what they say."""
         self._forget()
         self.receipt.update(self.placed)
+        self.unread = {p.name for p in self.s.receipts.iterdir() if not p.name.startswith(".")}
 
     def _available(self, generation: str | None) -> bool:
         if generation is None or generation not in self.base.generations:
@@ -502,9 +537,30 @@ class Joint(RuleBasedStateMachine):
         return generation not in self.damaged or any(generation in h for h in self.holds.values())
 
     # -- the verifier ----------------------------------------------------------------------
+    def _send(self, name: str, document: dict[str, Any]) -> None:
+        """An entry put in recibos/: unread until a run that ends reads it."""
+        self.s.send(name, document)
+        self.written[name] = sha((self.s.receipts / name).read_bytes())
+        self.unread.add(name)
+
+    def _look(self) -> None:
+        """Entries put in recibos/ by anyone else, or written again: the model sees them in
+        the directory itself, by their bytes, never in the state of the verifier."""
+        for path in self.s.receipts.iterdir():
+            if path.name.startswith(".") or not path.is_file():
+                continue
+            digest = sha(path.read_bytes())
+            if self.written.get(path.name) != digest:
+                self.written[path.name] = digest
+                self.unread.add(path.name)
+
     def _verify(self) -> None:
         """One run of the verifier with the fault chosen; the evidence the model gave counts
-        only if the run ends."""
+        only if the run ends, and only for the entries that run read. Which ones it read the
+        model works out on its own (E4C4-36): a run reads, in the order of their names, the
+        entries not read since they were last written, up to ``PER_RUN``; a run that does
+        not end makes none of its reads durable; and a lost state makes every entry in
+        recibos/ unread again."""
         fault, self.verifier_fault = self.verifier_fault, "none"
         self.tick += 1
         rows = len(self.base.status)
@@ -519,7 +575,8 @@ class Joint(RuleBasedStateMachine):
             self._state_gone()
         elif fault == "junk":
             for k in range(externo.PER_RUN):
-                self.s.send(f"basura_{self.t:04d}_{k}.json", {"tipo": "basura"})
+                self._send(f"basura_{self.t:04d}_{k}.json", {"tipo": "basura"})
+        self._look()
         self.s.ops = FailingSave() if fault == "save" else Fast()
         self.base.lock_fails = fault == "lock"
         try:
@@ -529,18 +586,20 @@ class Joint(RuleBasedStateMachine):
             return
         finally:
             self.s.ops, self.base.lock_fails = Fast(), False
-        if fault == "junk":  # its reads went to the junk, which sorts first: nothing else read
-            self._rows(rows)
-            return
-        for disk, (generation, right) in self.receipt.items():
-            if right:
-                self.valid[disk, generation] = self.tick
-            else:
-                self.valid.pop((disk, generation), None)
-        for disk, generation in self.answer.items():
-            if (disk, generation) in self.valid:
-                self.answered[disk, generation] = self.tick
-        self.receipt, self.answer = {}, {}
+        read = set(sorted(self.unread)[: externo.PER_RUN])
+        self.unread -= read
+        for disk, (generation, right) in list(self.receipt.items()):
+            if f"recibo_{disk}.json" in read:
+                if right:
+                    self.valid[disk, generation] = self.tick
+                else:
+                    self.valid.pop((disk, generation), None)
+                del self.receipt[disk]
+        for disk, generation in list(self.answer.items()):
+            if f"respuesta_{disk}.json" in read:
+                if (disk, generation) in self.valid:
+                    self.answered[disk, generation] = self.tick
+                del self.answer[disk]
         self._rows(rows)
 
     def archive_a_generation(self) -> None:
@@ -568,7 +627,7 @@ class Joint(RuleBasedStateMachine):
         document = self.s.receipt(disk=disk, generation=generation)
         if not right:
             document["archivos"][0]["sha256"] = "0" * 64
-        self.s.send(f"recibo_{disk}.json", document)
+        self._send(f"recibo_{disk}.json", document)
         self.receipt[disk] = self.placed[disk] = (generation, right)
 
     def send_answer(self, disk: str, wanted: str | None = None) -> None:
@@ -584,7 +643,7 @@ class Joint(RuleBasedStateMachine):
                 found.append((generation != wanted, generation, path.name, challenge))
         if found:
             _, generation, _, challenge = min(found, key=lambda f: f[:3])
-            self.s.send(f"respuesta_{disk}.json", self.s.answer(challenge))
+            self._send(f"respuesta_{disk}.json", self.s.answer(challenge))
             self.answer[disk] = generation
 
     def run_the_verifier(self, fault: str) -> None:
@@ -894,11 +953,17 @@ class Joint(RuleBasedStateMachine):
 
     # -- the recovery ------------------------------------------------------------------------
     def _recover(self) -> None:
-        """The faults stop, the disks in use prove what they hold: each generation held
-        whole by a disk in use becomes current."""
+        """The faults stop, the verifier reads what is pending and the disks in use prove
+        what they hold: each generation held whole by a disk in use becomes current."""
         if not hasattr(self, "base"):
             return
         wanted = {g for disk in self.in_use for g in self.holds[disk] if g not in self.damaged}
+        # First the verifier works through what is pending, a quota per run: after a lost
+        # state every entry in recibos/ is read again, and the receipts sort after the junk.
+        for _ in range(-(-len(self.unread) // externo.PER_RUN)):
+            with self.watched():
+                self._step()
+                self._verify()
         for _ in range(3):
             for disk in sorted(self.in_use):
                 for generation in sorted(self.holds[disk] - self.damaged):
@@ -1152,6 +1217,18 @@ TRACES = {
         ("the_server_retention", ()),
         ("the_bucket_retention", ()),
     ],
+    # E4C4-36: the first copy fixes D by class 1 with G2, which never becomes current; G1 is
+    # accredited later and the next copy leaves D out by class 2 with G1. The first copy
+    # still needs G2 or the day copy.
+    "a copy by class 1 with a generation not current keeps the day copy": [
+        ("a_generation", ()),
+        ("a_generation", ()),
+        ("a_copy", ("caliente", "none")),
+        *ACCREDIT_G1[1:],
+        ("a_copy", ("caliente", "none")),
+        ("the_server_retention", ()),
+        ("the_bucket_retention", ()),
+    ],
     # E4C4-21: retired while its day copy is still in the bucket.
     "a retired day is only retired in the copies": [
         *ACCREDIT_G1,
@@ -1193,3 +1270,99 @@ def test_the_traces(name: str) -> None:
         if name == "a copy after the intention of the bucket":
             assert machine.bucket_intention_at is not None and not machine.in_bucket
             assert len(machine.kept) == 3 and machine.kept[1].manifest["dias_excluidos"] == []
+        if name == "a copy by class 1 with a generation not current keeps the day copy":
+            first, second = (m.manifest["dias_excluidos"] for m in machine.kept)
+            assert [(e["generacion"], e["copia_de_dia"] is None) for e in first] == [(G2, False)]
+            assert [(e["generacion"], e["copia_de_dia"] is None) for e in second] == [(G1, True)]
+            assert machine.in_bucket and (machine.copies / DAY_COPY).exists()
+
+
+# -- the oracle itself (E4C4-36) ---------------------------------------------------------------
+# What a wrong component could write, injected where it would write it: each is caught by its
+# rule, and what follows legitimately, with the recovery, still passes.
+@contextlib.contextmanager
+def alone() -> Iterator[Joint]:
+    machine = Joint()
+    try:
+        yield machine
+    except BaseException:
+        machine.patches.close()
+        machine.remove()
+        raise
+    machine.teardown()
+
+
+def test_v_does_not_count_a_receipt_the_run_did_not_read() -> None:
+    """A false committed by a retirement of the disk whose save fails, more entries ahead
+    than a run reads and a right receipt behind them: the run does not read the receipt,
+    so a true written then breaks V. Read in the next run, with its answer, it is evidence."""
+    with alone() as m:
+        m.prove(DISK, G1)
+        m.retire_a_disk(DISK, save_fails=True)
+        assert m.base.last_status(G1) is False
+        for n in range(externo.PER_RUN + 1):
+            m.s.send(f"aaa_{n}.json", {"tipo": "basura"})  # not by the model: it sees them
+        m.send_receipt(DISK, G1, right=True)
+        m._verify()
+        assert f"recibo_{DISK}.json" in m.unread and not m._evidence(G1)
+        rows = len(m.base.status)
+        m.base.status.append((G1, True, m.base.status[-1][2]))  # a wrong reconciliation
+        with pytest.raises(Oracle, match=r"^V: "):
+            m._rows(rows)
+        del m.base.status[rows:]
+        with m.watched():
+            m._verify()
+            assert f"recibo_{DISK}.json" not in m.unread and (DISK, G1) in m.valid
+            m.send_answer(DISK, G1)
+            m._verify()
+        assert m.base.last_status(G1) is True
+
+
+def test_i5_sees_a_new_intention_of_one_destination_after_one_of_the_other() -> None:
+    """An intention of the bucket already there and a new one of the server, for a
+    generation that is not current: I5 reads each queue from its own cursor."""
+    with alone() as m:
+        m.prove(DISK, G1)
+
+        def intention(number: int, generation: str) -> dict[str, Any]:
+            return {
+                "id": number,
+                "day": D,
+                "objects": [],
+                "identities": [],
+                "generations": [generation],
+                "last_run": m.base.last_published(),
+            }
+
+        m.base.bucket.intentions.append(intention(1, G1))
+        with pytest.raises(Oracle, match=rf"^I5: .*{G2} not current"), m.watched():
+            m.base.server.intentions.append(intention(1, G2))
+        with m.watched():
+            m.base.server.intentions.append(intention(2, G1))
+
+
+def test_i5_needs_every_backup_the_copies_kept_need() -> None:
+    """A hot copy fixes D by class 1 with G2 before anything is eligible; G1 is accredited
+    and G2 never becomes current. A request that presents only G1 breaks I5: the copy kept
+    still needs G2. The retention itself asks nothing then, and once G2 is current it
+    deletes the day copy of the server."""
+    with alone() as m:
+        m.archive_a_generation()
+        m.archive_a_generation()
+        m.copy("caliente", "none")
+        [entry] = m.kept[0].manifest["dias_excluidos"]
+        assert entry["generacion"] == G2 and entry["copia_de_dia"] is not None
+        m.prove(DISK, G1)
+        m.accredit(G1)
+        assert m.base.last_status(G1) is True and m.base.last_status(G2) is not True
+        objects = local.server_objects(DAY_COPY)
+        with pytest.raises(Oracle, match=rf"^I5: .*{G2} not current"), m.watched():
+            m.base.server.authorize(D, objects, m.day_identities, [G1], m.base.last_published())
+        m.base.server.intentions.clear()
+        with m.watched():
+            m.server_retention()
+        assert m.base.server.intentions == []
+        m.prove(OTHER, G2)
+        with m.watched():
+            m.server_retention()
+        assert [i["generations"] for i in m.base.server.intentions] == [[G2]]

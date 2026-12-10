@@ -459,6 +459,7 @@ def first_visit(
     *extra: str,
     path_first: Path | None = None,
     initialize: bool = True,
+    fail_get: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """A visit to the disk of ``tmp_path``: the first one, with -Inicializar, unless
     ``initialize`` is false."""
@@ -470,7 +471,7 @@ def first_visit(
         FAKE_SFTP_RECIBOS=str(s.receipts),
         FAKE_SFTP_CUT_AT_RM="0",
         FAKE_SFTP_CUT_AT_PUT="0",
-        FAKE_SFTP_FAIL_GET="",
+        FAKE_SFTP_FAIL_GET=fail_get,
     )
     if path_first is not None:
         environment["PATH"] = str(path_first) + os.pathsep + environment["PATH"]
@@ -676,25 +677,54 @@ def test_the_integral_restore_is_reminded_after_30_days(
         assert len(reminders) == 1 and warned in reminders[0], done.stdout
 
 
+RETIRED = {"retirados_sin_copia_vigente": [{"dia": "2026-09-01", "generacion": "G9"}]}
+
+
 @pytest.mark.parametrize(
     "avisos",
-    [None, b'{"retirados_sin_copia_vigente": []}', "retired", b"{cut"],
-    ids=["old server", "none", "one retired", "unreadable"],
+    [
+        "as published",
+        "retired",
+        "absent",
+        "download fails",
+        b"{cut",
+        b"{}",
+        b'{"retirados_sin_copia_vigente": "G9"}',
+        b'{"retirados_sin_copia_vigente": [{"dia": "2026-09-01"}]}',
+        b'{"retirados_sin_copia_vigente": null}',
+    ],
+    ids=[
+        "none",
+        "one retired",
+        "absent",
+        "download fails",
+        "unreadable",
+        "empty object",
+        "not a list",
+        "an entry without its generation",
+        "null",
+    ],
 )
 def test_a_retired_day_without_a_current_copy_is_warned(
-    tmp_path: Path, avisos: bytes | str | None
+    tmp_path: Path, avisos: bytes | str
 ) -> None:
     """E4C4-34: what the server says in avisos.json goes to the owner, one warning for each
-    retired day without a current external copy, with its day and its generation. A server
-    without the file warns of nothing; a file that cannot be read warns of that."""
+    retired day without a current external copy, with its day and its generation; an empty
+    list warns of nothing. A file that is missing, cannot be downloaded or read, or has not
+    that shape warns that it is not known. The server of the fixture publishes it, as since
+    E4c-4b in every run; each case starts from what it published, or from a retired day."""
     s = archive_of(tmp_path, "avisos", span(9, 5))
     public = s.base / "publico" / "avisos.json"
-    if avisos == "retired":
-        document = {"retirados_sin_copia_vigente": [{"dia": "2026-09-01", "generacion": "G9"}]}
-        public.write_text(json.dumps(document), encoding="utf-8")
+    assert json.loads(public.read_text(encoding="utf-8")) == {"retirados_sin_copia_vigente": []}
+    public.write_text(json.dumps(RETIRED), encoding="utf-8")
+    if avisos == "as published":
+        public.write_text(json.dumps({"retirados_sin_copia_vigente": []}), encoding="utf-8")
+    elif avisos == "absent":
+        public.unlink()
     elif isinstance(avisos, bytes):
         public.write_bytes(avisos)
-    done = first_visit(tmp_path / "avisos", s, "-Sftp", str(fake_sftp(tmp_path)))
+    fail = "avisos.json" if avisos == "download fails" else ""
+    done = first_visit(tmp_path / "avisos", s, "-Sftp", str(fake_sftp(tmp_path)), fail_get=fail)
     assert done.returncode == 0, done.stdout + done.stderr
     # Only what has no accent: PowerShell 5.1 writes to the console in its code page.
     warnings = [
@@ -704,7 +734,8 @@ def test_a_retired_day_without_a_current_copy_is_warned(
     ]
     if avisos == "retired":
         assert len(warnings) == 1 and "G9" in warnings[0] and "(2026-09-01)" in warnings[0]
-    elif avisos == b"{cut":
-        assert len(warnings) == 1 and "avisos.json" in warnings[0], done.stdout
-    else:
+    elif avisos == "as published":
         assert warnings == [], done.stdout
+    else:
+        assert len(warnings) == 1 and "avisos.json" in warnings[0], done.stdout
+        assert "G9" not in warnings[0]

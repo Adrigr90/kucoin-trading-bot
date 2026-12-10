@@ -14,7 +14,7 @@ from pathlib import Path
 import structlog
 
 from kbot.backup import local
-from kbot.upload import state
+from kbot.upload import borrados, state
 
 log = structlog.get_logger()
 
@@ -60,8 +60,14 @@ def run(directory: Path, recipients_file: Path, upload_state: Path = local.UPLOA
             bytes=copy.manifest["volcado"]["bytes_cifrado"],
             days_left_out=[day.isoformat() for day in sorted(omit)],
         )
-        for deleted in local.retention(directory, eligible):
+        for deleted in local.retention(directory):
             log.info("copy_deleted", copy=deleted.name)
+        # The local day copies, only with an intention the base authorizes («E4c-4b»,
+        # point 7): after the hot copy, which is no longer en_curso.
+        eligible_now, current = local.server_knowledge()
+        authority = borrados.PgAuthority(local.DSN, "servidor")
+        for deleted in local.day_copies_retention(directory, authority, eligible_now, current):
+            log.info("day_copy_deleted", copy=deleted.name)
 
 
 def run_previa(directory: Path, recipients_file: Path) -> None:

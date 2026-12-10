@@ -54,6 +54,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -69,7 +70,8 @@ import kbot
 from kbot.archive import archiver, parquet
 from kbot.archive.canonical import Fingerprint, json_text
 from kbot.db.roles import DATABASE, SOCKET_DIR
-from kbot.upload import durable
+from kbot.upload import borrados, durable
+from kbot.upload import retention as copy_rules
 from kbot.upload import state as upload_state
 
 DSN = f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_backup"
@@ -1019,9 +1021,12 @@ def sealed_day_copy(
 ) -> Copy:
     """The copy of one sealed day, made once: the data of its twelve partitions, with the
     count and the canonical fingerprint of each, the same fingerprint as its archive file
-    (02 §13.1, point 4)."""
-    keys = recipients(recipients_file)
+    (02 §13.1, point 4). Never under a name with an intention of deletion («E4c-4b»,
+    point 7)."""
     name = f"{DAY_PREFIX}{day.isoformat()}"
+    if has_deletion_intent(dsn, name):
+        raise BackupError(f"{name}: a name with an intention of deletion is never made again")
+    keys = recipients(recipients_file)
     with _attempt(directory, name) as (temporary, final):
         plain = temporary / "volcado.dump"
         with _connect(dsn) as conn, conn.transaction():
@@ -1124,8 +1129,9 @@ def hot_to_delete(names: Sequence[str]) -> list[str]:
 
 
 def eligible_days(dsn: str = DSN) -> set[date]:
-    """Days whose generation is ``elegible_para_exclusion_backup`` (02 §3.9): only then
-    may their local copy go."""
+    """Days with a generation ``elegible_para_exclusion_backup`` (02 §3.9), whatever its
+    external copy: such a day never needs a new sealed-day copy. The state is never undone,
+    and every intention of deleting a day copy was authorized with its day eligible."""
     with psycopg.connect(dsn) as conn:
         rows = conn.execute(
             "SELECT DISTINCT g.day FROM market.archive_generations g"
@@ -1135,17 +1141,130 @@ def eligible_days(dsn: str = DSN) -> set[date]:
     return {row[0] for row in rows}
 
 
-def retention(directory: Path, eligible: set[date]) -> list[Path]:
-    """Applies the local retention and returns what it deleted."""
+def retention(directory: Path) -> list[Path]:
+    """The local retention of the hot copies; the day copies go only with an intention
+    the base authorizes (``day_copies_retention``)."""
     deleted = []
     hot = {p.name: p for p in _named(directory, HOT_PREFIX)}
     for name in hot_to_delete(list(hot)):
         shutil.rmtree(hot[name])
         deleted.append(hot[name])
+    return deleted
+
+
+def server_objects(name: str) -> list[str]:
+    """The objects of a local day copy in its intentions: its paths under the directory of
+    the copies, the dump and the manifest («E4c-4b», point 7)."""
+    return [f"{name}/{DUMP}", f"{name}/{MANIFEST}"]
+
+
+def bucket_objects(name: str) -> list[str]:
+    """The objects of a day copy in the bucket (kbot.upload.service.objects_of)."""
+    return [f"dia/{name}/{DUMP}", f"dia/{name}/{MANIFEST}"]
+
+
+def has_deletion_intent(dsn: str, name: str) -> bool:
+    """Whether the name of a day copy has an intention of deletion, here or in the bucket:
+    such a name is never made again («E4c-4b», point 7)."""
+    server = borrados.PgAuthority(dsn, "servidor")
+    bucket = borrados.PgAuthority(dsn, "cubo")
+    return any(server.has_intent(o) for o in server_objects(name)) or any(
+        bucket.has_intent(o) for o in bucket_objects(name)
+    )
+
+
+def _server_file(directory: Path, relative: str) -> Path:
+    """Only ``dia-<date>/volcado.age`` or ``dia-<date>/manifiesto.json`` under the directory."""
+    name, _, leaf = relative.partition("/")
+    if leaf not in (DUMP, MANIFEST) or not name.startswith(DAY_PREFIX):
+        raise BackupError(f"not an object of a local day copy: {relative}")
+    date.fromisoformat(name[len(DAY_PREFIX) :])  # raises on anything else
+    return directory / name / leaf
+
+
+def _regular(directory: Path, relative: str) -> bool:
+    """Whether the file is there as a regular one, not a link."""
+    try:
+        return stat.S_ISREG(_server_file(directory, relative).lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _holds(directory: Path, relative: str, sha256: str) -> bool:
+    """Whether the file is a regular one, not a link, with exactly those bytes."""
+    return _regular(directory, relative) and (
+        sha256_file(_server_file(directory, relative)) == sha256
+    )
+
+
+def _delete_server_objects(
+    directory: Path, objects: Sequence[str], identities: Sequence[str]
+) -> bool:
+    """Deletes each file that still has the SHA-256 of the intention, the manifest first,
+    and then the directory of the copy if nothing else is in it. Whether any went."""
+    pairs = sorted(zip(objects, identities, strict=True), key=lambda p: not p[0].endswith(MANIFEST))
+    removed = False
+    for relative, sha256 in pairs:
+        if _holds(directory, relative, sha256):
+            _server_file(directory, relative).unlink()
+            removed = True
+    for relative in objects:
+        with contextlib.suppress(OSError):  # not empty, or already gone
+            _server_file(directory, relative).parent.rmdir()
+    return removed
+
+
+def server_knowledge(dsn: str = DSN) -> tuple[set[date], set[str]]:
+    """The days eligible with their external copy current, and the generations with it."""
+    with _connect(dsn) as conn, conn.transaction():
+        knowledge = archive_knowledge(conn)
+    return (
+        {date.fromisoformat(d) for d in knowledge["dias_elegibles"]},
+        set(knowledge["generaciones_vigentes"]),
+    )
+
+
+def day_copies_retention(
+    directory: Path, authority: borrados.Authority, eligible: set[date], current: set[str]
+) -> list[Path]:
+    """The local day copies with the protocol of the bucket, destination ``servidor``
+    («E4c-4b», point 7). First the intentions without an end: each file that still has its
+    SHA-256 goes, and the end is recorded once none is left. Then each day copy of a day
+    eligible with its external copy current, with its backups among the published copies
+    of the register and the greatest number among them (E4C4-29): with the intention
+    committed, its files go, each only with the SHA-256 the intention keeps."""
+    deleted: list[Path] = []
+    for intention in authority.pending():
+        removed = _delete_server_objects(directory, intention.objects, intention.identities)
+        pairs = zip(intention.objects, intention.identities, strict=True)
+        if any(_holds(directory, relative, sha256) for relative, sha256 in pairs):
+            raise BackupError(f"intention {intention.id}: its files are still there")
+        authority.end(intention.id, "borrada" if removed else "no_existia")
+        if removed:
+            deleted.append(_server_file(directory, intention.objects[0]).parent)
+    summaries = [
+        copy_rules.summary_of(copy.manifest)
+        for prefix in (HOT_PREFIX, PREVIA_PREFIX)
+        for copy in published(directory, prefix)
+    ]
+    last_run = copy_rules.last_run(summaries)
     for path in _named(directory, DAY_PREFIX):
-        if date.fromisoformat(path.name[len(DAY_PREFIX) :]) in eligible:
-            shutil.rmtree(path)
-            deleted.append(path)
+        day = date.fromisoformat(path.name[len(DAY_PREFIX) :])
+        if day not in eligible:
+            continue
+        backups = copy_rules.backups(path.name, day, summaries)
+        if not backups or not backups <= current:
+            continue
+        objects = server_objects(path.name)
+        if not all(_regular(directory, o) for o in objects):
+            continue
+        identities = [sha256_file(directory / o) for o in objects]
+        intention_id = authority.authorize(day, objects, identities, sorted(backups), last_run)
+        if intention_id is None:
+            continue
+        _delete_server_objects(directory, objects, identities)
+        authority.end(intention_id, "borrada")
+        deleted.append(path)
     return deleted
 
 
@@ -1165,7 +1284,8 @@ def previa_retention(directory: Path) -> list[Path]:
 
 
 def pending_sealed_days(directory: Path, eligible: set[date], dsn: str = DSN) -> list[date]:
-    """Sealed days without a registered copy that still need one (not yet eligible)."""
+    """Sealed days without a registered copy that still need one: not yet eligible, and
+    whose name has no intention of deletion (never made again)."""
     with psycopg.connect(dsn) as conn:
         sealed = [
             row[0]
@@ -1175,4 +1295,10 @@ def pending_sealed_days(directory: Path, eligible: set[date], dsn: str = DSN) ->
             )
         ]
     copied = {copy.path.name[len(DAY_PREFIX) :] for copy in published(directory, DAY_PREFIX)}
-    return [d for d in sealed if d.isoformat() not in copied and d not in eligible]
+    return [
+        d
+        for d in sealed
+        if d.isoformat() not in copied
+        and d not in eligible
+        and not has_deletion_intent(dsn, f"{DAY_PREFIX}{d.isoformat()}")
+    ]

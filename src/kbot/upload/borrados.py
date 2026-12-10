@@ -32,6 +32,7 @@ import psycopg
 from kbot.db.roles import DATABASE, SOCKET_DIR, UPLOAD
 
 DESTINATION = "cubo"
+DESTINATIONS = ("cubo", "servidor")
 DSN = f"host={SOCKET_DIR} dbname={DATABASE} user={UPLOAD} connect_timeout=5"
 RESULTS = ("borrada", "no_existia")
 
@@ -87,10 +88,14 @@ def pending_of(item: Any) -> Pending:
 
 
 class PgAuthority:
-    """The four functions through the role ``kbot_upload``."""
+    """The four functions for one destination: the bucket through the role ``kbot_upload``,
+    the local day copies through ``kbot_backup``."""
 
-    def __init__(self, dsn: str = DSN) -> None:
+    def __init__(self, dsn: str = DSN, destination: str = DESTINATION) -> None:
+        if destination not in DESTINATIONS:
+            raise ValueError(f"unknown destination {destination}")
         self.dsn = dsn
+        self.destination = destination
 
     def _value(self, query: str, params: Sequence[Any]) -> Any:
         with psycopg.connect(self.dsn, autocommit=True) as conn:
@@ -98,7 +103,9 @@ class PgAuthority:
         return None if row is None else row[0]
 
     def pending(self) -> list[Pending]:
-        found = self._value("SELECT market.pending_day_copy_deletions(%s::text)", (DESTINATION,))
+        found = self._value(
+            "SELECT market.pending_day_copy_deletions(%s::text)", (self.destination,)
+        )
         if not isinstance(found, list):
             raise ValueError("pending_day_copy_deletions did not give a list")
         return [pending_of(item) for item in found]
@@ -120,7 +127,7 @@ class PgAuthority:
                     "SELECT market.authorize_day_copy_deletion("
                     "%s::text, %s::date, %s::text[], %s::text[], %s::uuid[], %s::int8)",
                     (
-                        DESTINATION,
+                        self.destination,
                         day,
                         list(objects),
                         list(identities),
@@ -138,6 +145,7 @@ class PgAuthority:
     def has_intent(self, name: str) -> bool:
         """Only a clear no lets the name be used: any other answer counts as an intention."""
         found = self._value(
-            "SELECT market.object_has_deletion_intent(%s::text, %s::text)", (DESTINATION, name)
+            "SELECT market.object_has_deletion_intent(%s::text, %s::text)",
+            (self.destination, name),
         )
         return found is not False

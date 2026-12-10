@@ -12,11 +12,16 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import date
+from pathlib import Path
 
 import psycopg
 import pytest
 from psycopg import errors
 
+from kbot.backup import local
+from kbot.db.roles import DATABASE
+from kbot.upload import borrados
+from tests.unit.upload.support import START, hot_name, publish
 from tools.grant_policy import BACKUP_EXECUTABLE, UPLOAD_EXECUTABLE
 
 pytestmark = pytest.mark.db
@@ -270,3 +275,62 @@ def test_an_intention_is_kept_until_its_end_and_its_names_never_come_back(
         assert end(backup, run, "publicada", ["dias/otro.age", objects[0]]) == "fallida"
         later = begin(backup)
         assert end(backup, later, "publicada", ["dias/otro.age"]) == "publicada"
+
+
+def test_the_authority_of_the_uploads_goes_through_its_role(
+    connect: Connect, partitions: Partitions, clean: None, pghost: str
+) -> None:
+    """kbot.upload.borrados as kbot_upload: the intention is committed when ``authorize``
+    returns, before any DELETE; the pending ones come back with their types; a name with an
+    intention is known; the end is recorded once."""
+    day = date(2019, 12, 22)
+    generation = eligible(connect, partitions, day)
+    authority = borrados.PgAuthority(f"host={pghost} dbname={DATABASE} user=kbot_upload")
+    objects = [f"dia/dia-{day}/volcado.age", f"dia/dia-{day}/manifiesto.json"]
+    assert authority.has_intent(objects[0]) is False
+    with connect("kbot_backup") as backup:
+        run = begin(backup)
+        assert authority.authorize(day, objects, ["e1", "e2"], [str(generation)], 0) is None
+        assert end(backup, run, "publicada", []) == "publicada"
+    assert authority.authorize(day, objects, ["e1", "e2"], [str(generation)], run - 1) is None
+    intention = authority.authorize(day, objects, ["e1", "e2"], [str(generation)], run)
+    assert intention is not None
+    with connect("postgres") as other:  # another session sees it: it was committed
+        assert other.execute(
+            "SELECT count(*) FROM market.day_copy_deletions WHERE id = %s", (intention,)
+        ).fetchone() == (1,)
+    assert authority.pending() == [borrados.Pending(intention, day, tuple(objects), ("e1", "e2"))]
+    assert authority.has_intent(objects[1]) is True
+    assert borrados.PgAuthority(authority.dsn, "servidor").has_intent(objects[1]) is False
+    authority.end(intention, "borrada")
+    authority.end(intention, "no_existia")  # idempotent: the first end stays
+    assert authority.pending() == []
+    with connect("postgres") as other:
+        assert other.execute(
+            "SELECT result FROM market.day_copy_deletion_ends WHERE deletion = %s", (intention,)
+        ).fetchall() == [("borrada",)]
+
+
+def test_kbot_backup_deletes_a_local_day_copy_with_the_protocol_and_never_makes_it_again(
+    connect: Connect, partitions: Partitions, clean: None, pghost: str, tmp_path: Path
+) -> None:
+    """Destination servidor: what the base says of the archive, the intention with the
+    SHA-256 of each file, the files gone, the end recorded; then the name is never made
+    again, nor is it a pending sealed day."""
+    day = date(2019, 12, 23)
+    generation = eligible(connect, partitions, day)
+    dsn = f"host={pghost} dbname={DATABASE} user=kbot_backup"
+    name = f"{local.DAY_PREFIX}{day.isoformat()}"
+    publish(tmp_path, name, b"day")
+    left_out = [{"dia": day.isoformat(), "copia_de_dia": None, "generacion": str(generation)}]
+    publish(tmp_path, hot_name(START), b"hot", numero_copia=0, dias_excluidos=left_out)
+    eligible_now, current_now = local.server_knowledge(dsn)
+    assert day in eligible_now and str(generation) in current_now
+    authority = borrados.PgAuthority(dsn, "servidor")
+    deleted = local.day_copies_retention(tmp_path, authority, eligible_now, current_now)
+    assert [p.name for p in deleted] == [name] and not (tmp_path / name).exists()
+    assert authority.pending() == []
+    assert local.has_deletion_intent(dsn, name)
+    assert day not in local.pending_sealed_days(tmp_path, set(), dsn)
+    with pytest.raises(local.BackupError, match="never made again"):
+        local.sealed_day_copy(tmp_path, tmp_path / "sin-claves.txt", day, now=START, dsn=dsn)

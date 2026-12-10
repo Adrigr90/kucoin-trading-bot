@@ -254,6 +254,29 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "la marca de incidente quitada en la liquidación con margen negativo",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "            d.incident = True  # also when cash pays it all (F5E1-03)\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "el tope de la baja parcial quitado",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "            if c == held_cost and cost.kind is Kind.SPOT_COST:\n"
+                '                c = d.trace.cap(c, held_cost - STEP_18, "coste_baja_tope")\n',
+                "",
+            ),
+        ),
+    ),
 )
 
 RULES_L = re.compile(r"^(L\d+(?:, L\d+)*) \| (.*)")

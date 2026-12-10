@@ -481,7 +481,8 @@ def test_a_liquidation_pays_a_negative_margin(funding: str, cash_left, loss: D, 
     assert res(r.book) == res_before - loss, "L10 | only a positive rest is a loss"
     assert views(r.book).deficit == deficit, "L10 | the debt not paid is deficit"
     assert after == before - loss, "L10 | the equity moves only by the loss"
-    assert group[0].incident == (deficit > 0), "L10 | a deficit is an incident"
+    negative = D(funding) > 100
+    assert group[0].incident == negative, "L10 | a negative margin is an incident, also paid"
     assert acc.margin("p") in r.book.closed, "L10 | the margin is closed"
 
 
@@ -561,6 +562,40 @@ def test_rc1_open_keeps_the_telescoping_identity() -> None:
         "L16 | a whole life adds up to Res_p"
     )
     holds("L16", r.book, "p", days[1:3], v, initial=D("45.95"))
+
+
+@pytest.mark.parametrize(
+    ("sold", "min_base", "dust"),
+    [
+        ("0.999999999999999999", "0.000000000000000001", False),
+        ("0.999999999999999999", "0.000000000000000002", True),
+        ("0.999999999999999998", "0.000000000000000001", False),
+    ],
+    ids=["equal-to-the-minimum", "below-the-minimum", "neighbour"],
+)
+def test_a_partial_cost_never_takes_the_whole_cost(sold: str, min_base: str, dust: bool) -> None:
+    """F5E1-10: quantity 1, cost 0.123456789012345678; the cut leaves the least cost."""
+    r = Run()
+    r.post(Reserva(day(0), r.key(), "o", "p", D("1")))
+    r.post(
+        CompraSpot(day(0), r.key(), "o", "p", "BTC", D("1"), D("0.123456789012345678"), None, False)
+    )
+    try:
+        group = r.post(
+            VentaSpot(day(0), r.key(), "p", "BTC", D(sold), D("1"), None, D(min_base), D("1"))
+        )
+    except LedgerError as error:
+        raise AssertionError(f"L10 | the partial sale was refused: {error}") from None
+    qty, cost = r.bal(acc.spot_qty("BTC", "p")), r.bal(acc.spot_cost("BTC", "p"))
+    exact_c = half_even(F(D("0.123456789012345678")) * F(D(sold)))
+    if exact_c == D("0.123456789012345678"):
+        assert [x.reason for x in group[0].rounding][-1] == "coste_baja_tope", "L13 | the cap"
+    if dust:
+        assert group[-1].template is Template.TRASPASO_POLVO, "L10 | the residue is dust"
+        assert qty == 0 and cost == 0, "L10 | the position is empty"
+    else:
+        assert qty > 0 and cost > 0, f"L10 | quantity {qty} with cost {cost}"
+        assert qty + D(sold) == 1, "L10 | no quantity is lost"
 
 
 # Context, rules and reconciliation -----------------------------------------------------

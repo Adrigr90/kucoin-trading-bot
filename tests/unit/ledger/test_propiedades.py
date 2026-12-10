@@ -251,7 +251,12 @@ class LedgerMachine(RuleBasedStateMachine):
             income = o.product(F(q) * F(p), "importe_ejecucion")
             o.product(F(fee_b) * F(p), "valor_comision_base")
             sold = F(q) + F(fee_b)
-            c = o_cost if sold == o_held else o.quotient(o_cost * sold / o_held, "coste_baja")
+            c = o_cost
+            if sold != o_held:
+                c = o.quotient(o_cost * sold / o_held, "coste_baja")
+                if c == o_cost and o.quantize:
+                    o.trace.append(("coste_baja_tope", exact(c), as_dec(c - EPS)))
+                    c -= EPS
             o.cash += income
             o.result(pos, income - c - F(f_usdt))
             o.pay(F(f_usdt))
@@ -386,6 +391,8 @@ class LedgerMachine(RuleBasedStateMachine):
         exit_fee = dec(fee, 3)
         for o in self.oracles():
             rest = o.fut[pos][4]
+            if o.quantize:
+                incident = rest < 0
             if rest >= 0:
                 o.result(pos, -rest)
             else:
@@ -393,7 +400,10 @@ class LedgerMachine(RuleBasedStateMachine):
             o.result(pos, -F(exit_fee))
             o.pay(F(exit_fee))
             del o.fut[pos]
-        self.post(Liquidacion(self.at(), self.key(), pos, fee_usdt(exit_fee)))
+        entries = self.post(Liquidacion(self.at(), self.key(), pos, fee_usdt(exit_fee)))
+        assert entries[0].incident == (incident or entries[0].deficit > 0), (
+            "L6 | the D32 mark of a liquidation"
+        )
 
     @rule(order=st.text("ab", min_size=1, max_size=1))
     def broken_events_change_nothing(self, order: str) -> None:

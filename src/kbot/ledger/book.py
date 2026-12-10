@@ -115,6 +115,11 @@ class _Trace:
             self.items.append(Rounding(reason, exact_text(value), result, STEP_18, ROUND_HALF_EVEN))
         return result
 
+    def cap(self, value: Decimal, result: Decimal, reason: str) -> Decimal:
+        """The cap of a partial cost: the quantized value, one step down (F5E1-10)."""
+        self.items.append(Rounding(reason, exact_text(value), result, STEP_18, ROUND_FLOOR))
+        return result
+
     def quotient(self, numerator: Decimal, denominator: Decimal, reason: str) -> Decimal:
         """A primitive quotient at scale 18 with ROUND_HALF_EVEN, by exact integers."""
         events: list[RoundingEvent] = []
@@ -201,6 +206,7 @@ class _Draft:
         self.trace = _Trace()
         self.origins: tuple[str, ...] = ()
         self.deficit = ZERO
+        self.incident = False
 
     def add(self, account: Account, amount: Decimal, label: Label) -> None:
         if amount != 0:
@@ -300,6 +306,8 @@ class _Apply:
         c = held_cost  # the exact remainder of a total sale
         if q_s != q_ab:
             c = d.trace.quotient(held_cost * q_s, q_ab, "coste_baja")
+            if c == held_cost and cost.kind is Kind.SPOT_COST:
+                c = d.trace.cap(c, held_cost - STEP_18, "coste_baja_tope")
         d.add(acc.CASH_FREE, income, label)
         d.add(cost, -c, label)
         d.add(acc.FEES, fee_value, label)
@@ -479,6 +487,7 @@ class _Apply:
             d.add(acc.CASH_FREE, -taken, p)
             d.add(acc.DEFICIT, -(owed - taken), p)
             d.deficit = owed - taken
+            d.incident = True  # also when cash pays it all (F5E1-03)
         d.closes.append(margin_account)
         del self.futures[ev.position]
         self.post(d)
@@ -500,7 +509,9 @@ class _Apply:
             rounding=tuple(draft.trace.items),
             origin_positions=draft.origins,
             deficit=draft.deficit,
-            incident=draft.template is Template.CIERRE_CON_DEFICIT or draft.deficit > 0,
+            incident=(
+                draft.incident or draft.template is Template.CIERRE_CON_DEFICIT or draft.deficit > 0
+            ),
         )
         check_entry(entry)
         if entry.template is Template.APERTURA:

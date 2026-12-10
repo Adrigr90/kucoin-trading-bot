@@ -38,6 +38,8 @@ REPO = Path(__file__).resolve().parents[1]
 LEDGER = REPO / "src" / "kbot" / "ledger"
 BOOK = LEDGER / "book.py"
 MEASURES = LEDGER / "measures.py"
+ENTRIES = LEDGER / "entries.py"
+RECONCILE = LEDGER / "reconcile.py"
 FIXED = "tests/unit/ledger/test_referencias.py"
 SEARCH = "tests/unit/ledger/test_propiedades.py::TestLedger"
 
@@ -59,10 +61,8 @@ MUTANTS = (
         (
             Edit(
                 BOOK,
-                "            c = quotient(held_cost * q_s, q_ab,"
-                ' reason="coste_baja", recorder=d.rounding)\n',
-                "            c = quotient(held_cost * q, q_ab,"
-                ' reason="coste_baja", recorder=d.rounding)\n',
+                '            c = d.trace.quotient(held_cost * q_s, q_ab, "coste_baja")\n',
+                '            c = d.trace.quotient(held_cost * q, q_ab, "coste_baja")\n',
             ),
         ),
     ),
@@ -72,9 +72,9 @@ MUTANTS = (
         (
             Edit(
                 BOOK,
-                '        fee_value = _execution(f_b * price, "importe_ejecucion", d.rounding)\n'
+                '        fee_value = d.trace.product(f_b * price, "valor_comision_base")\n'
                 "        p = of(ev.position)\n",
-                '        fee_value = _execution(f_b * price * 2, "importe_ejecucion", d.rounding)\n'
+                '        fee_value = d.trace.product(f_b * price * 2, "valor_comision_base")\n'
                 "        p = of(ev.position)\n",
             ),
         ),
@@ -141,8 +141,8 @@ MUTANTS = (
         (
             Edit(
                 BOOK,
-                "    with accounting():\n        work = _Apply(book)\n",
-                "    with localcontext():\n        work = _Apply(book)\n",
+                "    with accounting():\n        work = _Apply(book, event)\n",
+                "    with localcontext():\n        work = _Apply(book, event)\n",
             ),
             Edit(
                 BOOK,
@@ -176,6 +176,81 @@ MUTANTS = (
                 "        d.add(acc.FUNDING, paid, of(ev.position))\n",
                 "        d.add(acc.margin(ev.position), paid, of(ev.position))\n"
                 "        d.add(acc.FUNDING, -paid, of(ev.position))\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "ROUND_HALF_EVEN cambiado a hacia arriba en una primitiva",
+        "L13",
+        (
+            Edit(
+                BOOK,
+                "            value, MAX_SCALE, ROUND_HALF_EVEN, reason=reason,"
+                " recorder=events.append\n",
+                "            value, MAX_SCALE, ROUND_CEILING, reason=reason,"
+                " recorder=events.append\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "una traza cambiada: el redondeado en lugar del exacto",
+        "L13",
+        (
+            Edit(
+                BOOK,
+                "Rounding(reason, exact_text(value), result, STEP_18, ROUND_HALF_EVEN)",
+                "Rounding(reason, exact_text(result), result, STEP_18, ROUND_HALF_EVEN)",
+            ),
+        ),
+    ),
+    Mutant(
+        "la V omitida en el resultado diario",
+        "L16",
+        (
+            Edit(
+                MEASURES,
+                "                out[(label, day)] = book.res_day.get((label, day), ZERO)"
+                " + now - previous\n",
+                "                out[(label, day)] = book.res_day.get((label, day), ZERO)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "la comisión de salida perdida cuando no hay efectivo",
+        "L10",
+        (
+            Edit(
+                BOOK,
+                "        d.add(acc.FEES, amount, label)\n"
+                "        d.add(acc.CASH_FREE, -taken, label)\n"
+                "        d.add(acc.DEFICIT, -(amount - taken), label)\n"
+                "        d.deficit = amount - taken\n",
+                "        d.add(acc.FEES, taken, label)\n"
+                "        d.add(acc.CASH_FREE, -taken, label)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el margen negativo cancelado como resultado en la liquidación",
+        "L10",
+        (
+            Edit(BOOK, "        if rest >= 0:\n", "        if True:\n"),
+            Edit(
+                ENTRIES,
+                "        (K.LIQUIDATION_LOSS, _D, False),\n",
+                "        (K.LIQUIDATION_LOSS, _X, False),\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "un evento de varios asientos aplicado otra vez por cada asiento al reconciliar",
+        "L15",
+        (
+            Edit(
+                RECONCILE,
+                "            replayed, book = aplicar(book, event)\n",
+                '            for _ in saved["entries"]:\n'
+                "                replayed, book = aplicar(book, event)\n",
             ),
         ),
     ),

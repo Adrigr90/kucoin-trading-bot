@@ -1,8 +1,12 @@
-"""Entries, postings and the closed list of templates (02 §5.4 and §5.8.3).
+"""Entries, postings, their context and the closed list of templates (02 §5.8.2, §5.8.3).
 
 The template rules are the single source of the shape of an entry: the library checks
 every entry against them, and migration 0006 loads the same rules into
 ``ledger.template_rules`` (a test compares them).
+
+The unit of booking is the event (F5E1-04): one event gives an ordered group of entries,
+each identified by (``event_id``, ordinal), and the canonical request and its hash belong
+to the event, not to each entry.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from enum import StrEnum
 from typing import Any
 
 from kbot.core import jcs
-from kbot.core.decimal import MAX_SCALE, RoundingEvent, to_canonical
+from kbot.core.decimal import MAX_SCALE, to_canonical
 from kbot.ledger.accounts import Account, Kind
 
 
@@ -87,8 +91,18 @@ RULES: dict[Template, tuple[Rule, ...]] = {
         (K.MERCADO, _D, True),
         (K.FEES_ESPECIE, _D, False),
     ),
-    Template.COMISION: _rules(
-        _P, (K.FEES, _D, True), (K.CASH_RESERVED, _H, False), (K.CASH_FREE, _H, False)
+    # A fee in USDT, in the event of its execution: from the reservation of an entry, or
+    # from cash_free with the rest to the deficit for an exit (F5E1-02). Residual for the
+    # sale of dust. The balance by unit forces the debit to ``fees``.
+    Template.COMISION: (
+        *_rules(
+            _P,
+            (K.FEES, _D, False),
+            (K.CASH_RESERVED, _H, False),
+            (K.CASH_FREE, _H, False),
+            (K.DEFICIT_SIMULADO, _H, False),
+        ),
+        *_rules(_R, (K.FEES, _D, False), (K.CASH_FREE, _H, False), (K.DEFICIT_SIMULADO, _H, False)),
     ),
     Template.MARGEN_FUTURES: _rules(_P, (K.CASH_RESERVED, _H, True), (K.FUTURES_MARGIN, _D, True)),
     Template.FUNDING: _rules(_P, (K.FUTURES_MARGIN, _X, True), (K.FUNDING, _X, True)),
@@ -105,8 +119,14 @@ RULES: dict[Template, tuple[Rule, ...]] = {
         (K.CASH_FREE, _H, False),
         (K.DEFICIT_SIMULADO, _H, False),
     ),
+    # M_rest >= 0: the loss of the margin; M_rest < 0: the debt paid from cash_free and the
+    # rest to the deficit, without a result (F5E1-03).
     Template.LIQUIDACION: _rules(
-        _P, (K.LIQUIDATION_LOSS, _X, False), (K.FUTURES_MARGIN, _X, False)
+        _P,
+        (K.LIQUIDATION_LOSS, _D, False),
+        (K.FUTURES_MARGIN, _X, False),
+        (K.CASH_FREE, _H, False),
+        (K.DEFICIT_SIMULADO, _H, False),
     ),
     Template.TRASPASO_POLVO: (
         *_rules(
@@ -115,7 +135,7 @@ RULES: dict[Template, tuple[Rule, ...]] = {
             (K.REALIZED_PNL, _X, False),
             (K.SPOT_QTY, _H, True),
         ),
-        *_rules(_R, (K.DUST_COST, _D, True), (K.DUST, _D, True)),
+        *_rules(_R, (K.DUST_COST, _D, False), (K.DUST, _D, True)),
     ),
     Template.VENTA_POLVO: _rules(
         _R,
@@ -142,9 +162,12 @@ CLOSES: dict[Template, frozenset[Kind]] = {
     Template.TRASPASO_POLVO: frozenset({K.SPOT_COST, K.SPOT_QTY}),
 }
 
+# The only template whose postings carry two labels: the position and ``residual``.
+MIXED_LABELS = frozenset({Template.TRASPASO_POLVO})
+
 
 class EntryError(ValueError):
-    """An entry that breaks its template or the balance by unit."""
+    """An entry that breaks its template, its context or the balance by unit."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +193,40 @@ def of(position: str) -> Label:
 
 
 @dataclass(frozen=True, slots=True)
+class Context:
+    """The position, asset and reservation of an event, which every entry of it carries
+    and every qualifier, label and close must match (F5E1-06)."""
+
+    position: str | None = None
+    asset: str | None = None
+    order: str | None = None
+
+    def record(self) -> dict[str, str | None]:
+        return {"position": self.position, "asset": self.asset, "order": self.order}
+
+
+@dataclass(frozen=True, slots=True)
+class Rounding:
+    """One declared quantization (§5.8.4), in the trace form of §6.9.4: ``exact`` is the
+    exact decimal text of a product or the exact fraction ``n/d`` of a quotient."""
+
+    reason: str
+    exact: str
+    result: Decimal
+    step: Decimal
+    rounding: str
+
+    def record(self) -> dict[str, str]:
+        return {
+            "reason": self.reason,
+            "exact": self.exact,
+            "result": to_canonical(self.result),
+            "step": to_canonical(self.step),
+            "rounding": self.rounding,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class Posting:
     account: Account
     amount: Decimal
@@ -182,27 +239,26 @@ class Posting:
 
 @dataclass(frozen=True, slots=True)
 class Entry:
+    event_id: str
+    ordinal: int
     template: Template
     event_at: datetime
-    dedupe_key: str
-    request: dict[str, Any]
+    context: Context
     postings: tuple[Posting, ...]
     closes: tuple[Account, ...] = ()
-    rounding: tuple[RoundingEvent, ...] = ()
+    rounding: tuple[Rounding, ...] = ()
     origin_positions: tuple[str, ...] = ()
     deficit: Decimal = field(default=Decimal(0))
-
-    @property
-    def request_sha256(self) -> str:
-        return hashlib.sha256(jcs.canonicalize(self.request)).hexdigest()
+    incident: bool = False
 
     def record(self) -> dict[str, Any]:
-        """The entry as canonical data: what the reconciliation compares byte for byte."""
+        """The entry as canonical data: what the reconciliation compares."""
         return {
+            "event_id": self.event_id,
+            "ordinal": self.ordinal,
             "template": str(self.template),
-            "event_at": self.event_at,
-            "dedupe_key": self.dedupe_key,
-            "request_sha256": self.request_sha256,
+            "event_at": self.event_at.isoformat(timespec="microseconds"),
+            "context": self.context.record(),
             "postings": [
                 {
                     "account": p.account.key,
@@ -213,17 +269,40 @@ class Entry:
                 for p in self.postings
             ],
             "closes": [a.key for a in self.closes],
-            "rounding": [
-                {
-                    "reason": r.reason,
-                    "result": to_canonical(r.result),
-                    "step": to_canonical(r.step),
-                    "rounding": r.rounding,
-                }
-                for r in self.rounding
-            ],
+            "rounding": [r.record() for r in self.rounding],
             "origin_positions": list(self.origin_positions),
             "deficit": to_canonical(self.deficit),
+            "incident": self.incident,
+        }
+
+
+def request_sha256(request: dict[str, Any]) -> str:
+    return hashlib.sha256(jcs.canonicalize(request)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class EventRecord:
+    """One booked event: its identity, its canonical request and its group of entries."""
+
+    event_id: str
+    kind: str
+    dedupe_key: str
+    request: dict[str, Any]
+    context: Context
+    entries: tuple[Entry, ...]
+
+    @property
+    def request_sha256(self) -> str:
+        return request_sha256(self.request)
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "kind": self.kind,
+            "dedupe_key": self.dedupe_key,
+            "request_sha256": self.request_sha256,
+            "context": self.context.record(),
+            "entries": [e.record() for e in self.entries],
         }
 
 
@@ -232,11 +311,22 @@ def _scale(value: Decimal) -> int:
     return max(0, -exponent) if isinstance(exponent, int) else 0
 
 
+def _check_context(entry: Entry, account: Account) -> None:
+    ctx = entry.context
+    for name, own, expected in (
+        ("position", account.position, ctx.position),
+        ("asset", account.asset, ctx.asset),
+        ("order", account.order, ctx.order),
+    ):
+        if own is not None and own != expected:
+            raise EntryError(f"{entry.template}: {account.key} outside the {name} {expected!r}")
+
+
 def check_entry(entry: Entry) -> None:
-    """The shape of the entry by its template, its labels and its balance by unit."""
+    """The shape of the entry by its template, its context, its labels and its balance."""
     rules = {(r.kind, r.label): r for r in RULES[entry.template]}
     seen: set[tuple[Kind, LabelKind]] = set()
-    positions = set()
+    labels: set[LabelKind] = set()
     totals: dict[str, Decimal] = defaultdict(Decimal)
     for posting in entry.postings:
         amount = posting.amount
@@ -258,19 +348,24 @@ def check_entry(entry: Entry) -> None:
         if key in seen:
             raise EntryError(f"{entry.template}: {posting.account.kind} twice")
         seen.add(key)
-        if posting.label.position is not None:
-            positions.add(posting.label.position)
-            own = posting.account.position
-            if own is not None and own != posting.label.position:
-                raise EntryError(f"{posting.account.key} labelled {posting.label.position}")
+        labels.add(posting.label.kind)
+        if posting.label.position is not None and posting.label.position != entry.context.position:
+            raise EntryError(
+                f"{entry.template}: label {posting.label.position} outside the position"
+                f" {entry.context.position!r}"
+            )
+        _check_context(entry, posting.account)
         totals[posting.unit] += amount
     missing = [
         r.kind for r in RULES[entry.template] if r.required and (r.kind, r.label) not in seen
     ]
     if missing:
         raise EntryError(f"{entry.template}: missing {', '.join(map(str, missing))}")
-    if len(positions) > 1:
-        raise EntryError(f"{entry.template}: postings of {len(positions)} positions")
+    if len(labels) > 1 and entry.template not in MIXED_LABELS:
+        raise EntryError(f"{entry.template}: postings with labels {sorted(labels)}")
+    reserved_and_cash = {(K.CASH_FREE, _P), (K.DEFICIT_SIMULADO, _P)} & seen
+    if entry.template is Template.COMISION and (K.CASH_RESERVED, _P) in seen and reserved_and_cash:
+        raise EntryError("comision: from the reservation and from cash_free at once")
     unbalanced = {unit: total for unit, total in totals.items() if total != 0}
     if unbalanced:
         raise EntryError(f"{entry.template}: unbalanced by unit {unbalanced}")
@@ -278,3 +373,9 @@ def check_entry(entry: Entry) -> None:
     for account in entry.closes:
         if account.kind not in allowed:
             raise EntryError(f"{entry.template} cannot close {account.key}")
+        _check_context(entry, account)
+    if entry.template is Template.TRASPASO_POLVO:
+        if entry.origin_positions != (entry.context.position,):
+            raise EntryError("traspaso_polvo: the origin is not the position of the entry")
+    elif entry.template is not Template.VENTA_POLVO and entry.origin_positions:
+        raise EntryError(f"{entry.template}: origin positions outside the residual portfolio")

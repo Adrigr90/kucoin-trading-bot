@@ -3,18 +3,21 @@
 Each check names its rule, for ``tools/mutantes_ledger.py``: L1 the balance by unit of each
 entry; L2 the identity of each asset; L3 Res is the sum of its labels; L4 the two forms of
 the market equity; L5 Res against the oracle; L6 cash, deficit and equity against the
-oracle; L7 the memory of Futures against the oracle; L8 closed accounts are 0; L9 the daily
-result; L10 the reference cases; L11 an event that breaks a rule changes nothing; L12 no
-silent rounding.
+oracle; L7 the memory of Futures and the Spot positions against the oracle; L8 closed
+accounts are 0; L9 the daily identity; L11 an event that breaks a rule changes nothing;
+L13 the trace of every quantization against the oracle; L15 the reconciliation; L17 the
+economy without quantizing, within the budget of the oracle.
 
 The oracle follows the events with ``fractions.Fraction`` and never reads the state of the
-library: cash, deficit and, for each position, quantity, cost, notional and margin. It
-predicts Res and the market equity; the library may differ only by the declared
-quantizations, at most 1e-18 for each rounding event it recorded.
+library. It quantizes each primitive of §5.8.4 itself (ROUND_HALF_EVEN on the exact
+fraction, the rest on totals), so the library must match it exactly (F5E1-08). A second,
+unquantized oracle gives the economy, which may differ by at most 1e-18 for each rounding
+the first oracle counted itself.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
@@ -32,7 +35,6 @@ from kbot.ledger.entries import Template
 from kbot.ledger.events import (
     Apertura,
     CierreFutures,
-    Comision,
     CompraSpot,
     Fee,
     Funding,
@@ -43,7 +45,8 @@ from kbot.ledger.events import (
     VentaPolvo,
     VentaSpot,
 )
-from kbot.ledger.measures import equity, pnl_diario, res
+from kbot.ledger.measures import MeasureError, equity, identidad_diaria, pnl_diario, res
+from kbot.ledger.reconcile import reconciliar, stored
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 CAPITAL = D("10000")
@@ -59,18 +62,79 @@ def dec(units: int, places: int) -> D:
     return D(units).scaleb(-places)
 
 
+def as_dec(value: F) -> D:
+    return D(value.numerator) / D(value.denominator)
+
+
+def exact(value: F) -> str:
+    places = 0
+    while (value * 10**places).denominator != 1:
+        places += 1
+    digits = str(abs(value.numerator * 10**places // value.denominator)).rjust(places + 1, "0")
+    sign = "-" if value < 0 else ""
+    whole, frac = digits[: len(digits) - places], digits[len(digits) - places :].rstrip("0")
+    return f"{sign}{whole}.{frac}" if frac else f"{sign}{whole}"
+
+
+def fee_usdt(amount: D) -> Fee | None:
+    return Fee(amount, "USDT", D("0.001"), "modelo", T0) if amount else None
+
+
+def holds(rule: str, *args, **kwargs) -> None:
+    """The telescoping identity, as a failure of its rule (never a bare MeasureError)."""
+    try:
+        identidad_diaria(*args, **kwargs)
+    except MeasureError as error:
+        raise AssertionError(f"{rule} | {error}") from None
+
+
 class Oracle:
-    def __init__(self) -> None:
+    """The ledger by hand. ``quantize`` False gives the economy without any rounding."""
+
+    def __init__(self, quantize: bool) -> None:
+        self.quantize = quantize
         self.cash = F(10000)
-        self.reserved: dict[str, F] = {}
         self.deficit = F(0)
         self.spot: dict[str, list] = {}  # pos -> [asset, qty, cost]
         self.fut: dict[str, list] = {}  # pos -> [symbol, d, N, K, M]
         self.dust: dict[str, list] = defaultdict(lambda: [F(0), F(0)])  # asset -> [q, cost]
         self.res = F(0)
+        self.res_by: dict[str, F] = defaultdict(F)
+        self.trace: list[tuple[str, str, D]] = []
+        self.roundings = 0
+
+    def product(self, value: F, reason: str) -> F:
+        return self._round(value, reason, exact(value))
+
+    def quotient(self, value: F, reason: str) -> F:
+        return self._round(value, reason, f"{value.numerator}/{value.denominator}")
+
+    def _round(self, value: F, reason: str, text: str) -> F:
+        if not self.quantize:
+            return value
+        scaled = value * 10**18
+        floor = scaled.numerator // scaled.denominator
+        rest = scaled - floor
+        if rest > F(1, 2) or (rest == F(1, 2) and floor % 2 == 1):
+            floor += 1
+        result = F(floor, 10**18)
+        if result != value:
+            self.trace.append((reason, text, D(floor).scaleb(-18)))
+            self.roundings += 1
+        return result
+
+    def result(self, label: str, amount: F) -> None:
+        self.res += amount
+        self.res_by[label] += amount
+
+    def pay(self, amount: F) -> None:
+        """An exit fee or a debt: from cash, the rest to the deficit."""
+        taken = min(self.cash, amount)
+        self.cash -= taken
+        self.deficit += amount - taken
 
     def equity(self, bids: dict[str, D], marks: dict[str, D]) -> F:
-        total = self.cash + sum(self.reserved.values(), F(0)) - self.deficit
+        total = self.cash - self.deficit
         for asset, q, _ in self.spot.values():
             total += q * F(bids[asset])
         for asset, (q, _) in self.dust.items():
@@ -84,11 +148,15 @@ class LedgerMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.book = Book()
-        self.o = Oracle()
+        self.o = Oracle(quantize=True)
+        self.raw = Oracle(quantize=False)
         self.n = 0
         self.minutes = 0
-        self.roundings = 0
         self.days: list = []
+        self.records: list = []
+
+    def oracles(self) -> tuple[Oracle, Oracle]:
+        return self.o, self.raw
 
     def at(self) -> datetime:
         self.minutes += 97
@@ -102,14 +170,19 @@ class LedgerMachine(RuleBasedStateMachine):
         return f"k{self.n}"
 
     def post(self, event) -> tuple:
-        entries, self.book = aplicar(self.book, event)
-        for entry in entries:
-            self.roundings += len(entry.rounding)
+        record, self.book = aplicar(self.book, dataclasses.replace(event, event_id=f"e{self.n}"))
+        self.records.append(record)
+        for entry in record.entries:
             totals: dict[str, D] = defaultdict(D)
             for posting in entry.postings:
                 totals[posting.unit] += posting.amount
             assert all(v == 0 for v in totals.values()), f"L1 | {entry.template} {dict(totals)}"
-        return entries
+        return record.entries
+
+    def check_trace(self, entries: tuple) -> None:
+        mine = [(r.reason, r.exact, r.result) for e in entries for r in e.rounding]
+        assert mine == self.o.trace, f"L13 | trace {mine} and the oracle {self.o.trace}"
+        self.o.trace = []
 
     @initialize()
     def open_account(self) -> None:
@@ -120,104 +193,105 @@ class LedgerMachine(RuleBasedStateMachine):
     @rule(
         asset=st.sampled_from(ASSETS),
         q=st.integers(20, 40000),
-        price=st.integers(100, 9000),
-        base_fee=st.booleans(),
+        price=st.integers(10**17, 9 * 10**20),
+        places=st.sampled_from([15, 18]),
+        fee_kind=st.sampled_from(["none", "base", "usdt"]),
     )
-    def buy(self, asset: str, q: int, price: int, base_fee: bool) -> None:
-        qty, p = dec(q, 4), dec(price, 1)
-        cost = qty * p
-        quote_fee = (cost * D("0.001")).quantize(D("0.000001")) if not base_fee else D(0)
-        reserve = cost + quote_fee + D(1)
-        if F(reserve) > self.o.cash:
+    def buy(self, asset: str, q: int, price: int, places: int, fee_kind: str) -> None:
+        qty, p = dec(q, 4), dec(price, places)
+        fee_b = (qty * D("0.001")).quantize(D("0.00000001")) if fee_kind == "base" else D(0)
+        f_usdt = (qty * p * D("0.001")).quantize(D("0.000001")) if fee_kind == "usdt" else D(0)
+        cents = F(qty) * F(p) * 100
+        reserve = dec(-(-cents.numerator // cents.denominator), 2) + f_usdt + D(1)
+        if F(reserve) > self.o.cash or fee_b >= qty:
             return
         pos, order = f"s{self.n}", f"o{self.n}"
-        fee_b = (qty * D("0.001")).quantize(D("0.00000001")) if base_fee else D(0)
         self.post(Reserva(self.at(), self.key(), order, pos, reserve))
-        fee = Fee(fee_b, asset, D("0.001"), "modelo", T0) if base_fee else None
-        self.post(CompraSpot(self.at(), self.key(), order, pos, asset, qty, p, fee, False))
-        if quote_fee:
-            self.post(
-                Comision(
-                    self.at(),
-                    self.key(),
-                    pos,
-                    Fee(quote_fee, "USDT", D("0.001"), "modelo", T0),
-                    order,
-                    False,
-                )
-            )
+        for o in self.oracles():
+            paid = o.product(F(qty) * F(p), "importe_ejecucion")
+            value = o.product(F(fee_b) * F(p), "valor_comision_base")
+            o.cash -= paid + F(f_usdt)
+            o.result(pos, -value - F(f_usdt))
+            o.spot[pos] = [asset, F(qty) - F(fee_b), paid - value]
+        fee = Fee(fee_b, asset, D("0.001"), "modelo", T0) if fee_b else fee_usdt(f_usdt)
+        entries = self.post(
+            CompraSpot(self.at(), self.key(), order, pos, asset, qty, p, fee, False)
+        )
+        self.check_trace(entries)
         left = self.book.balance(acc.reserved(order))
         self.post(Liberacion(self.at(), self.key(), order, pos, left, True))
-        self.o.cash -= F(cost) + F(quote_fee)
-        self.o.spot[pos] = [asset, F(qty) - F(fee_b), F(cost) - F(fee_b) * F(p)]
-        self.o.res -= F(fee_b) * F(p) + F(quote_fee)
 
     @precondition(lambda self: bool(self.o.spot))
-    @rule(data=st.data(), price=st.integers(100, 9000), base_fee=st.booleans())
-    def sell(self, data, price: int, base_fee: bool) -> None:
+    @rule(
+        data=st.data(),
+        price=st.integers(10**17, 9 * 10**20),
+        places=st.sampled_from([15, 18]),
+        fee_kind=st.sampled_from(["none", "base", "usdt"]),
+    )
+    def sell(self, data, price: int, places: int, fee_kind: str) -> None:
         pos = data.draw(st.sampled_from(sorted(self.o.spot)))
-        asset, held, cost = self.o.spot[pos]
+        asset, held, _ = self.o.spot[pos]
         total = data.draw(st.booleans())
-        p = dec(price, 1)
-        rate = D("0.001") if base_fee else D(0)
+        p = dec(price, places)
+        rate = D("0.001") if fee_kind == "base" else D(0)
         if total:
-            q = (D(held.numerator) / D(held.denominator) / (1 + rate)).quantize(
-                STEP, rounding="ROUND_FLOOR"
-            )
+            q = (as_dec(held) / (1 + rate)).quantize(STEP, rounding="ROUND_FLOOR")
             q -= data.draw(st.sampled_from([D(0), D(0), STEP / 10]))  # sometimes leave dust
         else:
-            q = (D(held.numerator) / D(held.denominator) / 2).quantize(STEP, rounding="ROUND_FLOOR")
+            q = (as_dec(held) / 2).quantize(STEP, rounding="ROUND_FLOOR")
         if q <= 0:
             return
-        fee_b = (q * rate).quantize(D("0.00000001"), rounding="ROUND_CEILING") if base_fee else D(0)
+        fee_b = (q * rate).quantize(D("0.00000001"), rounding="ROUND_CEILING")
+        f_usdt = (q * p * D("0.001")).quantize(D("0.000001")) if fee_kind == "usdt" else D(0)
         if F(q) + F(fee_b) > held:
             return
-        bid = p - D("0.1")
-        entries = self.post(
-            VentaSpot(
-                self.at(),
-                self.key(),
-                pos,
-                asset,
-                q,
-                p,
-                Fee(fee_b, asset, rate, "modelo", T0) if base_fee else None,
-                MIN_BASE,
-                bid,
-            )
+        bid = (p * D("0.9")).quantize(D("1E-18"), "ROUND_FLOOR")
+        for o in self.oracles():
+            o_asset, o_held, o_cost = o.spot[pos]
+            income = o.product(F(q) * F(p), "importe_ejecucion")
+            o.product(F(fee_b) * F(p), "valor_comision_base")
+            sold = F(q) + F(fee_b)
+            c = o_cost if sold == o_held else o.quotient(o_cost * sold / o_held, "coste_baja")
+            o.cash += income
+            o.result(pos, income - c - F(f_usdt))
+            o.pay(F(f_usdt))
+            left_q, left_c = o_held - sold, o_cost - c
+            if left_q == 0:
+                del o.spot[pos]
+            elif left_q < F(MIN_BASE):
+                value = o.product(left_q * F(bid), "valor_polvo")
+                o.result(pos, value - left_c)
+                o.dust[o_asset][0] += left_q
+                o.dust[o_asset][1] += value
+                del o.spot[pos]
+            else:
+                o.spot[pos] = [o_asset, left_q, left_c]
+        fee = Fee(fee_b, asset, rate, "modelo", T0) if fee_b else fee_usdt(f_usdt)
+        entries = self.post(VentaSpot(self.at(), self.key(), pos, asset, q, p, fee, MIN_BASE, bid))
+        self.check_trace(entries)
+        to_dust = 0 < held - F(q) - F(fee_b) < F(MIN_BASE)
+        assert (entries[-1].template is Template.TRASPASO_POLVO) == to_dust, (
+            "L5 | the residue stayed in the position"
         )
-        sold = F(q) + F(fee_b)
-        c = cost if sold == held else cost * sold / held
-        self.o.cash += F(q) * F(p)
-        self.o.res += F(q) * F(p) - c
-        left_q, left_c = held - sold, cost - c
-        if left_q == 0:
-            del self.o.spot[pos]
-        elif F(left_q) < F(MIN_BASE):
-            assert entries[-1].template is Template.TRASPASO_POLVO, (
-                "L5 | the residue stayed in the position"
-            )
-            value = left_q * F(bid)
-            self.o.res += value - left_c
-            self.o.dust[asset][0] += left_q
-            self.o.dust[asset][1] += value
-            del self.o.spot[pos]
-        else:
-            self.o.spot[pos] = [asset, left_q, left_c]
 
     @precondition(lambda self: any(q >= F(MIN_BASE) for q, _ in self.o.dust.values()))
-    @rule(data=st.data(), price=st.integers(100, 9000))
-    def sell_dust(self, data, price: int) -> None:
+    @rule(data=st.data(), price=st.integers(100, 9000), with_fee=st.booleans())
+    def sell_dust(self, data, price: int, with_fee: bool) -> None:
         asset = data.draw(
             st.sampled_from(sorted(a for a, (q, _) in self.o.dust.items() if q >= F(MIN_BASE)))
         )
-        q_d, c_d = self.o.dust[asset]
-        q = D(q_d.numerator) / D(q_d.denominator)
+        q = as_dec(self.o.dust[asset][0])
         p = dec(price, 1)
-        self.post(VentaPolvo(self.at(), self.key(), asset, q, p, None))
-        self.o.cash += F(q) * F(p)
-        self.o.res += F(q) * F(p) - c_d
-        self.o.dust[asset] = [F(0), F(0)]
+        f_usdt = (q * p * D("0.001")).quantize(D("0.000001")) if with_fee else D(0)
+        for o in self.oracles():
+            q_d, c_d = o.dust[asset]
+            income = o.product(q_d * F(p), "importe_ejecucion")
+            o.cash += income
+            o.result("residual", income - c_d - F(f_usdt))
+            o.pay(F(f_usdt))
+            o.dust[asset] = [F(0), F(0)]
+        entries = self.post(VentaPolvo(self.at(), self.key(), asset, q, p, fee_usdt(f_usdt)))
+        self.check_trace(entries)
 
     # Futures ------------------------------------------------------------------------
 
@@ -225,100 +299,107 @@ class LedgerMachine(RuleBasedStateMachine):
         symbol=st.sampled_from(SYMBOLS),
         direction=st.sampled_from([1, -1]),
         n=st.integers(1, 100),
-        price=st.integers(10000, 90000),
+        price=st.integers(10**12, 9 * 10**16),
+        places=st.sampled_from([0, 12, 16]),
         leverage=st.sampled_from([1, 3]),
     )
-    def open_futures(self, symbol: str, direction: int, n: int, price: int, leverage: int) -> None:
-        notional = n * M * dec(price, 0)
+    def open_futures(
+        self, symbol: str, direction: int, n: int, price: int, places: int, leverage: int
+    ) -> None:
+        p = dec(price, places) if places else dec(price // 10**12, 0)
+        if p <= 0:
+            return
+        notional = n * M * p
         margin = (notional / leverage).quantize(D("0.0001"))
         fee = (notional * D("0.0006")).quantize(D("0.000001"))
         reserve = margin + fee + D(1)
-        if F(reserve) > self.o.cash:
+        if F(reserve) > self.o.cash or margin <= 0:
             return
         pos, order = f"f{self.n}", f"o{self.n}"
         self.post(Reserva(self.at(), self.key(), order, pos, reserve))
-        self.post(
+        for o in self.oracles():
+            k = o.product(n * F(M) * F(p), "nocional_ejecucion")
+            o.cash -= F(margin) + F(fee)
+            o.result(pos, -F(fee))
+            o.fut[pos] = [symbol, direction, n, k, F(margin)]
+        entries = self.post(
             MargenFutures(
-                self.at(),
-                self.key(),
-                order,
-                pos,
-                symbol,
-                direction,
-                M,
-                n,
-                dec(price, 0),
-                margin,
-                False,
+                self.at(), self.key(), order, pos, symbol, direction, M, n, p, margin, False,
+                fee_usdt(fee),
             )
-        )
-        self.post(
-            Comision(
-                self.at(),
-                self.key(),
-                pos,
-                Fee(fee, "USDT", D("0.0006"), "modelo", T0),
-                order,
-                False,
-            )
-        )
-        self.post(
-            Liberacion(
-                self.at(), self.key(), order, pos, self.book.balance(acc.reserved(order)), True
-            )
-        )
-        self.o.cash -= F(margin) + F(fee)
-        self.o.res -= F(fee)
-        self.o.fut[pos] = [symbol, direction, n, F(notional), F(margin)]
+        )  # fmt: skip
+        self.check_trace(entries)
+        left = self.book.balance(acc.reserved(order))
+        self.post(Liberacion(self.at(), self.key(), order, pos, left, True))
 
     @precondition(lambda self: bool(self.o.fut))
-    @rule(data=st.data(), paid=st.integers(-5000, 5000))
-    def funding(self, data, paid: int) -> None:
+    @rule(data=st.data(), paid=st.integers(-50000, 50000), places=st.sampled_from([4, 18]))
+    def funding(self, data, paid: int, places: int) -> None:
         pos = data.draw(st.sampled_from(sorted(self.o.fut)))
-        if paid == 0:
+        amount = dec(paid * 10**14 + 123456789 if places == 18 else paid, places)
+        if amount == 0:
             return
-        self.post(Funding(self.at(), self.key(), pos, dec(paid, 4)))
-        self.o.fut[pos][4] -= F(dec(paid, 4))
-        self.o.res -= F(dec(paid, 4))
+        self.post(Funding(self.at(), self.key(), pos, amount))
+        for o in self.oracles():
+            o.fut[pos][4] -= F(amount)
+            o.result(pos, -F(amount))
 
     @precondition(lambda self: bool(self.o.fut))
-    @rule(data=st.data(), price=st.integers(1000, 200000))
-    def close_futures(self, data, price: int) -> None:
+    @rule(data=st.data(), price=st.integers(1000, 200000), fee=st.integers(0, 500))
+    def close_futures(self, data, price: int, fee: int) -> None:
         pos = data.draw(st.sampled_from(sorted(self.o.fut)))
-        symbol, d, n, k, margin = self.o.fut[pos]
+        n = self.o.fut[pos][2]
         n_c = data.draw(st.integers(1, n))
-        entries = self.post(CierreFutures(self.at(), self.key(), pos, n_c, dec(price, 0)))
-        k_b, m_r = (k, margin) if n_c == n else (k * n_c / n, margin * n_c / n)
-        pi = d * (n_c * F(M) * price - k_b)
-        self.o.res += pi
-        if pi >= -m_r:
-            self.o.cash += m_r + pi
-        else:
-            assert entries[0].template is Template.CIERRE_CON_DEFICIT, (
-                "L6 | a loss beyond the margin without D32"
-            )
-            shortfall = -pi - m_r
-            taken = min(self.o.cash, shortfall)
-            self.o.cash -= taken
-            self.o.deficit += shortfall - taken
-        if n_c == n:
-            del self.o.fut[pos]
-        else:
-            self.o.fut[pos] = [symbol, d, n - n_c, k - k_b, margin - m_r]
+        exit_fee = dec(fee, 3)
+        templates = []
+        for o in self.oracles():
+            symbol, d, _, k, margin = o.fut[pos]
+            executed = o.product(n_c * F(M) * price, "nocional_ejecucion")
+            if n_c == n:
+                k_b, m_r = k, margin
+            else:
+                k_b = o.quotient(k * n_c / n, "nocional_baja")
+                m_r = o.quotient(margin * n_c / n, "margen_liberado")
+            pi = d * (executed - k_b)
+            o.result(pos, pi - F(exit_fee))
+            if pi >= -m_r:
+                o.cash += m_r + pi
+                templates.append(Template.CIERRE_FUTURES)
+            else:
+                o.pay(-pi - m_r)
+                templates.append(Template.CIERRE_CON_DEFICIT)
+            o.pay(F(exit_fee))
+            if n_c == n:
+                del o.fut[pos]
+            else:
+                o.fut[pos] = [symbol, d, n - n_c, k - k_b, margin - m_r]
+        entries = self.post(
+            CierreFutures(self.at(), self.key(), pos, n_c, dec(price, 0), fee_usdt(exit_fee))
+        )
+        self.check_trace(entries)
+        assert entries[0].template is templates[0], "L6 | a loss beyond the margin without D32"
 
     @precondition(lambda self: bool(self.o.fut))
-    @rule(data=st.data())
-    def liquidate(self, data) -> None:
+    @rule(data=st.data(), fee=st.integers(0, 500))
+    def liquidate(self, data, fee: int) -> None:
         pos = data.draw(st.sampled_from(sorted(self.o.fut)))
-        self.post(Liquidacion(self.at(), self.key(), pos))
-        self.o.res -= self.o.fut[pos][4]
-        del self.o.fut[pos]
+        exit_fee = dec(fee, 3)
+        for o in self.oracles():
+            rest = o.fut[pos][4]
+            if rest >= 0:
+                o.result(pos, -rest)
+            else:
+                o.pay(-rest)  # the funding owed: paid, never a gain (F5E1-03)
+            o.result(pos, -F(exit_fee))
+            o.pay(F(exit_fee))
+            del o.fut[pos]
+        self.post(Liquidacion(self.at(), self.key(), pos, fee_usdt(exit_fee)))
 
     @rule(order=st.text("ab", min_size=1, max_size=1))
     def broken_events_change_nothing(self, order: str) -> None:
         before = self.book
         try:
-            aplicar(self.book, Reserva(self.at(), self.key(), order, "x", D("100000")))
+            aplicar(self.book, Reserva(self.at(), self.key(), order, "x", D("1E12"), event_id="x"))
         except LedgerError:
             pass
         else:
@@ -326,9 +407,6 @@ class LedgerMachine(RuleBasedStateMachine):
         assert self.book is before, "L11 | the book changed"
 
     # Invariants ---------------------------------------------------------------------
-
-    def tolerance(self) -> F:
-        return EPS * (self.roundings + 1)
 
     @invariant()
     def identity_of_each_asset(self) -> None:
@@ -347,32 +425,38 @@ class LedgerMachine(RuleBasedStateMachine):
     def res_and_equity_match_the_oracle(self) -> None:
         if not self.book.opened:
             return
-        assert abs(F(res(self.book)) - self.o.res) <= self.tolerance(), (
-            f"L5 | Res {res(self.book)} and the oracle {float(self.o.res)}"
+        assert F(res(self.book)) == self.o.res, (
+            f"L5 | Res {res(self.book)} and the oracle {as_dec(self.o.res)}"
         )
         assert sum(self.book.res.values(), D(0)) == res(self.book), "L3 | Res by label"
+        for label, value in self.o.res_by.items():
+            assert F(self.book.res.get(label, D(0))) == value, f"L3 | Res of {label}"
         bids = {a: D(1000) for a in ASSETS}
         marks = {s: D(50000) for s in SYMBOLS}
         value = equity(self.book, CAPITAL, bids, marks)
         assert value.by_result == value.direct, f"L4 | {value.by_result} and {value.direct}"
-        assert abs(F(value.direct) - self.o.equity(bids, marks)) <= self.tolerance(), "L6 | equity"
-        assert abs(F(self.book.balance(acc.CASH_FREE)) - self.o.cash) <= self.tolerance(), (
-            "L6 | cash"
-        )
-        assert abs(F(-self.book.balance(acc.DEFICIT)) - self.o.deficit) <= self.tolerance(), (
-            "L6 | deficit"
-        )
+        assert F(value.direct) == self.o.equity(bids, marks), "L6 | equity"
+        assert F(self.book.balance(acc.CASH_FREE)) == self.o.cash, "L6 | cash"
+        assert F(-self.book.balance(acc.DEFICIT)) == self.o.deficit, "L6 | deficit"
+        budget = EPS * self.o.roundings
+        assert abs(self.raw.res - self.o.res) <= budget, "L17 | Res beyond the budget"
+        raw_equity = self.raw.equity(bids, marks)
+        assert abs(raw_equity - self.o.equity(bids, marks)) <= budget, "L17 | equity"
 
     @invariant()
-    def futures_memory_matches_the_oracle(self) -> None:
+    def positions_match_the_oracle(self) -> None:
         assert set(self.book.futures) == set(self.o.fut), "L7 | open positions"
         for pos, memory in self.book.futures.items():
             _, _, n, k, margin = self.o.fut[pos]
             assert memory.contracts == n, "L7 | contracts"
-            assert abs(F(memory.notional) - k) <= self.tolerance(), "L7 | notional"
-            assert abs(F(self.book.balance(acc.margin(pos))) - margin) <= self.tolerance(), (
-                "L7 | margin"
-            )
+            assert F(memory.notional) == k, "L7 | notional"
+            assert F(self.book.balance(acc.margin(pos))) == margin, "L7 | margin"
+        for pos, (asset, q, cost) in self.o.spot.items():
+            assert F(self.book.balance(acc.spot_qty(asset, pos))) == q, "L7 | spot quantity"
+            assert F(self.book.balance(acc.spot_cost(asset, pos))) == cost, "L7 | spot cost"
+        for asset, (q, cost) in self.o.dust.items():
+            assert F(self.book.balance(acc.dust(asset))) == q, "L7 | dust"
+            assert F(self.book.balance(acc.dust_cost(asset))) == cost, "L7 | dust cost"
 
     @invariant()
     def the_daily_result_adds_up(self) -> None:
@@ -380,18 +464,27 @@ class LedgerMachine(RuleBasedStateMachine):
             return
         labels = {label for label, _ in self.book.res_day}
         valuations = {d: {label: D(i) for i, label in enumerate(sorted(labels))} for d in self.days}
-        pnl = pnl_diario(self.book, self.days, valuations)
         for label in labels:
+            holds("L9", self.book, label, self.days, valuations)
+            if len(self.days) > 1:
+                start = valuations[self.days[0]].get(label, D(0))
+                holds("L9", self.book, label, self.days[1:], valuations, start)
+            pnl = pnl_diario(self.book, self.days, valuations)
             total = sum((pnl[(label, d)] for d in self.days), D(0))
-            assert total == self.book.res.get(label, D(0)) + valuations[self.days[-1]].get(
-                label, D(0)
-            ), f"L9 | {label}"
+            final = valuations[self.days[-1]].get(label, D(0))
+            assert total == self.book.res.get(label, D(0)) + final, f"L9 | {label}"
+        pnl = pnl_diario(self.book, self.days, valuations)
         previous = D(0)
         for d in self.days:
             day_total = sum((pnl[(label, d)] for label in labels), D(0))
             e_neta = res_through(self.book, d) + sum(valuations[d].values(), D(0))
             assert day_total == e_neta - previous, f"L9 | {d}"
             previous = e_neta
+
+    def teardown(self) -> None:
+        if self.records:
+            result = reconciliar(stored(r, r.request) for r in self.records)
+            assert result.consistente, f"L15 | {result}"
 
 
 def res_through(book: Book, day) -> D:

@@ -1,7 +1,8 @@
-"""The book: ``aplicar(libro, evento) -> (asientos, libro)`` (02 §5.8.1, §5.8.3 and §5.8.4).
+"""The book: ``aplicar(libro, evento) -> (registro, libro)`` (02 §5.8.1, §5.8.3 and §5.8.4).
 
 A pure function, in the accounting context: precision 80 and the trap on ``Inexact``. The
-only roundings are the declared ones of §5.8.4, each recorded in its entry.
+only roundings are the primitives of §5.8.4, each traced in its entry; every derived
+amount is an exact sum or difference of them, so every entry balances exactly.
 """
 
 from __future__ import annotations
@@ -9,13 +10,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Context, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 from fractions import Fraction
 from types import MappingProxyType
 
 from kbot.core.decimal import (
     MAX_SCALE,
-    PRECISION,
     RoundingEvent,
     accounting,
     quantize_scale,
@@ -28,8 +28,10 @@ from kbot.ledger.entries import (
     CUENTA,
     RESIDUAL,
     Entry,
+    EventRecord,
     Label,
     Posting,
+    Rounding,
     Template,
     check_entry,
     of,
@@ -37,7 +39,6 @@ from kbot.ledger.entries import (
 from kbot.ledger.events import (
     Apertura,
     CierreFutures,
-    Comision,
     CompraSpot,
     Event,
     Fee,
@@ -51,6 +52,7 @@ from kbot.ledger.events import (
 )
 
 ZERO = Decimal(0)
+STEP_18 = Decimal("1E-18")
 
 
 class LedgerError(ValueError):
@@ -59,7 +61,7 @@ class LedgerError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class FuturesMemory:
-    """The memory of an open Futures position (§5.3): not ledger accounts."""
+    """The memory of an open Futures position (§5.3, §5.8.4): not ledger accounts."""
 
     symbol: str
     direction: int
@@ -87,12 +89,42 @@ class Book:
         return self.balances.get(account, ZERO)
 
 
-class _Rounding:
-    def __init__(self) -> None:
-        self.events: list[RoundingEvent] = []
+def exact_text(value: Decimal) -> str:
+    """Exact decimal text of a finite value, of any scale, without exponent."""
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
 
-    def __call__(self, event: RoundingEvent) -> None:
-        self.events.append(event)
+
+def fraction_text(value: Fraction) -> str:
+    return f"{value.numerator}/{value.denominator}"
+
+
+class _Trace:
+    def __init__(self) -> None:
+        self.items: list[Rounding] = []
+
+    def product(self, value: Decimal, reason: str) -> Decimal:
+        """A primitive product at scale 18 with ROUND_HALF_EVEN; the exact value is traced."""
+        events: list[RoundingEvent] = []
+        result = quantize_scale(
+            value, MAX_SCALE, ROUND_HALF_EVEN, reason=reason, recorder=events.append
+        )
+        if events:
+            self.items.append(Rounding(reason, exact_text(value), result, STEP_18, ROUND_HALF_EVEN))
+        return result
+
+    def quotient(self, numerator: Decimal, denominator: Decimal, reason: str) -> Decimal:
+        """A primitive quotient at scale 18 with ROUND_HALF_EVEN, by exact integers."""
+        events: list[RoundingEvent] = []
+        result = quotient(numerator, denominator, reason=reason, recorder=events.append)
+        if events:
+            exact = Fraction(numerator) / Fraction(denominator)
+            self.items.append(
+                Rounding(reason, fraction_text(exact), result, STEP_18, ROUND_HALF_EVEN)
+            )
+        return result
 
 
 def _scale(value: Decimal) -> int:
@@ -105,13 +137,6 @@ def _scale(value: Decimal) -> int:
             break
         trailing += 1
     return max(0, -(exponent + trailing))
-
-
-def _execution(value: Decimal, reason: str, rounding: _Rounding) -> Decimal:
-    """The amount of an execution: exact, or at scale 18 with ROUND_HALF_EVEN (§5.8.4)."""
-    if _scale(value) <= MAX_SCALE:
-        return value
-    return quantize_scale(value, MAX_SCALE, ROUND_HALF_EVEN, reason=reason, recorder=rounding)
 
 
 def _input(value: Decimal, name: str, *, positive: bool = True) -> Decimal:
@@ -132,43 +157,48 @@ def _instant(at: datetime) -> datetime:
 
 def cantidades_venta_total(
     q_ab: Decimal, r: Decimal, step: Decimal
-) -> tuple[Decimal, Decimal, list[RoundingEvent]]:
+) -> tuple[Decimal, Decimal, list[Rounding]]:
     """A total sale with its fee in the base asset (§5.5, RC8): ``q`` down to the step,
     ``f_b = r·q`` up to the step, one step less if they pass ``q_ab``; residue ≥ 0."""
-    rounding = _Rounding()
+    trace: list[Rounding] = []
     with accounting():
         _input(q_ab, "q_ab")
         _input(step, "step")
         _input(r, "r", positive=False)
         if r < 0:
             raise LedgerError("r must not be negative")
-        exact = Fraction(q_ab) / (1 + Fraction(r)) / Fraction(step)
-        multiples = exact.numerator // exact.denominator
-        q = step * multiples
-        if Fraction(q) != Fraction(q_ab) / (1 + Fraction(r)):
-            approximate = Context(prec=PRECISION).divide(q_ab, 1 + r)
-            rounding(RoundingEvent("venta_total_cantidad", approximate, q, step, ROUND_FLOOR))
+        exact = Fraction(q_ab) / (1 + Fraction(r))
+        multiples = exact / Fraction(step)
+        q = step * (multiples.numerator // multiples.denominator)
+        if Fraction(q) != exact:
+            trace.append(
+                Rounding("venta_total_cantidad", fraction_text(exact), q, step, ROUND_FLOOR)
+            )
         while True:
+            events: list[RoundingEvent] = []
             f_b = quantize_to_step(
-                r * q, step, ROUND_CEILING, reason="venta_total_comision", recorder=rounding
+                r * q, step, ROUND_CEILING, reason="venta_total_comision", recorder=events.append
             )
             if q + f_b <= q_ab:
                 break
             q -= step
+        if events:
+            trace.append(
+                Rounding("venta_total_comision", exact_text(r * q), f_b, step, ROUND_CEILING)
+            )
         if q <= 0:
             raise LedgerError("the total sale leaves no quantity")
-        return q, f_b, rounding.events
+        return q, f_b, trace
 
 
 class _Draft:
     """The postings of one entry while it is built."""
 
-    def __init__(self, template: Template, event: Event) -> None:
+    def __init__(self, template: Template) -> None:
         self.template = template
-        self.event = event
         self.postings: list[Posting] = []
         self.closes: list[Account] = []
-        self.rounding = _Rounding()
+        self.trace = _Trace()
         self.origins: tuple[str, ...] = ()
         self.deficit = ZERO
 
@@ -176,35 +206,27 @@ class _Draft:
         if amount != 0:
             self.postings.append(Posting(account, amount, label))
 
-    def entry(self) -> Entry:
-        return Entry(
-            template=self.template,
-            event_at=_instant(self.event.at),
-            dedupe_key=self.event.key,
-            request=self.event.request(),
-            postings=tuple(self.postings),
-            closes=tuple(self.closes),
-            rounding=tuple(self.rounding.events),
-            origin_positions=self.origins,
-            deficit=self.deficit,
-        )
 
-
-def _fee_in(fee: Fee | None, currency: str) -> Decimal:
+def _fee(fee: Fee | None, allowed: tuple[str, ...]) -> tuple[Decimal, Decimal]:
+    """The fee of an execution as (in the base asset, in USDT); ``allowed[0]`` is base."""
     if fee is None:
-        return ZERO
-    if fee.currency != currency:
+        return ZERO, ZERO
+    if fee.currency not in allowed:
         raise LedgerError(f"a fee in {fee.currency} cannot be valued here (§5.5, H05)")
     _input(fee.amount, "fee", positive=False)
     if fee.amount < 0:
         raise LedgerError("a fee is never negative")
     _input(fee.rate, "fee rate", positive=False)
-    return fee.amount
+    if fee.currency == USDT:
+        return ZERO, fee.amount
+    return fee.amount, ZERO
 
 
 class _Apply:
-    def __init__(self, book: Book) -> None:
+    def __init__(self, book: Book, event: Event) -> None:
         self.book = book
+        self.event = event
+        self.context = event.context()
         self.balances = dict(book.balances)
         self.futures = dict(book.futures)
         self.dust_origins = dict(book.dust_origins)
@@ -213,16 +235,41 @@ class _Apply:
     def bal(self, account: Account) -> Decimal:
         return self.balances.get(account, ZERO)
 
+    # Fees in USDT ---------------------------------------------------------------------
+
+    def entry_fee(self, amount: Decimal, order: str, position: str, final: bool) -> None:
+        """The USDT fee of an entry, from its reservation."""
+        d = _Draft(Template.COMISION)
+        d.add(acc.FEES, amount, of(position))
+        d.add(acc.reserved(order), -amount, of(position))
+        if final:
+            d.closes.append(acc.reserved(order))
+        self.post(d)
+
+    def exit_fee(self, amount: Decimal, label: Label) -> None:
+        """The USDT fee of an exit: from cash_free, the rest to the deficit (F5E1-02)."""
+        d = _Draft(Template.COMISION)
+        taken = min(self.bal(acc.CASH_FREE), amount)
+        d.add(acc.FEES, amount, label)
+        d.add(acc.CASH_FREE, -taken, label)
+        d.add(acc.DEFICIT, -(amount - taken), label)
+        d.deficit = amount - taken
+        self.post(d)
+
     # Spot -----------------------------------------------------------------------------
 
     def compra(self, ev: CompraSpot) -> None:
-        d = _Draft(Template.COMPRA_SPOT, ev)
+        d = _Draft(Template.COMPRA_SPOT)
         q, price = _input(ev.q, "q"), _input(ev.price, "price")
-        f_b = _fee_in(ev.fee, ev.asset)
+        if ev.asset == USDT:
+            raise LedgerError("a Spot position of USDT")
+        f_b, f_usdt = _fee(ev.fee, (ev.asset, USDT))
         if f_b >= q:
             raise LedgerError("the fee in base takes the whole quantity")
-        paid = _execution(q * price, "importe_ejecucion", d.rounding)
-        fee_value = _execution(f_b * price, "importe_ejecucion", d.rounding)
+        paid = d.trace.product(q * price, "importe_ejecucion")
+        if paid == 0:
+            raise LedgerError("an execution without an amount")
+        fee_value = d.trace.product(f_b * price, "valor_comision_base")
         p = of(ev.position)
         d.add(acc.reserved(ev.order), -paid, p)
         d.add(acc.spot_cost(ev.asset, ev.position), paid - fee_value, p)
@@ -230,25 +277,29 @@ class _Apply:
         d.add(acc.mercado(ev.asset), -q, p)
         d.add(acc.spot_qty(ev.asset, ev.position), q - f_b, p)
         d.add(acc.fees_especie(ev.asset), f_b, p)
-        if ev.final:
+        if ev.final and f_usdt == 0:
             d.closes.append(acc.reserved(ev.order))
         self.post(d)
+        if f_usdt:
+            self.entry_fee(f_usdt, ev.order, ev.position, ev.final)
 
     def _sale(
         self, d: _Draft, label: Label, qty: Account, cost: Account, ev: VentaSpot | VentaPolvo
-    ) -> Decimal:
+    ) -> tuple[Decimal, Decimal]:
+        """The sale entry; returns the residue and the fee in USDT."""
         q, price = _input(ev.q, "q"), _input(ev.price, "price")
-        f_b = _fee_in(ev.fee, ev.asset)
+        f_b, f_usdt = _fee(ev.fee, (ev.asset, USDT))
         q_ab, held_cost = self.bal(qty), self.bal(cost)
         q_s = q + f_b
         if q_s > q_ab:
             raise LedgerError(f"selling {q_s} of {q_ab}")
-        if q_s == q_ab:
-            c = held_cost  # the exact remainder
-        else:
-            c = quotient(held_cost * q_s, q_ab, reason="coste_baja", recorder=d.rounding)
-        income = _execution(q * price, "importe_ejecucion", d.rounding)
-        fee_value = _execution(f_b * price, "importe_ejecucion", d.rounding)
+        income = d.trace.product(q * price, "importe_ejecucion")
+        if income == 0:
+            raise LedgerError("an execution without an amount")
+        fee_value = d.trace.product(f_b * price, "valor_comision_base")
+        c = held_cost  # the exact remainder of a total sale
+        if q_s != q_ab:
+            c = d.trace.quotient(held_cost * q_s, q_ab, "coste_baja")
         d.add(acc.CASH_FREE, income, label)
         d.add(cost, -c, label)
         d.add(acc.FEES, fee_value, label)
@@ -256,23 +307,25 @@ class _Apply:
         d.add(qty, -q_s, label)
         d.add(acc.mercado(ev.asset), q, label)
         d.add(acc.fees_especie(ev.asset), f_b, label)
-        return q_ab - q_s
+        return q_ab - q_s, f_usdt
 
     def venta(self, ev: VentaSpot) -> None:
-        d = _Draft(Template.VENTA_SPOT, ev)
+        d = _Draft(Template.VENTA_SPOT)
         qty, cost = acc.spot_qty(ev.asset, ev.position), acc.spot_cost(ev.asset, ev.position)
-        residue = self._sale(d, of(ev.position), qty, cost, ev)
         min_base = _input(ev.min_base, "min_base")
         bid = _input(ev.bid, "bid")
+        residue, f_usdt = self._sale(d, of(ev.position), qty, cost, ev)
         if residue == 0:
             d.closes.extend([cost, qty])
         self.post(d)
+        if f_usdt:
+            self.exit_fee(f_usdt, of(ev.position))
         if residue == 0 or residue >= min_base:
             return
         # A residue that cannot be traded: to the residual portfolio, in the same event.
-        t = _Draft(Template.TRASPASO_POLVO, ev)
+        t = _Draft(Template.TRASPASO_POLVO)
         left = self.bal(cost)
-        value = _execution(residue * bid, "importe_ejecucion", t.rounding)
+        value = t.trace.product(residue * bid, "valor_polvo")
         p = of(ev.position)
         t.add(acc.dust_cost(ev.asset), value, RESIDUAL)
         t.add(cost, -left, p)
@@ -285,31 +338,33 @@ class _Apply:
         self.post(t)
 
     def venta_polvo(self, ev: VentaPolvo) -> None:
-        d = _Draft(Template.VENTA_POLVO, ev)
-        self._sale(d, RESIDUAL, acc.dust(ev.asset), acc.dust_cost(ev.asset), ev)
+        d = _Draft(Template.VENTA_POLVO)
+        _, f_usdt = self._sale(d, RESIDUAL, acc.dust(ev.asset), acc.dust_cost(ev.asset), ev)
         d.origins = self.dust_origins.get(ev.asset, ())
         self.post(d)
+        if f_usdt:
+            self.exit_fee(f_usdt, RESIDUAL)
 
-    # Cash and fees --------------------------------------------------------------------
+    # Cash -----------------------------------------------------------------------------
 
     def apertura(self, ev: Apertura) -> None:
         if self.book.opened:
             raise LedgerError("the account is already open")
-        d = _Draft(Template.APERTURA, ev)
+        d = _Draft(Template.APERTURA)
         capital = _input(ev.capital, "capital")
         d.add(acc.CASH_FREE, capital, CUENTA)
         d.add(acc.CAPITAL_INICIAL, -capital, CUENTA)
         self.post(d)
 
     def reserva(self, ev: Reserva) -> None:
-        d = _Draft(Template.RESERVA, ev)
+        d = _Draft(Template.RESERVA)
         amount = _input(ev.amount, "amount")
         d.add(acc.CASH_FREE, -amount, of(ev.position))
         d.add(acc.reserved(ev.order), amount, of(ev.position))
         self.post(d)
 
     def liberacion(self, ev: Liberacion) -> None:
-        d = _Draft(Template.LIBERACION, ev)
+        d = _Draft(Template.LIBERACION)
         amount = _input(ev.amount, "amount")
         d.add(acc.reserved(ev.order), -amount, of(ev.position))
         d.add(acc.CASH_FREE, amount, of(ev.position))
@@ -317,29 +372,16 @@ class _Apply:
             d.closes.append(acc.reserved(ev.order))
         self.post(d)
 
-    def comision(self, ev: Comision) -> None:
-        d = _Draft(Template.COMISION, ev)
-        amount = _fee_in(ev.fee, USDT)
-        if amount == 0:
-            raise LedgerError("a fee entry of 0")
-        source = acc.reserved(ev.order) if ev.order is not None else acc.CASH_FREE
-        d.add(acc.FEES, amount, of(ev.position))
-        d.add(source, -amount, of(ev.position))
-        if ev.final:
-            if ev.order is None:
-                raise LedgerError("only a reservation closes")
-            d.closes.append(source)
-        self.post(d)
-
     # Futures --------------------------------------------------------------------------
 
     def margen(self, ev: MargenFutures) -> None:
-        d = _Draft(Template.MARGEN_FUTURES, ev)
+        d = _Draft(Template.MARGEN_FUTURES)
         if ev.direction not in (1, -1) or ev.contracts <= 0:
             raise LedgerError("a Futures entry needs a direction and contracts")
         m, price = _input(ev.multiplier, "multiplier"), _input(ev.price, "price")
         amount = _input(ev.margin, "margin")
-        added = _execution(ev.contracts * m * price, "importe_ejecucion", d.rounding)
+        _, f_usdt = _fee(ev.fee, (USDT,))
+        added = d.trace.product(ev.contracts * m * price, "nocional_ejecucion")
         memory = self.futures.get(ev.position)
         if memory is None:
             if acc.margin(ev.position) in self.book.closed:
@@ -352,9 +394,11 @@ class _Apply:
         )
         d.add(acc.reserved(ev.order), -amount, of(ev.position))
         d.add(acc.margin(ev.position), amount, of(ev.position))
-        if ev.final:
+        if ev.final and f_usdt == 0:
             d.closes.append(acc.reserved(ev.order))
         self.post(d)
+        if f_usdt:
+            self.entry_fee(f_usdt, ev.order, ev.position, ev.final)
 
     def _open(self, position: str) -> FuturesMemory:
         memory = self.futures.get(position)
@@ -363,7 +407,7 @@ class _Apply:
         return memory
 
     def funding(self, ev: Funding) -> None:
-        d = _Draft(Template.FUNDING, ev)
+        d = _Draft(Template.FUNDING)
         self._open(ev.position)
         paid = _input(ev.paid, "paid", positive=False)
         if paid == 0:
@@ -377,33 +421,27 @@ class _Apply:
         if not 0 < ev.contracts <= memory.contracts:
             raise LedgerError(f"closing {ev.contracts} of {memory.contracts}")
         price = _input(ev.price, "price")
+        _, f_usdt = _fee(ev.fee, (USDT,))
         total = ev.contracts == memory.contracts
         margin_account = acc.margin(ev.position)
         held = self.bal(margin_account)
-        probe = _Rounding()
+        trace = _Trace()
+        executed = trace.product(ev.contracts * memory.multiplier * price, "nocional_ejecucion")
         if total:
             k_baja, m_r = memory.notional, held
         else:
             open_contracts = Decimal(memory.contracts)
-            k_baja = quotient(
-                memory.notional * ev.contracts,
-                open_contracts,
-                reason="nocional_baja",
-                recorder=probe,
-            )
-            m_r = quotient(
-                held * ev.contracts, open_contracts, reason="margen_liberado", recorder=probe
-            )
-        executed = _execution(ev.contracts * memory.multiplier * price, "importe_ejecucion", probe)
+            k_baja = trace.quotient(memory.notional * ev.contracts, open_contracts, "nocional_baja")
+            m_r = trace.quotient(held * ev.contracts, open_contracts, "margen_liberado")
         pi = memory.direction * (executed - k_baja)
         p = of(ev.position)
         if pi >= -m_r:
-            d = _Draft(Template.CIERRE_FUTURES, ev)
+            d = _Draft(Template.CIERRE_FUTURES)
             d.add(margin_account, -m_r, p)
             d.add(acc.CASH_FREE, m_r + pi, p)
             d.add(acc.REALIZED_PNL, -pi, p)
         else:
-            d = _Draft(Template.CIERRE_CON_DEFICIT, ev)
+            d = _Draft(Template.CIERRE_CON_DEFICIT)
             shortfall = -pi - m_r
             taken = min(self.bal(acc.CASH_FREE), shortfall)
             d.add(acc.REALIZED_PNL, -pi, p)
@@ -411,7 +449,7 @@ class _Apply:
             d.add(acc.CASH_FREE, -taken, p)
             d.add(acc.DEFICIT, -(shortfall - taken), p)
             d.deficit = shortfall - taken
-        d.rounding.events.extend(probe.events)
+        d.trace = trace
         if total:
             del self.futures[ev.position]
             d.closes.append(margin_account)
@@ -420,22 +458,50 @@ class _Apply:
                 memory, contracts=memory.contracts - ev.contracts, notional=memory.notional - k_baja
             )
         self.post(d)
+        if f_usdt:
+            self.exit_fee(f_usdt, p)
 
     def liquidacion(self, ev: Liquidacion) -> None:
         self._open(ev.position)
-        d = _Draft(Template.LIQUIDACION, ev)
-        rest = self.bal(acc.margin(ev.position))
-        d.add(acc.LIQUIDATION_LOSS, rest, of(ev.position))
-        d.add(acc.margin(ev.position), -rest, of(ev.position))
-        d.closes.append(acc.margin(ev.position))
+        _, f_usdt = _fee(ev.fee, (USDT,))
+        d = _Draft(Template.LIQUIDACION)
+        margin_account = acc.margin(ev.position)
+        rest = self.bal(margin_account)
+        p = of(ev.position)
+        if rest >= 0:
+            d.add(acc.LIQUIDATION_LOSS, rest, p)
+            d.add(margin_account, -rest, p)
+        else:
+            # The funding already in Res that the position owes: paid, never forgiven.
+            owed = -rest
+            taken = min(self.bal(acc.CASH_FREE), owed)
+            d.add(margin_account, owed, p)
+            d.add(acc.CASH_FREE, -taken, p)
+            d.add(acc.DEFICIT, -(owed - taken), p)
+            d.deficit = owed - taken
+        d.closes.append(margin_account)
         del self.futures[ev.position]
         self.post(d)
+        if f_usdt:
+            self.exit_fee(f_usdt, p)
 
     # Posting --------------------------------------------------------------------------
 
     def post(self, draft: _Draft) -> Entry:
         """Check one entry and move the balances: shape, closed accounts, signs, closes."""
-        entry = draft.entry()
+        entry = Entry(
+            event_id=self.event.event_id,
+            ordinal=len(self.posted),
+            template=draft.template,
+            event_at=_instant(self.event.at),
+            context=self.context,
+            postings=tuple(draft.postings),
+            closes=tuple(draft.closes),
+            rounding=tuple(draft.trace.items),
+            origin_positions=draft.origins,
+            deficit=draft.deficit,
+            incident=draft.template is Template.CIERRE_CON_DEFICIT or draft.deficit > 0,
+        )
         check_entry(entry)
         if entry.template is Template.APERTURA:
             if self.book.opened or self.balances:
@@ -461,6 +527,8 @@ class _Apply:
                 if (cost == 0) != (qty == 0):
                     raise LedgerError(f"spot_cost {cost} with spot_qty {qty} in {account.position}")
         for account in entry.closes:
+            if account in self.book.closed:
+                raise LedgerError(f"{account.key} is already closed")
             if self.bal(account) != 0:
                 raise LedgerError(f"closing {account.key} with {self.bal(account)}")
         self.book = replace(
@@ -508,7 +576,6 @@ _HANDLERS = {
     Liberacion: "liberacion",
     CompraSpot: "compra",
     VentaSpot: "venta",
-    Comision: "comision",
     MargenFutures: "margen",
     Funding: "funding",
     CierreFutures: "cierre",
@@ -517,12 +584,22 @@ _HANDLERS = {
 }
 
 
-def aplicar(book: Book, event: Event) -> tuple[tuple[Entry, ...], Book]:
-    """Book one event: its entries and the next book. On any error the book is unchanged."""
+def aplicar(book: Book, event: Event) -> tuple[EventRecord, Book]:
+    """Book one event: its whole group of entries and the next book, or nothing at all."""
     handler = _HANDLERS.get(type(event))
     if handler is None:
         raise LedgerError(f"no template for {type(event).__name__}")
+    if not event.event_id or not event.key:
+        raise LedgerError("an event needs its event_id and its idempotency key")
     with accounting():
-        work = _Apply(book)
+        work = _Apply(book, event)
         getattr(work, handler)(event)
-        return tuple(work.posted), work.book
+        record = EventRecord(
+            event_id=event.event_id,
+            kind=event.name,
+            dedupe_key=event.key,
+            request=event.request(),
+            context=work.context,
+            entries=tuple(work.posted),
+        )
+        return record, work.book

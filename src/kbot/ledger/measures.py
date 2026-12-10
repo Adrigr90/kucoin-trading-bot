@@ -103,24 +103,47 @@ def pnl_diario(
     book: Book,
     days: list[date],
     valuations: Mapping[date, Mapping[str, Decimal]],
+    initial: Mapping[str, Decimal] | None = None,
 ) -> dict[tuple[str, date], Decimal]:
     """PnL_{p,d} = ΔRes_{p,d} + ΔV_{p,d} (§5.6) for each label and day of ``days``, in order.
 
     ``valuations[d][label]`` is V at the cut of day d (0 when the label has no value then);
-    the cut before the first day has V = 0 for every label.
+    ``initial`` is V at the cut before the first day (0 by default).
     """
     out: dict[tuple[str, date], Decimal] = {}
-    labels = {label for label, _ in book.res_day} | {
-        label for cut in valuations.values() for label in cut
-    }
+    start = initial or {}
+    labels = (
+        {label for label, _ in book.res_day}
+        | {label for cut in valuations.values() for label in cut}
+        | set(start)
+    )
     with accounting():
         for label in sorted(labels):
-            previous = ZERO
+            previous = start.get(label, ZERO)
             for day in days:
                 now = valuations.get(day, {}).get(label, ZERO)
                 out[(label, day)] = book.res_day.get((label, day), ZERO) + now - previous
                 previous = now
     return out
+
+
+def identidad_diaria(
+    book: Book,
+    label: str,
+    days: list[date],
+    valuations: Mapping[date, Mapping[str, Decimal]],
+    initial: Decimal = ZERO,
+) -> None:
+    """The telescoping identity of §5.8.5 over any interval of cuts, open positions too:
+    Σ_d PnL_{p,d} = ΔRes_p + V_{p,final} - V_{p,inicial} (F5E1-05)."""
+    pnl = pnl_diario(book, days, valuations, {label: initial})
+    with accounting():
+        total = sum((pnl[(label, d)] for d in days), ZERO)
+        delta_res = sum((book.res_day.get((label, d), ZERO) for d in days), ZERO)
+        final = valuations.get(days[-1], {}).get(label, ZERO) if days else initial
+        expected = delta_res + final - initial
+    if total != expected:
+        raise MeasureError(f"{label}: Σ PnL {total} is not ΔRes + ΔV = {expected}")
 
 
 @dataclass(frozen=True, slots=True)

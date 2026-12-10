@@ -1,20 +1,25 @@
-"""The accounting events of the paper ledger, one per template (02 §5.8.1 and §5.8.3).
+"""The accounting events of the paper ledger (02 §5.8.1 and §5.8.3).
 
-An event carries every input of its entry, and the hour of the event comes as data
-(P-F5-8). Its request is the canonical form of those inputs: the reconciliation rebuilds
-the event from it and applies it again (§5.8.7).
+An event carries every input of its group of entries; its ``event_id`` and the hour of the
+event come as data (P-F5-8). A fee always travels with its execution, never as an event of
+its own (F5E1-02). The request is the canonical form of the inputs: the reconciliation
+rebuilds the event from it and applies it again (§5.8.7).
 """
 
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, ClassVar
 
 from kbot.core.decimal import from_canonical
 from kbot.ledger.accounts import USDT
+from kbot.ledger.entries import Context
+
+# The fields that are the identity of the event, not its inputs.
+_IDENTITY = ("key", "event_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,16 +38,24 @@ class Event:
     name: ClassVar[str] = ""
     at: datetime
     key: str
+    event_id: str = field(default="", kw_only=True)
 
     def request(self) -> dict[str, Any]:
-        """The canonical inputs: every field but the idempotency key."""
+        """The canonical inputs: every field but the identity of the event."""
         data = {"event": self.name}
         for item in dataclasses.fields(self):
-            if item.name == "key":
+            if item.name in _IDENTITY:
                 continue
             value = getattr(self, item.name)
             data[item.name] = dataclasses.asdict(value) if isinstance(value, Fee) else value
         return data
+
+    def context(self) -> Context:
+        return Context(
+            position=getattr(self, "position", None),
+            asset=getattr(self, "asset", None),
+            order=getattr(self, "order", None),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,8 +83,7 @@ class Liberacion(Event):
 
 @dataclass(frozen=True, slots=True)
 class CompraSpot(Event):
-    """A Spot buy from its reservation. A fee in the base asset goes here; a fee in USDT
-    is a separate ``Comision``."""
+    """A Spot buy from its reservation, with its fee in the base asset or in USDT."""
 
     name: ClassVar[str] = "compra_spot"
     order: str
@@ -85,7 +97,7 @@ class CompraSpot(Event):
 
 @dataclass(frozen=True, slots=True)
 class VentaSpot(Event):
-    """A Spot sale of ``q`` (plus a fee in base). If it leaves a residue below
+    """A Spot sale of ``q``, with its fee in base or in USDT. If it leaves a residue below
     ``min_base``, the same event moves it to the residual portfolio at ``bid`` (§5.5.1)."""
 
     name: ClassVar[str] = "venta_spot"
@@ -99,19 +111,8 @@ class VentaSpot(Event):
 
 
 @dataclass(frozen=True, slots=True)
-class Comision(Event):
-    """A fee in USDT, from a reservation (``order``) or from ``cash_free``."""
-
-    name: ClassVar[str] = "comision"
-    position: str
-    fee: Fee
-    order: str | None
-    final: bool
-
-
-@dataclass(frozen=True, slots=True)
 class MargenFutures(Event):
-    """The margin of a Futures entry or amplification, from its reservation."""
+    """The margin of a Futures entry or amplification, and its fee, from its reservation."""
 
     name: ClassVar[str] = "margen_futures"
     order: str
@@ -123,6 +124,7 @@ class MargenFutures(Event):
     price: Decimal
     margin: Decimal
     final: bool
+    fee: Fee | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,12 +142,14 @@ class CierreFutures(Event):
     position: str
     contracts: int
     price: Decimal
+    fee: Fee | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Liquidacion(Event):
     name: ClassVar[str] = "liquidacion"
     position: str
+    fee: Fee | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +171,6 @@ EVENTS: dict[str, type[Event]] = {
         Liberacion,
         CompraSpot,
         VentaSpot,
-        Comision,
         MargenFutures,
         Funding,
         CierreFutures,
@@ -184,12 +187,12 @@ def _instant(text: str) -> datetime:
     return moment
 
 
-def from_request(key: str, data: dict[str, Any]) -> Event:
-    """Rebuild an event from its canonical request, as read back from ``ledger.journal``."""
+def from_request(key: str, event_id: str, data: dict[str, Any]) -> Event:
+    """Rebuild an event from its canonical request, as read back from ``ledger.events``."""
     cls = EVENTS[data["event"]]
-    values: dict[str, Any] = {"key": key}
+    values: dict[str, Any] = {"key": key, "event_id": event_id}
     for item in dataclasses.fields(cls):
-        if item.name == "key":
+        if item.name in _IDENTITY:
             continue
         raw = data[item.name]
         kind = str(item.type)
@@ -217,7 +220,6 @@ __all__ = [
     "USDT",
     "Apertura",
     "CierreFutures",
-    "Comision",
     "CompraSpot",
     "Event",
     "Fee",

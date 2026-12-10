@@ -38,6 +38,7 @@ It never inserts ``elegible_para_exclusion_backup``: that comes with stage E4c-4
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import hashlib
 import json
@@ -45,7 +46,7 @@ import os
 import secrets
 import stat
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -68,6 +69,8 @@ RECEIPT_LIMIT = 1 << 20  # a generation receipt or an answer
 POINT_LIMIT = 4 << 20  # the receipt of the recoverable point carries a whole manifest
 PER_RUN = 1000
 CHALLENGE_BYTES = 4096
+EXTERNAL_LOCK = 9302  # the lock of the external copy (02 §13.1, point 4, «E4c-4b», 2)
+LOCK_TIMEOUT = "60s"  # of the revocations: without the lock, the run fails
 HOT_PREFIX = "caliente-"
 POINT_PREFIX = "recibo_punto_"  # recibo_punto_<disk>.json: one per disk, never deleted
 _DISK = frozenset("0123456789abcdef")
@@ -111,6 +114,8 @@ class Report:
     verified: list[str] = field(default_factory=list)
     points: list[str] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
+    revoked: list[str] = field(default_factory=list)  # before the save (E4c-4b)
+    recorded: list[tuple[str, bool]] = field(default_factory=list)  # the reconciliation
 
 
 def empty() -> dict[str, Any]:
@@ -266,6 +271,59 @@ def insert_state(conn: psycopg.Connection, generation: str, state: str) -> None:
     )
 
 
+def external_status(conn: psycopg.Connection) -> dict[str, bool]:
+    """The current external copy of each generation (02 §13.1, point 4, «E4c-4b», point 2):
+    its last row by id. A generation without rows is not current."""
+    return {
+        str(generation): bool(current)
+        for generation, current in conn.execute(
+            "SELECT DISTINCT ON (generation_id) generation_id, vigente"
+            " FROM market.archive_external_status ORDER BY generation_id, id DESC"
+        ).fetchall()
+    }
+
+
+def record_external(
+    conn: psycopg.Connection,
+    disks: Mapping[str, list[str]],
+    generations: Iterable[str] = (),
+    *,
+    revocations_only: bool,
+) -> list[tuple[str, bool]]:
+    """Writes the current external copy by level, not by change: G is current if and only
+    if some disk holds its pair verified and valid (``disks``).
+
+    With ``revocations_only``, only the generations whose last row says current and that
+    are left without disks get their ``false``. Otherwise every generation whose last row
+    does not say what ``disks`` says gets a new row, ``true`` or ``false``, a generation
+    without rows included: the seed at the installation.
+
+    Always in one transaction, with the lock of the external copy exclusive and a lock
+    timeout of 60 s, taken before reading the last rows. A decision that needs the copy
+    takes it shared, so it is either committed before or sees the revocation. A timeout
+    raises, and nothing is recorded."""
+    inserted: list[tuple[str, bool]] = []
+    with conn.transaction():
+        conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (EXTERNAL_LOCK,))
+        status = external_status(conn)  # read after the lock
+        for generation in sorted(set(generations) | set(status)):
+            count = len(disks.get(generation, []))
+            wanted = count > 0
+            last = status.get(generation)
+            if revocations_only and not (last is True and not wanted):
+                continue
+            if not revocations_only and last is wanted:
+                continue
+            conn.execute(
+                "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+                " VALUES (%s, %s, %s)",
+                (generation, wanted, count),
+            )
+            inserted.append((generation, wanted))
+    return inserted
+
+
 def index(
     generations: Mapping[str, tuple[date, Mapping[str, ServerFile]]],
     verified: Mapping[str, list[str]] | None = None,
@@ -334,13 +392,26 @@ class Verifier:
 
     # -- the private state, always durable ----------------------------------------------
     def _load(self) -> None:
+        path = self.private / "estado.json"
         try:
-            value = durable.read_json(self.private / "estado.json")
+            value = durable.read_json(path)
+        except FileNotFoundError:
+            value = empty()
         except (OSError, ValueError):
             value = None
-        self.state = (
-            value if isinstance(value, dict) and value.get("formato") == FORMAT else empty()
-        )
+        if not (isinstance(value, dict) and value.get("formato") == FORMAT):
+            self._set_aside(path)
+            value = empty()
+        self.state = value
+
+    def _set_aside(self, path: Path) -> None:
+        """A state that cannot be read counts as empty (02 §13.1, point 4, «E4c-4b», point
+        2): no generation stays current, the revocations of the run write their ``false``,
+        and the PC verifies them again. Its bytes are kept apart for the diagnosis; if even
+        that fails, the next save replaces it."""
+        stamp = self.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        with contextlib.suppress(OSError):
+            os.replace(path, path.with_name(f"estado.ilegible-{stamp}.json"))
 
     def _save(self) -> None:
         durable.write_json(self.private / "estado.json", self.state, self.ops)
@@ -434,11 +505,25 @@ class Verifier:
                     break
                 reads -= 1
                 self._one(conn, name, generations, states, report)
-        self._prune()
-        self._save()
-        # The index again, from the saved state: what this run verified is known at once.
-        self._publish("generaciones.json", index(generations, self._verified_disks()))
-        self._announce()
+            self._prune()
+            # The order of 02 §13.1, point 4, «E4c-4b», point 2. First the revocations,
+            # committed before the state that drops them is saved: a crash never loses one,
+            # and the entries stay pending until that save, so the next run processes them
+            # again before any reconciliation. A lock not obtained stops the run here.
+            report.revoked = [
+                generation
+                for generation, _ in record_external(
+                    conn, self._verified_disks(), revocations_only=True
+                )
+            ]
+            self._save()  # with it, the entries are processed
+            # The index again, from the saved state: what this run verified is known at once.
+            self._publish("generaciones.json", index(generations, self._verified_disks()))
+            self._announce()
+            # The reconciliation: every generation as the saved state says, true or false.
+            report.recorded = record_external(
+                conn, self._verified_disks(), generations, revocations_only=False
+            )
         return report
 
     def _unchanged(self, name: str) -> bool:
@@ -557,7 +642,8 @@ class Verifier:
         for name in [n for n, e in processed.items() if e.get("por_discos")]:
             del processed[name]
 
-    def retire_disk(self, disk: str) -> None:
+    def retire_disk(self, disk: str) -> list[str]:
+        """Retires a disk; returns the generations whose external copy it revoked."""
         self._load()
         self._confirm()
         record = self.state["discos"].pop(_disk(disk), None)
@@ -586,8 +672,18 @@ class Verifier:
         # recibos/ is not: the old receipts of this very disk would admit it back. A receipt
         # sent again, even byte for byte, is read and rebuilds its pair (E4C3-18).
         self._disks_changed()
+        # Its revocations, committed before the state is saved (E4c-4b, point 2): without
+        # the lock, the retirement fails here and can be repeated.
+        with self.connect() as conn:
+            revoked = [
+                generation
+                for generation, _ in record_external(
+                    conn, self._verified_disks(), revocations_only=True
+                )
+            ]
         self._save()
         self._announce()  # its challenges are withdrawn only once that is saved
+        return revoked
 
     # -- generation receipts (E4C3-01 and its residual) ------------------------------------
     def _receipt(
@@ -827,14 +923,24 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("retirar-disco needs the identifier of the disk")
         try:
             with exclusive(BASE / "privado"):
-                verifier.retire_disk(arguments.disk)
-        except OSError as error:  # nothing saved nor published: it can be repeated
+                revoked = verifier.retire_disk(arguments.disk)
+        except (OSError, psycopg.Error) as error:  # it can be repeated
             log.error("disk_not_retired", disk=arguments.disk, error=str(error))
             return 1
+        for generation in revoked:
+            log.warning("external_copy_revoked", generation=generation)
         log.info("disk_retired", disk=arguments.disk)
         return 0
-    with exclusive(BASE / "privado"):
-        report = verifier.run()
+    try:
+        with exclusive(BASE / "privado"):
+            report = verifier.run()
+    except psycopg.Error as error:  # such as the lock of the external copy, not obtained
+        log.error("verifier_failed", error=str(error))
+        return 1
+    for generation in report.revoked:
+        log.warning("external_copy_revoked", generation=generation)
+    for generation, current in report.recorded:
+        log.info("external_copy_recorded", generation=generation, current=current)
     for generation in report.accepted:
         log.info("receipt_accepted", generation=generation)
     for generation in report.verified:

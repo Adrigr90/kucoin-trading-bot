@@ -4,6 +4,7 @@ points 2, 4 and 7): a fake catalog stands for the three queries of the verifier.
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import hashlib
 import json
@@ -12,10 +13,12 @@ import sys
 import time
 import types
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 
 from kbot.archive import externo
@@ -38,6 +41,12 @@ class FakeConn:
         self.generations: dict[str, tuple[date, dict[str, bytes]]] = {GENERATION: (DAY, files)}
         self.states: dict[str, set[str]] = {GENERATION: {"archivado_local"}}
         self.inserted: list[tuple[str, str]] = []
+        # market.archive_external_status in order of id, and what touches it (E4c-4b).
+        self.status: list[tuple[str, bool, int]] = []
+        self.pending: list[tuple[str, bool, int]] = []
+        self.events: list[str] = []
+        self.lock_fails = False
+        self.in_transaction = False
 
     def execute(self, query: str, params: tuple[Any, ...] = ()) -> Any:
         if query.startswith("SELECT g.generation_id, g.day"):
@@ -55,7 +64,39 @@ class FakeConn:
             self.states.setdefault(generation, set()).add(state)
             self.inserted.append((generation, state))
             return _Rows([])
+        if query.startswith("SET LOCAL lock_timeout"):
+            assert self.in_transaction and query.endswith("'60s'"), query
+            return _Rows([])
+        if query.startswith("SELECT pg_advisory_xact_lock("):
+            assert self.in_transaction and params == (9302,), (query, params)
+            if self.lock_fails:
+                raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+            self.events.append("lock")
+            return _Rows([])
+        if query.startswith("SELECT DISTINCT ON (generation_id) generation_id, vigente"):
+            assert self.in_transaction and self.events[-1:] == ["lock"], self.events
+            last: dict[str, bool] = {}
+            for generation, current, _ in self.status:
+                last[generation] = current
+            return _Rows(sorted(last.items()))
+        if query.startswith("INSERT INTO market.archive_external_status"):
+            assert self.in_transaction, query
+            generation, current, disks = params
+            self.pending.append((generation, current, disks))
+            return _Rows([])
         raise AssertionError(query)
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Its inserts are visible only once it commits."""
+        assert not self.in_transaction
+        self.in_transaction, self.pending = True, []
+        try:
+            yield
+            self.status.extend(self.pending)
+            self.events.extend(f"{'true' if c else 'false'} {g}" for g, c, _ in self.pending)
+        finally:
+            self.in_transaction, self.pending = False, []
 
     def __enter__(self) -> FakeConn:
         return self

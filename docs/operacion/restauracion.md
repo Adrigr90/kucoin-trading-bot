@@ -93,7 +93,7 @@ Esto **no se ha ensayado**. Es el plan para un servidor nuevo, y lo hago yo con 
 2. Las copias desde el cubo de Oracle (`copias/`) o desde el disco externo (`E:\kbot\copias`):
    - la copia caliente completa más reciente;
    - las copias de día que fija;
-   - la última de objetos globales.
+   - la última de objetos globales. Tiene que ser posterior a la instalación de la versión con la que se hizo la copia caliente, porque esa versión puede traer roles nuevos. Si es anterior, el paso 1 lo dice y para (E4C4-31). Una copia caliente de una versión anterior se restaura con los roles y permisos de su versión, que el repositorio guarda en `sql/historico/`.
 
    El archivo de Parquet viene del disco externo (`E:\kbot\archivo`).
 3. Sin el servidor no hay registro. Cada copia se comprueba con su manifiesto, que lleva el mismo SHA-256 en claro que tenía el registro, y con el SHA-256 cifrado del cubo o del disco.

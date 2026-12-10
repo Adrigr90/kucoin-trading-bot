@@ -11,9 +11,10 @@ compromised ``kbot_archive`` can call ``make_eligible`` with whatever it likes (
 Hot copies (with or without a usable listing, so with or without class 1) and copies before
 an update are made; a copy can die after its number, lose the end of its run, or have its
 publication lost after the base ended it ``publicada``. The server deletes its day copy and
-the bucket its own; the retirement runs. On the verifier: its save fails, its state is lost
-or has its marker but not its structure (E4C4-32), entries that sort before the receipts
-fill its reads (E4C4-30), and its lock is not obtained.
+the bucket its own, whose ``DELETE`` can be lost until the next cycle; the retirement runs.
+On the verifier: its save fails, its state is lost or has its marker but not its structure
+(E4C4-32), entries that sort before the receipts fill its reads (E4C4-30), and its lock is
+not obtained.
 
 **What is real and what is not.** The verifier (``kbot.archive.externo.Verifier``, with its
 durable state, its public files and the files of the PCs), the eligibility
@@ -38,7 +39,8 @@ decided:
 - **I1:** every copy published and kept restores complete with what still exists: each day
   it leaves out by class 1 has its day copy on the server or in the bucket, or the Parquet of
   the generation it fixes whole on the server or entire on a disk; each day it leaves out by
-  class 2, that Parquet.
+  class 2, that Parquet. It leaves out each day once, and lists the days retired before it
+  only as retired (E4C4-21): their partitions no longer exist.
 - **I2:** a day is retired only with the result its proof names in place, authentic by the
   model's record, with the bytes the proof keeps and crediting that day from the Parquet of
   that generation; that Parquet whole on the server; and the external copy current.
@@ -58,8 +60,12 @@ a disk in use becomes current again (the recovery).
 
 The random sequences rarely reach some orders, so fixed traces of the same machine go with
 them: the two counterexamples of E4C4-30, the one of E4C4-32, a proof lost, rewritten or
-with its Parquet damaged before the retirement, a compromised ``make_eligible``, the two
-generations, the lost ends of the copies, and the whole sequence.
+with its Parquet damaged before the retirement, a compromised ``make_eligible`` (with a
+result that does not exist, and with one in place that does not credit the generation), the
+two generations, the lost ends of the copies, a copy while a ``DELETE`` of the bucket is
+pending, a copy by class 1 before the day has a generation, a retired day whose day copy is
+still in the bucket, and the whole sequence. The
+mutants of the code against this model, and what kills each, are in 02 (E4C4-36).
 """
 
 from __future__ import annotations
@@ -359,6 +365,7 @@ class Joint(RuleBasedStateMachine):
         self.kept: list[local.Copy] = []  # the copies published, all kept
         self.intentions_seen = 0
         self.bucket_intention_at: int | None = None
+        self.bucket_pending: Any = None  # an intention whose DELETE was lost
         self.copy_fault = "none"
         self.verifier_fault = "none"
 
@@ -522,6 +529,9 @@ class Joint(RuleBasedStateMachine):
             return
         finally:
             self.s.ops, self.base.lock_fails = Fast(), False
+        if fault == "junk":  # its reads went to the junk, which sorts first: nothing else read
+            self._rows(rows)
+            return
         for disk, (generation, right) in self.receipt.items():
             if right:
                 self.valid[disk, generation] = self.tick
@@ -705,13 +715,20 @@ class Joint(RuleBasedStateMachine):
                 f"{generation}: {proof} is not an authentic result crediting it",
             )
 
-    def compromised_call(self, generation: str) -> None:
-        """kbot_archive calls the function with a result that does not exist (point 3)."""
+    def compromised_call(self, generation: str, which: int | None = None) -> None:
+        """kbot_archive calls the function with whatever it likes (point 3): a result that
+        does not exist, or, with ``which``, a result file in place with its own bytes, of
+        any kind and any generation."""
         if generation not in self.made:
             return
+        result, digest = "falso", "0" * 64
+        names = sorted(p.name for p in self.results.glob("*.json"))
+        if which is not None and names:
+            name = names[which % len(names)]
+            result, digest = name[: -len(".json")], sha((self.results / name).read_bytes())
         with contextlib.suppress(psycopg.errors.RaiseException):
             self.base.execute(
-                "SELECT market.make_eligible(%s, %s, %s)", (generation, "falso", "0" * 64)
+                "SELECT market.make_eligible(%s, %s, %s)", (generation, result, digest)
             )
 
     # -- the copies, the deletions and the retirement --------------------------------------
@@ -732,6 +749,7 @@ class Joint(RuleBasedStateMachine):
     def copy(self, kind: str, fault: str) -> None:
         self.copy_fault = fault
         current = set(self.base.current_generations())
+        retired = {day.isoformat() for day in self.base.retired()}
 
         def dies() -> None:
             raise local.BackupError("the dump dies")
@@ -751,6 +769,16 @@ class Joint(RuleBasedStateMachine):
             return  # this hour's copy fails; the next one marks its run fallida
         finally:
             self.copy_fault = "none"
+        # A retired day has no partitions: the copy lists it only as retired (E4C4-21), and
+        # each day it leaves out, once.
+        excluded = [entry["dia"] for entry in made.manifest["dias_excluidos"]]
+        listed = {entry["dia"] for entry in made.manifest["dias_retirados"]}
+        check(
+            len(set(excluded)) == len(excluded) and not set(excluded) & retired,
+            "I1",
+            f"{made.path.name}: leaves out {excluded}, with {sorted(retired)} retired",
+        )
+        check(listed == retired, "I1", f"{made.path.name}: lists {listed} as retired")
         for entry in made.manifest["dias_excluidos"]:
             if entry["copia_de_dia"] is None:
                 check(
@@ -773,10 +801,17 @@ class Joint(RuleBasedStateMachine):
         eligible, current = local.server_knowledge("base")
         local.day_copies_retention(self.copies, self.base.server, eligible, current)
 
-    def bucket_retention(self) -> None:
+    def bucket_retention(self, delete: bool = True) -> None:
         """What kbot-upload decides for the day copy of the bucket (its own model is
         tests/unit/upload/test_borrados_model.py): its backups among the copies, all
-        current, and the authorization of the base."""
+        current, and the authorization of the base. Without ``delete`` the ``DELETE`` is
+        lost: the intention stays pending, with the objects still in the bucket, and the
+        next cycle deletes them first."""
+        if self.bucket_pending is not None:
+            self.in_bucket = False
+            self.base.bucket.end(self.bucket_pending, "borrada")
+            self.bucket_pending = None
+            return
         if not self.in_bucket:
             return
         summaries = [
@@ -793,8 +828,11 @@ class Joint(RuleBasedStateMachine):
         )
         if intention is not None:
             self.bucket_intention_at = self.t
-            self.in_bucket = False
-            self.base.bucket.end(intention, "borrada")
+            if delete:
+                self.in_bucket = False
+                self.base.bucket.end(intention, "borrada")
+            else:
+                self.bucket_pending = intention
 
     def retire(self) -> None:
         before = self.base.retired()
@@ -951,9 +989,9 @@ class Joint(RuleBasedStateMachine):
     def the_eligibility(self, with_the_verifier: bool) -> None:
         self.act(self.eligibility, with_the_verifier)
 
-    @rule(k=st.integers(0, 2))
-    def a_compromised_call(self, k: int) -> None:
-        self.act(self.compromised_call, GENERATIONS[k])
+    @rule(k=st.integers(0, 2), which=st.none() | st.integers(0, 5))
+    def a_compromised_call(self, k: int, which: int | None = None) -> None:
+        self.act(self.compromised_call, GENERATIONS[k], which)
 
     @rule(kind=st.sampled_from(["caliente", "previa"]), fault=st.sampled_from(COPY_FAULTS))
     def a_copy(self, kind: str, fault: str) -> None:
@@ -967,9 +1005,9 @@ class Joint(RuleBasedStateMachine):
     def the_server_retention(self) -> None:
         self.act(self.server_retention)
 
-    @rule()
-    def the_bucket_retention(self) -> None:
-        self.act(self.bucket_retention)
+    @rule(delete=st.booleans())
+    def the_bucket_retention(self, delete: bool = True) -> None:
+        self.act(self.bucket_retention, delete)
 
     @rule()
     def the_retirement(self) -> None:
@@ -1058,6 +1096,13 @@ TRACES = {
         ("the_bucket_retention", ()),
         ("the_retirement", ()),
     ],
+    # Point 3: a result in place with its own bytes, authentic, that loads D from its day copy.
+    "a compromised call with a result that does not credit it retires nothing": [
+        *PROVE_G1,
+        ("a_result", (0, "day_copy")),
+        ("a_compromised_call", (0, 0)),
+        ("the_retirement", ()),
+    ],
     "two generations, the first revoked": [
         *ACCREDIT_G1,
         ("a_copy", ("caliente", "none")),
@@ -1088,11 +1133,31 @@ TRACES = {
         ("a_copy", ("caliente", "none")),
         ("the_server_retention", ()),
     ],
+    # E4C4-28: the DELETE is lost, so the day copy is still in the bucket and listed; then
+    # G1 is revoked, so D is no longer left out by class 2 and class 1 is on offer.
     "a copy after the intention of the bucket": [
         *ACCREDIT_G1,
         ("a_copy", ("caliente", "none")),
+        ("the_bucket_retention", (False,)),
+        ("a_retirement_of_a_disk", (DISK, False)),
+        ("a_copy", ("caliente", "none")),
         ("the_bucket_retention", ()),
         ("a_copy", ("caliente", "none")),
+    ],
+    # E4C4-25: the first copy leaves D out by class 1 before D has a generation.
+    "a copy by class 1 without a generation keeps the day copy": [
+        ("a_copy", ("caliente", "none")),
+        *ACCREDIT_G1,
+        ("a_copy", ("caliente", "none")),
+        ("the_server_retention", ()),
+        ("the_bucket_retention", ()),
+    ],
+    # E4C4-21: retired while its day copy is still in the bucket.
+    "a retired day is only retired in the copies": [
+        *ACCREDIT_G1,
+        ("the_retirement", ()),
+        ("a_copy", ("caliente", "none")),
+        ("a_copy", ("previa", "none")),
     ],
     "the whole sequence": [
         *ACCREDIT_G1,
@@ -1118,3 +1183,13 @@ def test_the_traces(name: str) -> None:
             assert machine.base.retired() == {}
         if name == "two generations, the first revoked":
             assert machine.base.retired() == {D: G2}
+        if name == "a copy by class 1 without a generation keeps the day copy":
+            first = machine.kept[0].manifest["dias_excluidos"]
+            assert [(e["dia"], e["generacion"]) for e in first] == [(D.isoformat(), None)]
+            assert machine.in_bucket and (machine.copies / DAY_COPY).exists()
+        if name == "a retired day is only retired in the copies":
+            assert machine.base.retired() == {D: G1} and machine.in_bucket
+            assert machine.kept[-2].manifest["clase"] == "caliente"
+        if name == "a copy after the intention of the bucket":
+            assert machine.bucket_intention_at is not None and not machine.in_bucket
+            assert len(machine.kept) == 3 and machine.kept[1].manifest["dias_excluidos"] == []

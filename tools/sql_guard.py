@@ -54,14 +54,18 @@ DATABASE_PRIVILEGES = frozenset({"connect"})
 SCHEMA_PRIVILEGES = grant_policy.SCHEMA_PRIVILEGES
 # Services never get UPDATE or DELETE directly (02 §8); changes go through functions.
 TABLE_PRIVILEGES = grant_policy.TABLE_PRIVILEGES
-INSERT_TARGETS = frozenset({("config", "risk_limits")})
+# F5-E1b: the rules of the templates, loaded by migration 0006 (02 §5.8.6).
+INSERT_TARGETS = frozenset({("config", "risk_limits"), ("ledger", "template_rules")})
 
 # Table definitions: what a CREATE TABLE may contain. Anything else is rejected until a
 # reviewed change adds it.
 COLUMN_TYPES = frozenset(
     {"int2", "int4", "int8", "numeric", "text", "bool", "timestamptz", "date", "uuid", "jsonb"}
 )
-EXPRESSION_OPERATORS = frozenset({"=", "<>", "<", ">", "<=", ">=", "~", "+", "-", "*", "/"})
+# F5-E1b: || builds the canonical key of a ledger account in its CHECK (02 §5.8.6).
+EXPRESSION_OPERATORS = frozenset(
+    {"=", "<>", "<", ">", "<=", ">=", "~", "+", "-", "*", "/", "||"}
+)
 EXPRESSION_KINDS = frozenset(
     {
         A_Expr_Kind.AEXPR_OP,
@@ -99,11 +103,22 @@ CHECK_CALLS: Mapping[tuple[str, ...], frozenset[str]] = {
     ("date_trunc",): frozenset({"minute", "day"}),
     ("pg_catalog", "timezone"): frozenset({"UTC"}),
 }
+# F5-E1b: functions a CHECK may call with one plain column, immutable: the scale of an
+# amount of the ledger, at most 18 decimals (02 §5.8.6).
+COLUMN_CALLS = frozenset({"min_scale"})
 DEFINER_FUNCTIONS = frozenset(grant_policy.DEFINER_FUNCTIONS)
+# By the schema of the function: those of the ledger also read the paper accounts (F5-E1b).
 DEFINER_SETTINGS = {
-    "search_path": ("market", "pg_temp"),
-    "timezone": ("UTC",),
-    "lock_timeout": ("5s",),
+    "market": {
+        "search_path": ("market", "pg_temp"),
+        "timezone": ("UTC",),
+        "lock_timeout": ("5s",),
+    },
+    "ledger": {
+        "search_path": ("ledger", "trading", "pg_temp"),
+        "timezone": ("UTC",),
+        "lock_timeout": ("5s",),
+    },
 }
 # The only statements a SECURITY DEFINER function may build, always with format() and its
 # %I and %L: create a day's partition, seal it, count it, detach it and drop it.
@@ -128,17 +143,65 @@ DEFINER_INSERTS = frozenset(
         ("market", "backup_run_ends"),
         ("market", "day_copy_deletions"),
         ("market", "day_copy_deletion_ends"),
+        # F5-E1b (02 §5.8.6): ledger.post_event writes the event and its group.
+        ("ledger", "events"),
+        ("ledger", "journal"),
+        ("ledger", "postings"),
+        ("ledger", "accounts"),
+        ("ledger", "closures"),
     }
 )
 # The advisory locks a SECURITY DEFINER function may take, always of transaction: exclusive,
 # and shared since E4c-4b (the lock of the external copy and the one of the day copies).
 ADVISORY_LOCKS = frozenset({"pg_advisory_xact_lock", "pg_advisory_xact_lock_shared"})
-# E4c-4b: the one trigger, which keeps the row elegible_para_exclusion_backup for the
-# generations with their proof (02 §13.1, point 4, point 3).
-TRIGGERS = {
-    ("market", "archive_generation_states", "archive_generation_states_prueba"): (
-        grant_policy.REQUIRE_PROOF
+# The bits of CreateTrigStmt (PostgreSQL's TRIGGER_TYPE_*).
+BEFORE, AFTER = 1 << 1, 0
+INSERT, DELETE, UPDATE, TRUNCATE = 1 << 2, 1 << 3, 1 << 4, 1 << 5
+
+
+@dataclass(frozen=True)
+class TriggerSpec:
+    function: str
+    timing: int
+    events: int
+    row: bool
+    deferred: bool = False  # a CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED
+
+
+def _schema_table(name: str) -> tuple[str, str]:
+    schema, table = name.split(".", 1)
+    return schema, table
+
+
+# E4c-4b: the trigger that keeps the row elegible_para_exclusion_backup for the generations
+# with their proof (02 §13.1, point 4, point 3). F5-E1b (02 §5.8.6): the ledger and the paper
+# accounts are insert-only, a posting to a closed account is rejected, and every part of a
+# group queues the deferred check of its whole group (F5E1-14).
+TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
+    ("market", "archive_generation_states", "archive_generation_states_prueba"): TriggerSpec(
+        grant_policy.REQUIRE_PROOF, BEFORE, INSERT, row=True
     ),
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_solo_insercion"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, UPDATE | DELETE, row=True
+        )
+        for name in grant_policy.LEDGER_INSERT_ONLY
+    },
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_sin_vaciado"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, TRUNCATE, row=False
+        )
+        for name in grant_policy.LEDGER_INSERT_ONLY
+    },
+    ("ledger", "postings", "postings_cuenta_cerrada"): TriggerSpec(
+        grant_policy.REJECT_CLOSED, BEFORE, INSERT, row=True
+    ),
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_grupo"): TriggerSpec(
+            grant_policy.CHECK_GROUP, AFTER, INSERT, row=True, deferred=True
+        )
+        for name in grant_policy.LEDGER_GROUP_PARTS
+    },
 }
 # Column types of the regprocedure signature, as PostgreSQL writes them.
 SIGNATURE_TYPES = {"int8": "bigint", "int4": "integer", "int2": "smallint", "bool": "boolean"}
@@ -226,12 +289,22 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
             "AlterTableStmt": _check_empty,
             "DropStmt": _drop_partitioned,
         }
+    owned = {name for name, where in grant_policy.FUNCTION_OWNED.items() if where == source}
+    if owned:
+        allowed |= {
+            "VariableSetStmt": _role_switch,
+            "AlterOwnerStmt": lambda stmt: _give_to_function_owner(stmt, owned),
+        }
     problems = _check_statements(text, source, allowed)
     try:
         statements = parse_sql(text)
     except ParseError:
         return problems  # already reported
-    return problems + _check_definer_functions(text, statements, source)
+    return (
+        problems
+        + _check_definer_functions(text, statements, source)
+        + _ownership_sequence(statements, source, owned)
+    )
 
 
 def check_migration_module(text: str, source: str) -> list[Violation]:
@@ -492,7 +565,9 @@ def _constraint(constraint: pg.Constraint) -> list[str]:
     if kind == ConstrType.CONSTR_DEFAULT:
         return _expression(constraint.raw_expr, "DEFAULT", DEFAULT_FUNCTIONS)
     if kind == ConstrType.CONSTR_CHECK:
-        return _expression(constraint.raw_expr, "CHECK", frozenset(), CHECK_CALLS)
+        return _expression(
+            constraint.raw_expr, "CHECK", frozenset(), CHECK_CALLS, column_calls=COLUMN_CALLS
+        )
     if kind == ConstrType.CONSTR_IDENTITY:
         # E4c-4b: an id that orders an insert-only table, GENERATED BY DEFAULT AS IDENTITY
         # with no sequence options, so that its functions can take the next value themselves.
@@ -522,9 +597,11 @@ def _expression(
     context: str,
     functions: frozenset[str],
     calls: Mapping[tuple[str, ...], frozenset[str]] | None = None,
+    column_calls: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Check a CHECK or DEFAULT expression against a whitelist of node kinds. ``functions``
-    may be called without arguments; ``calls`` with two, the first a constant of its set."""
+    may be called without arguments; ``calls`` with two, the first a constant of its set;
+    ``column_calls`` with one plain column."""
     problems: list[str] = []
     calls = calls or {}
 
@@ -565,7 +642,14 @@ def _expression(
                 or item.func_variadic
             )
             constants = calls.get(parts)
-            if constants is not None and not modifiers and len(item.args or ()) == 2:
+            if (
+                name in column_calls
+                and not modifiers
+                and len(item.args or ()) == 1
+                and isinstance(item.args[0], pg.ColumnRef)
+            ):
+                visit(item.args[0])
+            elif constants is not None and not modifiers and len(item.args or ()) == 2:
                 first = item.args[0]
                 if (
                     isinstance(first, pg.A_Const)
@@ -593,7 +677,7 @@ def _grant_in_database(stmt: pg.GrantStmt) -> list[str]:
                 if schema not in PROJECT_SCHEMAS:
                     problems.append(f"grants only on project schemas: {schema}")
     elif stmt.objtype == ObjectType.OBJECT_TABLE:
-        problems = _grant_common(stmt, TABLE_PRIVILEGES)
+        problems = _grant_common(stmt, TABLE_PRIVILEGES, grant_policy.COLUMN_PRIVILEGES)
         targets = []
         for obj in stmt.objects or ():
             schema = getattr(obj, "schemaname", None)
@@ -621,16 +705,32 @@ def _grants_outside_the_matrix(stmt: pg.GrantStmt, targets: list[tuple[str, str]
     problems: list[str] = []
     for privilege in stmt.privileges or ():
         for kind, target in targets:
+            # A column-level privilege is one grant per column (F5-E1b, 02 §5.8.6).
+            objects = (
+                [
+                    (grant_policy.COLUMN, f"{target}.{_string_value(column)}")
+                    for column in privilege.cols or ()
+                ]
+                if privilege.cols
+                else [(kind, target)]
+            )
             for grantee in stmt.grantees or ():
-                grant = Grant(str(_role_name(grantee)), privilege.priv_name, kind, target)
-                if grant in ALLOWED_GRANTS:
-                    continue
-                reason = section_9_conflict(grant) or "not in the role matrix (grant_policy.py)"
-                problems.append(f"grant not allowed: {grant}: {reason}")
+                for object_kind, name in objects:
+                    grant = Grant(str(_role_name(grantee)), privilege.priv_name, object_kind, name)
+                    if grant in ALLOWED_GRANTS:
+                        continue
+                    reason = (
+                        section_9_conflict(grant) or "not in the role matrix (grant_policy.py)"
+                    )
+                    problems.append(f"grant not allowed: {grant}: {reason}")
     return problems
 
 
-def _grant_common(stmt: pg.GrantStmt, allowed_privileges: frozenset[str]) -> list[str]:
+def _grant_common(
+    stmt: pg.GrantStmt,
+    allowed_privileges: frozenset[str],
+    column_privileges: frozenset[str] = frozenset(),
+) -> list[str]:
     problems: list[str] = []
     if stmt.targtype != GrantTargetType.ACL_TARGET_OBJECT:
         problems.append("grants must name each object (no ALL ... IN SCHEMA)")
@@ -642,14 +742,15 @@ def _grant_common(stmt: pg.GrantStmt, allowed_privileges: frozenset[str]) -> lis
         problems.append("GRANT ALL is not allowed; name each privilege")
     else:
         for privilege in stmt.privileges:
-            if privilege.priv_name not in allowed_privileges:
-                problems.append(f"privilege not allowed: {privilege.priv_name}")
             if privilege.cols:
-                problems.append("column-level grants are not allowed")
+                if privilege.priv_name not in column_privileges:
+                    problems.append("column-level grants are not allowed")
+            elif privilege.priv_name not in allowed_privileges:
+                problems.append(f"privilege not allowed: {privilege.priv_name}")
     for grantee in stmt.grantees or ():
         if grantee.roletype == RoleSpecType.ROLESPEC_PUBLIC:
             problems.append("nothing is granted to PUBLIC")
-        elif _role_name(grantee) not in LOGIN_ROLES:
+        elif _role_name(grantee) not in LOGIN_ROLES and _role_name(grantee) != roles.FUNCTION_OWNER:
             problems.append(f"grantee not allowed: {_role_name(grantee)}")
     return problems
 
@@ -757,20 +858,105 @@ def _drop_functions(stmt: pg.DropStmt, dropped: set[str]) -> list[str]:
 
 
 def _create_trigger(stmt: pg.CreateTrigStmt) -> list[str]:
-    """Only the triggers of TRIGGERS: BEFORE INSERT, FOR EACH ROW, with their function and
-    no condition, columns, transition tables or arguments."""
+    """Only the triggers of TRIGGERS, each with its function, its moment, its events and its
+    level; only the deferred check of the group is a CONSTRAINT TRIGGER, and it is DEFERRABLE
+    INITIALLY DEFERRED. No condition, columns, transition tables or arguments."""
     key = (stmt.relation.schemaname, stmt.relation.relname, stmt.trigname)
     function = _function_signature(stmt.funcname, ())
+    spec = TRIGGERS.get(key)
+    if spec is None or spec.function != function:
+        return [f"trigger not allowed: {key} -> {function}"]
     problems = []
-    if TRIGGERS.get(key) != function:
-        problems.append(f"trigger not allowed: {key} -> {function}")
-    before, insert = 1 << 1, 1 << 2  # TRIGGER_TYPE_BEFORE, TRIGGER_TYPE_INSERT
-    if not stmt.row or stmt.timing != before or stmt.events != insert:
-        problems.append("a trigger is BEFORE INSERT ... FOR EACH ROW")
-    if stmt.replace or stmt.isconstraint or stmt.whenClause or stmt.columns or stmt.args:
-        problems.append("a trigger has no OR REPLACE, CONSTRAINT, WHEN, columns or arguments")
+    if stmt.timing != spec.timing or stmt.events != spec.events or bool(stmt.row) != spec.row:
+        problems.append(f"{key[2]}: a trigger has exactly the moment, events and level of {spec}")
+    if bool(stmt.isconstraint) != spec.deferred or (
+        spec.deferred and not (stmt.deferrable and stmt.initdeferred)
+    ):
+        problems.append(f"{key[2]}: only the check of the group is deferred, and always is")
+    if stmt.replace or stmt.whenClause or stmt.columns or stmt.args or stmt.constrrel:
+        problems.append("a trigger has no OR REPLACE, WHEN, columns, FROM or arguments")
     if stmt.transitionRels:
         problems.append("a trigger has no transition tables")
+    return problems
+
+
+# --- the owner of the functions of kbot_fn_owner (F5-E1b, 02 §5.8.6) ----------------------
+
+
+def _is_role_switch(stmt: object, *, reset: bool) -> bool:
+    if not isinstance(stmt, pg.VariableSetStmt) or stmt.name != "role" or stmt.is_local:
+        return False
+    if reset:
+        return stmt.kind == VariableSetKind.VAR_RESET
+    values = [_string_value(getattr(arg, "val", None)) for arg in stmt.args or ()]
+    return stmt.kind == VariableSetKind.VAR_SET_VALUE and values == [roles.OWNER]
+
+
+def _role_switch(stmt: pg.VariableSetStmt) -> list[str]:
+    if _is_role_switch(stmt, reset=True) or _is_role_switch(stmt, reset=False):
+        return []
+    return ["only RESET ROLE and SET ROLE kbot_owner, around ALTER FUNCTION ... OWNER TO"]
+
+
+def _give_to_function_owner(stmt: pg.AlterOwnerStmt, owned: set[str]) -> list[str]:
+    target = stmt.object
+    if stmt.objectType != ObjectType.OBJECT_FUNCTION or not isinstance(target, pg.ObjectWithArgs):
+        return ["ALTER ... OWNER only of a function"]
+    signature = _function_signature(target.objname, target.objargs)
+    problems = []
+    if signature not in owned:
+        problems.append(f"{signature} is not given to kbot_fn_owner by this migration")
+    if _role_name(stmt.newowner) != roles.FUNCTION_OWNER:
+        problems.append(f"{signature}: its owner can only be kbot_fn_owner")
+    return problems
+
+
+def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[Violation]:
+    """Each function of FUNCTION_OWNED of this migration is created, revoked from PUBLIC and
+    then given to kbot_fn_owner exactly once, between RESET ROLE and SET ROLE kbot_owner; the
+    role changes nothing else. Elsewhere the whitelist already rejects both statements."""
+    if not owned:
+        return []
+    items = [raw.stmt for raw in statements]
+    problems: list[Violation] = []
+    given: dict[str, int] = {}
+    revoked: dict[str, int] = {}
+    for number, stmt in enumerate(items, start=1):
+        if (
+            isinstance(stmt, pg.GrantStmt)
+            and not stmt.is_grant
+            and stmt.objtype == ObjectType.OBJECT_FUNCTION
+            and any(g.roletype == RoleSpecType.ROLESPEC_PUBLIC for g in stmt.grantees or ())
+        ):
+            for obj in stmt.objects or ():
+                revoked.setdefault(_function_signature(obj.objname, obj.objargs), number)
+        if isinstance(stmt, pg.AlterOwnerStmt) and isinstance(stmt.object, pg.ObjectWithArgs):
+            signature = _function_signature(stmt.object.objname, stmt.object.objargs)
+            if signature in given:
+                problems.append(Violation(source, number, f"{signature} is given twice"))
+            given[signature] = number
+            before = items[number - 2] if number >= 2 else None
+            after = items[number] if number < len(items) else None
+            if not (
+                _is_role_switch(before, reset=True) and _is_role_switch(after, reset=False)
+            ):
+                problems.append(
+                    Violation(
+                        source, number, "ALTER ... OWNER goes between RESET ROLE and SET ROLE"
+                    )
+                )
+            if revoked.get(signature, number) >= number:
+                problems.append(
+                    Violation(source, number, f"{signature}: REVOKE FROM PUBLIC goes first")
+                )
+        elif isinstance(stmt, pg.VariableSetStmt):
+            neighbours = items[max(0, number - 2) : number + 1]
+            if not any(isinstance(item, pg.AlterOwnerStmt) for item in neighbours):
+                problems.append(
+                    Violation(source, number, "a change of role only around ALTER ... OWNER")
+                )
+    for signature in sorted(owned - set(given)):
+        problems.append(Violation(source, 0, f"{signature} is not given to kbot_fn_owner"))
     return problems
 
 
@@ -840,8 +1026,9 @@ def _create_function(stmt: pg.CreateFunctionStmt, signature: str, statement: str
         problems.append(f"{signature}: LANGUAGE plpgsql only")
     if security is not True:
         problems.append(f"{signature}: must be SECURITY DEFINER")
-    if settings != DEFINER_SETTINGS:
-        problems.append(f"{signature}: its SET must be exactly {DEFINER_SETTINGS}")
+    expected = DEFINER_SETTINGS.get(signature.split(".", 1)[0])
+    if settings != expected:
+        problems.append(f"{signature}: its SET must be exactly {expected}")
     body = next((option.arg for option in stmt.options or () if option.defname == "as"), None)
     source = _string_value(body[0]) if isinstance(body, tuple) and body else None
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest() if source is not None else None

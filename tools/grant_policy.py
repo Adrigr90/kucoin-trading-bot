@@ -22,10 +22,13 @@ from kbot.db import roles
 SCHEMA = "schema"
 TABLE = "table"
 FUNCTION = "function"
+# F5-E1b: one column of one table, as "schema.table.column" (02 §5.8.6).
+COLUMN = "column"
 
 SCHEMA_PRIVILEGES = frozenset({"usage"})
 TABLE_PRIVILEGES = frozenset({"select", "insert"})
 FUNCTION_PRIVILEGES = frozenset({"execute"})
+COLUMN_PRIVILEGES = frozenset({"update"})
 
 
 @dataclass(frozen=True, order=True)
@@ -135,6 +138,45 @@ DEFINER_FUNCTIONS = (
     PENDING_DELETIONS,
     HAS_INTENT,
 )
+# Phase 5, stage F5-E1b (02 §5.8.6): the ledger. Its one writer is ledger.post_event, owned
+# by kbot_fn_owner (F5E1-07), which nobody executes in F5-E1; the three trigger functions keep
+# it insert-only, reject a posting to a closed account and check the whole group at commit.
+# No service role has anything on these tables.
+LEDGER_WRITTEN = (
+    "ledger.events",
+    "ledger.journal",
+    "ledger.postings",
+    "ledger.accounts",
+    "ledger.closures",
+)
+LEDGER_READ = ("ledger.template_rules", "trading.paper_accounts")
+LEDGER_INSERT_ONLY = ("trading.paper_accounts", *LEDGER_WRITTEN, "ledger.template_rules")
+# The tables whose every new row queues the deferred check of the group of its event (F5E1-14).
+LEDGER_GROUP_PARTS = ("ledger.events", "ledger.journal", "ledger.postings", "ledger.closures")
+# SELECT ... FOR UPDATE requires UPDATE on at least one column; the trigger of the table
+# rejects any UPDATE.
+LOCK_COLUMN = "trading.paper_accounts.name"
+POST_EVENT = "ledger.post_event(bigint,jsonb)"
+FORBID_CHANGE = "ledger.forbid_change()"
+REJECT_CLOSED = "ledger.reject_closed_posting()"
+CHECK_GROUP = "ledger.check_group()"
+LEDGER_FUNCTIONS = (FORBID_CHANGE, REJECT_CLOSED, CHECK_GROUP, POST_EVENT)
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *LEDGER_FUNCTIONS)
+# The functions given to kbot_fn_owner, each by the one migration that may do it.
+FUNCTION_OWNED = {POST_EVENT: "migrations/versions/0006_ledger.sql"}
+# Exactly what ledger.post_event needs (F5E1-07): nothing in config nor in other schemas, no
+# CREATE and no other function. Its EXECUTE is the one of the owner of the function.
+FUNCTION_OWNER_GRANTS: frozenset[Grant] = frozenset(
+    {
+        Grant(roles.FUNCTION_OWNER, "usage", SCHEMA, "ledger"),
+        Grant(roles.FUNCTION_OWNER, "usage", SCHEMA, "trading"),
+        *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in LEDGER_WRITTEN),
+        *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in LEDGER_WRITTEN),
+        *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in LEDGER_READ),
+        Grant(roles.FUNCTION_OWNER, "update", COLUMN, LOCK_COLUMN),
+        Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, POST_EVENT),
+    }
+)
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
 DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
@@ -202,6 +244,8 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_strategy", "usage", SCHEMA, s) for s in ("market", "trading", "config")),
         *(Grant("kbot_strategy", "select", TABLE, table) for table in STRATEGY_READS),
         Grant("kbot_strategy", "insert", TABLE, "trading.signals"),
+        # The ledger (02 §5.8.6): only the owner of ledger.post_event.
+        *FUNCTION_OWNER_GRANTS,
     }
 )
 
@@ -227,8 +271,16 @@ def section_9_conflict(grant: Grant) -> str | None:
     schema = grant.target.split(".", 1)[0]
     writes = grant.kind == TABLE and grant.privilege != "select"
 
+    if grant.role == roles.FUNCTION_OWNER:
+        if grant in FUNCTION_OWNER_GRANTS:
+            return None
+        return "kbot_fn_owner has only what ledger.post_event needs (02 §5.8.6, F5E1-07)"
     if grant.role not in roles.LOGIN_ROLES:
         return f"{grant.role} is not a login role and receives no grants"
+    if grant.kind == COLUMN:
+        return f"{grant.role} has no privilege on a column (02 §5.8.6)"
+    if writes and (schema == "ledger" or grant.target in LEDGER_READ):
+        return "only ledger.post_event writes the ledger and the paper accounts (02 §5.8.6)"
     if grant.kind == FUNCTION and grant.target not in EXECUTABLE.get(grant.role, frozenset()):
         if grant.role == roles.ARCHIVE and grant.target == RETIRE_DAY:
             return "kbot_archive cannot retire: only kbot_retire does (E4C4-19)"
@@ -284,7 +336,11 @@ def check_policy(grants: Iterable[Grant] = ALLOWED_GRANTS) -> list[str]:
             grant.privilege not in FUNCTION_PRIVILEGES or grant.target not in DEFINER_FUNCTIONS
         ):
             problems.append(f"{grant}: malformed function grant")
-        elif grant.kind not in {SCHEMA, TABLE, FUNCTION}:
+        elif grant.kind == COLUMN and (
+            grant.privilege not in COLUMN_PRIVILEGES or grant.target.count(".") != 2
+        ):
+            problems.append(f"{grant}: malformed column grant")
+        elif grant.kind not in {SCHEMA, TABLE, FUNCTION, COLUMN}:
             problems.append(f"{grant}: unknown object kind")
         conflict = section_9_conflict(grant)
         if conflict:

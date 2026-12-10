@@ -1768,7 +1768,7 @@ Las referencias se guardan **exactas** y todo lo que las usa parte del valor exa
 - $c_{ij}=\rho_{ij}\,d_i\,d_j$ y $c^{ef}_{ij}=\max(c^{30}_{ij},c^{7}_{ij})$;
 - sin datos suficientes, $\rho=1$ con el grupo de mercado.
 
-**La exposición por activo base y dirección:** la suma de $X\,P^{val}$, con las posiciones y con la dirección y la exposición de cada reserva de entrada.
+**La exposición por activo base y dirección:** la suma de $X\,P^{val}$, con las posiciones y con la dirección y la exposición de cada reserva de entrada. La parte cuya $P^{val}$ no se conoce se nombra aparte, con su motivo (F4E3-26, §6.10.12).
 
 **Su efecto:**
 - Las dos se calculan **solo para la traza**, como diagnóstico redondeado a 18 decimales al más cercano.
@@ -1876,6 +1876,560 @@ RC10, RC11, RC12 y RC13 siguen como en §15. Para RC13, la fórmula de §6.3 con
 - **F4E2-26:** sin libro válido no hay cantidad de entrada, porque la profundidad es 0. Las posiciones abiertas conservan el suelo de §6.2.2.
 - **F4E2-27:** el polvo solo se valora con su propio par: el activo base del instrumento tiene que ser el del polvo.
 - **F4E2-28:** `to_record` conserva las claves de los mapas, de modo que un `*_exact` anidado sigue siendo exacto, y escribe los instantes con el formato RFC 3339 del proyecto, que se lee de vuelta igual.
+
+### 6.10 La puerta y los estados de riesgo (F4-E3) [diseño de detalle del 4 dic 2026, rama `fase-4-e3`. Primera revisión en `42ce3dc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E3-01 a F4E3-13. Segunda revisión en `50402e1`: diez resueltos, con los residuales de F4E3-04, F4E3-07 y F4E3-11 y los nuevos F4E3-14 y F4E3-15. Tercera revisión en `fc1ee46`: todos resueltos salvo un residual BAJO de F4E3-14. Cuarta revisión: **APROBADO** en `5162a44`, con F4E3-01 a F4E3-15 resueltos; nivel a fondo (§18, «Niveles de revisión»)]
+
+Desarrolla F4-E3 del alcance (`09` §4): las dos funciones puras del contrato con la F5 que faltan, con las decisiones P-F4 y el modelo de averías. Usa el cálculo de §6.9 sin repetirlo.
+
+#### 6.10.1 Qué es y dónde vive
+
+**Dos funciones puras** en `kbot.risk.states` y `kbot.risk.gate`, con las reglas de pureza, aritmética y registro de §6.9.1:
+
+| Función | Entrada | Salida |
+|---|---|---|
+| `evaluar(foto, estado, acciones, parámetros, límites)` | La foto de §6.9.2; el estado de riesgo guardado, o su ausencia declarada (§6.10.2); y las acciones del propietario pendientes, en su orden (§6.10.6) | La **evaluación**: el estado siguiente, los bloqueos activos con su motivo, las medidas del día, el resultado de cada acción y los **efectos** (§6.10.5) |
+| `decidir(foto, estado, acciones, intención, parámetros, límites)` | Lo mismo, más una intención (§6.10.4) | La **evaluación** de esa foto y la **decisión** sobre la intención con el estado siguiente: `aprobada`, `reducida` o `rechazada`, con su registro completo |
+
+**Un solo contrato (F4E3-13):**
+- `decidir` es exactamente `evaluar` con las mismas entradas, seguida de la decisión sobre el estado siguiente.
+- Las acciones se aplican una vez, dentro de la evaluación, y su resultado queda en ella.
+- El registro de `decidir` contiene la evaluación entera, y es el mismo que se obtiene evaluando y decidiendo después.
+
+**Quién las convoca (F5):**
+- `evaluar`, en cada foto de valoración, en el corte diario, al perder o recuperar el heartbeat del watchdog y al arrancar;
+- `decidir`, por cada intención.
+
+La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción. La F4 no guarda nada.
+
+#### 6.10.2 El estado de riesgo y su recuperación
+
+**Lo que persiste**, en el tipo inmutable `RiskState`. Lo guarda la F5 y lo devuelve en la evaluación siguiente:
+
+| Campo | Qué es |
+|---|---|
+| `cutoff_at` | El último corte aplicado (00:00 UTC, D08) |
+| `e0_exact`, `e0_at`, `e0_degraded` | $E_0$ **exacto** del día, el instante de la foto de la que salió, y si se fijó con la convención degradada (§6.10.3). Nulos mientras está pendiente |
+| `peak_exact`, `peak_at`, `peak_floor_exact` | El pico exacto, su instante, y el suelo que aplica `next_peak`: el capital inicial, o el valor de un `reiniciar_pico` (F4E3-05) |
+| `daily_limit_until` | Si el 2 % diario está activo: el próximo corte, cuando se levanta |
+| `halt_dd_since` | Si `HALT_DD` está activo, desde cuándo. Solo lo levanta el propietario |
+| `general_stop_since` | Si la parada general está activa, desde cuándo. Solo la levanta el propietario |
+| `pending_owner_request` | La petición de `HALT_DD` sin responder (§6.5.3) |
+| `run_id` | El `run_id` del proceso que hizo la última evaluación (§4.2) |
+| `active_blocks` | Los bloqueos de cuenta y de instrumento activos en la última evaluación, con su motivo (F4E3-02) |
+| `strategy_mode` | El modo efectivo de las estrategias (§6.10.5) |
+| `liquidation_failing` | Las posiciones cuya condición de §6.3 no se cumplía en la última evaluación |
+| `version` | Sube en cada transición (§6.10.5) |
+
+**La serialización (F4E3-09):**
+- Los campos `*_exact` van con el texto decimal exacto de §6.9.4 (`to_record`) y **nunca se redondean al guardar**.
+- Los instantes van en el RFC 3339 del proyecto. Lo demás, en la forma canónica.
+- `RiskState` se lee de vuelta igual.
+- **La foto ya no lleva `References`:** las referencias solo viven en el estado. Se retira el campo de §6.9.2 para que no haya dos referencias vigentes.
+
+**Cómo empieza `evaluar` (F4E3-01).** La F5 le pasa uno de tres casos:
+1. **El estado guardado,** leído y con su huella comprobada. Es el caso normal, también tras un reinicio. Los bloqueos persistentes siguen tal cual: **ningún reinicio levanta `limite_diario`, `HALT_DD`, la parada general ni la petición pendiente**.
+2. **`cuenta_nueva`,** solo si la F5 lo acredita en la foto (`Health.account_new`: el ledger tiene únicamente el asiento del capital inicial y no hay ninguna transición de riesgo en la auditoría). El estado inicial no tiene límites activos, tiene el pico y su suelo en el capital inicial de `RiskLimits`, y $E_0$ pendiente.
+3. **`estado_perdido`:** no hay estado guardado, o su huella no cuadra, en una cuenta que no es nueva.
+   - Rige el bloqueo `estado_no_fiable`, que impide toda entrada, con una alerta crítica y una petición al propietario.
+   - Solo lo levanta la acción `restablecer_estado` (§6.10.6), con el estado que la F5 reconstruye desde su auditoría (C01) y que el propietario aprueba.
+   - Mientras tanto, la evaluación sigue: mide, alerta y deja salir.
+
+**El arranque se rearma en cada proceso:**
+- Si el `run_id` de la foto (`Health.run_id`) no es el del estado, rige `arranque` hasta la primera evaluación de ese proceso con `reconciled` y los datos recientes (§4.2).
+- Además, **en cualquier momento**, `reconciled` falso bloquea (`no_reconciliado`).
+
+**Lo que añade la foto a `Health`.** Todo lo da la F5, sin valores por defecto:
+- `invariants_ok` y `reconciled`;
+- `account_new`;
+- `run_id`;
+- `watchdog_heartbeat_at` y `stops_watermark_at`, cada uno un instante UTC o nulo (ausencia explícita). **Uno posterior a `at` es un error de forma** (F4E3-10);
+- `limits_fingerprint`;
+- `failed_risk_events`.
+
+#### 6.10.3 Los bloqueos
+
+**Bloqueos de la cuenta.** Cualquiera de ellos impide toda entrada y todo aumento de riesgo:
+
+| Bloqueo | Cuándo empieza | Cuándo termina |
+|---|---|---|
+| `estado_no_fiable` | Estado perdido o con la huella rota | Por `restablecer_estado` |
+| `arranque` | Un `run_id` nuevo | En la primera evaluación del proceso con `reconciled` y datos recientes |
+| `no_reconciliado` | `reconciled` falso | Al volver a verdadero |
+| `limite_diario` | $L_{día}\ge$ `max_daily_loss_pct` % de $E_0$ | En el corte siguiente; solo él |
+| `halt_dd` | $DD\ge$ `max_drawdown_pct` % | Solo por `reanudar_tras_dd` (§6.10.6) |
+| `parada_general` | `invariants_ok` falso o déficit > 0 | Solo por `reanudar_parada`, con las dos condiciones ya resueltas |
+| `equity_no_determinable` / `equity_invalida` | Según §6.9.7 | Al volver a `determinable` |
+| `estimacion_incompleta` | Alguna estimación `cota_inferior` (§6.9.10) | Al desaparecer la causa |
+| `sin_watchdog` | `watchdog_heartbeat_at` nulo, o `at` − `watchdog_heartbeat_at` ≥ 60 s | Con un heartbeat de **menos** de 60 s (§4.2) |
+| `stops_sin_supervisar` | `stops_watermark_at` nulo, o `at` − `stops_watermark_at` ≥ $\tau_{ejec}$ | Con la marca de agua a menos de $\tau_{ejec}$ |
+| `limites_alterados` | `limits_fingerprint` distinta de la de `RiskLimits` | Al coincidir |
+| `e0_pendiente` | No hay $E_0$ del día | Al fijarse $E_0$ |
+| `foto_invalida` | La foto no tiene forma (`SnapshotError`) | Con la siguiente foto válida |
+
+**Los bordes de los dos plazos (F4E3-10)** no dejan hueco. Con 60 s menos 1 µs no hay bloqueo; con 60 s exactos y con 60 s más 1 µs, sí. La marca de agua sigue la misma regla con $\tau_{ejec}$.
+
+**Bloqueos de un instrumento.** Impiden las entradas en ese instrumento:
+- **datos antiguos:** su precio de valoración no es fresco;
+- **stop atravesado pendiente:** alguna posición suya tiene `stop_triggered_at`. Hay además una alerta si pasa de $\tau_{ejec}$;
+- **evento de riesgo fallido:** el instrumento está en `failed_risk_events`;
+- **calendario cambiado**, **profundidad insuficiente** y **comisión no verificada**, según §6.9;
+- **ocupado** (F4E3-06): tiene una posición abierta o una **reserva de entrada vigente** (`expires_at` > `at`). Como mucho hay una entrada pendiente por instrumento, y nunca convive con una posición (§6.9.2, F4E2-12). La exclusión atómica la aplica la F5 en su transacción, con el bloqueo de la cuenta de §8.
+
+**Las salidas que solo reducen exposición nunca se bloquean:** los cierres reduce-only, acercar un stop y la ejecución de los stops (§0, principio 1).
+
+**El corte diario (D08) y $E_0$ (F4E3-04):**
+- **El corte se aplica** en la primera evaluación con `at` ≥ el corte siguiente a `cutoff_at`. Se levanta `limite_diario`, y `HALT_DD` y la parada general no cambian. $E_0$ pasa a pendiente.
+- **$E_0$** es la $E_{mercado}$ exacta de la **primera foto `determinable` y con $E_{mercado}$ disponible** (`e_market_exact` no nulo) **con `at` dentro de $[corte,\ corte+\tau_{max}]$**.
+  - `e0_at` guarda el instante.
+  - Si `e0_at` es posterior a `corte` + $\tau_{fresco}$, $E_0$ queda marcado `e0_degraded`. Es una **convención degradada declarada**: el día se reancla en `e0_at`, y la pérdida entre el corte y `e0_at` (como mucho $\tau_{max}$, 10 minutos nominales) **no la mide el límite diario**. Tampoco la mide necesariamente el drawdown, que solo parte del pico observado y no reconstruye uno que no se observó: con el pico observado en 10.000, una equity posible de 12.000 en el corte y 11.000 en `e0_at`, el drawdown y el $PnL_{día}$ reanclado son 0. Es el **riesgo residual declarado** de la convención.
+  - **Si no hay ninguna foto así,** $E_0$ sigue pendiente todo el día: no hay entradas hasta el corte siguiente. Nunca se usa una equity anterior al corte como si fuera la del corte.
+- **Varios cortes sin evaluar:** se aplica uno solo, el último, con la misma regla.
+
+**El pico (F4E3-05):** `next_peak` usa como suelo `peak_floor_exact` en lugar del capital inicial.
+- El suelo es el capital inicial hasta que un `reiniciar_pico` lo sustituye por su valor. Así un reinicio no se deshace en la evaluación siguiente.
+- El pico, su suelo y el denominador de $DD$ son siempre > 0.
+
+**El orden dentro de una evaluación:**
+1. forma de la foto;
+2. estado: guardado, nuevo o perdido;
+3. corte;
+4. acciones del propietario, en su orden;
+5. valoración y riesgo (§6.9);
+6. pico;
+7. $E_0$ si está pendiente;
+8. medidas;
+9. límites y bloqueos;
+10. transiciones y efectos.
+
+**Las medidas** son las de §6.9.11, con el $E_0$ y el pico exactos del estado, **en dos grupos independientes** (F4E3-14):
+- **el drawdown** solo necesita **un pico fiable** y $E_{prudente}$ `determinable`. Se calcula en esas evaluaciones, también con $E_0$ pendiente, y activa `HALT_DD` con sus efectos. Con $E_0$ pendiente, a mediodía, pico 10.000 y equity 8.900, $DD$ = 11 % y salta `HALT_DD`;
+- **sin pico fiable no hay drawdown** (F4E3-14): con el estado perdido (`estado_no_fiable`), $DD$ es nulo, `no_evaluable`, y la evaluación lo dice. La F4 no escoge un pico: con la equity en 8.900, uno reiniciado a 9.000 daría un 1,11 % y uno histórico de 10.000 un 11 %. Las entradas siguen bloqueadas por `estado_no_fiable`, y el drawdown vuelve con el pico del estado restablecido;
+- **las medidas del día** ($PnL_{día}$, $L_{día}$, las capacidades y el límite diario) necesitan $E_0$. Con $E_0$ pendiente no se calculan, y rige `e0_pendiente`.
+
+`references.measures` se separa en esas dos funciones (§6.10.10).
+
+#### 6.10.4 La decisión
+
+**La intención** es el contrato con `svc-strategy` y con el panel del propietario. Es un modelo estricto, inmutable y sin valores por defecto (F4E3-11):
+
+| Campo | Regla |
+|---|---|
+| `intent_id` | Único. La F5 garantiza la idempotencia por (cuenta, tipo, `dedupe_key`) (§8) |
+| `kind` | `entrada`, `acercar_stop`, `alejar_stop`, `cierre` o `ampliacion` |
+| `family`, `strategy_version` | De la señal (§12.6), en las entradas |
+| `signal_id` | El `correlation_id` (§1.2), en las de una estrategia |
+| `symbol`, `direction` | En las entradas: un instrumento de la foto y ±1, o +1 en Spot |
+| `stop` | En las entradas: decimal finito y > 0, **de cualquier escala**: es la fuente exacta, que puede venir de una coma flotante (51 decimales en 1,1) |
+| `position_id` | En los movimientos de stop, los cierres y las ampliaciones: una posición de la foto |
+| `new_stop` | En los movimientos de stop: decimal finito y > 0, también de cualquier escala |
+| `quantity` | En los cierres: decimal finito y > 0, en las unidades de la posición |
+| `created_at` | UTC, no posterior a `at` |
+
+**Una intención que no cumple su forma** se rechaza con `intencion_invalida` y su regla. No lanza ninguna excepción.
+
+**Los niveles que llegan en coma flotante** (los de la ficha de una señal, §12.6.1) los pasa `svc-strategy` por su valor binario exacto (`Decimal.from_float`).
+
+**El stop final se cuantiza al tick del instrumento en el sentido conservador, antes de decidir:**
+- el de una entrada o el nuevo de un movimiento, en un largo hacia abajo y en un corto hacia arriba;
+- el redondeo queda en la traza;
+- ese stop final es el que usan el movimiento, la cantidad y la condición de liquidación;
+- **el registro guarda los dos:** la fuente exacta como `*_exact` (texto exacto de §6.9.4) y el stop operativo, con la escala del tick (F4E3-11);
+- **el stop operativo se valida otra vez:** si queda en 0 (un largo de 0,05 con tick 0,1), la intención se rechaza con `intencion_invalida: stop_cero_tras_tick`, antes de cualquier cálculo.
+
+**Las comprobaciones, en este orden.** La primera que falla da el motivo:
+
+1. **`entrada`:**
+   1. ningún bloqueo de la cuenta ni del instrumento, incluido `ocupado` (§6.10.3);
+   2. el modo de las estrategias es `normal`;
+   3. **D20, no promediar a la baja:** ninguna posición abierta con el mismo activo base y la misma dirección tiene $V_p<0$ (§5.6), con los importes exactos de §6.9.7;
+   4. **la cantidad, con B2 (D27, F4E3-07).** `size_entry` recibe un argumento nuevo, `budget`: el presupuesto efectivo, $\min(R_{max},\ Cap_{B2})$, los dos operativos (cuantizados hacia abajo). El registro conserva $R_{max}$, $Cap_{B2}$ y `budget`.
+      - Se calcula la cantidad con `budget` = $R_{max}$, $q_{DM}$, y con el presupuesto efectivo, $q_{B2}$. Son dos búsquedas completas, sin recortar en proporción, porque los costes dependen de la cantidad.
+      - **$q_{DM}$ y $q_{B2}$ son los candidatos de la búsqueda, antes de la condición de §6.3** (F4E3-07): `Sizing` los devuelve en `candidate` aunque la condición falle. Así un candidato $q_{DM}$ que fallaría la condición no se confunde con $q_{DM}=0$.
+      - Si $q_{B2}=q_{DM}>0$, `aprobada`, también cuando $Cap_{B2}=R_{max}$.
+      - Si $0<q_{B2}<q_{DM}$, `reducida`: B2 recortó la cantidad.
+      - Si $q_{B2}=0<q_{DM}$, `rechazada` por `sin_capacidad_b2`.
+      - Si $q_{DM}=0$, `rechazada` por el motivo de la propia cantidad (dinero, profundidad, mínimo…). B2 no es la causa.
+   5. **la condición de §6.3** con la cantidad final, $q_{B2}$ (§6.9.9). Si falla, `rechazada` por `liquidacion_antes_que_el_stop`, aunque la falle o no $q_{DM}$: un candidato de 3 contratos que la falla no impide aprobar el de 1 que la cumple.
+2. **`alejar_stop`:** siempre `rechazada` (`alejar_stop_prohibido`, D13). También lo es un `acercar_stop` cuyo stop final, ya cuantizado, no se acerca.
+3. **`acercar_stop`:** `aprobada` si el stop final cumple $d\,(new\_stop-stop)>0$, en cualquier estado.
+   - Si queda al otro lado del precio, se dispara al instante, y la traza lo marca (`stop_atravesado_al_mover`).
+   - El caso válido de un largo con entrada 100, precio 110 y stop de 90 a 105 se aprueba.
+4. **`cierre`:** la cantidad de §6.9.12, en cualquier estado. Con 0, `rechazada` (`nada_que_cerrar`). Si el stop de la posición está disparado, la decisión lo anota: la prioridad del stop la ejecuta la F5 (§6.6).
+5. **`ampliacion`:** siempre `rechazada` (`ampliacion_no_admitida`, P-F4-5).
+
+**El registro de una decisión** lleva:
+- la intención, el resultado y el motivo;
+- el `Sizing` completo, o los dos ($q_{DM}$ y $q_{B2}$);
+- $R_{total}$, $Cap_{B1}$ y $Cap_{B2}$ antes y después;
+- las medidas sin efecto (D14, D34);
+- la comprobación de D20 con las posiciones que miró;
+- los bloqueos activos;
+- la caducidad de la reserva: `at` + `reservation_ttl`.
+
+Va con `to_record` (F4-A11).
+
+**Determinismo:** las mismas entradas dan el mismo registro, byte a byte.
+
+#### 6.10.5 Los efectos
+
+**Los efectos** son instrucciones para la F5, no acciones de la F4. **Cada uno tiene una identidad estable** (F4E3-03), y la F5 aplica cada identidad una sola vez:
+
+| Efecto | Cuándo | Identidad |
+|---|---|---|
+| `cancelar_reservas` | Al empezar `limite_diario`, `halt_dd` o la parada general: todas las reservas de entrada sin ejecutar (§6.5.2) | El bloqueo y el instante en que empezó |
+| `caducar_reserva` | **En cada evaluación** en que una reserva de entrada tiene `expires_at` ≤ `at` | La reserva y su `expires_at` |
+| `modo_estrategias` | Al cambiar el modo efectivo | El modo y la `version` |
+| `alerta` | Al aparecer o desaparecer cada bloqueo, según la diferencia con `active_blocks` | El bloqueo, el sentido y la `version` |
+| `peticion_propietario` | Al empezar `halt_dd`, con las tres opciones de §6.5.3; al perderse el estado | La causa y su instante |
+| `alerta_liquidacion` | Al dejar de cumplirse la condición de §6.3 en una posición, y al volver a cumplirse | La posición, el sentido y la `version` |
+
+**El modo efectivo** es uno solo, por precedencia (F4E3-02):
+- `detenidas`, con la parada general o el estado no fiable;
+- si no, `suspendidas`, con `halt_dd`;
+- si no, `sombra`, con `limite_diario`;
+- si no, `normal`.
+
+Levantar uno de esos bloqueos mientras quedan otros cambia el modo al siguiente de la lista, con un solo efecto.
+
+**Las transiciones** salen de comparar `active_blocks`, `strategy_mode` y `liquidation_failing` del estado anterior con los nuevos. La `version` sube cuando cambia cualquiera de ellos o un campo persistente.
+
+**La idempotencia (G12):**
+- reevaluar la misma foto con el estado que resultó no produce **ninguna identidad nueva**;
+- `caducar_reserva` se repite con su misma identidad mientras la reserva siga en la foto. La F5 la aplica una vez y retira la reserva, y la evaluación siguiente ya no la ve;
+- otra transición de la cuenta no cambia esa identidad.
+
+**Medidas del día en cada evaluación:** $L_{día}$, el exceso sobre el límite diario (§6.5.2), $DD$, $R_{total}$ y las capacidades, aunque no haya transición.
+
+#### 6.10.6 Las acciones del propietario
+
+Llegan a `evaluar` ya autenticadas y auditadas por la F5 y la F7, con segundo factor y con su identificador de auditoría. Se aplican en el orden de ese identificador, cada una sobre el estado que dejó la anterior.
+
+| Acción | Efecto | Condición |
+|---|---|---|
+| `reiniciar_pico` | El pico y su suelo pasan a ser la $E_{mercado}$ exacta de la foto | Valoración `determinable`, todos los precios frescos y $E_{mercado}>0$. Si no, `rechazada` (`pico_no_valido`) |
+| `reanudar_tras_dd` | Levanta `halt_dd` y la petición pendiente | $DD$ < `max_drawdown_pct` % con el pico vigente en ese punto del lote. Si no, `rechazada` (`dd_aun_activo`) |
+| `reanudar_parada` | Levanta la parada general | `invariants_ok` y déficit 0 |
+| `restablecer_estado` | Sustituye el estado perdido por el reconstruido que el propietario aprobó | Solo con `estado_no_fiable` activo. El estado reconstruido no puede tener menos bloqueos persistentes que la auditoría de la F5 |
+
+Un `reiniciar_pico` seguido de `reanudar_tras_dd` en el mismo lote reanuda si, con el pico ya reiniciado, $DD$ < 10 %.
+
+Cada acción, aplicada o rechazada, queda en la evaluación con su motivo.
+
+#### 6.10.7 La reevaluación de §6.3 en las posiciones abiertas
+
+**En cada evaluación**, para cada posición de Futures, se evalúa la condición de §6.9.9 con:
+- su $M_{act}$ y su $F^{proy}$;
+- **su** `risk_tiers`, la tabla congelada de la convención de §6.8 (una entrada usa la tabla vigente de los metadatos);
+- el tramo de B10;
+- su stop y los parámetros vigentes.
+
+**Si no se cumple o no es evaluable** (F4-AL-03):
+- hay una `alerta_liquidacion` al cambiar;
+- se bloquea todo lo que aumente su riesgo, que ya lo está por P-F4-5 y D13.
+
+No hay reducción automática (D21).
+
+#### 6.10.8 Las reglas comprobables (el modelo de averías)
+
+Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada suceso de la prueba de estados. **Cada regla declara su dominio** (F4E3-08): los importes operativos son los cuantizados de §6.9.4, y los exactos son las expresiones exactas.
+
+| Regla | Qué exige |
+|---|---|
+| **G1** | Ninguna entrada se aprueba con un bloqueo activo de la cuenta o de su instrumento |
+| **G2** | En toda entrada aprobada o reducida, $R_{plan}$ operativo ≤ `budget` operativo = $\min(R_{max},Cap_{B2})$ operativos. En el dominio exacto, por tanto, $R_{total}^{exacto}+R_{plan}\le 0{,}02\,E_0+PnL_{día}^{exacto}$, con los porcentajes de `RiskLimits` |
+| **G3** | Toda entrada aprobada: stop final del lado de la pérdida, instrumento no ocupado, sin promediar a la baja (D20), cantidad ≥ mínimo y, en Futures, la condición de §6.3 cumplida |
+| **G4** | Un cierre reduce-only válido o un acercamiento de stop nunca se rechaza por un bloqueo |
+| **G5** | Alejar un stop y ampliar se rechazan siempre |
+| **G6** | Si $L_{día}\ge$ 2 % de $E_0$, en esa misma evaluación empiezan `limite_diario` y `cancelar_reservas`, **también sin ninguna intención** |
+| **G7** | `HALT_DD`, la parada general, `limite_diario` hasta su corte y la petición pendiente **sobreviven** a cortes, reinicios con estado, recuperación del precio y reparación de la causa. Solo los levanta su acción o su corte. Con el estado perdido, rige `estado_no_fiable` |
+| **G8** | `limite_diario` termina en el corte siguiente. $E_0$ sale de una foto `determinable` de $[corte, corte+\tau_{max}]$, o queda pendiente todo el día |
+| **G9** | El pico nunca sube con precios antiguos ni con una valoración no `determinable`; nunca baja salvo por `reiniciar_pico`, y un reinicio no se deshace en las evaluaciones siguientes |
+| **G10** | Con cualquiera de los bloqueos de cuenta de §6.10.3 activo, no hay entradas |
+| **G11** | Las mismas entradas dan el mismo registro (determinismo) |
+| **G12** | Reevaluar la misma foto con el estado resultante no produce identidades de efecto nuevas |
+| **G13** | Toda posición cuya condición de §6.3 cambia tiene su `alerta_liquidacion` en esa evaluación |
+| **G14** | Toda reserva de entrada caducada en `at` tiene su `caducar_reserva`, con la identidad de §6.10.5, y no cuenta en $R_{total}$ |
+| **G15** | **La decisión esperada, en los dos sentidos:** el oráculo aplica todas las comprobaciones de §6.10.4 en su orden (bloqueos, ocupación, modo, D20, los dos candidatos, B2 y la condición de §6.3). La puerta da su mismo resultado, la misma cantidad y la misma causa: aprueba o reduce lo que el oráculo admite, y rechaza con su motivo lo que no admite. Una entrada que solo D20 impide, como un largo de Futures en ETH con una posición Spot de ETH en pérdida, se rechaza |
+| **G16** | Los bloqueos devueltos son exactamente los esperados por el oráculo, en los dos sentidos: ninguno de más y ninguno de menos. Un bloqueo transitorio desaparece en la primera evaluación sin su causa |
+| **G17** | Como mucho una entrada pendiente por instrumento, y nunca junto a su posición |
+
+**La prueba de estados** (Hypothesis, `RuleBasedStateMachine`):
+- **El mundo** es un modelo propio de una cuenta: efectivo, posiciones con su stop, su margen y su tabla de tramos, reservas, precios con su instante, el calendario del funding, el reloj, el watchdog, la marca de agua, la huella de los límites, la salud del ledger, el `run_id` y el estado guardado. A partir de él construye la foto en cada paso.
+- **Un oráculo escrito aparte** sigue $E_0$, el pico y su suelo, $L_{día}$, $DD$, los bloqueos esperados y la decisión esperada de cada intención. Usa fracciones exactas y aplica los puntos de cuantización declarados donde la regla lo pide.
+  - **La cantidad esperada la calcula con `size_entry`,** que está aprobada (F4-E2).
+  - Lo que comprueba es la puerta: los bloqueos, el orden, B2 como presupuesto, D20, la ocupación y la causa.
+- **Los pasos:**
+  - el precio sube, baja o salta un hueco, también a través de un stop;
+  - el precio envejece;
+  - el reloj pasa uno o varios cortes;
+  - se ejecuta una entrada aprobada, entera o en parte (ejecución inmediata o cancelación);
+  - un stop se dispara y se ejecuta, o queda pendiente;
+  - se contabiliza una liquidación de funding;
+  - el watchdog o la marca de agua se pierden, se adelantan (un instante futuro, que es error de forma) y vuelven;
+  - el ledger se vuelve inconsistente o aparece un déficit, **y se repara**;
+  - la huella de los límites cambia y vuelve;
+  - un parámetro falta o cambia de versión;
+  - **los metadatos de un contrato cambian** (tabla de tramos, tope del funding, comisión), con las posiciones abiertas conservando su tabla;
+  - el libro se queda sin profundidad y vuelve;
+  - el calendario cambia sin aviso;
+  - el proceso se reinicia con su estado, o con el estado perdido;
+  - una intención de cualquier tipo, también repetida o mal formada;
+  - una acción del propietario, también en lote;
+  - **tramos sin intenciones:** varios pasos seguidos solo con precio, reloj y heartbeats (F4-AL-01).
+- **Las reglas G1 a G17** se comprueban tras cada suceso, en el propio registro de cada decisión y de cada evaluación.
+- **Los mutantes** que la prueba debe detectar, cada uno con la regla que lo detecta:
+
+| Mutante | Regla |
+|---|---|
+| Aprobar entradas con `limite_diario` | G1 |
+| Saltarse el presupuesto $Cap_{B2}$ | G2 |
+| No mirar D20 | G3 |
+| Rechazar un cierre válido en `HALT_DD` | G4 |
+| Permitir una ampliación | G5 |
+| No cancelar las reservas al empezar `limite_diario` | G6 |
+| Levantar `halt_dd` en el corte | G7 |
+| Partir del estado inicial al perder el estado | G7 |
+| $E_0$ desde una equity anterior al corte | G8 |
+| Pico con precios antiguos | G9 |
+| Deshacer `reiniciar_pico` con el capital inicial | G9 |
+| Ignorar el heartbeat del watchdog | G10 |
+| Repetir los efectos de transición en cada evaluación | G12 |
+| Omitir la alerta de liquidación | G13 |
+| Omitir la caducidad | G14 |
+| Rechazar todas las entradas que no se reducen | G15 |
+| Omitir la parada general | G16 |
+| No levantar un bloqueo transitorio al desaparecer su causa | G16 |
+| Aprobar una segunda entrada con una reserva vigente | G17 |
+
+- **La medida de los mutantes** sigue la práctica del 1 dic: el alcance de cada uno se mide por trazas, y la búsqueda aleatoria se repite (`--repeat 3`). El informe da, para cada mutante, la regla que lo detecta y en cuántos ejemplos.
+
+#### 6.10.9 Pruebas (F4-A4, F4-A6, F4-A7, F4-A8 y F4-A11)
+
+**Unitarias:**
+- **Cada motivo de rechazo,** con su caso: todos los bloqueos de la cuenta, los del instrumento, `ocupado`, el modo, `intencion_invalida`, `promediar_a_la_baja`, `sin_capacidad_b2`, `alejar_stop_prohibido`, `nada_que_cerrar`, `ampliacion_no_admitida`, `liquidacion_antes_que_el_stop` y `no_evaluable`.
+- **B2** (F4E3-07):
+  - B2 que limita (`reducida`), $R_{max}$ que limita, el empate, otra cota que limita antes que B2 y ningún paso por dinero o profundidad;
+  - en cada caso, el registro con $R_{max}$, $Cap_{B2}$, `budget` y la causa.
+- **G2:** el caso del revisor, que cumple B2 exactamente con los operativos, y un mutante que excede el presupuesto (F4E3-08).
+- **Las fronteras** del 2 % y del 10 % a $\pm10^{-18}$, sin intenciones, y las de 60 s y $\tau_{ejec}$ a ±1 µs (F4E3-10).
+- **El corte** (F4E3-04):
+  - la foto del corte determinable;
+  - una tardía dentro de $\tau_{max}$, degradada y con su procedencia;
+  - ninguna en la ventana, con el día bloqueado;
+  - varios cortes perdidos;
+  - dos caminos con la misma información anterior y distinta equity en el corte.
+- **La recuperación** (F4E3-01):
+  - `HALT_DD` con el precio ya recuperado, la parada general con la causa ya reparada y el 2 % activo;
+  - la recarga normal, el estado perdido (`estado_no_fiable`) y un arranque con `reconciled` falso;
+  - la cuenta nueva solo con `account_new`.
+- **El pico** (F4E3-05): un reinicio por debajo de 10.000 que no se deshace en varias evaluaciones, un pico cero o negativo rechazado, y el reinicio y la reanudación en un mismo lote.
+- **El drawdown con $E_0$ pendiente** (F4E3-14): el caso de mediodía, con 11 %, `HALT_DD`, la cancelación y la petición.
+- **El drawdown sin pico fiable** (F4E3-14): con el estado perdido, $DD$ nulo y `no_evaluable`, también al repetir la foto. Después, `restablecer_estado` con un pico de 9.000 (1,11 %, sin `HALT_DD`) y con uno de 10.000 (11 %, con `HALT_DD`).
+- **Los candidatos** (F4E3-07): el de 3 contratos que falla la condición de §6.3 con B2 limitando a 1 que la cumple, que se aprueba reducida; y una valoración `determinable` sin `e_market_exact`, que no fija $E_0$ (F4E3-04).
+- **Los stops** (F4E3-11): la fuente de 1,1 en coma flotante, cuantizada al tick, y el largo de 0,05 con tick 0,1, que se rechaza.
+- **D20 en la admisibilidad** (F4E3-15): el largo de Futures en ETH con la posición Spot en pérdida.
+- **Las intenciones** (F4E3-11):
+  - un stop nuevo cero o negativo en un corto, NaN o infinito, un cierre negativo y una posición inexistente;
+  - un movimiento que se queda igual al cuantizarse;
+  - un nivel no exacto en binario;
+  - el largo de 90 a 105.
+- **La ocupación** (F4E3-06): dos intenciones con la misma reserva vigente, otra con la reserva caducada, la ejecución parcial y la cancelación.
+- **Los efectos** (F4E3-02 y F4E3-03):
+  - comienzo, permanencia y fin de cada bloqueo transitorio;
+  - los tres persistentes a la vez, levantados uno a uno;
+  - un solo efecto de modo por cambio;
+  - la caducidad con la equity no determinable, la foto repetida, otra transición y la retirada de la reserva.
+- **El contrato** (F4E3-13): `decidir` con acciones pendientes da lo mismo que evaluar y decidir después.
+- **La serialización del estado** (F4E3-09): con referencias de más de 18 decimales, ida y vuelta, el estado inicial pendiente y referencias tomadas de otra foto.
+
+**La prueba de estados de §6.10.8**, en la CI, con sus mutantes (F4-A8).
+
+#### 6.10.10 Qué cambia en la biblioteca de F4-E2
+
+Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisión de su código:
+- `size_entry` recibe `budget`, y el registro lo guarda junto a $R_{max}$ (F4E3-07);
+- `next_peak` recibe el suelo en lugar de usar siempre el capital inicial (F4E3-05);
+- `Sizing` devuelve el candidato de la búsqueda (`candidate`) también cuando la condición de §6.3 falla (F4E3-07);
+- `references.measures` se separa en el drawdown, que no necesita $E_0$, y las medidas del día (F4E3-14);
+- la foto pierde `References` y gana los campos de `Health` de §6.10.2 (F4E3-09 y F4E3-10).
+
+#### 6.10.11 Qué no hace F4-E3
+
+- **No guarda nada:** ni el estado, ni las reservas, ni los efectos. Eso es la F5, en su transacción, con la exclusión de la ocupación.
+- **No autentica al propietario,** ni entrega alertas o peticiones. Eso es la F5 y la F7.
+- **No reconstruye el estado perdido:** lo reconstruye la F5 desde su auditoría, y lo aprueba el propietario.
+- **No ejecuta órdenes ni stops:** eso es el simulador de la F5.
+- **No fija los valores de los parámetros:** eso es F4-E4.
+
+#### 6.10.12 Implementado en F4-E3 [código del 5 dic 2026, rama `fase-4-e3`. Primera revisión del código en `1bce718`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-16 a F4E3-24, corregidos abajo. Segunda revisión en `5c7b4c2`: APROBABLE CON CORRECCIONES DE CÓDIGO, con seis resueltos, los residuales de F4E3-16, F4E3-20 y F4E3-22 y los nuevos F4E3-25 y F4E3-26, corregidos abajo. Tercera revisión en `c09568e`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-16, F4E3-20 y F4E3-25 resueltos y los residuales de F4E3-22 y F4E3-26, corregidos abajo. Cuarta revisión en `4660d7a`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-26 resuelto y un residual de F4E3-22, corregido abajo. Quinta revisión en `4242b18`: APROBABLE CON CORRECCIONES DE CÓDIGO, con un residual de F4E3-22 y F4E3-27, corregidos abajo. Sexta revisión en `a7fca4e`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E3-28 y F4E3-29, corregidos abajo. Séptima revisión en `53d94fb`: **APROBADO**, con F4E3-28 y F4E3-29 resueltos y sin hallazgos nuevos; integrado en `main`; nivel a fondo]
+
+**Dónde:**
+- `src/kbot/risk/states.py`: `RiskState`, `OwnerAction`, `evaluar`, los bloqueos, el corte, las acciones del propietario y los efectos.
+- `src/kbot/risk/gate.py`: `Intent`, `Decision` y `decidir`.
+- Los cambios de §6.10.10 en `sizing.py`, `references.py` y `snapshot.py`.
+- Las pruebas:
+  - `tests/unit/risk/test_gate_and_states.py`: las unitarias de §6.10.9;
+  - `tests/unit/risk/test_gate_fault_model.py`: la prueba de estados de §6.10.8 y sus 21 trazas fijas;
+  - `tests/unit/risk/test_gate_review_1.py`, `test_gate_review_2.py` y `test_gate_review_3.py`: una o más pruebas por cada hallazgo de la primera, la segunda y la tercera revisión del código;
+  - `tools/mutantes_riesgo.py`: la medida de los mutantes, y `tools/mutantes_causas.py`, el complemento de pytest que escribe las causas de cada fallo; sus pruebas, en `tests/unit/test_mutantes_riesgo.py`.
+- 252 pruebas en `tests/unit/risk/` y 37 de la herramienta.
+
+**Precisiones de la implementación** (decisiones de Claude por delegación, para la revisión):
+- **El orden de los motivos.** Con varios bloqueos activos, una entrada se rechaza con el primero de este orden, del más grave al menos grave, y el registro guarda todos:
+  - en la cuenta: `foto_invalida`, `estado_no_fiable`, `arranque`, `no_reconciliado`, `parada_general`, `halt_dd`, `limite_diario`, `equity_invalida`, `equity_no_determinable`, `estimacion_incompleta`, `sin_watchdog`, `stops_sin_supervisar`, `limites_alterados` y `e0_pendiente`;
+  - en el instrumento: `datos_antiguos`, `stop_atravesado_pendiente`, `evento_de_riesgo_fallido`, `calendario_cambiado`, `profundidad_insuficiente`, `comision_no_verificada` y `ocupado`.
+- **La profundidad insuficiente de un instrumento** es un libro no válido: sin libro, la profundidad es 0 (F4E2-26), y el código es `profundidad_insuficiente`. La de una posición abierta hace su estimación `cota_inferior`, y eso ya bloquea toda la cuenta (`estimacion_incompleta`).
+- **Una foto sin forma:**
+  - el corte se aplica igual, porque solo necesita el instante: el 2 % se levanta en su corte aunque la foto llegue sin forma (G8);
+  - las acciones del propietario no se aplican, y cada una queda rechazada con `foto_invalida`;
+  - una entrada se rechaza con `foto_invalida`. Un cierre o un movimiento de stop se rechazan con `no_evaluable: foto_invalida`, porque sin foto no se puede comprobar ni la posición ni la cantidad. G4 se refiere a los cierres y movimientos que se pueden evaluar. Los stops vigentes siguen ejecutándose en la F5 (§6.6).
+- **Un estado restaurado de un día anterior.** Después de las acciones, el corte se aplica otra vez. Así el 2 % y el $E_0$ de un día pasado no sobreviven a su corte por llegar con `restablecer_estado`.
+- **`restablecer_estado` se rechaza también** si el estado reconstruido tiene menos bloqueos persistentes que el actual (`estado_reconstruido_no_valido: faltan bloqueos persistentes`). Es el caso de una parada general que empezó con el estado perdido.
+- **`reiniciar_pico` con el estado perdido se rechaza** (`estado_no_fiable`): no hay pico que reiniciar, y `restablecer_estado` lo sustituiría sin decirlo.
+- **La identidad de `cancelar_reservas`:**
+  - la del 2 % es el bloqueo y el `at` de la evaluación en que empieza, porque el estado solo guarda su final;
+  - las de `halt_dd` y la parada general usan su `*_since`.
+- **Un bloqueo persistente que empieza otra vez en la misma evaluación** tiene sus efectos aunque ya estuviera en `active_blocks`. Es el 2 % de un día nuevo que salta en la primera evaluación tras el corte que levantó el de ayer: se cancelan las reservas y hay una alerta de aparición. La búsqueda aleatoria lo encontró con G6: antes no salía `cancelar_reservas`, porque el bloqueo no cambiaba en la diferencia de `active_blocks`. Ahora tiene su prueba unitaria.
+- **El fin del arranque** exige `reconciled` y que los precios de valoración de las posiciones sean frescos (`all_fresh`). Un instrumento sin posición con datos antiguos tiene su propio bloqueo, `datos_antiguos`.
+- **El registro de D20** guarda $V_p$ exacto como `d20_checked_exact`, con el texto exacto de §6.9.4, porque puede tener más de 18 decimales. La búsqueda aleatoria de la prueba de estados encontró un rechazo por D20 cuyo registro no se podía escribir (`PrecisionNotRepresentable`). Ahora tiene su prueba unitaria.
+
+**La prueba de estados (§6.10.8):**
+- **El mundo** es una cuenta como la lleva la F5:
+  - tres instrumentos: ETH-USDT en Spot, y ETHUSDTM y XBTUSDTM en Futures, dos de ellos con el mismo activo base para D20;
+  - el efectivo, el déficit, las posiciones con su stop, su margen y su tabla de tramos, las reservas, los precios con su instante y el calendario del funding;
+  - el reloj, el watchdog, la marca de agua, la huella de los límites, la salud del ledger, el `run_id` y el estado guardado.
+  - Hace de F5: aplica los efectos, reserva lo aprobado, ejecuta las entradas (enteras, la mitad o nada), vigila y ejecuta los stops, cierra y contabiliza el funding.
+- **Los pasos** son los de §6.10.8, con tres ayudas para que la búsqueda llegue a los estados profundos:
+  - los fallos de salud se agrupan en una regla (`fault`) y los del mercado en otra (`market`), y el precio y las entradas válidas tienen una regla repetida cada uno;
+  - las intenciones sobre una posición abierta tienen su propia regla, activa solo con posiciones;
+  - cada ejemplo puede empezar con posiciones abiertas a través de la propia puerta, y una de esas aperturas deja $Cap_{B2}$ por debajo de $R_{max}$ para un largo de Spot.
+  - Un precio puede moverse en un instrumento, en los dos de ETH o en todo el mercado.
+- **El oráculo** sigue con fracciones exactas:
+  - $E_0$, el pico y su suelo, $L_{día}$, $DD$, $Cap_{B2}$;
+  - los bloqueos persistentes y transitorios, con la precedencia de los motivos;
+  - la decisión esperada de cada intención.
+  - De F4-E2 toma solo la valoración, el riesgo abierto, `size_entry` y `close_quantity`. La frescura, la ocupación, los bloqueos del instrumento y los de la salud los saca del mundo.
+- **Las reglas:** tras cada paso se comprueban G1 a G17, y el paso falla con todas las reglas incumplidas a la vez.
+  - G11 repite la misma llamada y compara los registros canónicos (RFC 8785).
+  - G12 reevalúa la misma foto con el estado resultante: no puede dar ninguna identidad nueva, ningún efecto que no sea `caducar_reserva`, ni otro estado.
+  - G6 también exige `cancelar_reservas` al empezar `halt_dd` y la parada general (§6.10.5).
+  - G7 también exige la petición de `HALT_DD` y los resultados de las acciones; G9, el de `reiniciar_pico`.
+  - G13 compara la condición de §6.3 de cada posición con la que el oráculo calcula aparte, y exige una alerta en cada cambio (F4E3-21).
+  - Las medidas ($DD$, $PnL_{día}$, $L_{día}$, el exceso, $R_{total}$, $Cap_{B1}$ y $Cap_{B2}$) se comparan con las del oráculo, cada una con la regla del límite que mueve: G7, G6 o G2.
+  - Ninguna identidad de transición se aplica dos veces en toda la secuencia, también a través de pérdidas y restauraciones del estado (G12, F4E3-20).
+- **En la CI** corren 30 ejemplos de hasta 50 pasos (`KBOT_GATE_EXAMPLES`) y las 21 trazas.
+- **Lo que alcanza la búsqueda con el código bueno.** Medido en una ejecución de 1000 ejemplos sin ningún fallo (y 44 descartados), con `--hypothesis-show-statistics`, sobre el código de la cuarta ronda, como porcentaje de ejemplos en que aparece: el 2 % que empieza, 16,19 %; `HALT_DD` que empieza, 6,13 %; una alerta de liquidación, 14,66 %; una entrada reducida por B2, 2,01 %; una entrada rechazada por `sin_capacidad_b2`, 0,77 %; y por `halt_dd`, 3,26 %.
+
+**Los mutantes** (`python -m tools.mutantes_riesgo --repeat 3 --examples 300`, el 10 dic 2026 de 02:04 a 04:06 UTC, sobre el código de la sexta ronda, con las causas y el cierre de cada ejecución escritos por `tools/mutantes_causas.py`). Son los 19 de §6.10.8 y tres de la primera revisión del código (F4E3-17, F4E3-18 y F4E3-21). Cada mutante se mide aparte: por las 21 trazas fijas y por tres búsquedas aleatorias de 300 ejemplos, cada una con su base de Hypothesis vacía y sin reducir el ejemplo que falla. Solo cuenta un fallo por reglas G (F4E3-22). La tabla da las reglas que fallaron y, en la búsqueda, el ejemplo de la fase de generación en que falló:
+
+| Mutante | Regla | Trazas fijas | Búsqueda aleatoria |
+|---|---|---|---|
+| Aprobar entradas con `limite_diario` | G1 | 1 traza: G1, G10 y G15 | 3 de 3, por G15 (3, 3 y 57) |
+| Saltarse el presupuesto $Cap_{B2}$ | G2 | 1 traza: G2 y G15 | 3 de 3, por G2 y G15 (8, 52 y 77) |
+| No mirar D20 | G3 | 1 traza: G3 y G15 | 3 de 3, por G3 y G15 o G15 (57, 3 y 30) |
+| Rechazar un cierre válido en `HALT_DD` | G4 | 1 traza: G4 | 0 de 3 |
+| Permitir una ampliación | G5 | 1 traza: G5 | 3 de 3, por G5 (4, 3 y 3) |
+| No cancelar las reservas al empezar `limite_diario` | G6 | 5 trazas: G6 | 3 de 3, por G6 (45, 9 y 41) |
+| Levantar `halt_dd` en el corte | G7 | 1 traza: G7 | 2 de 3, por G7 (174 y 5) |
+| Partir del estado inicial al perder el estado | G7 | 2 trazas: G2, G6, G7, G8, G9 y G16 | 3 de 3, por G7, G9 y G16 o G2, G6, G7, G8, G9 y G16 (8, 3 y 3) |
+| $E_0$ desde una equity anterior al corte | G8 | 2 trazas: G2, G6, G7, G8 y G16 | 3 de 3, por G2, G6 y G8 o G2, G6, G8 y G16 (8, 3 y 3) |
+| Pico con precios antiguos | G9 | 1 traza: G7 y G9 | 1 de 3, por G7 y G9 (3) |
+| Deshacer `reiniciar_pico` con el capital inicial | G9 | 1 traza: G7 y G9 | 3 de 3, por G7 y G9 (5, 29 y 42) |
+| Ignorar el heartbeat del watchdog | G10 | 1 traza: G10, G15 y G16 | 3 de 3, por G16 (3, 9 y 14) |
+| Repetir los efectos de transición en cada evaluación | G12 | 18 trazas: G12 | 3 de 3, por G12 (2, 2 y 2) |
+| Omitir la alerta de liquidación | G13 | 2 trazas: G13 | 3 de 3, por G13 (9, 8 y 25) |
+| Omitir la caducidad | G14 | 1 traza: G14 | 3 de 3, por G14 (5, 7 y 108) |
+| Rechazar todas las entradas que no se reducen | G15 | 15 trazas: G15 | 3 de 3, por G15 (2, 2 y 2) |
+| Omitir la parada general | G16 | 1 traza: G6, G7 y G16 | 3 de 3, por G6, G7 y G16 (3, 12 y 3) |
+| No levantar un bloqueo transitorio al desaparecer su causa | G16 | 1 traza: G16 | 3 de 3, por G16 (10, 66 y 7) |
+| Aprobar una segunda entrada con una reserva vigente | G17 | 2 trazas: G16, G3, G15 y G17 | 3 de 3, por G16 o G15 y G16 (3, 3 y 5) |
+| Declarar cumplida siempre la condición de §6.3 (F4E3-21) | G13 | 2 trazas: G13 | 3 de 3, por G13 (130, 59 y 3) |
+| Ignorar la calidad de las entradas de §6.3 (F4E3-18) | G13 | 1 traza: G13 | 3 de 3, por G13 (52, 6 y 91) |
+| Aceptar un estado guardado con referencias futuras (F4E3-17) | G7 | 1 traza: G2, G6, G7, G8, G9 y G16 | 3 de 3, por G2, G6, G7, G8, G9 y G16 o G16 o G7, G9, G13 y G16 (30, 5 y 5) |
+
+- **Las trazas** cazan los 22 mutantes, cada uno con la regla que le corresponde.
+- **La búsqueda** caza 19 en las tres repeticiones, 1 en dos (levantar `halt_dd` en el corte) y 1 en una (el pico con precios antiguos). **El cierre rechazado en `HALT_DD` no lo caza en ninguna de las tres;** en las medidas de la cuarta y la quinta ronda lo cazó en dos y en una. De los 19, cinco salen alguna vez primero por otra regla: aprobar entradas con `limite_diario`, ignorar el heartbeat del watchdog y aprobar una segunda entrada con una reserva vigente, en las tres; y no mirar D20 y aceptar un estado guardado con referencias futuras, en una. El pico con precios antiguos no lo cazó en ninguna en las medidas de la tercera, la cuarta y la quinta ronda, y en una en la de la segunda. Cuántas repeticiones caza cada uno de estos tres cambia de una medida a otra. Los que no caza siempre necesitan una secuencia larga: `HALT_DD` y después un corte o un cierre, un precio que envejece y sube con una posición abierta, o una entrada que agote `Cap_B2`. Las trazas cazan los 22 con su regla, así que ninguno escapa a las dos medidas.
+- **En la búsqueda, a veces lo caza antes otra regla:**
+  - en el heartbeat ignorado y en la segunda entrada, G16, que ve en la evaluación anterior a la entrada el bloqueo que falta;
+  - en `limite_diario`, G15, porque el mutante rechaza la entrada con otro motivo antes de llegar a aprobarla;
+  - en D20, G15, porque la decisión de la entrada ya no es la del oráculo.
+- **El mutante de $E_0$** se reescribió en esta ronda: el de la primera ronda quitaba la puesta a cero de $E_0$ en el corte, y con las invariantes del estado (F4E3-17) ya no llega a producir un estado, sino una excepción. Ahora conserva el $E_0$ de ayer fechado en el corte nuevo: cumple las invariantes, y solo lo ven las reglas.
+- **La primera medida de esta ronda** dio fallos de G12 con mutantes que no tocan las identidades: era el `run_id` que faltaba en la foto sin forma, corregido arriba (F4E3-20).
+
+**Correcciones de la primera revisión del código (F4E3-16 a F4E3-24):**
+- **F4E3-16, el registro completo:**
+  - `Evaluation` devuelve sus redondeos (`roundings`), y `Decision` los suyos, en todos los caminos: los rechazos tempranos, los cierres y los movimientos de stop. `decidir` evalúa con su propia traza, de modo que la evaluación de `decidir` es la misma que la de `evaluar`;
+  - toda decisión sobre una foto válida lleva $R_{total}$, $Cap_{B1}$ y $Cap_{B2}$ antes, si la evaluación los tiene;
+  - una entrada aprobada o reducida lleva además `r_total_after`, `cap_b1_after` y `cap_b2_after`, cada uno redondeado una vez desde los exactos con su $R_{plan}$; antes, `cap_b2_after` restaba dos importes ya cuantizados;
+  - los acoplamientos y la exposición por activo base de una entrada aprobada se calculan con la propuesta y su cantidad final, como una reserva más, sin filtrar nada (§6.4.4, D14 y D34). En una entrada rechazada, sin cantidad final, se calculan sin ella.
+- **F4E3-17, un estado fiable con sus referencias:**
+  - `RiskState` valida sus invariantes al construirse: el corte a las 00:00 UTC; $E_0$ y su instante juntos y dentro del día del corte; el 2 % hasta el corte siguiente; la versión no negativa; y, si no es `unreliable`, el corte, el pico, su instante y su suelo, con $0<$ suelo $\le$ pico;
+  - `evaluar` vuelve a comprobarlo, junto con que ninguna referencia sea posterior a la foto y que `e0_at` caiga en $[corte,\ corte+\tau_{max}]$. Un estado guardado que no cumple es un estado roto: rige `estado_no_fiable`, con el motivo en la evaluación (`estado_guardado_no_valido`);
+  - `restablecer_estado` aplica las mismas comprobaciones al estado reconstruido, y lo rechaza con su motivo. Siguen valiendo la restauración de un día anterior y la de los picos de 9.000 y 10.000.
+- **F4E3-18, la condición de §6.3 con entradas incompletas.** Si el funding proyectado o el slippage de salida de la posición son solo una cota inferior (funding o tope ausentes, ATR ausente, diferencial no fresco, profundidad insuficiente), la condición no es evaluable: `holds` nulo, con los motivos en `missing`, cuenta como incumplida y tiene su alerta. Un libro no válido solo, con el suelo de §6.2.2, sigue siendo una estimación completa.
+- **F4E3-19, el cruce del stop al moverlo** se juzga con last, la serie con la que se disparan los stops (§6.3 y §7). Sin un last fresco, la decisión lo marca `cruce_no_evaluable` y el movimiento, que solo reduce riesgo, se aprueba igual.
+- **F4E3-20, las identidades:**
+  - la identidad de una transición (alerta, modo y alerta de liquidación) llevaba la versión, el instante y una huella de las entradas de la evaluación (la foto, el estado y las acciones). En la segunda revisión, la huella se sustituyó por el identificador de la evaluación (abajo);
+  - la misma evaluación repetida da las mismas identidades. Dos evaluaciones distintas no comparten ninguna, aunque coincidan el instante y la versión tras perder el estado. La prueba de estados encontró ese caso con la primera corrección, que solo añadía el instante;
+  - por la misma razón, la foto sin forma (`InvalidSnapshot`) lleva el `run_id` del proceso que la intentó, como lo lleva `Health` en una foto válida. Sin él, dos procesos que pierden el estado en el mismo instante y sin foto válida tenían entradas idénticas. La medida de los mutantes lo encontró, porque la regla de la unicidad global saltaba con mutantes que no tocan las identidades;
+  - un estado restaurado aporta su versión, y la secuencia sigue desde la mayor;
+  - sin estado guardado (estado perdido, roto o cuenta nueva) no se sabe en qué modo están las estrategias, y se envía siempre `modo_estrategias`;
+  - la cancelación y la petición de `HALT_DD` siguen siendo del episodio: el bloqueo y su instante. Restaurar el mismo episodio repite la misma identidad, y la F5 no la aplica dos veces.
+- **F4E3-21, un oráculo que no se fía del código:**
+  - el oráculo calcula aparte la condición de §6.3 de cada posición, con `liquidation.check` y el riesgo abierto aprobados de F4-E2 y la regla de las entradas completas, y la contrasta con la del registro, con `liquidation_failing` y con las alertas;
+  - compara también las medidas: $DD$, $PnL_{día}$, $L_{día}$, el exceso, $R_{total}$, $Cap_{B1}$ y $Cap_{B2}$;
+  - comprueba que ninguna identidad de transición se aplique dos veces en toda la secuencia, también a través de pérdidas y restauraciones, y que sin estado guardado se envíe el modo;
+  - el mundo puede devolver un estado guardado con una referencia posterior a la foto (`estado_corrupto`), y las intenciones llevan su origen y su procedencia.
+- **F4E3-22, la herramienta de mutantes.** Cada fallo de una medida tiene que ser por reglas G. Un fallo sin ninguna (un `TypeError`, un error al recoger las pruebas, una interrupción) es un `ERROR` que no mide nada, y la herramienta termina con 2. En las trazas, un mutante solo cuenta si falla su propia regla; en la búsqueda, cuenta también por otra regla (`OTRA_REGLA`). Tiene sus pruebas (`tests/unit/test_mutantes_riesgo.py`), con un resultado de cada clase.
+- **F4E3-23, el exceso diario** se calcula desde $E_0$ y la equity exactos y se redondea una vez. Con $E_0$ = 10000,00000000000000000101 y equity 9.799 da 1,000000000000000001.
+- **F4E3-24, la procedencia de una intención.** La intención declara su origen (`origin`: `estrategia` o `propietario`). Una entrada solo puede venir de una estrategia, con `family`, `strategy_version` y `signal_id` no vacíos; toda intención de una estrategia lleva su `signal_id`; las del propietario no lo necesitan.
+
+**Correcciones de la segunda revisión del código (residuales de F4E3-16, F4E3-20 y F4E3-22, y F4E3-25 y F4E3-26):**
+- **F4E3-16, residual:** una intención mal formada también lleva $R_{total}$, $Cap_{B1}$ y $Cap_{B2}$ antes, cuando la evaluación los tiene.
+- **F4E3-20, residual: el identificador de la evaluación.**
+  - `Health` lleva `evaluation_id`, y la foto sin forma también: la identidad de la evaluación en la auditoría de la F5, que la F5 no da nunca a otra evaluación, tampoco después de perder el estado. Lo exige la propia F5, porque una huella del contenido no distingue dos episodios con las mismas entradas: perder el estado, restaurarlo y volver a perderlo en el mismo proceso, con la misma foto y en el mismo instante;
+  - la identidad de una transición es `{versión}#{evaluation_id}`, y la petición por el estado perdido, `peticion:estado_perdido:{evaluation_id}`. La misma evaluación repetida conserva sus identidades;
+  - sin huella del contenido, dos fotos con los mismos valores escritos con otra escala (`10000` y `10000.00`) dan el mismo registro canónico;
+  - en la prueba de estados, el mundo da a cada evaluación su identificador, puede perder el estado sin reiniciar el proceso (`estado_perdido_mismo_proceso`), y G11 evalúa también la misma foto con el efectivo reescrito con otra escala.
+- **F4E3-22, residual:** cada causa de cada fallo, también las de un grupo de excepciones, anidado o no, tiene que ser una regla G. Un grupo mixto es un `ERROR`, y la herramienta termina con 2. Las pruebas ejecutan pytest de verdad con un fallo de cada clase.
+- **F4E3-25:** los acoplamientos y la exposición por activo base solo ven las reservas de entrada vigentes (`expires_at` > `at`).
+- **F4E3-26:** la exposición de una reserva, y la de la propuesta, se valora a $P^{val}$ de su lado (§6.9.13): el mark en Futures, el bid en Spot y el precio prudente si el precio es antiguo. `exposure_by_base` recibe los parámetros para ello.
+
+**Correcciones de la sexta revisión del código (F4E3-28 y F4E3-29):**
+- **F4E3-28: una prueba omitida no mide nada.** pytest lleva hasta su desmontaje también una prueba omitida, así que contar desmontajes no basta.
+  - El complemento anota cada informe omitido, en cualquier fase: un `skip` en la preparación o desde el cuerpo, y un `xfail` esperado. El cierre los nombra (`omitidas`).
+  - Todas las pruebas de una medida son obligatorias: con una omisión, la medida es un `ERROR`, también junto a un fallo por una regla G y aunque la otra medida cace el mutante. Los fallos por reglas G en la preparación o el desmontaje siguen contando.
+  - Las pruebas lo ejecutan con pytest de verdad: la búsqueda omitida en la preparación, omitida desde el cuerpo, un `xfail` esperado y una regla G junto a otra prueba omitida dan `ERROR`, y `main` termina con 2 junto a una traza buena. Una ejecución entera sigue dando ESCAPA o CAZADO.
+- **F4E3-29: unas opciones que no miden nada son un error de uso,** con salida 2 y sin ejecutar pytest: repeticiones o ejemplos por debajo de 1, una medida desconocida (también junto a una válida, o vacía), un `--only` que no selecciona ningún mutante o con un término que no selecciona ninguno. Al final, la herramienta comprueba que hizo todas las ejecuciones pedidas, y una medida sin ejecuciones es un `ERROR`. Las selecciones válidas, de un mutante y de una medida, siguen midiendo.
+- **Las trazas, medidas otra vez con la herramienta corregida** (el 10 dic 2026 de 07:06 a 07:08 UTC, `--how fijas`): cazan los 22 con su regla, ningún `ERROR`, con las mismas reglas y recuentos. La búsqueda aleatoria no se repitió: su código y el de `kbot.risk` no cambian, y el archivo que mide no tiene ninguna prueba omitida ni `xfail`; la tabla es la medida de la sexta ronda.
+
+**Correcciones de la quinta revisión del código (residual de F4E3-22 y F4E3-27):**
+- **Una ejecución que no corre entera no mide nada, con el estado de salida que sea.**
+  - El cierre del complemento lleva además las pruebas recogidas, las que llegaron a su desmontaje (`teardown`) y si la sesión se interrumpió: pytest llama a `pytest_keyboard_interrupt` con Ctrl+C y con `pytest.exit`, también con `returncode=0`.
+  - La herramienta da `ERROR` si la sesión se interrumpió, si no recogió ninguna prueba, si no llevó todas las recogidas hasta su desmontaje o si terminó con 0 y hay fallos anotados. Un `ERROR` da salida 2 aunque la otra medida cace el mutante.
+  - Las pruebas ejecutan pytest de verdad: un `TypeError` seguido de `pytest.exit(..., returncode=0)`, junto a una traza buena, da `ERROR` y salida 2, y una salida anticipada antes de ejecutar ninguna prueba, también. Con datos hechos a mano: el cierre 0 con un fallo anotado, interrumpido, sin pruebas recogidas y con menos desmontajes que pruebas.
+- **F4E3-27: la prueba del `XPASS` ya no depende de la raíz de pytest.** El pytest hijo fija su raíz (`--rootdir`) en su carpeta temporal, y la prueba se ejecuta con esa carpeta fuera del repositorio y dentro de él.
+- **La medida de los 22 mutantes se repitió con la herramienta corregida** (arriba): ningún `ERROR`, y las trazas cazan los 22 con su regla, con las mismas reglas y recuentos.
+
+**Correcciones de la cuarta revisión del código (residual de F4E3-22):**
+- **Un informe que falla sin excepción también se anota,** y la ejecución tiene que cerrar con sus informes completos.
+  - El complemento anota cada informe fallido, tenga excepción o no: un `XPASS(strict)` o una recogida que falla quedan anotados sin causas, y sin causas son un `ERROR`.
+  - Al final de la sesión escribe su **cierre**, como última línea: el estado de salida de pytest y su propia cuenta de informes fallidos (`session.testsfailed`).
+  - La herramienta exige un solo cierre, el último, con el mismo estado de salida y la misma cuenta que las líneas anotadas. Sin cierre (`os._exit`, una caída) o con discrepancias, la medida es un `ERROR`, y la herramienta termina con 2.
+  - Las pruebas ejecutan pytest de verdad: una regla y un `XPASS(strict)` en los dos órdenes, y una regla seguida de `os._exit(1)`, dan `ERROR` y salida 2. Siguen cazando los grupos de solo reglas, y siguen rechazadas las causas ajenas. Con datos hechos a mano: sin cierre, con dos, con el cierre antes de un fallo, con otro estado y con otra cuenta.
+- **La medida de los 22 mutantes se repitió con la herramienta corregida** (arriba): ningún `ERROR`, y las trazas cazan los 22 con su regla, con las mismas reglas y recuentos que en la cuarta ronda.
+
+**Correcciones de la tercera revisión del código (residuales de F4E3-22 y F4E3-26):**
+- **F4E3-22, residual: las causas salen de los objetos de excepción.**
+  - La herramienta ya no deduce las causas de lo que imprime pytest. Carga en cada medida el complemento `tools/mutantes_causas.py`, que escribe, por cada fase de una prueba que falla, cada causa a partir del propio objeto de excepción: su tipo, con módulo y nombre, y su mensaje.
+  - Un grupo de excepciones normal (`ExceptionGroup` o `BaseExceptionGroup`), anidado o no, solo es el contenedor de sus causas. Cualquier otra excepción es una causa, también un grupo de otra clase, como el `FlakyFailure` de Hypothesis.
+  - Solo caza un `AssertionError` cuyo mensaje empieza por reglas G. Un fallo sin causas escritas es un `ERROR`.
+  - Las pruebas ejecutan pytest de verdad con `decimal.Inexact` y `decimal.DivisionByZero` en grupos mixtos y anidados, con una excepción propia sin los sufijos de antes y con un grupo de otra clase: todos dan `ERROR`, y la herramienta termina con 2. Un grupo anidado de solo reglas sigue cazando, y la herramienta termina con 0.
+- **F4E3-26, residual: la parte de la exposición sin precio conocido se nombra.**
+  - `Decision.exposure_unknown` nombra cada posición, o reserva de entrada vigente, cuya $P^{val}$ no se conoce: su activo base, su dirección, su identificador y el motivo. Los motivos: `sin_precio`, sin cotización; `precio_indeterminado`, con una más antigua que $\tau_{indet}$; y `sin_valoracion`, una posición que la valoración no trae.
+  - `exposure_by_base` sigue sumando esa parte con el valor de §5.2: 0 para un largo o una tenencia de Spot, y nada para un corto de Futures. La lista dice que esa parte no está medida.
+  - Es informativa, como D34: no cambia ningún resultado.
+  - Probado con el caso del revisor (una reserva corta de ETH vigente, sin mark), con un mark más antiguo que $\tau_{indet}$ y otro justo en $\tau_{indet}$, con la vuelta del precio, con la caducidad antes, en y después del vencimiento, con un largo de Spot sin precio y con una posición corta abierta.
 
 ## 7. Simulador
 
@@ -5350,13 +5904,35 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 4 dic 2026 | **Tercera revisión del código de F4-E2 (commit `98ef9b6`): APROBABLE CON CORRECCIONES DE CÓDIGO.** F4E2-16, F4E2-24 y F4E2-26 a F4E2-28, RESUELTOS. **F4E2-23** (BAJO), residual: la versión de los metadatos faltaba en los registros de las posiciones abiertas | Revisor |
 | 4 dic 2026 | **Corregido:** `OpenRisk` y `PositionValue` llevan `metadata_version`, con su prueba en `tests/unit/risk/test_code_review_3.py`; 125 pruebas | Claude |
 | 4 dic 2026 | **Cuarta revisión del código de F4-E2 (commit `33dd2c4`): APROBADO.** F4E2-23, RESUELTO, y se mantienen los cierres anteriores. **F4-E2 queda APROBADA**, con F4-A2, F4-A3, F4-A5 y F4-A10, y F4-A4 y F4-A11 en su parte de cálculo | Revisor |
+| 4 dic 2026 | **F4-E2, integrada en `main`** (`5526c6f`) por Claude, por delegación. **Diseño de detalle de F4-E3, la puerta y los estados de riesgo** (§6.10; rama `fase-4-e3`, pendiente de revisión; nivel a fondo): `evaluar` y `decidir`; el estado que persiste; los bloqueos de la cuenta y de cada instrumento; el corte con $E_0$ como la mayor de dos $E_{mercado}$; la decisión con D27 (B2) como presupuesto, D13, D20 y sin ampliaciones; los efectos idempotentes; las acciones del propietario; la reevaluación de §6.3; y las reglas G1 a G14 con su prueba de estados y sus mutantes | Claude |
+| 4 dic 2026 | **Primera revisión del diseño de F4-E3 (commit `42ce3dc`): APROBABLE CON CORRECCIONES DE DISEÑO.** Da por correcta la condición $DD$ < 10 % para reanudar. **F4E3-01** (ALTO): un arranque sin estado guardado podía borrar `HALT_DD`. **F4E3-02** a **F4E3-12** (MEDIOS): la memoria de transiciones y la precedencia de modos; la caducidad frente a la idempotencia; el corte degradado; el reinicio del pico; las entradas pendientes duplicadas; la interfaz de B2; el dominio de G2; la serialización del estado; el dominio temporal de `Health`; el dominio de las intenciones y del stop; y un modelo de averías incompleto. **F4E3-13** (BAJO): la firma de `decidir` | Revisor |
+| 4 dic 2026 | **F4E3-01 a F4E3-13, corregidos** (§6.10 reescrito). El estado: guardado, `cuenta_nueva` acreditada, o perdido con `estado_no_fiable` y `restablecer_estado`; el arranque se rearma por `run_id`; `active_blocks` y un modo efectivo con precedencia; efectos con identidad estable; las referencias solo en el estado, exactas. El corte: $E_0$ de una foto determinable de $[corte, corte+\tau_{max}]$, degradado y declarado si llega tarde, o pendiente todo el día; el suelo del pico tras reiniciarlo. La decisión: la ocupación por una reserva vigente; B2 como `budget` de `size_entry`, con dos búsquedas; G2 en su dominio; intenciones estrictas con el stop al tick; `decidir` con las acciones. El modelo de averías: G15 a G17 y 19 mutantes | Claude |
+| 4 dic 2026 | **Segunda revisión del diseño de F4-E3 (commit `50402e1`): APROBABLE CON CORRECCIONES DE DISEÑO.** Diez resueltos; acepta el reanclaje declarado. Residuales MEDIOS de F4E3-04 ($E_0$ necesita `e_market_exact`, y el drawdown no mide la pérdida omitida), F4E3-07 (el candidato que falla la liquidación no es $q_{DM}=0$) y F4E3-11 (la fuente exacta del stop y el stop 0 tras el tick). **F4E3-14** (MEDIO): el drawdown con $E_0$ pendiente. **F4E3-15** (MEDIO): G15 omitía D20 | Revisor |
+| 4 dic 2026 | **Corregidos** (§6.10): $E_0$ con `e_market_exact` y el riesgo residual del reanclaje sin atribuirlo al drawdown; los candidatos de la búsqueda separados de la condición de §6.3; la fuente exacta del stop y su validación tras el tick; el drawdown separado de las medidas del día; y G15 como la decisión esperada del oráculo, en los dos sentidos | Claude |
+| 4 dic 2026 | **Tercera revisión del diseño de F4-E3 (commit `fc1ee46`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E3-04, F4E3-07, F4E3-11 y F4E3-15, RESUELTOS. **F4E3-14** (BAJO), residual: con el estado perdido no hay pico fiable para el drawdown | Revisor |
+| 4 dic 2026 | **Corregido** (§6.10.3): el drawdown exige un pico fiable; con el estado perdido es nulo y `no_evaluable`, y vuelve con el pico del estado restablecido, con sus pruebas | Claude |
+| 5 dic 2026 | **Cuarta revisión del diseño de F4-E3 (commit `5162a44`): APROBADO.** F4E3-14, RESUELTO, y se mantienen los cierres de F4E3-01 a F4E3-15. El código y sus pruebas se revisan aparte | Revisor |
+| 5 dic 2026 | **Código de F4-E3** (rama `fase-4-e3`): `kbot.risk.states` y `kbot.risk.gate`, los cambios de §6.10.10, las pruebas unitarias de §6.10.9 y la prueba de estados de §6.10.8 con 19 trazas fijas, más `tools/mutantes_riesgo.py`; 190 pruebas en `tests/unit/risk/`. Precisiones en §6.10.12, entre ellas dos fallos reales que encontró la búsqueda aleatoria (el registro de D20 con más de 18 decimales y el 2 % que vuelve a empezar tras el corte). Las trazas cazan los 19 mutantes con su regla; la búsqueda, 15 en las tres repeticiones, 3 en dos y 1 en una. Primera revisión del código pendiente | Claude |
+| 5 dic 2026 | **Primera revisión del código de F4-E3 (commit `1bce718`): APROBABLE CON CORRECCIONES DE CÓDIGO.** Nueve hallazgos: **F4E3-16** (MEDIO), el registro incompleto; **F4E3-17** (ALTO), un estado sin pico dado por fiable admitía entradas; **F4E3-18** (MEDIO), la condición de §6.3 cumplida con entradas que eran cotas inferiores; **F4E3-19** (MEDIO), el cruce del stop movido juzgado con la valoración; **F4E3-20** (MEDIO), identidades reutilizadas tras perder el estado; **F4E3-21** (MEDIO), G13 tomaba del código su resultado esperado; **F4E3-22** (MEDIO), la herramienta acreditaba mutantes por excepciones; **F4E3-23** (BAJO), el exceso diario cuantizado dos veces; **F4E3-24** (BAJO), una entrada de estrategia sin versión | Revisor |
 | 7 dic 2026 | **Informe de la instalación de E4d** (`docs/operacion/operacion_2026-12-04.md`): la instalación del 4 dic con `v0.2.13-operacion`, el primer intento fallido con `systemd-run`, la política del propietario y `04_verificar.sh` en verde; F2-A13 demostrado (10.007 minutos buenos de 10.080, igual en las cuatro lecturas del 4 al 7 dic); la latencia (TCP p50 de 1,08 ms desde el servidor y de 12,28 ms desde el PC); B14 a desde el servidor; y las primeras 24 h de consumo, con el ensayo mensual de la restauración dentro. Revisión pendiente | Claude |
 | 8 dic 2026 | **Revisión del informe de la instalación de E4d (commit `570428b`): APROBADO,** a nivel ligero, sin hallazgos nuevos. F2-A13, satisfecho (10.007 de 10.080 minutos buenos, 99,28 %). E4D-02 sigue en pendientes, sin bloquear; F2-A12 sigue en E5 | Revisor |
 | 8 dic 2026 | **La primera restauración integral falló en el paso 1** (7 dic, 23:54 UTC): la copia de los objetos globales concede `pg_read_all_data` a `kbot_backup` en nombre de `postgres`, que en el clúster aislado no es el superusuario de arranque y no tiene ADMIN. La clave del propietario y las copias funcionaron. Corregido en `kbot.restore.steps`, con una prueba con PostgreSQL real en la CI (§13.1, punto 4, E4c-4a) | Claude |
 | 8 dic 2026 | **Revisión de la corrección de la restauración (commit `aa7019e`): APROBADO,** a fondo, sin hallazgos nuevos: el cambio de concedente es correcto en PostgreSQL 18 y conserva las pertenencias y sus opciones. Queda repetir la restauración integral tras instalar | Revisor |
+| 8 dic 2026 | **F4E3-16 a F4E3-24, corregidos** (§6.10.12, «Correcciones de la primera revisión del código»): el registro completo con sus redondeos y los importes después; las invariantes del estado y las referencias futuras; la condición de §6.3 no evaluable con entradas incompletas; el cruce por last; identidades de transición con una huella de las entradas, y la foto sin forma con su `run_id`; un oráculo que calcula aparte la condición de §6.3 y las medidas; la herramienta que solo acredita reglas G; el exceso desde los exactos; y el origen de la intención. 22 mutantes: las trazas cazan los 22 con su regla, y la búsqueda 20 en las tres repeticiones y 2 en una. Segunda revisión pendiente | Claude |
+| 8 dic 2026 | **Segunda revisión del código de F4-E3 (commit `5c7b4c2`): APROBABLE CON CORRECCIONES DE CÓDIGO.** F4E3-17, F4E3-18, F4E3-19, F4E3-21, F4E3-23 y F4E3-24, RESUELTOS. Residuales: **F4E3-16** (BAJO), sin importes antes en una intención mal formada; **F4E3-20** (MEDIO), la huella no distingue dos pérdidas con una restauración en medio, en el mismo proceso, y depende de la escala de los decimales; **F4E3-22** (MEDIO), un grupo de excepciones mixto contaba como mutante cazado. Nuevos: **F4E3-25** (BAJO), reservas caducadas en los diagnósticos; **F4E3-26** (BAJO), la exposición de la propuesta a ask o bid en lugar de $P^{val}$ | Revisor |
+| 8 dic 2026 | **Corregidos los residuales y F4E3-25 y F4E3-26** (§6.10.12): el identificador de la evaluación de la F5 (`evaluation_id`) en las identidades de transición, en lugar de la huella; cada causa de un fallo, también en grupos de excepciones, tiene que ser una regla G; los diagnósticos sin reservas caducadas y a $P^{val}$; y los importes antes en una intención mal formada. 22 mutantes: las trazas cazan los 22 con su regla; la búsqueda, 19 en las tres repeticiones, 1 en dos, 1 en una y el pico con precios antiguos en ninguna. Tercera revisión pendiente | Claude |
 | 9 dic 2026 | **La restauración integral, `completa`** (8 dic, de 17:39 a 19:39 UTC, con la clave principal de la SD; `docs/operacion/restauracion_2026-12-08.md`): los diez pasos bien, 47 días cargados, del 19 oct al 4 dic, RPO medido de 59 min 33,6 s frente a un fallo de la base de datos y 2 h 0 min 2 s de recuperación total. F2-A11, demostrado. Desbloquea E4c-4b | Claude |
 | 9 dic 2026 | **Revisión del informe de la restauración integral (commit `d19b993`): APROBADO,** a nivel ligero; F2-A11, demostrado. **E4C4-16** (BAJO, no bloquea): los 0,632 s van de la publicación del pedido a su toma, no solo del candado; corregido al integrar. La aprobación no autoriza los borrados de E4c-4b | Revisor |
 | 9 dic 2026 | **Informe de E5** (`docs/informes/Informe_E5.md`; 19 días, del 18 nov al 6 dic): B2, H12 y B30 cerrados; B1, 87, B31, H06, H17, H13 y 12 parciales; B8 abierta; F2-A12 demostrado con las 72 h del 5 al 8 dic. Decisiones por delegación: D26 ($L$ = 2 s; $\delta$ = 4 s provisional; $H$, $k$ y $S$ sin valor; tolerancias versión 1 provisionales, tope del 1 % de la mediana, falsas consistencias como mucho el 1 % con pérdidas del 20 %, muestra mínima de 100 minutos por tramo y margen de 15 s como convención provisional), D29 (las velas con solo REST se incluyen, con su porcentaje) y D04 (se confirma). Nuevos: E5-N1 (WebSocket de Spot caído 8,48 h), E5-N2 (hipótesis: la vela del WebSocket de Futures pierde las últimas operaciones) y E5-N3 (USD1 a la lista de estables). En revisión, nivel ligero | Claude (delegación) |
 | 9 dic 2026 | **Revisión del informe de E5 (commit `09b6e53`): APROBABLE CON CORRECCIONES.** D29 y D04, conformes; F2-A12, demostrado. **E5-14** (BAJO): eran 545.411 minutos S1 de mark y 62 contratos; **E5-15** (BAJO): faltaban los 44 casos sin calibración; **E5-16** (MEDIO): los datos no confirman la estabilización a los 15 s, y E5-N2 es una hipótesis; **E5-17** (MEDIO): faltaba el reparto por instrumento, día y profundidad; **E5-18** (BAJO): faltaba `kbot-restaurar-ejecutar` | Revisor |
 | 9 dic 2026 | **E5-14 a E5-18, corregidos** en `docs/informes/Informe_E5.md`: el recuento de mark; los instrumentos sin calibración, sin tolerancia; el margen de 15 s como convención provisional, que pide volver a pedir la vela REST para confirmarse; el reparto por canal de profundidad (unos 6,0 MB al día, 2,2 GB al año); y el ejecutor de la restauración en el consumo | Claude |
 | 9 dic 2026 | **Segunda revisión del informe de E5 (commit `be79d43`): APROBADO,** a nivel ligero. E5-14 a E5-18 resueltos; D26 conforme en su alcance provisional (los 15 s y las tolerancias incluidos), D29 y D04 conformes; F2-A12 demostrado, y los bytes de F2-A8 acreditados como aproximación por filas. E5-N1, E5-N2 y E5-N3 quedan para etapas posteriores | Revisor |
+| 9 dic 2026 | **Tercera revisión del código de F4-E3 (commit `c09568e`): APROBABLE CON CORRECCIONES DE CÓDIGO.** F4E3-16, F4E3-20 y F4E3-25, RESUELTOS. Residuales: **F4E3-22** (MEDIO), la expresión de las causas no reconocía `decimal.Inexact` ni `decimal.DivisionByZero`, y un grupo mixto con ellas seguía dando `CAZADO` y salida 0; **F4E3-26** (BAJO), una reserva sin $P^{val}$ desaparecía del diagnóstico. Sin hallazgos nuevos | Revisor |
+| 9 dic 2026 | **Corregidos los residuales de F4E3-22 y F4E3-26** (§6.10.12): las causas de cada fallo las escribe un complemento de pytest desde los objetos de excepción, y la parte de la exposición sin precio conocido se nombra con su motivo (`exposure_unknown`). Los 22 mutantes, medidos de nuevo. Cuarta revisión pendiente | Claude |
+| 10 dic 2026 | **Cuarta revisión del código de F4-E3 (commit `4660d7a`): APROBABLE CON CORRECCIONES DE CÓDIGO.** F4E3-26, resuelto. **F4E3-22** (MEDIO, residual): el complemento solo anotaba los fallos con excepción, así que un `XPASS(strict)` junto a un fallo por G5, o un `os._exit(1)` tras él, acreditaban el mutante con salida 0. Sin más hallazgos | Revisor |
+| 10 dic 2026 | **El residual de F4E3-22, corregido** (§6.10.12): el complemento anota todo informe fallido, también sin excepción, y escribe al final un cierre con el estado de salida y la cuenta de pytest; sin cierre, o con otra cuenta, la medida es un `ERROR`. Los 22 mutantes, medidos otra vez: las trazas los cazan todos con su regla, y ningún `ERROR` | Claude |
+| 10 dic 2026 | **Quinta revisión del código de F4-E3 (commit `4242b18`): APROBABLE CON CORRECCIONES DE CÓDIGO.** **F4E3-22** (MEDIO, residual): tras un fallo, `pytest.exit(..., returncode=0)` dejaba un cierre válido con estado 0 y la medida salía ESCAPA; una salida antes de ejecutar las pruebas, también. **F4E3-27** (BAJO): la prueba del `XPASS` dependía de la raíz de pytest. Sin más hallazgos | Revisor |
+| 10 dic 2026 | **El residual de F4E3-22 y F4E3-27, corregidos** (§6.10.12): el cierre lleva las pruebas recogidas, las terminadas y la interrupción, y una ejecución interrumpida, vacía, incompleta o con 0 y fallos es un `ERROR`; el pytest hijo fija su raíz. Los 22 mutantes, medidos otra vez: las trazas los cazan todos con su regla, y ningún `ERROR` | Claude |
+| 10 dic 2026 | **Sexta revisión del código de F4-E3 (commit `a7fca4e`): APROBABLE CON CORRECCIONES DE CÓDIGO.** El residual de F4E3-22 y F4E3-27, resueltos. **F4E3-28** (MEDIO): una prueba omitida llega a su desmontaje y se acreditaba como medida completa. **F4E3-29** (BAJO): unas opciones sin ninguna ejecución terminaban con 0. Sin más hallazgos | Revisor |
+| 10 dic 2026 | **F4E3-28 y F4E3-29, corregidos** (§6.10.12): el cierre nombra los informes omitidos y una omisión es un `ERROR`; las opciones que no miden nada dan 2 sin ejecutar pytest, y la herramienta comprueba que hizo todas las ejecuciones pedidas. Las trazas, medidas otra vez: los 22 con su regla, ningún `ERROR` | Claude |
+| 10 dic 2026 | **Séptima revisión del código de F4-E3 (commit `53d94fb`): APROBADO.** F4E3-28 y F4E3-29, resueltos; revisadas también las zonas contiguas, sin hallazgos nuevos. El revisor ejecutó 70 pruebas y los 22 mutantes, cazados con su regla y sin `ERROR`, y da por correcta la tabla de la búsqueda como medida de la sexta ronda. Integrado en `main` | Revisor |

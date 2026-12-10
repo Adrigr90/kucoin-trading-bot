@@ -75,6 +75,8 @@ class Sizing:
     l_est: Decimal | None = None
     worst_exit: Decimal | None = None
     r_max: Decimal | None = None
+    budget: Decimal | None = None
+    candidate: Decimal | None = None
     liquidation: liquidation.LiquidationCheck | None = None
     next_step_fits: bool | None = None
     flags: tuple[str, ...] = field(default=())
@@ -93,7 +95,12 @@ def size_entry(
     params: RiskParameters,
     limits: RiskLimits,
     trace: Trace,
+    budget: Decimal | None = None,
 ) -> Sizing:
+    """``budget`` is the effective budget of F4-E3, min(R_max, Cap_B2); by default R_max.
+
+    ``candidate`` is the quantity the search found before the condition of §6.3, also when that
+    condition then fails (F4E3-07)."""
     at = snapshot.at
     instrument = snapshot.instrument(symbol)
     metadata = instrument.metadata
@@ -126,8 +133,11 @@ def size_entry(
     if valuation.quality != "completa":
         return reject("estimacion_incompleta", flags=valuation.flags)
     r_max = valuation.r_max
-    if r_max <= 0:
-        return reject("sin_presupuesto_de_riesgo", r_max=r_max)
+    effective = r_max if budget is None else min(r_max, budget)
+    if effective <= 0:
+        return reject(
+            "sin_presupuesto_de_riesgo", r_max=r_max, budget=effective, candidate=Decimal(0)
+        )
 
     quote = instrument.quotes.ask if direction == 1 else instrument.quotes.bid
     if quote is None or not fresh(quote.observed_at, at, params):
@@ -249,7 +259,7 @@ def size_entry(
             return ("profundidad_o_datos",)
         s_in, _, s_x = found
         broken = []
-        if up18(units * per_unit(s_in.value, s_x), reason="r_plan", trace=probe) > r_max:  # type: ignore[arg-type]
+        if up18(units * per_unit(s_in.value, s_x), reason="r_plan", trace=probe) > effective:  # type: ignore[arg-type]
             broken.append("riesgo")
         money = units * multiplier * entry * (1 / LEVERAGE + f + s_in.value)  # type: ignore[operator]
         if money > snapshot.account.cash_free:
@@ -260,7 +270,13 @@ def size_entry(
     # exact floor of the number of steps, also for steps that are not powers of ten (F4E2-21)
     cap_steps = int(directed_quotient(cap_value, step, ONE, DOWN, reason="pasos", trace=Trace()))
     if cap_steps <= 0:
-        return reject("por_debajo_del_minimo", r_max=r_max, caps=tuple(caps))
+        return reject(
+            "por_debajo_del_minimo",
+            r_max=r_max,
+            budget=effective,
+            caps=tuple(caps),
+            candidate=Decimal(0),
+        )
     lo, hi = 0, cap_steps
     while lo < hi:
         middle = (lo + hi + 1) // 2
@@ -280,9 +296,23 @@ def size_entry(
         if not isinstance(metadata, SpotMetadata):
             raise RuntimeError("broken invariant: spot metadata")
         if units < metadata.min_base_order_size or units * entry < metadata.min_funds:
-            return reject("por_debajo_del_minimo", r_max=r_max, caps=tuple(caps), limiting=limiting)
+            return reject(
+                "por_debajo_del_minimo",
+                r_max=r_max,
+                budget=effective,
+                caps=tuple(caps),
+                candidate=Decimal(0),
+                limiting=limiting,
+            )
     elif units < step:
-        return reject("por_debajo_del_minimo", r_max=r_max, caps=tuple(caps), limiting=limiting)
+        return reject(
+            "por_debajo_del_minimo",
+            r_max=r_max,
+            budget=effective,
+            caps=tuple(caps),
+            candidate=Decimal(0),
+            limiting=limiting,
+        )
 
     found = costs(units, trace)
     if found is None:
@@ -322,6 +352,8 @@ def size_entry(
         "l_est": l_est,
         "worst_exit": worst,
         "r_max": r_max,
+        "budget": effective,
+        "candidate": units,
         "next_step_fits": next_step_fits,
     }
     check: liquidation.LiquidationCheck | None = None

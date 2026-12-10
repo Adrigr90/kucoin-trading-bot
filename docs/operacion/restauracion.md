@@ -59,6 +59,15 @@ Si `age` no está en el `PATH`, añade su ruta: `-Age C:\ruta\age.exe -AgeKeygen
 | `Antigüedad de la copia al empezar` | Los datos que se habrían perdido si la base hubiera fallado justo al empezar |
 | `Tiempo total de recuperación` | Desde que empezaste hasta que el servidor confirmó, con la espera si la hubo. El objetivo es de 2 a 4 horas |
 | `Días cargado: N` | Cuántos días sellados se restauraron y comprobaron |
+| `Días retirado: N` | Días de más de 90 días que ya salieron de la base del servidor y están solo en su archivo Parquet (desde E4c-4b). Es normal: la copia ya no los lleva |
+
+## Cada cuánto (desde E4c-4b)
+
+Solo una restauración integral `completa` permite al servidor dejar de copiar los días antiguos y borrar las copias que ya no hacen falta. Sin ella, la base y el cubo siguen creciendo. Por eso, cuando ejecutas `sincronizar.ps1` con el disco externo, el guion te dice la fecha de la última integral completa, y te avisa si no hay ninguna o si han pasado más de 30 días:
+
+`AVISO: la última restauración integral completa terminó hace N días: haz una restauración integral con la SD`
+
+Cuando lo veas, repite estos pasos con la SD. No hace falta hacerlo ese mismo día: esperar no pierde datos, solo hace que las copias ocupen más.
 
 ## El ensayo mensual (no tienes que hacer nada)
 
@@ -84,7 +93,7 @@ Esto **no se ha ensayado**. Es el plan para un servidor nuevo, y lo hago yo con 
 2. Las copias desde el cubo de Oracle (`copias/`) o desde el disco externo (`E:\kbot\copias`):
    - la copia caliente completa más reciente;
    - las copias de día que fija;
-   - la última de objetos globales.
+   - la última de objetos globales. Tiene que ser posterior a la instalación de la versión con la que se hizo la copia caliente, porque esa versión puede traer roles nuevos. Si es anterior, el paso 1 lo dice y para (E4C4-31). Una copia caliente de una versión anterior se restaura con los roles y permisos de su versión, que el repositorio guarda en `sql/historico/`.
 
    El archivo de Parquet viene del disco externo (`E:\kbot\archivo`).
 3. Sin el servidor no hay registro. Cada copia se comprueba con su manifiesto, que lleva el mismo SHA-256 en claro que tenía el registro, y con el SHA-256 cifrado del cubo o del disco.

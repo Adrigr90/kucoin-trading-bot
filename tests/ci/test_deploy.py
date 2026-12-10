@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from kbot.ops import check
+from tools import grant_policy
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy"
@@ -73,6 +74,7 @@ def test_the_units_are_verified_only_when_everything_they_need_exists() -> None:
         "06_externo.sh",  # stage E4c-3, the external disk
         "07_restauracion.sh",  # stage E4c-4a, the restore
         "08_operacion.sh",  # stage E4d, the operation and its measures
+        "09_elegibilidad.sh",  # stage E4c-4b, the eligibility and the retirement
     ]
     system = (DEPLOY / "install" / "01_sistema.sh").read_text(encoding="utf-8")
     verify = (DEPLOY / "install" / "04_verificar.sh").read_text(encoding="utf-8")
@@ -528,12 +530,24 @@ def test_the_uploads_have_network_and_no_database_and_the_backups_the_opposite()
     for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
         assert network in deny
     assert "IPAddressAllow=169.254.169.254\n" in unit
+    # Its role in PostgreSQL goes through the socket, after the base starts (E4c-4b).
+    after = next(line for line in unit.splitlines() if line.startswith("After="))
+    assert "postgresql.service" in after
     assert "ReadWritePaths=/srv/kbot/subidas\n" in unit and "UMask=0027" in unit
     assert "kbot.backup" not in unit and "SupplementaryGroups" not in unit
     timer = (DEPLOY / "systemd" / "kbot-upload.timer").read_text(encoding="utf-8")
     assert "OnCalendar=*-*-* *:55:00" in timer
+    # E4c-4b (point 7): a role in PostgreSQL, by peer, that reads no table and executes only
+    # the four functions of the deletions of the day copies.
     roles = (ROOT / "sql" / "roles.sql").read_text(encoding="utf-8")
-    assert "kbot_upload" not in roles  # no role in PostgreSQL
+    assert "CREATE ROLE kbot_upload LOGIN PASSWORD NULL CONNECTION LIMIT 2;" in roles
+    upload = {g for g in grant_policy.ALLOWED_GRANTS if g.role == "kbot_upload"}
+    assert {(g.kind, g.target) for g in upload if g.kind != grant_policy.FUNCTION} == {
+        (grant_policy.SCHEMA, "market")
+    }
+    assert {g.target for g in upload if g.kind == grant_policy.FUNCTION} == (
+        grant_policy.UPLOAD_EXECUTABLE
+    )
     # The user exists before the guard names it: in 01 for a new server, in 05 for this one.
     system = (DEPLOY / "install" / "01_sistema.sh").read_text(encoding="utf-8")
     assert system.index("kbot_backup kbot_upload") < system.index("metadata-guard.nft")
@@ -690,3 +704,49 @@ def test_the_firewall_check_reads_what_iptables_really_prints() -> None:
     assert text["reloaded"] == text["image"]
     twice = check.firewall_status(text["noflush"], text["image6"])
     assert not twice.ok and "IPv4 INPUT: unexpected rule 6" in twice.detail, twice.detail
+
+
+def test_the_eligibility_and_the_retirement_keep_their_identities_apart() -> None:
+    """«E4c-4b», points 4, 6 and 11. The eligibility runs after a daily archive that ended
+    well, in a unit of its own that alone gets the group kbot_upload of the verifier; the
+    retirement runs as kbot_retire at 05:10 UTC with the group kbot_archive only in its unit,
+    and writes nowhere. 09 applies the migration with its roles before anything uses them,
+    creates kbot_retire with no group of the services, and checks from each identity what
+    it can and cannot do."""
+    systemd = DEPLOY / "systemd"
+    daily = (systemd / "kbot-archive-daily.service").read_text(encoding="utf-8")
+    assert "OnSuccess=kbot-archive-elegibilidad.service\n" in daily
+    eligibility = (systemd / "kbot-archive-elegibilidad.service").read_text(encoding="utf-8")
+    assert "User=kbot_archive\n" in eligibility
+    assert "SupplementaryGroups=kbot_upload\n" in eligibility
+    assert "ReadWritePaths=/srv/kbot/externo\n" in eligibility
+    assert "Requires=postgresql.service srv-kbot-sftp-recibos.mount\n" in eligibility
+    assert "-m kbot.archive elegibilidad\n" in eligibility and "IPAddressDeny=any" in eligibility
+    retire = (systemd / "kbot-retirar.service").read_text(encoding="utf-8")
+    assert "User=kbot_retire\nGroup=kbot_retire\nSupplementaryGroups=kbot_archive\n" in retire
+    assert "-m kbot.archive retirar\n" in retire and "ReadWritePaths" not in retire
+    assert "IPAddressDeny=any" in retire and "RestrictAddressFamilies=AF_UNIX\n" in retire
+    timer = (systemd / "kbot-retirar.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=*-*-* 05:10:00 UTC\n" in timer and "Persistent=true" in timer
+    system = (DEPLOY / "install" / "01_sistema.sh").read_text(encoding="utf-8")
+    assert "kbot_restore kbot_sync kbot_retire; do" in system
+    install = (DEPLOY / "install" / "09_elegibilidad.sh").read_text(encoding="utf-8")
+    assert (
+        install.index("kbot.ops.bootstrap")
+        < install.index("upgrade head")
+        < install.index("kbot.ops.pgcheck")
+        < install.index("systemctl start kbot-backup-globals.service")
+        < install.index('"$newest" < "$before"')
+        < install.index("useradd --system")
+        < install.index("systemctl daemon-reload")
+        < install.index("systemctl enable --now kbot-retirar.timer")
+        < install.index("systemctl start kbot-archive-externo.service")
+    )
+    assert '[[ "$(id -nG kbot_retire)" != "kbot_retire" ]]' in install
+    assert 'must_fail sql_as kbot_archive "SELECT market.retire_day(' in install
+    assert 'must_fail sql_as kbot_upload "SELECT 1 FROM market.day_copy_deletions' in install
+    assert 'must_fail as kbot_retire ls "$data/restore/resultados"' in install
+    assert 'must_fail as_retire touch "$data/archive/x"' in install
+    assert "((minute >= 40 && minute <= 55))" in install
+    for unit in ("kbot-archive-elegibilidad.service", "kbot-retirar.service", "kbot-retirar.timer"):
+        assert unit in install.split("units=(", 1)[1].split(")", 1)[0], unit

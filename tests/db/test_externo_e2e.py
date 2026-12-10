@@ -305,6 +305,17 @@ def states(connect: Connect, generation: str) -> set[str]:
     return {row[0] for row in rows}
 
 
+def external(connect: Connect, generation: str) -> list[tuple[bool, int]]:
+    """The rows of market.archive_external_status of the generation, in order (E4c-4b)."""
+    with connect("kbot_archive") as conn:
+        rows = conn.execute(
+            "SELECT vigente, discos FROM market.archive_external_status"
+            " WHERE generation_id = %s ORDER BY id",
+            (generation,),
+        ).fetchall()
+    return [(bool(current), int(disks)) for current, disks in rows]
+
+
 def test_two_visits_of_the_pc_verify_a_generation_through_the_real_sftp(
     connect: Connect,
     partitions: Callable[[date, date], None],
@@ -368,6 +379,7 @@ def test_two_visits_of_the_pc_verify_a_generation_through_the_real_sftp(
     assert report.points == [hot.path.name], report
     assert "replicado_fuera" in states(connect, generation)
     assert "verificado_fuera" not in states(connect, generation)
+    assert external(connect, generation) == [(False, 0)]  # the seed, not current yet
 
     # E4C3-02: a newer hot copy fixes its day copy with the identity S1, which only the
     # bucket has; the server and the disk have S2. The disk does not credit it.
@@ -394,6 +406,8 @@ def test_two_visits_of_the_pc_verify_a_generation_through_the_real_sftp(
     assert generation in report.verified, report
     assert "verificado_fuera" in states(connect, generation)
     assert "elegible_para_exclusion_backup" not in states(connect, generation)
+    # E4c-4b, point 2: the copy is current now, as kbot_archive writes it under the lock.
+    assert external(connect, generation) == [(False, 0), (True, 1)]
     record = disk_record()
     assert record["punto"]["copia"] == hot.path.name  # not the newer one
 

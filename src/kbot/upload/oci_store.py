@@ -23,6 +23,7 @@ from kbot.upload.store import (
     REGION,
     AlreadyExists,
     NotFound,
+    PreconditionFailed,
     StoreError,
     Transient,
     Version,
@@ -79,7 +80,7 @@ class OciStore:
 
     def list_versions(self, namespace: str, page: str | None) -> tuple[list[Version], str | None]:
         kwargs: dict[str, Any] = {
-            "fields": "name,size,timeCreated,timeModified",
+            "fields": "name,size,etag,timeCreated,timeModified",
             "limit": 1000,
             "retry_strategy": self._none,
         }
@@ -95,6 +96,7 @@ class OciStore:
                 size=int(item.size or 0),
                 modified=item.time_modified or item.time_created,
                 delete_marker=bool(item.is_delete_marker),
+                etag=getattr(item, "etag", None),
             )
             for item in response.data.items or []
         ]
@@ -136,9 +138,13 @@ class OciStore:
                 raise _translate(error) from error
             yield chunk
 
-    def delete(self, namespace: str, name: str) -> None:
-        self._do(
-            lambda: self._client.delete_object(
-                namespace, self._bucket, name, retry_strategy=self._none
-            )
-        )
+    def delete(self, namespace: str, name: str, if_match: str | None = None) -> None:
+        """With ``if_match``, only the version with that ETag: a 412 means that other
+        bytes took the name, and nothing is deleted («E4c-4b», point 7)."""
+        kwargs: dict[str, Any] = {"retry_strategy": self._none}
+        if if_match is not None:
+            kwargs["if_match"] = if_match
+        try:
+            self._do(lambda: self._client.delete_object(namespace, self._bucket, name, **kwargs))
+        except AlreadyExists as error:  # the 412 of a DELETE is not a name in use
+            raise PreconditionFailed(str(error)) from error

@@ -225,6 +225,7 @@ Invoke-Sftp @(
     "get desafios/generaciones.json $(Quote $meta)/",
     "get desafios/procesados.json $(Quote $meta)/",
     "-get desafios/discos.json $(Quote $meta)/",
+    "-get desafios/avisos.json $(Quote $meta)/",
     "-get recibos/recibo_punto_$Disco.json $(Quote $meta)/ultima_observacion.json",
     "-get recibos/resincronizar_$Disco.json $(Quote $meta)/ultima_resincronizacion.json",
     "-get desafios/desafio_*.json $(Quote $desafiosLocal)/",
@@ -627,6 +628,71 @@ $presentes = @{}
 foreach ($name in @(Invoke-Sftp @('ls -1 recibos') -Listing)) { $presentes[$name] = $true }
 foreach ($name in @($Subidos.Keys)) { if (-not $presentes.ContainsKey($name)) { $Subidos.Remove($name) } }
 
+# --- 7b. the reminder of the integral restore («E4c-4b», point 8) ----------------------------
+# Only an integral restore credits the new days: without one, the base and the bucket grow,
+# because no new day leaves the copies nor is retired. Every result is read, and the newest
+# integral that ended completa counts, by its end: a later rehearsal or failed integral does
+# not hide it (E4C4-22).
+$IntegralFin = $null
+try {
+    $carpetaResultados = Join-Path $Temporal 'resultados'
+    New-Item -ItemType Directory -Path $carpetaResultados -Force | Out-Null
+    $resultados = @(Invoke-Sftp @('ls -1 restauracion/resultados') -Listing | Where-Object { $_ -match '^[A-Za-z0-9-]+\.json$' })
+    if ($resultados.Count -gt 0) {
+        Invoke-Sftp @($resultados | ForEach-Object { "-get restauracion/resultados/$_ $(Quote (Join-Path $carpetaResultados $_))" })
+    }
+    foreach ($archivo in @(Get-ChildItem -LiteralPath $carpetaResultados -Filter '*.json')) {
+        try { $r = Read-Json $archivo.FullName } catch { continue }
+        if (-not ((Has-Property $r 'tipo') -and (Has-Property $r 'estado') -and (Has-Property $r 'tiempos'))) { continue }
+        if ($r.tipo -ne 'integral' -or $r.estado -ne 'completa' -or -not (Has-Property $r.tiempos 'confirmado')) { continue }
+        $valor = $r.tiempos.confirmado
+        # PowerShell 7 already turns an ISO date into a DateTime; 5.1 leaves the text.
+        if ($valor -is [datetime]) {
+            $fin = $valor.ToUniversalTime()
+        } else {
+            try {
+                $fin = [datetime]::Parse([string]$valor, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
+            } catch { continue }
+        }
+        if ($null -eq $IntegralFin -or $fin -gt $IntegralFin) { $IntegralFin = $fin }
+    }
+    if ($null -eq $IntegralFin) {
+        $Avisos.Add('no hay ninguna restauración integral completa: haz una restauración integral con la SD')
+    } elseif (($Ahora - $IntegralFin).TotalDays -gt 30) {
+        $Avisos.Add(("la última restauración integral completa terminó hace {0:N0} días: haz una restauración integral con la SD" -f [math]::Floor(($Ahora - $IntegralFin).TotalDays)))
+    }
+} catch {
+    $Avisos.Add("no se pudieron leer los resultados de las restauraciones ($($_.Exception.Message)): haz una restauración integral con la SD si hace más de 30 días de la última")
+}
+
+# --- 7c. the retired days without a current external copy (E4C4-34) ---------------------------
+# Only the Parquet of the server holds such a day. The server says it in every run while it
+# lasts (avisos.json); the index shows its generation not verified on this disk, so this visit
+# copies it and sends its receipt again, and the server checks it in the next run.
+# A file that is missing, that cannot be read, or that has not that shape says nothing: the
+# owner is told it is not known (E4C4-34). Since E4c-4b the server publishes it in every run.
+$avisosServidor = Read-Optional (Join-Path $meta 'avisos.json')
+$retiradosSinCopia = $null
+if ($avisosServidor -isnot [bool] -and $null -ne $avisosServidor -and (Has-Property $avisosServidor 'retirados_sin_copia_vigente')) {
+    $lista = $avisosServidor.retirados_sin_copia_vigente
+    if ($lista -is [System.Array]) {
+        $retiradosSinCopia = @($lista)
+        foreach ($r in $retiradosSinCopia) {
+            if (-not ((Has-Property $r 'dia') -and (Has-Property $r 'generacion') -and $r.dia -is [string] -and $r.generacion -is [string])) {
+                $retiradosSinCopia = $null
+                break
+            }
+        }
+    }
+}
+if ($null -eq $retiradosSinCopia) {
+    $Avisos.Add('avisos.json del servidor falta, no se puede leer o no tiene la forma esperada: no se sabe si queda algún día retirado sin copia externa vigente')
+} else {
+    foreach ($r in $retiradosSinCopia) {
+        $Avisos.Add(("generación {0} sin copia externa vigente de un día retirado ({1}): solo la tiene el servidor; esta visita la vuelve a copiar y a enviar a verificar" -f $r.generacion, $r.dia))
+    }
+}
+
 # --- 8. the cache of fingerprints, then the state of the disk, and the summary -----------------
 # A full check keeps in the cache only what it computed: no fingerprint from before it is
 # trusted after it, also of a file it did not need to look at (E4C3-32). The state goes last:
@@ -646,6 +712,7 @@ Write-Host "== kbot: sincronización del disco $Disco"
 Write-Host "Descargado y comprobado: $($Descargados.Count) archivos."
 Write-Host "Recibos enviados: $recibosEscritos de generación$(if ($ContadorFiable) { " y el del punto recuperable (observación $Secuencia)" } else { ', sin el del punto recuperable' })."
 Write-Host "Desafíos respondidos: $respondidos."
+if ($null -ne $IntegralFin) { Write-Host ("Última restauración integral completa: {0:yyyy-MM-dd HH:mm} UTC." -f $IntegralFin) }
 if ($punto) {
     $hora = [datetime]::ParseExact($punto.copia.Substring(9), 'yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
     $edad = $Ahora - $hora

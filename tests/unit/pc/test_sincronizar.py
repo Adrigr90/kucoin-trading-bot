@@ -459,6 +459,7 @@ def first_visit(
     *extra: str,
     path_first: Path | None = None,
     initialize: bool = True,
+    fail_get: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """A visit to the disk of ``tmp_path``: the first one, with -Inicializar, unless
     ``initialize`` is false."""
@@ -470,7 +471,7 @@ def first_visit(
         FAKE_SFTP_RECIBOS=str(s.receipts),
         FAKE_SFTP_CUT_AT_RM="0",
         FAKE_SFTP_CUT_AT_PUT="0",
-        FAKE_SFTP_FAIL_GET="",
+        FAKE_SFTP_FAIL_GET=fail_get,
     )
     if path_first is not None:
         environment["PATH"] = str(path_first) + os.pathsep + environment["PATH"]
@@ -623,3 +624,118 @@ def test_no_variable_of_the_script_takes_the_name_of_a_parameter() -> None:
     names = {name.lower() for group in assigned for name in group if name}
     filled_by_the_script = {"sftp", "sftpwindows"}  # E4C3-35
     assert (names & parameters) - filled_by_the_script == set()
+
+
+def result(folder: Path, name: str, kind: str, state: str, ended: datetime) -> None:
+    """A result of a restore as the server offers it in restauracion/resultados/."""
+    folder.mkdir(parents=True, exist_ok=True)
+    document = {
+        "formato": "kbot-restauracion-1",
+        "id": name,
+        "tipo": kind,
+        "estado": state,
+        "tiempos": {"confirmado": ended.isoformat()},
+    }
+    (folder / f"{name}.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("integral_days_ago", "warned"),
+    [(None, "no hay ninguna"), (10, None), (31, "hace 31 d")],
+    ids=["none", "10 days", "31 days"],
+)
+def test_the_integral_restore_is_reminded_after_30_days(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    integral_days_ago: int | None,
+    warned: str | None,
+) -> None:
+    """«E4c-4b», point 8 (E4C4-22): the newest integral that ended completa counts, by its
+    end; a later rehearsal and a later failed integral do not hide it."""
+    s = archive_of(tmp_path, "integral", span(9, 5))
+    folder = tmp_path / "restauracion" / "resultados"
+    now = datetime.now(UTC)
+    if integral_days_ago is not None:
+        result(
+            folder, "a", "integral", "completa", now - timedelta(days=integral_days_ago, hours=1)
+        )
+    result(folder, "b", "ensayo", "parcial", now - timedelta(days=1))
+    result(folder, "c", "integral", "fallida", now - timedelta(hours=2))
+    monkeypatch.setenv("FAKE_SFTP_RESTAURACION", str(tmp_path / "restauracion"))
+    done = first_visit(tmp_path / "integral", s, "-Sftp", str(fake_sftp(tmp_path)))
+    assert done.returncode == 0, done.stdout + done.stderr
+    # Only what has no accent: PowerShell 5.1 writes to the console in its code page.
+    reminders = [
+        line
+        for line in done.stdout.splitlines()
+        if line.startswith("AVISO:") and "integral con la SD" in line
+    ]
+    if warned is None:
+        assert reminders == [], done.stdout
+        assert re.search(r"integral completa: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", done.stdout)
+    else:
+        assert len(reminders) == 1 and warned in reminders[0], done.stdout
+
+
+RETIRED = {"retirados_sin_copia_vigente": [{"dia": "2026-09-01", "generacion": "G9"}]}
+
+
+@pytest.mark.parametrize(
+    "avisos",
+    [
+        "as published",
+        "retired",
+        "absent",
+        "download fails",
+        b"{cut",
+        b"{}",
+        b'{"retirados_sin_copia_vigente": "G9"}',
+        b'{"retirados_sin_copia_vigente": [{"dia": "2026-09-01"}]}',
+        b'{"retirados_sin_copia_vigente": null}',
+    ],
+    ids=[
+        "none",
+        "one retired",
+        "absent",
+        "download fails",
+        "unreadable",
+        "empty object",
+        "not a list",
+        "an entry without its generation",
+        "null",
+    ],
+)
+def test_a_retired_day_without_a_current_copy_is_warned(
+    tmp_path: Path, avisos: bytes | str
+) -> None:
+    """E4C4-34: what the server says in avisos.json goes to the owner, one warning for each
+    retired day without a current external copy, with its day and its generation; an empty
+    list warns of nothing. A file that is missing, cannot be downloaded or read, or has not
+    that shape warns that it is not known. The server of the fixture publishes it, as since
+    E4c-4b in every run; each case starts from what it published, or from a retired day."""
+    s = archive_of(tmp_path, "avisos", span(9, 5))
+    public = s.base / "publico" / "avisos.json"
+    assert json.loads(public.read_text(encoding="utf-8")) == {"retirados_sin_copia_vigente": []}
+    public.write_text(json.dumps(RETIRED), encoding="utf-8")
+    if avisos == "as published":
+        public.write_text(json.dumps({"retirados_sin_copia_vigente": []}), encoding="utf-8")
+    elif avisos == "absent":
+        public.unlink()
+    elif isinstance(avisos, bytes):
+        public.write_bytes(avisos)
+    fail = "avisos.json" if avisos == "download fails" else ""
+    done = first_visit(tmp_path / "avisos", s, "-Sftp", str(fake_sftp(tmp_path)), fail_get=fail)
+    assert done.returncode == 0, done.stdout + done.stderr
+    # Only what has no accent: PowerShell 5.1 writes to the console in its code page.
+    warnings = [
+        line
+        for line in done.stdout.splitlines()
+        if line.startswith("AVISO:") and ("avisos.json" in line or "sin copia externa" in line)
+    ]
+    if avisos == "retired":
+        assert len(warnings) == 1 and "G9" in warnings[0] and "(2026-09-01)" in warnings[0]
+    elif avisos == "as published":
+        assert warnings == [], done.stdout
+    else:
+        assert len(warnings) == 1 and "avisos.json" in warnings[0], done.stdout
+        assert "G9" not in warnings[0]

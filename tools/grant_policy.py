@@ -82,20 +82,77 @@ ARCHIVE_TABLES = (
     "market.archive_files",
     "market.archive_generation_states",
     "market.archive_retirements",
+    # Phase 2, stage E4c-4b (02 §13.1, point 4): the proofs and the external status.
+    "market.archive_proofs",
+    "market.archive_external_status",
 )
-# kbot_archive writes the generations it publishes; seals and retirements are written only
-# by the SECURITY DEFINER functions, in the same transaction as their DDL.
+# kbot_archive writes the generations it publishes and the external status (by level, as the
+# external verifier); seals, retirements and proofs are written only by the SECURITY DEFINER
+# functions.
 ARCHIVE_WRITABLE = frozenset(
-    {"market.archive_generations", "market.archive_files", "market.archive_generation_states"}
+    {
+        "market.archive_generations",
+        "market.archive_files",
+        "market.archive_generation_states",
+        "market.archive_external_status",
+    }
 )
-# The only SECURITY DEFINER functions (02 §3.9, owner decision of 9 November 2026). Nobody
-# may retire a day until stage E4 has passed a full restore test.
+# Phase 2, stage E4c-4b: the copies and the intentions of deleting a day copy, written only by
+# their functions.
+COPY_TABLES = (
+    "market.backup_runs",
+    "market.backup_run_ends",
+    "market.day_copy_deletions",
+    "market.day_copy_deletion_ends",
+)
+# The only SECURITY DEFINER functions, as PostgreSQL writes their signature (regprocedure):
+# the three of 02 §3.9 (owner decision of 9 November 2026) and those of E4c-4b (02 §13.1,
+# point 4). market.retire_day(date) is created by 0003 and dropped by 0005, which replaces it
+# with the one bound to the generation.
 PARTITION_FUNCTIONS = (
     "market.prepare_partitions()",
     "market.seal_day(date)",
     "market.retire_day(date)",
 )
-ARCHIVE_EXECUTABLE = frozenset({"market.prepare_partitions()", "market.seal_day(date)"})
+RETIRE_DAY = "market.retire_day(date,uuid)"
+MAKE_ELIGIBLE = "market.make_eligible(uuid,text,text)"
+REQUIRE_PROOF = "market.require_proof()"
+BEGIN_COPY = "market.begin_backup_copy(text)"
+END_COPY = "market.end_backup_copy(bigint,text,text[])"
+AUTHORIZE_DELETION = "market.authorize_day_copy_deletion(text,date,text[],text[],uuid[],bigint)"
+END_DELETION = "market.end_day_copy_deletion(bigint,text)"
+PENDING_DELETIONS = "market.pending_day_copy_deletions(text)"
+HAS_INTENT = "market.object_has_deletion_intent(text,text)"
+DEFINER_FUNCTIONS = (
+    *PARTITION_FUNCTIONS,
+    MAKE_ELIGIBLE,
+    REQUIRE_PROOF,
+    RETIRE_DAY,
+    BEGIN_COPY,
+    END_COPY,
+    AUTHORIZE_DELETION,
+    END_DELETION,
+    PENDING_DELETIONS,
+    HAS_INTENT,
+)
+# Dropped by a later migration: they stay in the list above for the migration that created
+# them, and are not in the live database.
+DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
+# Who executes what: kbot_archive never retires (E4C4-19); kbot_retire only retires;
+# kbot_upload only the four functions of the deletions of the bucket; kbot_backup those and
+# its two of the copies. Nobody executes the trigger function.
+ARCHIVE_EXECUTABLE = frozenset(
+    {"market.prepare_partitions()", "market.seal_day(date)", MAKE_ELIGIBLE}
+)
+RETIRE_EXECUTABLE = frozenset({RETIRE_DAY})
+UPLOAD_EXECUTABLE = frozenset({AUTHORIZE_DELETION, END_DELETION, PENDING_DELETIONS, HAS_INTENT})
+BACKUP_EXECUTABLE = UPLOAD_EXECUTABLE | {BEGIN_COPY, END_COPY}
+EXECUTABLE = {
+    roles.ARCHIVE: ARCHIVE_EXECUTABLE,
+    roles.RETIRE: RETIRE_EXECUTABLE,
+    roles.UPLOAD: UPLOAD_EXECUTABLE,
+    roles.BACKUP: BACKUP_EXECUTABLE,
+}
 # Phase 3, stage F3-E5b (02 §12.6.3; F3-A10): svc-strategy reads the recorded candles, the
 # instruments, the universe and the approved versions, and inserts signals. Nothing else.
 STRATEGY_READS = (
@@ -129,6 +186,18 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         ),
         *(Grant("kbot_archive", "insert", TABLE, table) for table in ARCHIVE_WRITABLE),
         *(Grant("kbot_archive", "execute", FUNCTION, name) for name in ARCHIVE_EXECUTABLE),
+        # The retirement (02 §13.1, point 4, E4c-4b): reads, and retires through its function.
+        Grant("kbot_retire", "usage", SCHEMA, "market"),
+        *(
+            Grant("kbot_retire", "select", TABLE, table)
+            for table in (*PARTITIONED_TABLES, *ARCHIVE_TABLES, *COPY_TABLES)
+        ),
+        *(Grant("kbot_retire", "execute", FUNCTION, name) for name in RETIRE_EXECUTABLE),
+        # The upload and the backups: only their functions (E4c-4b, point 7).
+        Grant("kbot_upload", "usage", SCHEMA, "market"),
+        *(Grant("kbot_upload", "execute", FUNCTION, name) for name in UPLOAD_EXECUTABLE),
+        Grant("kbot_backup", "usage", SCHEMA, "market"),
+        *(Grant("kbot_backup", "execute", FUNCTION, name) for name in BACKUP_EXECUTABLE),
         # svc-strategy (02 §12.6.3): reads, and inserts its signals.
         *(Grant("kbot_strategy", "usage", SCHEMA, s) for s in ("market", "trading", "config")),
         *(Grant("kbot_strategy", "select", TABLE, table) for table in STRATEGY_READS),
@@ -160,17 +229,23 @@ def section_9_conflict(grant: Grant) -> str | None:
 
     if grant.role not in roles.LOGIN_ROLES:
         return f"{grant.role} is not a login role and receives no grants"
-    if grant.role == roles.BACKUP:
+    if grant.kind == FUNCTION and grant.target not in EXECUTABLE.get(grant.role, frozenset()):
+        if grant.role == roles.ARCHIVE and grant.target == RETIRE_DAY:
+            return "kbot_archive cannot retire: only kbot_retire does (E4C4-19)"
+        return f"{grant.role} cannot execute {grant.target} (02 §3.9 and §13.1, point 4)"
+    if grant.role == roles.BACKUP and not (
+        grant.kind == FUNCTION or (grant.kind, grant.target) == (SCHEMA, "market")
+    ):
         return "kbot_backup reads through pg_read_all_data only and never writes"
-    if grant.kind == FUNCTION and grant.role != roles.ARCHIVE:
-        return "only kbot_archive executes the partition functions (02 §3.9)"
+    if grant.role in (roles.RETIRE, roles.UPLOAD) and (schema != "market" or writes):
+        return f"{grant.role} only reads market and executes its functions (E4c-4b)"
+    if grant.role == roles.UPLOAD and grant.kind == TABLE:
+        return "kbot_upload reads no table: only what its functions return (E4c-4b)"
     if grant.role == roles.ARCHIVE:
         if schema != "market":
             return "kbot_archive has nothing outside market (02 §3.9)"
         if writes and grant.target not in ARCHIVE_WRITABLE:
             return f"kbot_archive only writes its archive tables, not {grant.target}"
-        if grant.kind == FUNCTION and grant.target not in ARCHIVE_EXECUTABLE:
-            return f"kbot_archive cannot execute {grant.target}: retiring waits for E4"
     if schema in FORBIDDEN_SCHEMAS.get(grant.role, frozenset()):
         return f"§9: {grant.role} has nothing in {schema}"
     if writes and schema == "config":
@@ -206,7 +281,7 @@ def check_policy(grants: Iterable[Grant] = ALLOWED_GRANTS) -> list[str]:
         ):
             problems.append(f"{grant}: malformed table grant")
         elif grant.kind == FUNCTION and (
-            grant.privilege not in FUNCTION_PRIVILEGES or grant.target not in PARTITION_FUNCTIONS
+            grant.privilege not in FUNCTION_PRIVILEGES or grant.target not in DEFINER_FUNCTIONS
         ):
             problems.append(f"{grant}: malformed function grant")
         elif grant.kind not in {SCHEMA, TABLE, FUNCTION}:

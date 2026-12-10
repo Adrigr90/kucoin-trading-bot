@@ -48,11 +48,13 @@ copy, but self-contained, so it never leaves anything out (``previa-...``).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -68,7 +70,8 @@ import kbot
 from kbot.archive import archiver, parquet
 from kbot.archive.canonical import Fingerprint, json_text
 from kbot.db.roles import DATABASE, SOCKET_DIR
-from kbot.upload import durable
+from kbot.upload import borrados, durable
+from kbot.upload import retention as copy_rules
 from kbot.upload import state as upload_state
 
 DSN = f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_backup"
@@ -549,24 +552,123 @@ def _encrypt_and_drop(plain: Path, temporary: Path, recipients_file: Path) -> di
     return info
 
 
+# The external copy of a generation is current when its last row says so (02 §13.1, point
+# 4, «E4c-4b», point 2); without rows it is not.
+_CURRENT = sql.SQL(
+    "(SELECT e.vigente FROM market.archive_external_status e"
+    " WHERE e.generation_id = g.generation_id ORDER BY e.id DESC LIMIT 1) IS TRUE"
+)
+
+
 def archive_knowledge(conn: psycopg.Connection) -> dict[str, list[str]]:
-    """What kbot-upload, which has no access to the database, needs to decide whether a
-    sealed-day copy may leave the bucket (residual of R-E4-01): the days that are
-    ``elegible_para_exclusion_backup`` and the generations ``verificado_fuera``, read in the
-    snapshot of the copy."""
+    """What kbot-upload needs to know of the archive, read in the snapshot of the copy
+    (residual of R-E4-01; «E4c-4b», point 7): the days with a generation eligible and with
+    its external copy current, and the generations with their external copy current. What
+    a manifest says is of its snapshot: it never suffices to delete."""
     eligible = conn.execute(
-        "SELECT DISTINCT g.day FROM market.archive_generations g"
-        " JOIN market.archive_generation_states s ON s.generation_id = g.generation_id"
-        " WHERE s.state = 'elegible_para_exclusion_backup' ORDER BY 1"
+        sql.SQL(
+            "SELECT DISTINCT g.day FROM market.archive_generations g"
+            " JOIN market.archive_generation_states s ON s.generation_id = g.generation_id"
+            " WHERE s.state = 'elegible_para_exclusion_backup' AND {current} ORDER BY 1"
+        ).format(current=_CURRENT)
     ).fetchall()
-    verified = conn.execute(
-        "SELECT DISTINCT generation_id FROM market.archive_generation_states"
-        " WHERE state = 'verificado_fuera' ORDER BY 1"
+    current = conn.execute(
+        sql.SQL(
+            "SELECT g.generation_id FROM market.archive_generations g WHERE {current} ORDER BY 1"
+        ).format(current=_CURRENT)
     ).fetchall()
     return {
         "dias_elegibles": [row[0].isoformat() for row in eligible],
-        "generaciones_verificadas_fuera": [str(row[0]) for row in verified],
+        "generaciones_vigentes": [str(row[0]) for row in current],
     }
+
+
+def class_two(conn: psycopg.Connection) -> dict[date, str]:
+    """The sealed days, not retired, with a generation eligible and with its external copy
+    current (the class 2 of «E4c-4b», point 5), each with the generation the manifest fixes:
+    the most recent eligible row by ``recorded_at`` and, on the same mark, the greatest
+    ``generation_id`` (a total order, E4C4-20)."""
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT DISTINCT ON (g.day) g.day, g.generation_id"
+            " FROM market.archive_generations g"
+            " JOIN market.archive_generation_states s ON s.generation_id = g.generation_id"
+            " AND s.state = 'elegible_para_exclusion_backup'"
+            " JOIN market.archive_seals k ON k.day = g.day"
+            " WHERE NOT EXISTS (SELECT 1 FROM market.archive_retirements r WHERE r.day = g.day)"
+            " AND {current}"
+            " ORDER BY g.day, s.recorded_at DESC, g.generation_id DESC"
+        ).format(current=_CURRENT)
+    ).fetchall()
+    return {row[0]: str(row[1]) for row in rows}
+
+
+def retired_days(conn: psycopg.Connection) -> dict[date, str]:
+    """The retired days with the generation they were retired with (E4C4-21): their
+    partitions no longer exist, so a manifest lists them apart, in ``dias_retirados``."""
+    rows = conn.execute(
+        "SELECT day, generation_id FROM market.archive_retirements ORDER BY day"
+    ).fetchall()
+    return {row[0]: str(row[1]) for row in rows}
+
+
+def _archived_fingerprints(
+    conn: psycopg.Connection, generations: Mapping[date, str]
+) -> dict[str, tuple[int, str, str]]:
+    """Rows and fingerprint of each partition of the class-2 days, from the files of the
+    generation the manifest fixes: the restore loads that Parquet and checks them."""
+    found: dict[str, tuple[int, str, str]] = {}
+    for day, generation in sorted(generations.items()):
+        rows = conn.execute(
+            "SELECT table_name, row_count, fingerprint FROM market.archive_files"
+            " WHERE generation_id = %s",
+            (generation,),
+        ).fetchall()
+        if sorted(str(row[0]) for row in rows) != sorted(archiver.TABLES):
+            raise BackupError(f"generation {generation}: not the twelve files of {day}")
+        for table, count, fingerprint in rows:
+            found[f"market.{table}_p{day:%Y%m%d}"] = (
+                int(count),
+                str(fingerprint),
+                f"generacion-{generation}",
+            )
+    return found
+
+
+def class_one_objects(dependency: Mapping[str, Any]) -> list[str]:
+    """The objects of the bucket a manifest fixes by class 1 for one day: its day copy."""
+    return [str(dependency["objeto"]), str(dependency["objeto_manifiesto"])]
+
+
+def _with_intention(conn: psycopg.Connection, objects: Sequence[str]) -> bool:
+    for name in objects:
+        row = conn.execute(
+            "SELECT market.object_has_deletion_intent('cubo', %s)", (name,)
+        ).fetchone()
+        if row is None or row[0] is not False:
+            return True  # an answer that is not a clear no keeps the day in the copy
+    return False
+
+
+def begin_run(dsn: str, name: str) -> int:
+    """``market.begin_backup_copy`` (point 7): the copy is ``en_curso``, any earlier one
+    still ``en_curso`` is ``fallida``, and no intention of deletion is confirmed until it
+    ends. Committed before the snapshot is taken; returns the number of the copy."""
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        row = conn.execute("SELECT market.begin_backup_copy(%s)", (name,)).fetchone()
+    if row is None:
+        raise BackupError(f"{name}: the base gave it no number")
+    return int(row[0])
+
+
+def end_run(dsn: str, run: int, state: str, objects: Sequence[str]) -> str:
+    """``market.end_backup_copy``: ``publicada`` only if none of the bucket objects the copy
+    fixes by class 1 has an intention of deletion; else ``fallida``."""
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        row = conn.execute(
+            "SELECT market.end_backup_copy(%s, %s, %s)", (run, state, list(objects))
+        ).fetchone()
+    return str(row[0]) if row else "fallida"
 
 
 def _newest_generations(conn: psycopg.Connection, days: Sequence[date]) -> dict[date, str]:
@@ -659,15 +761,61 @@ def _database_copy(
     omit: Mapping[date, dict[str, Any]],
     listing: str | None,
     from_copies: dict[str, tuple[int, str, str]] | None = None,
+    registered: bool = False,
 ) -> Copy:
     """A copy of the whole database from one snapshot, leaving out the data of the days of
-    ``omit``, whose copies the manifest fixes as its dependencies. The rows and fingerprints
-    of a sealed partition come from the day copies of ``directory``, unless ``from_copies``
-    gives them (the rehearsal, which reads them from the copies of production)."""
+    ``omit`` (class 1), whose day copies the manifest fixes as its dependencies. The rows
+    and fingerprints of a sealed partition come from the day copies of ``directory``, unless
+    ``from_copies`` gives them (the rehearsal, which reads them from the copies of
+    production).
+
+    A ``registered`` copy, the hot one and the one before an update («E4c-4b», points 5 and
+    7), begins and ends in ``market.backup_runs``, carries its number (``numero_copia``),
+    leaves out also the days of class 2, read in its snapshot, and keeps by class 1 only the
+    days whose day copy has no intention of deletion in the bucket. A retired day is never
+    left out: it goes apart, in ``dias_retirados``."""
     keys = recipients(recipients_file)
     name = f"{prefix}{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
     if from_copies is None:
         from_copies = _sealed_fingerprints(directory)
+    run = begin_run(dsn, name) if registered else None
+    try:
+        return _database_copy_in_run(
+            directory,
+            recipients_file,
+            kind,
+            name,
+            keys,
+            now=now,
+            dsn=dsn,
+            before_dump=before_dump,
+            omit=omit,
+            listing=listing,
+            from_copies=from_copies,
+            run=run,
+        )
+    except BaseException:
+        if run is not None:
+            with contextlib.suppress(Exception):  # a later copy marks it fallida anyway
+                end_run(dsn, run, "fallida", [])
+        raise
+
+
+def _database_copy_in_run(
+    directory: Path,
+    recipients_file: Path,
+    kind: str,
+    name: str,
+    keys: list[str],
+    *,
+    now: datetime,
+    dsn: str,
+    before_dump: Callable[[], None],
+    omit: Mapping[date, dict[str, Any]],
+    listing: str | None,
+    from_copies: dict[str, tuple[int, str, str]],
+    run: int | None,
+) -> Copy:
     with _attempt(directory, name) as (temporary, final):
         plain = temporary / "volcado.dump"
         with _connect(dsn) as conn, conn.transaction():
@@ -675,11 +823,26 @@ def _database_copy(
             sealed_days = [
                 row[0] for row in conn.execute("SELECT day FROM market.archive_seals ORDER BY day")
             ]
-            unsealed = sorted(set(omit) - set(sealed_days))
+            retired = retired_days(conn)
+            second = class_two(conn) if run is not None else {}
+            # Class 2 wins: it does not depend on the day copy, which can then leave the bucket.
+            first = {d: c for d, c in omit.items() if d not in retired and d not in second}
+            if run is not None:  # no new intention until this copy ends: none is missed
+                first = {
+                    d: c
+                    for d, c in first.items()
+                    if not _with_intention(conn, class_one_objects(c))
+                }
+            unsealed = sorted((set(first) | set(second)) - set(sealed_days))
             if unsealed:
                 raise BackupError(f"days not sealed cannot be left out: {unsealed}")
-            tables = table_fingerprints(conn, set(sealed_days), from_copies, set(omit))
-            generations = _newest_generations(conn, sorted(omit))
+            tables = table_fingerprints(
+                conn,
+                set(sealed_days),
+                {**from_copies, **_archived_fingerprints(conn, second)},
+                set(first) | set(second),
+            )
+            generations = _newest_generations(conn, sorted(first))
             knowledge = archive_knowledge(conn)
             catalog = catalog_fingerprint(conn)
             fixed = versions(conn)
@@ -707,13 +870,20 @@ def _database_copy(
             "creada": now.astimezone(UTC).isoformat(),
             "instantanea": snapshot_at.astimezone(UTC).isoformat(),
             "dias_sellados": [day.isoformat() for day in sealed_days],
+            "numero_copia": run,
             "dias_excluidos": [
                 {
                     "dia": day.isoformat(),
-                    "copia_de_dia": omit[day],
+                    "copia_de_dia": first[day],
                     "generacion": generations.get(day),
                 }
-                for day in sorted(omit)
+                if day in first
+                else {"dia": day.isoformat(), "copia_de_dia": None, "generacion": second[day]}
+                for day in sorted(set(first) | set(second))
+            ],
+            "dias_retirados": [
+                {"dia": day.isoformat(), "generacion": generation}
+                for day, generation in sorted(retired.items())
             ],
             "listado": listing,
             "archivo": knowledge,
@@ -724,6 +894,12 @@ def _database_copy(
             "destinatarios": keys,
             "volcado": _encrypt_and_drop(plain, temporary, recipients_file),
         }
+        if run is not None:
+            # Published only if the base says so; only then does it enter the register.
+            objects = sorted(o for c in first.values() for o in class_one_objects(c))
+            ended = end_run(dsn, run, "publicada", objects)
+            if ended != "publicada":
+                raise BackupError(f"{name}: the base ended it {ended}, not publicada")
         return _finish(directory, temporary, final, manifest)
 
 
@@ -738,7 +914,8 @@ def hot_copy(
     listing: str | None = None,
 ) -> Copy:
     """The hourly copy of the whole database, from one snapshot (02 §13.1, point 4),
-    without the data of the sealed days of ``omit`` (``omissions``)."""
+    without the data of the sealed days of ``omit`` (``omissions``, class 1) nor those of
+    class 2 («E4c-4b», point 5)."""
     return _database_copy(
         directory,
         recipients_file,
@@ -749,6 +926,7 @@ def hot_copy(
         before_dump=before_dump,
         omit=omit or {},
         listing=listing,
+        registered=True,
     )
 
 
@@ -759,8 +937,9 @@ def previa_copy(
     now: datetime,
     dsn: str = DSN,
 ) -> Copy:
-    """The copy taken before an update: self-contained, it never leaves out anything, so it
-    has no dependency on any sealed-day copy (02 §13.1, point 4; E4c-2, point 4)."""
+    """The copy taken before an update: self-contained, it never depends on a sealed-day
+    copy (02 §13.1, point 4; E4c-2, point 4). It leaves out only the days of class 2, fixing
+    their generation («E4c-4b», point 5)."""
     return _database_copy(
         directory,
         recipients_file,
@@ -771,6 +950,7 @@ def previa_copy(
         before_dump=lambda: None,
         omit={},
         listing=None,
+        registered=True,
     )
 
 
@@ -841,9 +1021,12 @@ def sealed_day_copy(
 ) -> Copy:
     """The copy of one sealed day, made once: the data of its twelve partitions, with the
     count and the canonical fingerprint of each, the same fingerprint as its archive file
-    (02 §13.1, point 4)."""
-    keys = recipients(recipients_file)
+    (02 §13.1, point 4). Never under a name with an intention of deletion («E4c-4b»,
+    point 7)."""
     name = f"{DAY_PREFIX}{day.isoformat()}"
+    if has_deletion_intent(dsn, name):
+        raise BackupError(f"{name}: a name with an intention of deletion is never made again")
+    keys = recipients(recipients_file)
     with _attempt(directory, name) as (temporary, final):
         plain = temporary / "volcado.dump"
         with _connect(dsn) as conn, conn.transaction():
@@ -946,8 +1129,9 @@ def hot_to_delete(names: Sequence[str]) -> list[str]:
 
 
 def eligible_days(dsn: str = DSN) -> set[date]:
-    """Days whose generation is ``elegible_para_exclusion_backup`` (02 §3.9): only then
-    may their local copy go."""
+    """Days with a generation ``elegible_para_exclusion_backup`` (02 §3.9), whatever its
+    external copy: such a day never needs a new sealed-day copy. The state is never undone,
+    and every intention of deleting a day copy was authorized with its day eligible."""
     with psycopg.connect(dsn) as conn:
         rows = conn.execute(
             "SELECT DISTINCT g.day FROM market.archive_generations g"
@@ -957,16 +1141,144 @@ def eligible_days(dsn: str = DSN) -> set[date]:
     return {row[0] for row in rows}
 
 
-def retention(directory: Path, eligible: set[date]) -> list[Path]:
-    """Applies the local retention and returns what it deleted."""
+def retention(directory: Path) -> list[Path]:
+    """The local retention of the hot copies; the day copies go only with an intention
+    the base authorizes (``day_copies_retention``)."""
     deleted = []
     hot = {p.name: p for p in _named(directory, HOT_PREFIX)}
     for name in hot_to_delete(list(hot)):
         shutil.rmtree(hot[name])
         deleted.append(hot[name])
+    return deleted
+
+
+def server_objects(name: str) -> list[str]:
+    """The objects of a local day copy in its intentions: its paths under the directory of
+    the copies, the dump and the manifest («E4c-4b», point 7)."""
+    return [f"{name}/{DUMP}", f"{name}/{MANIFEST}"]
+
+
+def bucket_objects(name: str) -> list[str]:
+    """The objects of a day copy in the bucket (kbot.upload.service.objects_of)."""
+    return [f"dia/{name}/{DUMP}", f"dia/{name}/{MANIFEST}"]
+
+
+def has_deletion_intent(dsn: str, name: str) -> bool:
+    """Whether the name of a day copy has an intention of deletion, here or in the bucket:
+    such a name is never made again («E4c-4b», point 7)."""
+    server = borrados.PgAuthority(dsn, "servidor")
+    bucket = borrados.PgAuthority(dsn, "cubo")
+    return any(server.has_intent(o) for o in server_objects(name)) or any(
+        bucket.has_intent(o) for o in bucket_objects(name)
+    )
+
+
+def _server_file(directory: Path, relative: str) -> Path:
+    """Only ``dia-<date>/volcado.age`` or ``dia-<date>/manifiesto.json`` under the directory."""
+    name, _, leaf = relative.partition("/")
+    if leaf not in (DUMP, MANIFEST) or not name.startswith(DAY_PREFIX):
+        raise BackupError(f"not an object of a local day copy: {relative}")
+    date.fromisoformat(name[len(DAY_PREFIX) :])  # raises on anything else
+    return directory / name / leaf
+
+
+def _regular(directory: Path, relative: str) -> bool:
+    """Whether the file is there as a regular one, not a link."""
+    try:
+        return stat.S_ISREG(_server_file(directory, relative).lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _holds(directory: Path, relative: str, sha256: str) -> bool:
+    """Whether the file is a regular one, not a link, with exactly those bytes."""
+    return _regular(directory, relative) and (
+        sha256_file(_server_file(directory, relative)) == sha256
+    )
+
+
+def _delete_server_objects(
+    directory: Path, objects: Sequence[str], identities: Sequence[str]
+) -> bool:
+    """Deletes each file that still has the SHA-256 of the intention, the manifest first,
+    and then the directory of the copy if nothing else is in it. Whether any went."""
+    pairs = sorted(zip(objects, identities, strict=True), key=lambda p: not p[0].endswith(MANIFEST))
+    removed = False
+    for relative, sha256 in pairs:
+        if _holds(directory, relative, sha256):
+            _server_file(directory, relative).unlink()
+            removed = True
+    for relative in objects:
+        with contextlib.suppress(OSError):  # not empty, or already gone
+            _server_file(directory, relative).parent.rmdir()
+    return removed
+
+
+def _finish_server_intention(
+    directory: Path,
+    authority: borrados.Authority,
+    intention: int,
+    objects: Sequence[str],
+    identities: Sequence[str],
+) -> bool:
+    """The same end for a pending intention and a new one (E4C4-35): each file that still
+    has the SHA-256 of the intention goes; with any of them still there, no end is recorded
+    and the next run tries again. ``borrada`` only if this run deleted some file of it,
+    otherwise ``no_existia``. Whether some file went."""
+    removed = _delete_server_objects(directory, objects, identities)
+    pairs = zip(objects, identities, strict=True)
+    if any(_holds(directory, relative, sha256) for relative, sha256 in pairs):
+        raise BackupError(f"intention {intention}: its files are still there")
+    authority.end(intention, "borrada" if removed else "no_existia")
+    return removed
+
+
+def server_knowledge(dsn: str = DSN) -> tuple[set[date], set[str]]:
+    """The days eligible with their external copy current, and the generations with it."""
+    with _connect(dsn) as conn, conn.transaction():
+        knowledge = archive_knowledge(conn)
+    return (
+        {date.fromisoformat(d) for d in knowledge["dias_elegibles"]},
+        set(knowledge["generaciones_vigentes"]),
+    )
+
+
+def day_copies_retention(
+    directory: Path, authority: borrados.Authority, eligible: set[date], current: set[str]
+) -> list[Path]:
+    """The local day copies with the protocol of the bucket, destination ``servidor``
+    («E4c-4b», point 7). First the intentions without an end: each file that still has its
+    SHA-256 goes, and the end is recorded once none is left. Then each day copy of a day
+    eligible with its external copy current, with its backups among the published copies
+    of the register and the greatest number among them (E4C4-29): with the intention
+    committed, its files go, each only with the SHA-256 the intention keeps."""
+    deleted: list[Path] = []
+    for intention in authority.pending():
+        if _finish_server_intention(
+            directory, authority, intention.id, intention.objects, intention.identities
+        ):
+            deleted.append(_server_file(directory, intention.objects[0]).parent)
+    summaries = [
+        copy_rules.summary_of(copy.manifest)
+        for prefix in (HOT_PREFIX, PREVIA_PREFIX)
+        for copy in published(directory, prefix)
+    ]
+    last_run = copy_rules.last_run(summaries)
     for path in _named(directory, DAY_PREFIX):
-        if date.fromisoformat(path.name[len(DAY_PREFIX) :]) in eligible:
-            shutil.rmtree(path)
+        day = date.fromisoformat(path.name[len(DAY_PREFIX) :])
+        if day not in eligible:
+            continue
+        backups = copy_rules.backups(path.name, day, summaries)
+        if not backups or not backups <= current:
+            continue
+        objects = server_objects(path.name)
+        if not all(_regular(directory, o) for o in objects):
+            continue
+        identities = [sha256_file(directory / o) for o in objects]
+        intention_id = authority.authorize(day, objects, identities, sorted(backups), last_run)
+        if intention_id is None:
+            continue
+        if _finish_server_intention(directory, authority, intention_id, objects, identities):
             deleted.append(path)
     return deleted
 
@@ -987,7 +1299,8 @@ def previa_retention(directory: Path) -> list[Path]:
 
 
 def pending_sealed_days(directory: Path, eligible: set[date], dsn: str = DSN) -> list[date]:
-    """Sealed days without a registered copy that still need one (not yet eligible)."""
+    """Sealed days without a registered copy that still need one: not yet eligible, and
+    whose name has no intention of deletion (never made again)."""
     with psycopg.connect(dsn) as conn:
         sealed = [
             row[0]
@@ -997,4 +1310,10 @@ def pending_sealed_days(directory: Path, eligible: set[date], dsn: str = DSN) ->
             )
         ]
     copied = {copy.path.name[len(DAY_PREFIX) :] for copy in published(directory, DAY_PREFIX)}
-    return [d for d in sealed if d.isoformat() not in copied and d not in eligible]
+    return [
+        d
+        for d in sealed
+        if d.isoformat() not in copied
+        and d not in eligible
+        and not has_deletion_intent(dsn, f"{DAY_PREFIX}{d.isoformat()}")
+    ]

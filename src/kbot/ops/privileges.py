@@ -36,6 +36,20 @@ NON_OWNERS = [*LOGIN_ROLES, FUNCTION_OWNER, "public"]
 RELKINDS = "('r', 'p', 'v', 'm', 'f')"
 
 
+def _checked(conn: psycopg.Connection) -> list[str]:
+    """The roles of ``NON_OWNERS`` that exist, and PUBLIC. A restore of a copy of an older
+    head may lack the roles created after it (E4C4-31); whether a missing role is a problem
+    is the attribute check's to say (``pgcheck.attribute_problems``). PostgreSQL's
+    ``has_*_privilege`` fails on a role that does not exist."""
+    present = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)", (NON_OWNERS,)
+        ).fetchall()
+    }
+    return [name for name in NON_OWNERS if name == "public" or name in present]
+
+
 def _difference(kind: str, live: set[tuple[str, ...]], expected: set[tuple[str, ...]]) -> list[str]:
     extra = [f"unexpected {kind}: {' '.join(item)}" for item in sorted(live - expected)]
     missing = [f"missing {kind}: {' '.join(item)}" for item in sorted(expected - live)]
@@ -75,7 +89,7 @@ def table_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[s
         WHERE n.nspname = ANY(%s) AND c.relkind IN {RELKINDS}
           AND has_table_privilege(who.name, c.oid, p.privilege)
         """,  # noqa: S608 - a constant list of relation kinds
-        (NON_OWNERS, TABLE_PRIVILEGES, CHECKED_SCHEMAS),
+        (_checked(conn), TABLE_PRIVILEGES, CHECKED_SCHEMAS),
     ).fetchall()
     relations = conn.execute(
         f"""
@@ -101,7 +115,7 @@ def schema_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[
         CROSS JOIN unnest(%s::text[]) AS p(privilege)
         WHERE has_schema_privilege(who.name, s.name, p.privilege)
         """,
-        (NON_OWNERS, CHECKED_SCHEMAS, SCHEMA_PRIVILEGES),
+        (_checked(conn), CHECKED_SCHEMAS, SCHEMA_PRIVILEGES),
     ).fetchall()
     expected = {(BACKUP, schema, "USAGE") for schema in CHECKED_SCHEMAS}
     expected |= {
@@ -120,7 +134,7 @@ def function_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> lis
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = ANY(%s) AND has_function_privilege(who.name, p.oid, 'EXECUTE')
         """,
-        (NON_OWNERS, sorted(SCHEMAS)),
+        (_checked(conn), sorted(SCHEMAS)),
     ).fetchall()
     expected = {
         (role, target, priv.upper()) for role, priv, kind, target in allowed if kind == "function"
@@ -128,8 +142,12 @@ def function_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> lis
     return _difference("function privilege", {tuple(row) for row in granted}, expected)
 
 
-def database_problems(conn: psycopg.Connection) -> list[str]:
-    """CONNECT for the login roles only; nobody creates schemas or temporary tables."""
+def database_problems(
+    conn: psycopg.Connection, login_roles: Iterable[str] = LOGIN_ROLES
+) -> list[str]:
+    """CONNECT for the login roles only; nobody creates schemas or temporary tables. The
+    restore of a copy of an older head passes that head's login roles (E4C4-31): a later
+    role has no CONNECT there."""
     rows = conn.execute(
         """
         SELECT who.name, p.privilege
@@ -137,9 +155,9 @@ def database_problems(conn: psycopg.Connection) -> list[str]:
         CROSS JOIN unnest(ARRAY['CONNECT', 'CREATE', 'TEMPORARY']) AS p(privilege)
         WHERE has_database_privilege(who.name, %s, p.privilege)
         """,
-        (NON_OWNERS, DATABASE),
+        (_checked(conn), DATABASE),
     ).fetchall()
-    expected = {(role, "CONNECT") for role in LOGIN_ROLES}
+    expected = {(role, "CONNECT") for role in login_roles}
     return _difference("database privilege", {tuple(row) for row in rows}, expected)
 
 
@@ -188,7 +206,9 @@ def ownership_problems(conn: psycopg.Connection) -> list[str]:
     return problems
 
 
-def problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[str]:
+def problems(
+    conn: psycopg.Connection, allowed: Iterable[Grant], login_roles: Iterable[str] = LOGIN_ROLES
+) -> list[str]:
     """Everything above; an empty list means the database has exactly the matrix of §9."""
     allowed = list(allowed)
     return [
@@ -196,6 +216,6 @@ def problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[str]:
         *table_problems(conn, allowed),
         *schema_problems(conn, allowed),
         *function_problems(conn, allowed),
-        *database_problems(conn),
+        *database_problems(conn, login_roles),
         *ownership_problems(conn),
     ]

@@ -1,7 +1,8 @@
 # kbot: the upload of the copies to Object Storage, as kbot_upload (02 §13.1, point 4;
-# stage E4c-2). kbot_upload has no role in PostgreSQL and no access to the database: it
-# reads only the copies kbot-backup already published, which are encrypted with public
-# keys, and writes only its state in /srv/kbot/subidas. It is the only service the metadata
+# stage E4c-2). It reads only the copies kbot-backup already published, which are encrypted
+# with public keys, and writes only its state in /srv/kbot/subidas. Its role in PostgreSQL,
+# by peer, reads no table: it only executes the four functions of the deletions of the day
+# copies («E4c-4b», point 7), through the socket. It is the only service the metadata
 # guard lets reach the instance metadata (E4-D04), from which the SDK of Oracle takes the
 # instance principal: no credential is ever on the disk. kbot-backup, which reads the
 # whole database, keeps no network at all.
@@ -10,7 +11,7 @@
 [Unit]
 Description=kbot: upload of the encrypted copies to Object Storage
 Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
-After=network-online.target kbot-metadata-guard.service
+After=network-online.target kbot-metadata-guard.service postgresql.service
 Wants=network-online.target
 
 [Service]

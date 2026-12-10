@@ -27,6 +27,7 @@ import psycopg
 
 from kbot.archive import archiver
 from kbot.backup import local
+from kbot.db.roles import LOGIN_ROLES
 from kbot.ops import pgcheck, privileges
 from kbot.restore import days
 from kbot.restore import inputs as auth
@@ -55,13 +56,21 @@ class Inputs:
     kind: str  # "ensayo" or "integral"
     hot: Path  # the authenticated plain dump of the hot copy
     manifest: dict[str, Any]  # its authenticated manifest
-    roles_sql: Path  # sql/roles.sql of the installed code
-    catalog_json: Path  # sql/security_definer_catalog.json of the installed code
+    # The expectations of the head of the hot copy (kbot.restore.politica; E4C4-31): its
+    # roles.sql, its catalog of definer functions, its role matrix, its role attributes,
+    # the later roles tolerated with theirs, and its login roles. By default, the current.
+    roles_sql: Path
+    catalog_json: Path
     allowed_grants: list[Any]
     globals_sql: Path | None = None  # the integral restore: the authenticated global objects
     day_copies: dict[date, DayCopy] = field(default_factory=dict)
     parquet: dict[str, Path] = field(default_factory=dict)  # generation -> its twelve files
     sample: bool = False
+    attributes: dict[str, tuple[bool, int, list[str]]] = field(
+        default_factory=lambda: dict(pgcheck.EXPECTED_ATTRIBUTES)
+    )
+    tolerated: dict[str, tuple[bool, int, list[str]]] = field(default_factory=dict)
+    login_roles: tuple[str, ...] = LOGIN_ROLES
 
 
 def database_sql(roles_sql: str) -> str:
@@ -94,15 +103,22 @@ def globals_for_cluster(globals_sql: str) -> str:
 
 
 def isolated_role_problems(
-    rows: list[tuple[Any, ...]], bootstrap: str, others: list[tuple[str, bool, bool]]
+    rows: list[tuple[Any, ...]],
+    bootstrap: str,
+    others: list[tuple[str, bool, bool]],
+    attributes: Mapping[str, tuple[bool, int, list[str]]] = pgcheck.EXPECTED_ATTRIBUTES,
+    tolerated: Mapping[str, tuple[bool, int, list[str]]] | None = None,
 ) -> list[str]:
     """The role policy of the isolated cluster (E4C4-05): the roles of ``roles.sql`` with
     their attributes (``pgcheck``'s own check), the bootstrap superuser of the cluster, and,
     in the integral restore, ``postgres`` as a superuser that logs in, as in production.
     ``rows`` are those of ``pgcheck.ATTRIBUTES_QUERY``; ``others`` are the roles outside
     ``kbot_%`` and ``pg_%`` as (name, superuser, login). Production keeps rejecting a
-    ``kbot_restore`` role: this policy is only for the isolated cluster."""
-    problems = pgcheck.attribute_problems([row for row in rows if row[0] != bootstrap])
+    ``kbot_restore`` role: this policy is only for the isolated cluster. ``attributes``
+    and ``tolerated`` are those of the head of the hot copy (E4C4-31)."""
+    problems = pgcheck.attribute_problems(
+        [row for row in rows if row[0] != bootstrap], attributes, tolerated
+    )
     if not any(row[0] == bootstrap for row in rows) and not any(
         name == bootstrap for name, _, _ in others
     ):
@@ -216,6 +232,17 @@ def _roles(cluster: Cluster, conn_factory: Callable[[str], psycopg.Connection], 
     else:
         globals_text = globals_for_cluster(i.globals_sql.read_text(encoding="utf-8"))
         _psql(cluster, "postgres", [], stdin=globals_text.encode("utf-8"))
+        # A copy of the global objects older than the hot copy lacks its later roles: said
+        # as such, before roles.sql grants them anything (E4C4-31).
+        with conn_factory("postgres") as conn:
+            present = {str(row[0]) for row in conn.execute("SELECT rolname FROM pg_roles")}
+        missing = sorted(i.attributes.keys() - present)
+        if missing:
+            raise StepFailed(
+                1,
+                "the copy of the global objects lacks roles of the hot copy, so it is older"
+                f" than it: {', '.join(missing)}",
+            )
         _psql(cluster, "postgres", [], stdin=database_sql(roles_text).encode("utf-8"))
     with conn_factory("postgres") as conn:
         problems = isolated_role_problems(
@@ -225,6 +252,8 @@ def _roles(cluster: Cluster, conn_factory: Callable[[str], psycopg.Connection], 
                 "SELECT rolname, rolsuper, rolcanlogin FROM pg_roles"
                 " WHERE rolname NOT LIKE 'kbot\\_%' AND rolname NOT LIKE 'pg\\_%' ORDER BY 1"
             ).fetchall(),
+            i.attributes,
+            i.tolerated,
         )
     if problems:
         raise StepFailed(1, "; ".join(problems))
@@ -381,7 +410,27 @@ def _days(
                 raise StepFailed(3, f"{found.partition} does not match the manifest")
         state["estado"] = "cargado"
         report[day.isoformat()] = state
+    # A retired day (E4C4-21): nothing of it is restored. Step 6 checks that the base has
+    # exactly these retirements and none of their partitions; it never counts as cargado.
+    for day, generation in _retired(i.manifest).items():
+        if day in report:
+            raise StepFailed(3, f"{day} is both left out and retired in the manifest")
+        report[day] = {"generacion": generation, "formato": formats.get(generation)}
+        report[day]["estado"] = "retirado"
     return report
+
+
+def _retired(manifest: Mapping[str, Any]) -> dict[str, str]:
+    """The retired days of a manifest with their generations (``dias_retirados``)."""
+    found = manifest.get("dias_retirados", [])
+    if not isinstance(found, list):
+        raise StepFailed(3, "dias_retirados is not a list")
+    retired: dict[str, str] = {}
+    for entry in found:
+        if not isinstance(entry, dict) or not isinstance(entry.get("generacion"), str):
+            raise StepFailed(3, f"not a retired day: {entry!r}")
+        retired[date.fromisoformat(str(entry["dia"])).isoformat()] = entry["generacion"]
+    return retired
 
 
 def _relations(conn: psycopg.Connection) -> list[tuple[str, str, str | None]]:
@@ -431,6 +480,18 @@ def _reconcile(
     ]
     if sealed != sorted(manifest.get("dias_sellados", [])):
         raise StepFailed(6, "archive_seals are not the sealed days of the manifest")
+    retirements = {
+        row[0].isoformat(): str(row[1])
+        for row in conn.execute("SELECT day, generation_id FROM market.archive_retirements")
+    }
+    if retirements != _retired(manifest):
+        raise StepFailed(6, "archive_retirements are not the retired days of the manifest")
+    for day in retirements:
+        for table in days.LOAD_ORDER:
+            name = days.partition(table, date.fromisoformat(day))
+            row = conn.execute("SELECT to_regclass(%s)", (f"market.{name}",)).fetchone()
+            if row is not None and row[0] is not None:
+                raise StepFailed(6, f"market.{name} exists, but {day} is retired")
     for day, state in report.items():
         generation = state.get("generacion")
         if not generation:
@@ -456,7 +517,7 @@ def _reconcile(
 
 
 def _permissions(conn: psycopg.Connection, i: Inputs, bootstrap: str) -> None:
-    problems = privileges.problems(conn, i.allowed_grants)
+    problems = privileges.problems(conn, i.allowed_grants, i.login_roles)
     problems += pgcheck.catalog_problems(
         pgcheck.live_catalog(conn), json.loads(i.catalog_json.read_text(encoding="utf-8"))
     )
@@ -467,6 +528,8 @@ def _permissions(conn: psycopg.Connection, i: Inputs, bootstrap: str) -> None:
             "SELECT rolname, rolsuper, rolcanlogin FROM pg_roles"
             " WHERE rolname NOT LIKE 'kbot\\_%' AND rolname NOT LIKE 'pg\\_%' ORDER BY 1"
         ).fetchall(),
+        i.attributes,
+        i.tolerated,
     )
     if problems:
         raise StepFailed(7, "; ".join(problems))
@@ -556,7 +619,7 @@ def run(
             result["pasos"].append({"paso": 9, "nombre": "servicios", "estado": "no_aplica"})
             guard.check()  # what the watcher saw during the last steps counts too
         guard.check()  # and what it saw before it stopped
-        complete = all(s.get("estado") == "cargado" for s in result["dias"].values())
+        complete = all(s.get("estado") in ("cargado", "retirado") for s in result["dias"].values())
         result["estado"] = "completa" if complete and not i.sample else "parcial"
     except StepFailed as error:
         result["estado"] = "fallida"

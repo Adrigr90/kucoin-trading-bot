@@ -8,9 +8,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 
 from kbot.backup import local
+from tests.unit.upload.support import START, FakeDeletions, hot_name, publish
 
 PRINCIPAL = "age1qtkaygfztawje3lye07w82gd0m2vqc6z5ymfpqnszpj04x4d296qsp2vfv"
 RECOVERY = "age1pwcwfacsagfjpqydkcxpc6lzzzed7fhqsjxdj6unzv0t3q3pwazqeql06x"
@@ -38,17 +40,131 @@ def test_the_local_retention_keeps_three_hourly_copies_and_the_last_daily_one(
     assert local.hot_to_delete(names[:2]) == []
     assert local.hot_to_delete([]) == []
     copies(tmp_path, *names)
-    deleted = local.retention(tmp_path, eligible=set())
+    deleted = local.retention(tmp_path)
     assert sorted(p.name for p in deleted) == names[:2]
     assert sorted(p.name for p in tmp_path.iterdir()) == names[2:]
 
 
-def test_a_sealed_day_copy_stays_until_its_day_is_eligible(tmp_path: Path) -> None:
-    copies(tmp_path, "dia-2026-11-20", "dia-2026-11-21", "caliente-20261124T004000Z")
-    assert local.retention(tmp_path, eligible=set()) == []
-    deleted = local.retention(tmp_path, eligible={date(2026, 11, 20)})
+D20 = date(2026, 11, 20)
+CLASS_2 = [{"dia": "2026-11-20", "copia_de_dia": None, "generacion": "G1"}]
+
+
+def local_day_copies(tmp_path: Path) -> FakeDeletions:
+    """Two local day copies and a hot copy, number 4, that leaves the 20th out by class 2;
+    for the base, the 20th is eligible and G1 of it, current."""
+    publish(tmp_path, "dia-2026-11-20", b"day 20")
+    publish(tmp_path, "dia-2026-11-21", b"day 21")
+    publish(tmp_path, hot_name(START), b"hot", numero_copia=4, dias_excluidos=CLASS_2)
+    return FakeDeletions(eligible={D20}, current={"G1": D20})
+
+
+def test_a_local_day_copy_goes_only_with_an_intention_of_its_own_bytes(tmp_path: Path) -> None:
+    """«E4c-4b», point 7, destination servidor: the hot retention alone deletes no day copy,
+    and a day copy goes only for a day eligible with its external copy current, with the
+    intention the base authorizes, which keeps the SHA-256 of each file."""
+    deletions = local_day_copies(tmp_path)
+    assert local.retention(tmp_path) == []
+    assert local.day_copies_retention(tmp_path, deletions, set(), {"G1"}) == []
+    assert local.day_copies_retention(tmp_path, deletions, {D20}, {"G2"}) == []
+    assert deletions.calls == [("pending", None), ("pending", None)]  # the base decides nothing
+    identities = [local.sha256_file(tmp_path / o) for o in local.server_objects("dia-2026-11-20")]
+    deleted = local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"})
     assert [p.name for p in deleted] == ["dia-2026-11-20"]
-    assert (tmp_path / "dia-2026-11-21").is_dir()
+    [intention] = deletions.intentions
+    assert intention["objects"] == ["dia-2026-11-20/volcado.age", "dia-2026-11-20/manifiesto.json"]
+    assert intention["identities"] == identities
+    assert (intention["generations"], intention["last_run"]) == (["G1"], 4)
+    assert deletions.ends == {1: "borrada"}
+    assert not (tmp_path / "dia-2026-11-20").exists() and (tmp_path / "dia-2026-11-21").is_dir()
+
+
+def test_a_refused_authorization_deletes_nothing(tmp_path: Path) -> None:
+    deletions = local_day_copies(tmp_path)
+    deletions.in_progress = True
+    assert local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"}) == []
+    deletions.in_progress = False
+    deletions.last_published = 5  # a copy published that the register does not have yet
+    assert local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"}) == []
+    assert (tmp_path / "dia-2026-11-20" / local.DUMP).is_file()
+
+
+def test_a_pending_intention_never_deletes_other_bytes_and_ends(tmp_path: Path) -> None:
+    """An intention left without an end (the process fell after it): the next run deletes
+    each file that still has its SHA-256, never other bytes with the same name."""
+    deletions = local_day_copies(tmp_path)
+    objects = local.server_objects("dia-2026-11-20")
+    identities = [local.sha256_file(tmp_path / o) for o in objects]
+    assert deletions.authorize(D20, objects, identities, ["G1"], 4) == 1
+    (tmp_path / objects[0]).write_bytes(b"other bytes")  # the dump, rewritten
+    assert local.day_copies_retention(tmp_path, deletions, set(), set()) != []
+    assert (tmp_path / objects[0]).read_bytes() == b"other bytes"
+    assert not (tmp_path / objects[1]).exists()
+    assert deletions.ends == {1: "borrada"}
+
+
+def test_a_pending_intention_whose_files_are_gone_ends_as_no_existia(tmp_path: Path) -> None:
+    deletions = local_day_copies(tmp_path)
+    objects = local.server_objects("dia-2026-11-19")
+    assert deletions.authorize(date(2026, 11, 19), objects, ["a" * 64, "b" * 64], ["G0"], 4) is None
+    deletions.current["G0"] = date(2026, 11, 19)
+    deletions.eligible.add(date(2026, 11, 19))
+    assert deletions.authorize(date(2026, 11, 19), objects, ["a" * 64, "b" * 64], ["G0"], 4) == 1
+    assert local.day_copies_retention(tmp_path, deletions, set(), set()) == []
+    assert deletions.ends == {1: "no_existia"}
+
+
+@pytest.mark.parametrize("changed", [0, 1, 2])
+def test_a_new_intention_ends_with_what_this_run_deleted(tmp_path: Path, changed: int) -> None:
+    """E4C4-35: files rewritten between the authorization and the deletion stay, and the
+    end and the report say what really went: ``borrada`` only if some file of it went."""
+    deletions = local_day_copies(tmp_path)
+    objects = local.server_objects("dia-2026-11-20")
+    authorize = deletions.authorize
+
+    def authorize_then_rewrite(*args: Any) -> int | None:
+        intention = authorize(*args)
+        for relative in objects[:changed]:
+            (tmp_path / relative).write_bytes(b"other bytes")
+        return intention
+
+    deletions.authorize = authorize_then_rewrite  # type: ignore[method-assign]
+    deleted = local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"})
+    assert deletions.ends == {1: "no_existia" if changed == 2 else "borrada"}
+    assert [p.name for p in deleted] == ([] if changed == 2 else ["dia-2026-11-20"])
+    for relative in objects[:changed]:
+        assert (tmp_path / relative).read_bytes() == b"other bytes"
+    for relative in objects[changed:]:
+        assert not (tmp_path / relative).exists()
+
+
+def test_an_intention_whose_end_was_lost_ends_in_the_next_run(tmp_path: Path) -> None:
+    """The files went, and the base did not answer for the end: the next run finds them
+    gone, records ``no_existia`` and reports nothing deleted."""
+    deletions = local_day_copies(tmp_path)
+    deletions.down = {"end"}
+    with pytest.raises(psycopg.OperationalError):
+        local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"})
+    assert not (tmp_path / "dia-2026-11-20").exists() and deletions.ends == {}
+    deletions.down = set()
+    assert local.day_copies_retention(tmp_path, deletions, {D20}, {"G1"}) == []
+    assert deletions.ends == {1: "no_existia"}
+    assert len(deletions.intentions) == 1
+
+
+def test_an_object_outside_the_day_copies_is_refused(tmp_path: Path) -> None:
+    deletions = local_day_copies(tmp_path)
+    deletions.intentions.append(
+        {
+            "id": 9,
+            "day": D20,
+            "objects": ["../etc/x", "dia-2026-11-20/volcado.age"],
+            "identities": ["a", "b"],
+            "generations": ["G1"],
+            "last_run": 4,
+        }
+    )
+    with pytest.raises(local.BackupError, match="not an object of a local day copy"):
+        local.day_copies_retention(tmp_path, deletions, set(), set())
 
 
 def test_the_weekly_global_objects_keep_the_last_two(tmp_path: Path) -> None:

@@ -65,14 +65,16 @@ def test_a_hidden_membership_fails(check: Callable[..., list[str]]) -> None:
 
 
 def test_an_undue_execute_fails(check: Callable[..., list[str]]) -> None:
-    """E4b-04: nobody may execute market.retire_day(date) in E3 and E4."""
+    """E4b-04 and E4C4-19: kbot_archive never retires; only kbot_retire does."""
     admin = check.admin  # type: ignore[attr-defined]
-    admin.execute("GRANT EXECUTE ON FUNCTION market.retire_day(date) TO kbot_archive")
+    admin.execute("GRANT EXECUTE ON FUNCTION market.retire_day(date, uuid) TO kbot_archive")
     try:
         problems = check()
     finally:
-        admin.execute("REVOKE EXECUTE ON FUNCTION market.retire_day(date) FROM kbot_archive")
-    assert any("function privilege: kbot_archive market.retire_day(date)" in p for p in problems)
+        admin.execute("REVOKE EXECUTE ON FUNCTION market.retire_day(date, uuid) FROM kbot_archive")
+    assert any(
+        "function privilege: kbot_archive market.retire_day(date,uuid)" in p for p in problems
+    )
     assert check() == []
 
 

@@ -1,0 +1,13 @@
+[
+  {
+    "signature": "market.retire_day(date)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "ebd9c2b5b1ad4d6cfc5e8a2f75004e94b921e54c7e49ed890d7712c80b640db6",
+    "retirada_por": "migrations/versions/0005_elegibilidad.sql"
+  }
+]

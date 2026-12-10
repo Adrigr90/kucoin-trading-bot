@@ -5,11 +5,17 @@ each of the last UTC days and the first of each of the last ISO weeks (from Mond
 a copy in several classes stays once. Of the copies taken before an update and of the
 global objects, the last two.
 
-A sealed-day copy *S* leaves the bucket only under the residual of R-E4-01: its day must
-be ``elegible_para_exclusion_backup``, and every retained copy whose manifest left the day
-out relying on *S* must be restorable without it, with the identities of its own
-manifest: the generation that manifest fixes for the day must be ``verificado_fuera``.
-Otherwise *S* stays until that copy leaves the retention.
+A sealed-day copy *S* leaves the bucket only under the residual of R-E4-01, with the
+authorization of the base («E4c-4b», point 7): what a manifest says is of its snapshot and
+never suffices. The service gives the base the **backups** of *S*: the generations of its
+day *D* on which some examined copy relies to restore *D* without *S*,
+
+* those that the copies leaving *D* out by class 2 fix;
+* and, of each copy that fixes *S* by class 1, the generation of *D* with which its own
+  manifest has it restorable without *S*.
+
+If a copy that fixes *S* has none, *S* stays until that copy leaves the retention. The base
+checks that *D* is eligible and that every backup is of *D* with its external copy current.
 """
 
 from __future__ import annotations
@@ -79,23 +85,85 @@ def keep_last(names: Iterable[str], count: int) -> set[str]:
     return set(ordered[-count:]) if count else set()
 
 
-def day_copy_may_go(
-    day_copy: str,
-    day: date,
-    dependencies: Iterable[Dependency],
-    retained: set[str],
-    eligible_days: set[date],
-    verified_generations: set[str],
-) -> bool:
-    """Whether the sealed-day copy of ``day`` may leave the bucket (residual of R-E4-01)."""
-    if day not in eligible_days:
-        return False
-    for dependency in dependencies:
-        if dependency.day_copy != day_copy or dependency.copy not in retained:
-            continue
-        if dependency.generation is None or dependency.generation not in verified_generations:
-            return False
-    return True
+@dataclass(frozen=True)
+class Summary:
+    """What the deletion of a sealed-day copy needs of the manifest of a hot copy or of a
+    copy taken before an update («E4c-4b», point 7): its number, the sealed-day copies it
+    fixes by class 1, and the days it leaves out by class 2 with their generations."""
+
+    copy: str
+    number: int | None
+    dependencies: tuple[Dependency, ...]
+    by_generation: tuple[tuple[str, str], ...]  # (the day in ISO, its generation)
+
+    def entry(self) -> dict[str, object]:
+        """The entry of the index of the dependencies (``dependencias.json``)."""
+        return {
+            "numero_copia": self.number,
+            "dependencias": [d.__dict__ for d in self.dependencies],
+            "clase2": [{"dia": day, "generacion": g} for day, g in self.by_generation],
+        }
+
+    @classmethod
+    def of_entry(cls, copy: str, entry: object) -> Summary:
+        """An entry of the index; one of before «E4c-4b», or not whole, raises ValueError
+        and is read again from the manifest in the bucket."""
+        if not isinstance(entry, dict) or set(entry) != {"numero_copia", "dependencias", "clase2"}:
+            raise ValueError(f"{copy}: an entry of the index of before E4c-4b")
+        items = entry["dependencias"]
+        if not isinstance(items, list) or any(
+            not isinstance(i, dict) or "sha256" not in i for i in items
+        ):
+            raise ValueError(f"{copy}: dependencies of before E4C2-09")
+        number = entry["numero_copia"]
+        return cls(
+            copy=copy,
+            number=None if number is None else int(number),
+            dependencies=tuple(Dependency(**item) for item in items),
+            by_generation=tuple(
+                (str(item["dia"]), str(item["generacion"])) for item in entry["clase2"]
+            ),
+        )
+
+
+def summary_of(manifest: Mapping[str, object]) -> Summary:
+    """The summary of a manifest; a malformed one raises ValueError, KeyError or TypeError."""
+    by_generation = []
+    for item in manifest.get("dias_excluidos", []) or []:  # type: ignore[union-attr]
+        if not isinstance(item, dict):
+            raise ValueError("an omitted day that is not an object")
+        if item.get("copia_de_dia") is None and item.get("generacion") is not None:
+            by_generation.append(
+                (date.fromisoformat(str(item["dia"])).isoformat(), str(item["generacion"]))
+            )
+    number = manifest.get("numero_copia")
+    return Summary(
+        copy=str(manifest["nombre"]),
+        number=None if number is None else int(number),  # type: ignore[call-overload]
+        dependencies=tuple(dependencies_of(manifest)),
+        by_generation=tuple(by_generation),
+    )
+
+
+def backups(day_copy: str, day: date, summaries: Iterable[Summary]) -> set[str] | None:
+    """The backups of the sealed-day copy of ``day`` among the examined copies, or None
+    when one of them fixes it by class 1 without a generation: then it stays."""
+    found: set[str] = set()
+    for summary in summaries:
+        for dependency in summary.dependencies:
+            if dependency.day_copy != day_copy:
+                continue
+            if dependency.generation is None:
+                return None
+            found.add(dependency.generation)
+        found.update(g for d, g in summary.by_generation if d == day.isoformat())
+    return found
+
+
+def last_run(summaries: Iterable[Summary]) -> int:
+    """The greatest number of the copies examined (E4C4-29): a copy published after it,
+    which the service did not see, makes the base refuse the authorization."""
+    return max((s.number for s in summaries if s.number is not None), default=0)
 
 
 def dependencies_of(manifest: Mapping[str, object]) -> list[Dependency]:

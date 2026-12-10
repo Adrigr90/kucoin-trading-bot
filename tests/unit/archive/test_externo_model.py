@@ -1038,7 +1038,15 @@ class ExternalDisk(RuleBasedStateMachine):
         }
 
     def projection(self, name: str) -> Any:
-        """What the durable state says each public file holds."""
+        """What the durable state says each public file holds; the warnings, what the base
+        says of the retired days (E4C4-34)."""
+        if name == "avisos.json":
+            return {
+                "retirados_sin_copia_vigente": [
+                    {"dia": day.isoformat(), "generacion": generation}
+                    for day, generation in externo.retired_without_copy(self.s.conn)  # type: ignore[arg-type]
+                ]
+            }
         state = self.durable
         assert state is not None, f"R1: {name} published from a state not known durable"
         if name == "discos.json":

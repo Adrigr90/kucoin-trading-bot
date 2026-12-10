@@ -1,9 +1,10 @@
 """Partitions by UTC day and their SECURITY DEFINER functions (02 §3.9, stage E3).
 
 Migration 0003 rebuilds twelve market tables partitioned by UTC day. kbot_archive prepares
-and seals partitions only through market.prepare_partitions() and market.seal_day(date);
-market.retire_day(date) exists, but nobody may execute it until stage E4 passes a restore
-test, so here only the administrator calls it.
+and seals partitions only through market.prepare_partitions() and market.seal_day(date).
+Since E4c-4b (migration 0005) only kbot_retire retires, through market.retire_day(date,
+uuid), with the generation it checked: eligible, with its proof and its external copy
+current (02 §13.1, point 4).
 """
 
 from __future__ import annotations
@@ -22,9 +23,12 @@ from psycopg import errors, sql
 from kbot.market import store
 from kbot.market.depth import LateBook
 from kbot.market.last_candles import LateTrade
-from tools.grant_policy import PARTITION_FUNCTIONS
+from tools.grant_policy import RETIRE_DAY
 
 pytestmark = pytest.mark.db
+
+# The partition functions in the database since E4c-4b.
+PARTITION_FUNCTIONS = ("market.prepare_partitions()", "market.seal_day(date)", RETIRE_DAY)
 
 Connect = Callable[..., psycopg.Connection]
 Partitions = Callable[[date, date], None]
@@ -74,9 +78,10 @@ def midnight(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
 
-def archive_day(connect: Connect, day: date, wrong: dict[str, int] | None = None) -> None:
+def archive_day(connect: Connect, day: date, wrong: dict[str, int] | None = None) -> uuid.UUID:
     """Seal ``day`` and publish a generation eligible to leave the backups, whose files
-    hold the rows of each partition, or those of ``wrong`` where given."""
+    hold the rows of each partition, or those of ``wrong`` where given: verificado_fuera,
+    with its external copy current and made eligible with its proof (E4c-4b)."""
     generation = uuid.uuid4()
     with connect("kbot_archive") as archive:
         archive.execute("SELECT market.seal_day(%s)", (day,))
@@ -108,9 +113,25 @@ def archive_day(connect: Connect, day: date, wrong: dict[str, int] | None = None
             )
         archive.execute(
             "INSERT INTO market.archive_generation_states (generation_id, state)"
-            " VALUES (%s, 'elegible_para_exclusion_backup')",
+            " VALUES (%s, 'verificado_fuera')",
             (generation,),
         )
+        archive.execute(
+            "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+            " VALUES (%s, true, 1)",
+            (generation,),
+        )
+        made = archive.execute(
+            "SELECT market.make_eligible(%s, %s, %s)",
+            (generation, f"restauracion-{day}.json", "a" * 64),
+        )
+        assert made.fetchone() == (1,)
+    return generation
+
+
+def retire(connect: Connect, day: date, generation: uuid.UUID) -> tuple[int, ...] | None:
+    with connect("kbot_retire") as retirer:
+        return retirer.execute("SELECT market.retire_day(%s, %s)", (day, generation)).fetchone()
 
 
 def test_the_twelve_tables_are_partitioned_by_range_of_their_time(
@@ -181,7 +202,7 @@ def test_a_table_in_the_place_of_a_partition_stops_prepare(
         assert archive.execute("SELECT market.prepare_partitions()").fetchone() == (1,)
 
 
-def test_only_kbot_archive_prepares_and_seals_and_nobody_retires(
+def test_only_kbot_archive_prepares_and_seals_and_only_kbot_retire_retires(
     connect: Connect, admin: psycopg.Connection
 ) -> None:
     def allowed(role: str) -> list[bool]:
@@ -193,8 +214,11 @@ def test_only_kbot_archive_prepares_and_seals_and_nobody_retires(
         ]
 
     assert allowed("kbot_archive") == [True, True, False]
-    for role in ("kbot_ingest", "kbot_backup", "kbot_web", "kbot_fn_owner"):
+    assert allowed("kbot_retire") == [False, False, True]
+    for role in ("kbot_ingest", "kbot_backup", "kbot_upload", "kbot_web", "kbot_fn_owner"):
         assert allowed(role) == [False, False, False], role
+    gone = admin.execute("SELECT to_regprocedure('market.retire_day(date)')").fetchone()
+    assert gone == (None,), "the retirement of E3 is dropped by 0005"
     public = admin.execute(
         "SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a"
         " WHERE p.oid = ANY(%s::regprocedure[]) AND a.grantee = 0",
@@ -202,7 +226,7 @@ def test_only_kbot_archive_prepares_and_seals_and_nobody_retires(
     ).fetchone()
     assert public == (0,)
     with connect("kbot_archive") as archive, pytest.raises(errors.InsufficientPrivilege):
-        archive.execute("SELECT market.retire_day('2000-01-01')")
+        archive.execute("SELECT market.retire_day('2000-01-01', %s)", (uuid.uuid4(),))
     with connect("kbot_ingest") as ingest, pytest.raises(errors.InsufficientPrivilege):
         ingest.execute("SELECT market.prepare_partitions()")
 
@@ -262,38 +286,131 @@ def test_retire_drops_an_archived_old_day_once(
     partitions(day, day)
     with connect("kbot_ingest") as ingest:
         slot(ingest, midnight(day) + timedelta(seconds=10))
-    archive_day(connect, day)
-    assert admin.execute("SELECT market.retire_day(%s)", (day,)).fetchone() == (12,)
+    generation = archive_day(connect, day)
+    assert retire(connect, day, generation) == (12,)
     assert not any(exists(admin, partition(table, day)) for table in KEYS)
     retired = admin.execute(
-        "SELECT count(*) FROM market.archive_retirements WHERE day = %s", (day,)
+        "SELECT generation_id FROM market.archive_retirements WHERE day = %s", (day,)
     )
-    assert retired.fetchone() == (1,)
-    assert admin.execute("SELECT market.retire_day(%s)", (day,)).fetchone() == (0,)
+    assert retired.fetchall() == [(generation,)]
+    assert retire(connect, day, generation) == (0,)
 
 
 def test_retire_refuses_and_changes_nothing(
     connect: Connect, partitions: Partitions, admin: psycopg.Connection
 ) -> None:
-    """A recent day, a day without an eligible generation and a file with other rows than
-    its partition: refused, and every partition stays."""
+    """A recent day, a generation of another day, a generation that is not eligible, one
+    whose external copy was revoked, and a file with other rows than its partition: refused,
+    and every partition stays (E4c-4b, point 6)."""
     with pytest.raises(errors.RaiseException, match="90 days"):
-        admin.execute("SELECT market.retire_day(%s)", (utc_today(admin) - timedelta(days=10),))
-    unpublished = date(2019, 9, 15)
-    partitions(unpublished, unpublished)
+        retire(connect, utc_today(admin) - timedelta(days=10), uuid.uuid4())
+    unpublished, other = date(2019, 9, 15), date(2019, 9, 16)
+    partitions(unpublished, other)
     with connect("kbot_archive") as archive:
         archive.execute("SELECT market.seal_day(%s)", (unpublished,))
-    with pytest.raises(errors.RaiseException, match="no generation"):
-        admin.execute("SELECT market.retire_day(%s)", (unpublished,))
+    with pytest.raises(errors.RaiseException, match="is not a generation of"):
+        retire(connect, unpublished, uuid.uuid4())
+    of_other = archive_day(connect, other)
+    with pytest.raises(errors.RaiseException, match="is not a generation of"):
+        retire(connect, unpublished, of_other)
+    with connect("kbot_archive") as archive:
+        archive.execute(
+            "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+            " VALUES (%s, false, 0)",
+            (of_other,),
+        )
+    with pytest.raises(errors.RaiseException, match="no current external copy"):
+        retire(connect, other, of_other)
     mismatch = date(2019, 7, 15)
     partitions(mismatch, mismatch)
     with connect("kbot_ingest") as ingest:
         slot(ingest, midnight(mismatch) + timedelta(seconds=10))
-    archive_day(connect, mismatch, wrong={"depth_slot_status": 0})
+    wrong = archive_day(connect, mismatch, wrong={"depth_slot_status": 0})
     with pytest.raises(errors.RaiseException, match="holds"):
-        admin.execute("SELECT market.retire_day(%s)", (mismatch,))
-    for day in (unpublished, mismatch):
+        retire(connect, mismatch, wrong)
+    for day in (unpublished, other, mismatch):
         assert all(exists(admin, partition(table, day)) for table in KEYS), day
+    assert admin.execute(
+        "SELECT count(*) FROM market.archive_retirements WHERE day = ANY(%s)",
+        ([unpublished, other, mismatch],),
+    ).fetchone() == (0,)
+
+
+def test_eligible_only_through_make_eligible_with_its_proof(
+    connect: Connect, partitions: Partitions, admin: psycopg.Connection
+) -> None:
+    """E4c-4b, point 3: the row elegible_para_exclusion_backup needs its proof, so nobody
+    writes it but market.make_eligible, which checks verificado_fuera and the external copy
+    current (the seal is already a foreign key of the generation); a second call returns 0
+    and keeps the first proof."""
+    day = date(2019, 10, 15)
+    partitions(day, day)
+    generation = uuid.uuid4()
+    with connect("kbot_archive") as archive:
+        archive.execute("SELECT market.seal_day(%s)", (day,))  # a generation needs its seal
+        archive.execute(
+            "INSERT INTO market.archive_generations (generation_id, day, schema_version,"
+            " format_version, snapshot_at) VALUES (%s, %s, '0003', '1', now())",
+            (generation, day),
+        )
+
+        def make(result: str = "r.json", sha: str = "b" * 64) -> tuple[int, ...] | None:
+            return archive.execute(
+                "SELECT market.make_eligible(%s, %s, %s)", (generation, result, sha)
+            ).fetchone()
+
+        with pytest.raises(errors.RaiseException, match="eligible only with its proof"):
+            archive.execute(
+                "INSERT INTO market.archive_generation_states (generation_id, state)"
+                " VALUES (%s, 'elegible_para_exclusion_backup')",
+                (generation,),
+            )
+        with pytest.raises(errors.RaiseException, match="unknown generation"):
+            archive.execute(
+                "SELECT market.make_eligible(%s, 'r.json', %s)", (uuid.uuid4(), "b" * 64)
+            )
+        with pytest.raises(errors.RaiseException, match="verificado_fuera"):
+            make()
+        archive.execute(
+            "INSERT INTO market.archive_generation_states (generation_id, state)"
+            " VALUES (%s, 'verificado_fuera')",
+            (generation,),
+        )
+        with pytest.raises(errors.RaiseException, match="no current external copy"):
+            make()
+        for current in (True, False):
+            archive.execute(
+                "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+                " VALUES (%s, %s, 1)",
+                (generation, current),
+            )
+        with pytest.raises(errors.RaiseException, match="no current external copy"):
+            make()  # the last row decides: revoked
+        archive.execute(
+            "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+            " VALUES (%s, true, 2)",
+            (generation,),
+        )
+        with pytest.raises(errors.RaiseException, match="SHA-256"):
+            make(sha="not a digest")
+        assert make() == (1,)
+        assert make("other.json", "c" * 64) == (0,)
+        with pytest.raises(errors.InsufficientPrivilege):
+            archive.execute(
+                "INSERT INTO market.archive_proofs (generation_id, day, result, result_sha256)"
+                " VALUES (%s, %s, 'x', %s)",
+                (generation, day, "d" * 64),
+            )
+    proofs = admin.execute(
+        "SELECT result, result_sha256 FROM market.archive_proofs WHERE generation_id = %s",
+        (generation,),
+    ).fetchall()
+    assert proofs == [("r.json", "b" * 64)]
+    with connect("kbot_archive", autocommit=False) as archive:
+        archive.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        with pytest.raises(errors.RaiseException, match="READ COMMITTED"):
+            archive.execute("SELECT market.make_eligible(%s, 'r.json', %s)", (generation, "b" * 64))
+        archive.rollback()
 
 
 def test_a_late_book_row_never_names_slots_of_two_days(
@@ -345,13 +462,13 @@ def test_retiring_a_day_never_changes_what_the_next_one_counts_as(
             (SYMBOL,),
         ).fetchall()
         assert rows == [(before, before, before), (before, after, after)]
-    archive_day(connect, first)
-    archive_day(connect, second)
-    assert admin.execute("SELECT market.retire_day(%s)", (first,)).fetchone() == (12,)
+    first_generation = archive_day(connect, first)
+    second_generation = archive_day(connect, second)
+    assert retire(connect, first, first_generation) == (12,)
     with connect("kbot_ingest") as ingest:
         states = store.slot_states(ingest, "SPOT", SYMBOL, 5, after, after + timedelta(seconds=10))
         assert states == {after: "fuera_de_plazo"}
-    assert admin.execute("SELECT market.retire_day(%s)", (second,)).fetchone() == (12,)
+    assert retire(connect, second, second_generation) == (12,)
 
 
 def test_late_evidence_of_a_sealed_day_is_left_out(

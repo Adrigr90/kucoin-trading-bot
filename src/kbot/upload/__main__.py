@@ -15,7 +15,7 @@ from pathlib import Path
 
 import structlog
 
-from kbot.upload import state
+from kbot.upload import borrados, state
 from kbot.upload.budget import RequestBudget
 from kbot.upload.service import Uploader
 from kbot.upload.store import CountedStore, StoreError
@@ -56,11 +56,17 @@ def run(directory: Path = state.UPLOAD_DIR) -> int:
             log.error("upload_failed", error=f"{type(error).__name__}: {error}")
             return 1
         budget = RequestBudget(directory / state.COUNTER)
-        report = Uploader(CountedStore(store, budget), directory=directory).run()
+        report = Uploader(
+            CountedStore(store, budget),
+            deletions=borrados.PgAuthority(os.environ.get("KBOT_UPLOAD_DSN", borrados.DSN)),
+            directory=directory,
+        ).run()
     for copy in report.uploaded:
         log.info("copy_uploaded", copy=copy)
     for copy in report.deleted:
         log.info("copy_deleted", copy=copy)
+    for copy in report.not_admitted:
+        log.warning("copy_not_admitted", copy=copy)
     for error in report.errors:
         log.error("upload_error", error=error)
     return 1 if report.errors else 0

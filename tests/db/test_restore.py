@@ -347,6 +347,36 @@ def _archive(connect: Connect, root: Path, wanted: list[date]) -> None:
         assert not set(error.failed) & set(wanted), error
 
 
+def _retired_day(connect: Connect, partitions: Partitions, root: Path, day: date) -> str:
+    """A day archived, made eligible with its external copy current and retired, as
+    kbot_retire («E4c-4b», point 6): a copy made after it lists it in dias_retirados."""
+    _sealed_day(connect, partitions, day)
+    _archive(connect, root, [day])
+    with connect("kbot_archive") as archive:
+        row = archive.execute(
+            "SELECT generation_id FROM market.archive_generations WHERE day = %s", (day,)
+        ).fetchone()
+        assert row is not None
+        generation = str(row[0])
+        archive.execute(
+            "INSERT INTO market.archive_generation_states (generation_id, state)"
+            " VALUES (%s, 'verificado_fuera')",
+            (generation,),
+        )
+        archive.execute(
+            "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+            " VALUES (%s, true, 1)",
+            (generation,),
+        )
+        archive.execute(
+            "SELECT market.make_eligible(%s, %s, %s)", (generation, f"r-{day}", "a" * 64)
+        )
+    with connect("kbot_retire") as retirer:
+        done = retirer.execute("SELECT market.retire_day(%s, %s)", (day, generation))
+        assert done.fetchone() == (12,)
+    return generation
+
+
 def _case(
     connect: Connect, partitions: Partitions, pghost: str, tmp_path: Path, first: date
 ) -> tuple[steps.Inputs, list[date]]:
@@ -357,6 +387,7 @@ def _case(
     dsn = f"host={pghost} dbname=kbot user=kbot_backup"
     with_generation = [first, first + timedelta(days=1)]
     without = [first + timedelta(days=2), first + timedelta(days=3)]
+    retired = _retired_day(connect, partitions, archive, first - timedelta(days=1))
     for day in with_generation:
         _sealed_day(connect, partitions, day)
     _archive(connect, archive, with_generation)
@@ -383,6 +414,9 @@ def _case(
         date.fromisoformat(e["dia"]): e["generacion"] for e in hot.manifest["dias_excluidos"]
     }
     assert [generations[d] is None for d in with_generation + without] == [False, False, True, True]
+    assert {"dia": (first - timedelta(days=1)).isoformat(), "generacion": retired} in (
+        hot.manifest["dias_retirados"]
+    )
     delivered = with_generation[1:] + without  # the first day comes back from its Parquet
     inputs = steps.Inputs(
         kind="ensayo",
@@ -455,7 +489,20 @@ def test_a_hot_copy_restores_complete_from_parquet_and_from_its_day_copies(
         cluster.destroy()
     assert result.get("error") is None, result.get("error")
     assert result["estado"] == "completa"
-    sources = {day: state.get("fuente") for day, state in result["dias"].items()}
+    # The retired days of the copy (this case's and any other test's) are retirado, with
+    # their generations, and nothing of them was restored (E4C4-21).
+    retired = {e["dia"]: e["generacion"] for e in inputs.manifest["dias_retirados"]}
+    assert (case_days[0] - timedelta(days=1)).isoformat() in retired
+    assert {
+        day: state["generacion"]
+        for day, state in result["dias"].items()
+        if state["estado"] == "retirado"
+    } == retired
+    sources = {
+        day: state.get("fuente")
+        for day, state in result["dias"].items()
+        if state["estado"] != "retirado"
+    }
     assert sources == {
         case_days[0].isoformat(): "parquet",
         case_days[1].isoformat(): "copia_de_dia",

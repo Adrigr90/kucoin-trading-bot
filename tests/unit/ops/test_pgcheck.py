@@ -46,7 +46,8 @@ def test_role_attributes_must_match_the_table_of_02() -> None:
         (r[0], r[1], r[2], r[3], True, r[5]) if r[0] == "kbot_backup" else r for r in _rows()
     ]
     assert "kbot_backup has a superuser-like attribute" in pgcheck.attribute_problems(powerful)
-    assert "role missing: kbot_archive" in pgcheck.attribute_problems(_rows()[:-1])
+    missing = [r for r in _rows() if r[0] != "kbot_archive"]
+    assert "role missing: kbot_archive" in pgcheck.attribute_problems(missing)
     extra = [*_rows(), ("kbot_extra", True, 5, True, False, [])]
     assert "unexpected role: kbot_extra" in pgcheck.attribute_problems(extra)
 

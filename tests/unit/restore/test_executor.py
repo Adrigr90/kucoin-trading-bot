@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from kbot.restore import executor, pedidos
+from kbot.restore import executor, pedidos, politica
 from kbot.restore.__main__ import main
 
 
@@ -36,11 +36,20 @@ def test_the_command_refuses_any_other_identifier() -> None:
     assert stopped.value.code == 2
 
 
-def test_the_inputs_are_the_files_of_the_plan_and_the_policy_of_the_installed_code(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("head", "roles"),
+    [
+        (politica.CURRENT, executor.REPO / "sql" / "roles.sql"),
+        ("0004", executor.REPO / "sql" / "historico" / "0004" / "roles.sql"),
+    ],
+)
+def test_the_inputs_are_the_files_of_the_plan_and_the_policy_of_the_head_of_the_copy(
+    tmp_path: Path, head: str, roles: Path
 ) -> None:
+    """E4C4-31: the expectations are those of the head of the hot copy."""
+    wanted = {"nombre": "caliente-x", "versiones": {"alembic": [head]}}
     manifest = tmp_path / "caliente.manifiesto.json"
-    manifest.write_text(json.dumps({"nombre": "caliente-x"}), encoding="utf-8")
+    manifest.write_text(json.dumps(wanted), encoding="utf-8")
     day = tmp_path / "dia.manifiesto.json"
     day.write_text(json.dumps({"dia": "2026-11-22"}), encoding="utf-8")
     plan = {
@@ -54,10 +63,14 @@ def test_the_inputs_are_the_files_of_the_plan_and_the_policy_of_the_installed_co
         "parquet": {"g": str(tmp_path / "g")},
     }
     found = executor.inputs_from_plan(plan)
-    assert found.manifest == {"nombre": "caliente-x"}
+    policy = politica.for_head(head, executor.REPO)
+    assert found.manifest == wanted
     assert found.day_copies[date(2026, 11, 22)].manifest == {"dia": "2026-11-22"}
-    assert found.roles_sql == executor.REPO / "sql" / "roles.sql" and found.roles_sql.is_file()
-    assert found.catalog_json.is_file() and found.allowed_grants
+    assert found.roles_sql == roles and found.roles_sql.is_file()
+    assert found.catalog_json == policy.catalog_json and found.catalog_json.is_file()
+    assert found.allowed_grants == policy.grants and found.allowed_grants
+    assert (found.attributes, found.tolerated) == (policy.attributes, policy.tolerated)
+    assert found.login_roles == policy.login_roles
     assert found.globals_sql == tmp_path / "globales.volcado" and found.sample is False
 
 

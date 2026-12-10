@@ -24,8 +24,7 @@ from typing import Any
 import psycopg
 
 from kbot.db.roles import SOCKET_DIR
-from kbot.ops import pgcheck
-from kbot.restore import inputs, pedidos, steps
+from kbot.restore import inputs, pedidos, politica, steps
 from kbot.restore.cluster import Cluster
 
 REPO = Path(__file__).resolve().parents[3]
@@ -77,15 +76,22 @@ def _json(path: Path) -> dict[str, Any]:
 
 def inputs_from_plan(plan: Mapping[str, Any], repo: Path = REPO) -> steps.Inputs:
     """The inputs of the ten steps, as the plan of ``root`` names them. Every file it names
-    is ``root``'s own copy, already authenticated; the role matrix, the roles and the
-    catalog of the functions are those of the installed code."""
+    is ``root``'s own copy, already authenticated. The roles, the role matrix and the
+    catalog of the functions are those of the head of the hot copy (E4C4-31): those of the
+    installed code for a copy of its head, those of the snapshot of an older head for an
+    older one; a head without expectations stops the run here."""
+    manifest = _json(Path(plan["caliente"]["manifiesto"]))
+    policy = politica.for_manifest(manifest, repo)
     return steps.Inputs(
         kind=str(plan["tipo"]),
         hot=Path(plan["caliente"]["volcado"]),
-        manifest=_json(Path(plan["caliente"]["manifiesto"])),
-        roles_sql=repo / "sql" / "roles.sql",
-        catalog_json=repo / "sql" / "security_definer_catalog.json",
-        allowed_grants=pgcheck.policy_grants(repo),
+        manifest=manifest,
+        roles_sql=policy.roles_sql,
+        catalog_json=policy.catalog_json,
+        allowed_grants=policy.grants,
+        attributes=policy.attributes,
+        tolerated=policy.tolerated,
+        login_roles=policy.login_roles,
         globals_sql=Path(plan["globales"]) if plan.get("globales") else None,
         day_copies={
             date.fromisoformat(day): steps.DayCopy(

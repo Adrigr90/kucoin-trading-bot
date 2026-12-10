@@ -118,7 +118,7 @@ def test_the_hot_copy_is_one_snapshot_and_only_its_encrypted_dump_stays(
         assert gaps["origen"] == "instantanea"
         fixed = manifest["versiones"]  # 02 §10.1
         assert str(fixed["postgresql"]).startswith("18") and "pg_dump" in fixed["pg_dump"]
-        assert fixed["alembic"] == ["0004"] and fixed["arquitectura"] and fixed["sistema"]
+        assert fixed["alembic"] == ["0005"] and fixed["arquitectura"] and fixed["sistema"]
         assert isinstance(fixed["extensiones"], dict)
         dump = manifest["volcado"]
         assert local.sha256_file(copy.path / local.DUMP) == dump["sha256_cifrado"]
@@ -360,7 +360,7 @@ def test_the_hot_copy_leaves_out_the_data_of_a_day_and_the_previa_never_does(
     assert manifest["dias_excluidos"] == [
         {"dia": day.isoformat(), "copia_de_dia": dependency, "generacion": str(row[0])}
     ]
-    assert set(manifest["archivo"]) == {"dias_elegibles", "generaciones_verificadas_fuera"}
+    assert set(manifest["archivo"]) == {"dias_elegibles", "generaciones_vigentes"}
     for partition in day_copy.manifest["particiones"]:
         assert manifest["tablas"][partition["particion"]] == {
             "modo": "excluido",
@@ -418,3 +418,135 @@ def test_the_global_objects_decrypt_to_the_roles_of_the_cluster(
     text = plain.read_text(encoding="utf-8")
     assert "CREATE ROLE kbot_backup" in text and "CREATE ROLE kbot_ingest" in text
     assert not list(directory.rglob("volcado.sql"))
+
+
+def eligible(connect: Connect, day: date) -> str:
+    """The archived generation of ``day``, verificado_fuera, with its external copy current
+    and made eligible (02 §13.1, point 4, «E4c-4b», points 2 and 3)."""
+    with connect("kbot_archive") as archive:
+        row = archive.execute(
+            "SELECT generation_id FROM market.archive_generations WHERE day = %s", (day,)
+        ).fetchone()
+        assert row is not None
+        generation = str(row[0])
+        archive.execute(
+            "INSERT INTO market.archive_generation_states (generation_id, state)"
+            " VALUES (%s, 'verificado_fuera') ON CONFLICT DO NOTHING",
+            (generation,),
+        )
+        archive.execute(
+            "INSERT INTO market.archive_external_status (generation_id, vigente, discos)"
+            " VALUES (%s, true, 1)",
+            (generation,),
+        )
+        made = archive.execute(
+            "SELECT market.make_eligible(%s, %s, %s)", (generation, f"r-{day}", "a" * 64)
+        ).fetchone()
+        assert made == (1,)
+    return generation
+
+
+def test_the_class_two_leaves_out_an_eligible_day_and_a_retired_day_goes_apart(
+    connect: Connect,
+    partitions: Partitions,
+    dsn: str,
+    identities: tuple[list[Path], Path],
+    tmp_path: Path,
+) -> None:
+    """«E4c-4b», point 5. A day with a generation eligible and with its external copy
+    current is left out of the hot copy and of the one before an update, with no day copy:
+    the manifest fixes that generation and takes the rows and fingerprints of its files. A
+    retired day goes apart, in ``dias_retirados``. A day whose day copy has an intention of
+    deletion in the bucket is not left out by class 1. Each copy carries its number, and
+    ends publicada in market.backup_runs."""
+    keys, recipients = identities
+    directory = tmp_path / "copias"
+    directory.mkdir()
+    second, retired, intended = date(2015, 4, 21), date(2015, 4, 22), date(2015, 4, 23)
+    for day in (second, retired, intended):
+        sealed_day(connect, partitions, day)
+    root = tmp_path / "archivo"
+    root.mkdir()
+    archiver.archive_pending(lambda: connect("kbot_archive"), root)
+    generation = eligible(connect, second)
+    gone = eligible(connect, retired)
+    with connect("kbot_retire") as retirer:
+        assert retirer.execute("SELECT market.retire_day(%s, %s)", (retired, gone)).fetchone() == (
+            12,
+        )
+    day_copy = local.sealed_day_copy(directory, recipients, intended, now=NOW, dsn=dsn)
+    dependency = {
+        "copia": day_copy.path.name,
+        "objeto": f"dia/{day_copy.path.name}/volcado.age",
+        "sha256": "1" * 64,
+        "objeto_manifiesto": f"dia/{day_copy.path.name}/manifiesto.json",
+        "sha256_manifiesto": "2" * 64,
+        "verificada": NOW.isoformat(),
+    }
+    with connect("postgres") as admin:  # an intention, as the protocol of point 7 leaves it
+        admin.execute(
+            "INSERT INTO market.day_copy_deletions (destination, day, objects, identities,"
+            " generations, last_run) VALUES ('cubo', %s, %s, %s, '[]', 0)",
+            (
+                intended,
+                json.dumps([dependency["objeto"], dependency["objeto_manifiesto"]]),
+                json.dumps(["e1", "e2"]),
+            ),
+        )
+
+    hot = local.hot_copy(
+        directory,
+        recipients,
+        now=NOW.replace(hour=13),
+        dsn=dsn,
+        omit={intended: dependency, retired: dependency},
+        listing="L2",
+    )
+    manifest = hot.manifest
+    excluded = {e["dia"]: e for e in manifest["dias_excluidos"]}
+    assert excluded[second.isoformat()] == {
+        "dia": second.isoformat(),
+        "copia_de_dia": None,
+        "generacion": generation,
+    }
+    assert intended.isoformat() not in excluded  # its day copy is condemned: carried whole
+    assert retired.isoformat() not in excluded
+    assert {"dia": retired.isoformat(), "generacion": gone} in manifest["dias_retirados"]
+    assert isinstance(manifest["numero_copia"], int)
+    with connect("kbot_archive") as archive:
+        files = {
+            f"market.{table}_p{second:%Y%m%d}": (int(rows), str(fingerprint))
+            for table, rows, fingerprint in archive.execute(
+                "SELECT table_name, row_count, fingerprint FROM market.archive_files"
+                " WHERE generation_id = %s",
+                (generation,),
+            )
+        }
+    assert len(files) == len(archiver.TABLES)
+    for partition, (rows, fingerprint) in files.items():
+        assert manifest["tablas"][partition] == {
+            "modo": "excluido",
+            "filas": rows,
+            "huella": fingerprint,
+            "origen": f"generacion-{generation}",
+        }
+    assert not any(f"_p{retired:%Y%m%d}" in name for name in manifest["tablas"])
+    listing = restore_listing(decrypt(keys[0], hot.path / local.DUMP, tmp_path / "hot2.dump"))
+    for name in archiver.TABLES:
+        assert f"TABLE DATA market {name}_p{second:%Y%m%d} " not in listing, name
+        assert f"TABLE DATA market {name}_p{intended:%Y%m%d} " in listing, name
+    previa = local.previa_copy(directory, recipients, now=NOW.replace(hour=14), dsn=dsn)
+    assert {e["dia"] for e in previa.manifest["dias_excluidos"]} >= {second.isoformat()}
+    assert all(e["copia_de_dia"] is None for e in previa.manifest["dias_excluidos"])
+    assert previa.manifest["numero_copia"] > manifest["numero_copia"]
+    with connect("postgres") as admin:
+        ends = dict(
+            admin.execute(
+                "SELECT run, state FROM market.backup_run_ends WHERE run = ANY(%s)",
+                ([manifest["numero_copia"], previa.manifest["numero_copia"]],),
+            ).fetchall()
+        )
+    assert ends == {
+        manifest["numero_copia"]: "publicada",
+        previa.manifest["numero_copia"]: "publicada",
+    }

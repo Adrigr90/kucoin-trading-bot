@@ -709,10 +709,10 @@ def test_the_firewall_check_reads_what_iptables_really_prints() -> None:
 def test_the_eligibility_and_the_retirement_keep_their_identities_apart() -> None:
     """«E4c-4b», points 4, 6 and 11. The eligibility runs after a daily archive that ended
     well, in a unit of its own that alone gets the group kbot_upload of the verifier; the
-    retirement runs as kbot_retire at 05:10 UTC with the group kbot_archive only in its unit,
-    and writes nowhere. 09 applies the migration with its roles before anything uses them,
-    creates kbot_retire with no group of the services, and checks from each identity what
-    it can and cannot do."""
+    retirement runs as kbot_retire at 05:10 UTC with the groups kbot_archive and kbot_sync
+    only in its unit (E4C4-37), and writes nowhere. 09 applies the migration with its roles
+    before anything uses them, creates kbot_retire with no group of the services, and checks
+    from each identity what it can and cannot do."""
     systemd = DEPLOY / "systemd"
     daily = (systemd / "kbot-archive-daily.service").read_text(encoding="utf-8")
     assert "OnSuccess=kbot-archive-elegibilidad.service\n" in daily
@@ -723,7 +723,10 @@ def test_the_eligibility_and_the_retirement_keep_their_identities_apart() -> Non
     assert "Requires=postgresql.service srv-kbot-sftp-recibos.mount\n" in eligibility
     assert "-m kbot.archive elegibilidad\n" in eligibility and "IPAddressDeny=any" in eligibility
     retire = (systemd / "kbot-retirar.service").read_text(encoding="utf-8")
-    assert "User=kbot_retire\nGroup=kbot_retire\nSupplementaryGroups=kbot_archive\n" in retire
+    assert (
+        "User=kbot_retire\nGroup=kbot_retire\nSupplementaryGroups=kbot_archive kbot_sync\n"
+        in retire
+    )
     assert "-m kbot.archive retirar\n" in retire and "ReadWritePaths" not in retire
     assert "IPAddressDeny=any" in retire and "RestrictAddressFamilies=AF_UNIX\n" in retire
     timer = (systemd / "kbot-retirar.timer").read_text(encoding="utf-8")
@@ -747,6 +750,8 @@ def test_the_eligibility_and_the_retirement_keep_their_identities_apart() -> Non
     assert 'must_fail sql_as kbot_upload "SELECT 1 FROM market.day_copy_deletions' in install
     assert 'must_fail as kbot_retire ls "$data/restore/resultados"' in install
     assert 'must_fail as_retire touch "$data/archive/x"' in install
+    assert "--groups=kbot_archive,kbot_sync --" in install
+    assert 'must_fail as_retire ls "$data/externo/privado"' in install
     assert "((minute >= 40 && minute <= 55))" in install
     for unit in ("kbot-archive-elegibilidad.service", "kbot-retirar.service", "kbot-retirar.timer"):
         assert unit in install.split("units=(", 1)[1].split(")", 1)[0], unit

@@ -1,0 +1,48 @@
+# kbot: the retirement of the archived days older than 90 days, as kbot_retire (02 §13.1,
+# point 4, «E4c-4b», point 6). A separate authority (E4C4-19): only kbot_retire executes
+# market.retire_day, and only with the generation it checked itself, without trusting what
+# kbot_archive wrote: the authentic result of the integral restore, the twelve Parquet files
+# with their SHA-256, and the canonical fingerprint of each partition in the base. It stops
+# at the first day that fails. It gets the group kbot_archive, only in this unit, to read the
+# results of the restores and the Parquet; it writes nowhere. No network at all.
+[Unit]
+Description=kbot: retirement of the archived days older than 90 days
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=kbot_retire
+Group=kbot_retire
+SupplementaryGroups=kbot_archive
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive retirar
+TimeoutStartSec=3h
+MemoryMax=1G
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

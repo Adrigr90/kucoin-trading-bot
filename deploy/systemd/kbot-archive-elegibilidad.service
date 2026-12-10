@@ -1,0 +1,48 @@
+# kbot: the eligibility of the archived days, as kbot_archive (02 §13.1, point 4, «E4c-4b»,
+# point 4). The step after the daily archive: kbot-archive-daily starts it when it ends well
+# (OnSuccess=). It runs the whole verifier of the external disk first, so that the current
+# external copy is what the base says, and then credits each generation that an authentic
+# integral restore loaded from its Parquet. It gets the group kbot_upload only in this unit,
+# as the verifier does, to read the register and the manifests of the copies; the daily
+# archive keeps none. No network at all.
+[Unit]
+Description=kbot: eligibility of the archived days (after the daily archive)
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service srv-kbot-sftp-recibos.mount
+Requires=postgresql.service srv-kbot-sftp-recibos.mount
+
+[Service]
+Type=oneshot
+User=kbot_archive
+Group=kbot_archive
+SupplementaryGroups=kbot_upload
+WorkingDirectory=/opt/kbot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive elegibilidad
+TimeoutStartSec=30min
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/srv/kbot/externo
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

@@ -3,10 +3,13 @@
 # Parquet. The check goes before the archive (E4C3-33): a new day that fails stops the unit,
 # and what was archived before must still be checked that night. Runs as kbot_archive; the
 # archive root /srv/kbot/archive exists beforehand (E3b-02) and is the only path it writes.
+# When it ends well, the eligibility goes next in a unit of its own («E4c-4b», point 4),
+# which alone gets the group kbot_upload of the verifier of the external disk.
 [Unit]
 Description=kbot: prepare, seal, verify and archive (daily)
 After=postgresql.service
 Requires=postgresql.service
+OnSuccess=kbot-archive-elegibilidad.service
 
 [Service]
 Type=oneshot

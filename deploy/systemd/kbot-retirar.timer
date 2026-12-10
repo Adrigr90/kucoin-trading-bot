@@ -1,0 +1,12 @@
+[Unit]
+Description=kbot: retirement of the days older than 90 days, daily at 05:10 UTC
+
+[Timer]
+# Away from the hot copy of minute 40 and from the daily archive of 00:20 («E4c-4b», point 6).
+OnCalendar=*-*-* 05:10:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=kbot-retirar.service
+
+[Install]
+WantedBy=timers.target

@@ -87,7 +87,9 @@ class Account:
         for name in ("asset", "position", "order"):
             value = getattr(self, name)
             if (name in wanted) != (value is not None):
-                raise AccountError(f"{self.kind}: qualifier {name} {'missing' if value is None else 'not allowed'}")
+                raise AccountError(
+                    f"{self.kind}: qualifier {name} {'missing' if value is None else 'not allowed'}"
+                )
             if value is not None and (not value or ":" in value):
                 raise AccountError(f"{self.kind}: bad {name} {value!r}")
         if self.asset == USDT:

@@ -130,7 +130,9 @@ def _instant(at: datetime) -> datetime:
     return at.astimezone(UTC)
 
 
-def cantidades_venta_total(q_ab: Decimal, r: Decimal, step: Decimal) -> tuple[Decimal, Decimal, list[RoundingEvent]]:
+def cantidades_venta_total(
+    q_ab: Decimal, r: Decimal, step: Decimal
+) -> tuple[Decimal, Decimal, list[RoundingEvent]]:
     """A total sale with its fee in the base asset (§5.5, RC8): ``q`` down to the step,
     ``f_b = r·q`` up to the step, one step less if they pass ``q_ab``; residue ≥ 0."""
     rounding = _Rounding()
@@ -147,7 +149,9 @@ def cantidades_venta_total(q_ab: Decimal, r: Decimal, step: Decimal) -> tuple[De
             approximate = Context(prec=PRECISION).divide(q_ab, 1 + r)
             rounding(RoundingEvent("venta_total_cantidad", approximate, q, step, ROUND_FLOOR))
         while True:
-            f_b = quantize_to_step(r * q, step, ROUND_CEILING, reason="venta_total_comision", recorder=rounding)
+            f_b = quantize_to_step(
+                r * q, step, ROUND_CEILING, reason="venta_total_comision", recorder=rounding
+            )
             if q + f_b <= q_ab:
                 break
             q -= step
@@ -382,9 +386,14 @@ class _Apply:
         else:
             open_contracts = Decimal(memory.contracts)
             k_baja = quotient(
-                memory.notional * ev.contracts, open_contracts, reason="nocional_baja", recorder=probe
+                memory.notional * ev.contracts,
+                open_contracts,
+                reason="nocional_baja",
+                recorder=probe,
             )
-            m_r = quotient(held * ev.contracts, open_contracts, reason="margen_liberado", recorder=probe)
+            m_r = quotient(
+                held * ev.contracts, open_contracts, reason="margen_liberado", recorder=probe
+            )
         executed = _execution(ev.contracts * memory.multiplier * price, "importe_ejecucion", probe)
         pi = memory.direction * (executed - k_baja)
         p = of(ev.position)
@@ -445,7 +454,8 @@ class _Apply:
             if account.kind in NON_POSITIVE and value > 0:
                 raise LedgerError(f"{account.key} would be positive: {value}")
             if account.kind in (Kind.SPOT_COST, Kind.SPOT_QTY):
-                assert account.asset is not None and account.position is not None
+                if account.asset is None or account.position is None:  # by Account itself
+                    raise LedgerError(f"{account.key} without asset or position")
                 cost = self.bal(acc.spot_cost(account.asset, account.position))
                 qty = self.bal(acc.spot_qty(account.asset, account.position))
                 if (cost == 0) != (qty == 0):
@@ -467,7 +477,6 @@ class _Apply:
         return entry
 
 
-
 def _res_parts(entry: Entry) -> dict[str, Decimal]:
     parts: dict[str, Decimal] = {}
     for posting in entry.postings:
@@ -483,7 +492,9 @@ def _add_res(res: Mapping[str, Decimal], entry: Entry) -> dict[str, Decimal]:
     return out
 
 
-def _add_res_day(res_day: Mapping[tuple[str, date], Decimal], entry: Entry) -> dict[tuple[str, date], Decimal]:
+def _add_res_day(
+    res_day: Mapping[tuple[str, date], Decimal], entry: Entry
+) -> dict[tuple[str, date], Decimal]:
     out = dict(res_day)
     day = entry.event_at.astimezone(UTC).date()
     for label, value in _res_parts(entry).items():

@@ -735,6 +735,8 @@ def test_the_eligibility_and_the_retirement_keep_their_identities_apart() -> Non
         install.index("kbot.ops.bootstrap")
         < install.index("upgrade head")
         < install.index("kbot.ops.pgcheck")
+        < install.index("systemctl start kbot-backup-globals.service")
+        < install.index('"$newest" < "$before"')
         < install.index("useradd --system")
         < install.index("systemctl daemon-reload")
         < install.index("systemctl enable --now kbot-retirar.timer")

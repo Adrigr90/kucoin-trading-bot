@@ -5,9 +5,10 @@
 #
 #   sudo bash /opt/kbot/deploy/install/09_elegibilidad.sh
 #
-# It is idempotent. It applies the migration 0005 with its roles, creates the system user
-# kbot_retire, installs the new units, seeds the current external copy from the saved state
-# of the verifier, and checks from each identity what it can and cannot do. It credits and
+# It is idempotent. It applies the migration 0005 with its roles, takes a copy of the global
+# objects with them (E4C4-31), creates the system user kbot_retire, installs the new units,
+# seeds the current external copy from the saved state of the verifier, and checks from
+# each identity what it can and cannot do. It credits and
 # deletes nothing itself: the first daily archive credits the days, and the next hot copy
 # leaves them out by their generation.
 set -euo pipefail
@@ -64,6 +65,20 @@ if [[ "$current" != *"0005"* ]]; then
   exit 1
 fi
 sudo -u postgres "$python" -m kbot.ops.pgcheck --repo "$repo"
+
+step "a copy of the global objects with the new roles (E4C4-31)"
+# A hot copy of 0005 restores only with global objects that have kbot_retire and
+# kbot_upload; the weekly copy may still be of before. This one is taken after pgcheck has
+# seen both roles, so it has them, and the PC chooses the newest.
+before="globales-$(date -u +%Y%m%dT%H%M%SZ)"
+systemctl start kbot-backup-globals.service
+newest="$(find "$data/backups/globales" -mindepth 1 -maxdepth 1 -type d -name 'globales-*' \
+  -printf '%f\n' | sort | tail -n 1)"
+if [[ -z "$newest" || "$newest" < "$before" ]]; then
+  echo "no copy of the global objects after the new roles (newest: ${newest:-none})" >&2
+  exit 1
+fi
+echo "$newest"
 
 step "kbot_retire: a user of its own, by peer, with no group of the services outside its unit"
 if ! id kbot_retire >/dev/null 2>&1; then

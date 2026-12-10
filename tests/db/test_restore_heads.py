@@ -1,0 +1,356 @@
+"""E4C4-31 with PostgreSQL: the copies of before 0005 still restore after the update.
+
+A cluster "of then" gets the roles and the migrations of Git at the base commit (head 0004),
+and the code of then takes its hot copy; ``pg_dumpall`` takes its global objects. The
+installed code restores that hot copy with those global objects, and with the global objects
+that the installation leaves (those of the cluster of the CI, with the later roles). A hot
+copy of the current head restores with the latter. An extra privilege in the hot copy, a
+later role with other attributes or a membership, and global objects older than the hot copy
+stop the restore: no check becomes a warning.
+"""
+
+from __future__ import annotations
+
+import getpass
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kbot.backup import local
+from kbot.restore import executor, politica, steps
+from kbot.restore.cluster import BINDIR, Cluster
+from tests.db.test_restore import _identity, _tool
+
+pytestmark = pytest.mark.skipif(
+    not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18"
+)
+
+REPO = Path(__file__).resolve().parents[2]
+BASE = "16ba003"
+NOW = datetime(2026, 12, 1, 10, 40, tzinfo=UTC)
+THEN_PORT = 5481
+
+# The hot copy of the code of then, in a process whose ``kbot`` is that code.
+MAKE_COPY = """
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import kbot
+assert Path(kbot.__file__).resolve().is_relative_to(Path(sys.argv[4]).resolve()), kbot.__file__
+from kbot.backup import local
+
+copy = local.hot_copy(
+    Path(sys.argv[1]), Path(sys.argv[2]), now=datetime.fromisoformat(sys.argv[5]),
+    dsn=sys.argv[3], omit={}, listing="L1",
+)
+print(copy.path)
+"""
+
+
+@dataclass
+class Copy:
+    plain: Path
+    manifest: Path
+
+
+@dataclass
+class Then:
+    code: Path
+    cluster: Cluster
+    identity: Path
+    recipients: Path
+    root: Path
+    hot: Copy
+    globals_sql: Path
+
+    def env(self) -> dict[str, str]:
+        return {**os.environ, "PYTHONPATH": f"{self.code / 'src'}{os.pathsep}{self.code}"}
+
+    def sql(self, statement: str) -> None:
+        _psql(self.cluster, "kbot", ["-c", statement])
+
+    def hot_copy(self, name: str) -> Copy:
+        """A hot copy taken by the code of then, from the cluster of then."""
+        directory = self.root / name
+        directory.mkdir()
+        dsn = f"host={self.cluster.socket} port={self.cluster.port} dbname=kbot user=kbot_backup"
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                MAKE_COPY,
+                str(directory),
+                str(self.recipients),
+                dsn,
+                str(self.code),
+                NOW.isoformat(),
+            ],
+            capture_output=True,
+            text=True,
+            env=self.env(),
+            cwd=self.code,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr[-3000:]
+        return _decrypted(self.identity, Path(done.stdout.strip().splitlines()[-1]))
+
+
+def _psql(cluster: Cluster, dbname: str, args: list[str]) -> None:
+    subprocess.run(
+        [
+            str(BINDIR / "psql"),
+            "-X",
+            "-q",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-h",
+            str(cluster.socket),
+            "-p",
+            str(cluster.port),
+            "-U",
+            "postgres",
+            "-d",
+            dbname,
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _decrypted(identity: Path, copy: Path) -> Copy:
+    plain = copy.with_name(f"{copy.name}.volcado")
+    subprocess.run(
+        [_tool("age"), "--decrypt", "-i", str(identity), "-o", str(plain), str(copy / local.DUMP)],
+        check=True,
+        capture_output=True,
+    )
+    return Copy(plain, copy / local.MANIFEST)
+
+
+def _head(copy: Copy) -> list[str]:
+    manifest = json.loads(copy.manifest.read_text(encoding="utf-8"))
+    return list(manifest["versiones"]["alembic"])
+
+
+@pytest.fixture(scope="module")
+def then(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
+    root = tmp_path_factory.mktemp("cabeza-0004")
+    code = root / "codigo"
+    archive = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(REPO),
+            "archive",
+            "--format=tar",
+            BASE,
+            "src",
+            "tools",
+            "migrations",
+            "alembic.ini",
+            "sql",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(code, filter="data")
+    # Production of then: its bootstrap superuser is postgres, and roles.sql runs as it.
+    cluster = Cluster(root=root / "produccion", superuser="postgres", port=THEN_PORT)
+    cluster.root.mkdir()
+    identity, recipients = _identity(root)
+    try:
+        cluster.create()
+        cluster.stop()
+        (cluster.data / "pg_hba.conf").write_text("local all all trust\n", encoding="utf-8")
+        cluster.start()
+        _psql(cluster, "postgres", ["-f", str(code / "sql" / "roles.sql")])
+        made = Then(code, cluster, identity, recipients, root, Copy(root, root), root)
+        migrated = subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", str(code / "alembic.ini"), "upgrade", "head"],
+            capture_output=True,
+            text=True,
+            cwd=code,
+            check=False,
+            env={
+                **made.env(),
+                "KBOT_DB_ADMIN_URL": f"postgresql+psycopg://postgres@/kbot?host={cluster.socket}",
+                "PGPORT": str(THEN_PORT),
+            },
+        )
+        assert migrated.returncode == 0, migrated.stderr[-3000:]
+        made.hot = made.hot_copy("caliente")
+        assert _head(made.hot) == ["0004"]
+        made.globals_sql = root / "globales-0004.sql"
+        subprocess.run(
+            [
+                str(BINDIR / "pg_dumpall"),
+                "--globals-only",
+                f"--host={cluster.socket}",
+                f"--port={THEN_PORT}",
+                "--username=postgres",
+                f"--file={made.globals_sql}",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        text = made.globals_sql.read_text(encoding="utf-8")
+        assert "CREATE ROLE kbot_backup;" in text and "kbot_retire" not in text
+        yield made
+    finally:
+        cluster.destroy()
+
+
+@pytest.fixture(scope="module")
+def installed_globals(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Path:
+    """The global objects that the installation leaves: those of a cluster with the roles of
+    the installed code (09_elegibilidad.sh takes a copy of them right after roles.sql)."""
+    path = tmp_path_factory.mktemp("globales") / "globales-actuales.sql"
+    subprocess.run(
+        [
+            str(BINDIR / "pg_dumpall"),
+            "--globals-only",
+            f"--host={pghost}",
+            "--username=postgres",
+            f"--file={path}",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    text = path.read_text(encoding="utf-8")
+    assert "CREATE ROLE kbot_retire;" in text and "CREATE ROLE kbot_upload;" in text
+    return path
+
+
+@pytest.fixture(scope="module")
+def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
+    root = tmp_path_factory.mktemp("caliente-actual")
+    identity, recipients = _identity(root)
+    copies = root / "copias"
+    copies.mkdir()
+    copy = local.hot_copy(
+        copies,
+        recipients,
+        now=NOW,
+        dsn=f"host={pghost} dbname=kbot user=kbot_backup",
+        omit={},
+        listing="L1",
+    )
+    made = _decrypted(identity, copy.path)
+    assert _head(made) == [politica.CURRENT]
+    return made
+
+
+def _restore(tmp_path: Path, port: int, hot: Copy, globals_sql: Path) -> dict[str, Any]:
+    """The integral restore of ``root``'s plan, with the expectations it chooses."""
+    plan = {
+        "tipo": "integral",
+        "muestra": False,
+        "caliente": {"volcado": str(hot.plain), "manifiesto": str(hot.manifest)},
+        "globales": str(globals_sql),
+        "copias_de_dia": {},
+        "parquet": {},
+    }
+    inputs = executor.inputs_from_plan(plan, REPO)
+    root = tmp_path / f"restaurar-{port}"
+    root.mkdir()
+    work = tmp_path / f"trabajo-{port}"
+    work.mkdir()
+    cluster = Cluster(root=root, superuser=getpass.getuser(), port=port)
+    try:
+        return steps.run(cluster, inputs, work, floor=0)
+    finally:
+        cluster.destroy()
+
+
+def _complete(result: dict[str, Any]) -> None:
+    assert result.get("error") is None, result.get("error")
+    assert result["estado"] == "completa"
+    assert [s["estado"] for s in result["pasos"]] == ["bien"] * 9 + ["no_aplica"]
+
+
+def test_a_hot_copy_of_0004_restores_with_its_own_global_objects(
+    then: Then, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5482, then.hot, then.globals_sql))
+
+
+def test_a_hot_copy_of_0004_restores_with_the_global_objects_of_after_the_update(
+    then: Then, installed_globals: Path, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5483, then.hot, installed_globals))
+
+
+def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_installed(
+    current_hot: Copy, installed_globals: Path, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5484, current_hot, installed_globals))
+
+
+def test_global_objects_older_than_the_hot_copy_are_said_as_such(
+    then: Then, current_hot: Copy, tmp_path: Path
+) -> None:
+    result = _restore(tmp_path, 5485, current_hot, then.globals_sql)
+    assert result["estado"] == "fallida" and result["error"]["paso"] == 1
+    assert "lacks roles of the hot copy" in result["error"]["mensaje"]
+    assert "kbot_retire, kbot_upload" in result["error"]["mensaje"]
+
+
+def test_an_extra_privilege_in_a_hot_copy_of_0004_stops_the_restore(
+    then: Then, tmp_path: Path
+) -> None:
+    then.sql("GRANT TRUNCATE ON market.archive_seals TO kbot_web")
+    try:
+        altered = then.hot_copy("caliente-alterada")
+    finally:
+        then.sql("REVOKE TRUNCATE ON market.archive_seals FROM kbot_web")
+    result = _restore(tmp_path, 5486, altered, then.globals_sql)
+    assert result["estado"] == "fallida" and result["error"]["paso"] == 7
+    assert (
+        "unexpected table privilege: kbot_web market.archive_seals TRUNCATE"
+        in result["error"]["mensaje"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("alteration", "step", "said"),
+    [
+        (
+            "ALTER ROLE kbot_upload CONNECTION LIMIT 9;",
+            1,
+            "kbot_upload: attributes (True, 9, ['statement_timeout=30s'])",
+        ),
+        (
+            "GRANT kbot_archive TO kbot_upload;",
+            7,
+            "unexpected membership: kbot_upload in kbot_archive",
+        ),
+    ],
+)
+def test_a_later_role_that_is_not_as_installed_stops_the_restore_of_a_copy_of_0004(
+    then: Then,
+    installed_globals: Path,
+    tmp_path: Path,
+    alteration: str,
+    step: int,
+    said: str,
+) -> None:
+    globals_sql = tmp_path / "globales-alterados.sql"
+    globals_sql.write_text(
+        installed_globals.read_text(encoding="utf-8") + f"\n{alteration}\n", encoding="utf-8"
+    )
+    result = _restore(tmp_path, 5487, then.hot, globals_sql)
+    assert result["estado"] == "fallida" and result["error"]["paso"] == step
+    assert said in result["error"]["mensaje"]

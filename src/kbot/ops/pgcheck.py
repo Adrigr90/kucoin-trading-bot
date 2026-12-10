@@ -16,7 +16,7 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -80,8 +80,15 @@ def catalog_problems(live: list[dict[str, Any]], expected: list[dict[str, Any]])
     return problems
 
 
-def attribute_problems(rows: list[tuple[Any, ...]]) -> list[str]:
-    """Rows of ATTRIBUTES_QUERY against the table of 02 §9."""
+def attribute_problems(
+    rows: list[tuple[Any, ...]],
+    expected_attributes: Mapping[str, tuple[bool, int, list[str]]] = EXPECTED_ATTRIBUTES,
+    tolerated: Mapping[str, tuple[bool, int, list[str]]] | None = None,
+) -> list[str]:
+    """Rows of ATTRIBUTES_QUERY against the table of 02 §9. The restore of a copy of an
+    older head passes that head's table, and the later roles as ``tolerated``: they may be
+    missing, but if present they have exactly their attributes (E4C4-31)."""
+    tolerated = tolerated or {}
     problems = []
     found = {}
     for name, login, limit, no_password, powerful, config in rows:
@@ -90,13 +97,16 @@ def attribute_problems(rows: list[tuple[Any, ...]]) -> list[str]:
             problems.append(f"{name} has a password")
         if powerful:
             problems.append(f"{name} has a superuser-like attribute")
-    for name, expected in EXPECTED_ATTRIBUTES.items():
+    for name, expected in expected_attributes.items():
         if name not in found:
             problems.append(f"role missing: {name}")
         elif found[name] != expected:
             problems.append(f"{name}: attributes {found[name]}, expected {expected}")
-    for name in found.keys() - EXPECTED_ATTRIBUTES.keys():
-        problems.append(f"unexpected role: {name}")
+    for name in sorted(found.keys() - expected_attributes.keys()):
+        if name not in tolerated:
+            problems.append(f"unexpected role: {name}")
+        elif found[name] != tolerated[name]:
+            problems.append(f"{name}: attributes {found[name]}, expected {tolerated[name]}")
     return problems
 
 

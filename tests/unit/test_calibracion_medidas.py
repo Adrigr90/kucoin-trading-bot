@@ -120,3 +120,45 @@ def test_the_metadata_of_the_instant_of_the_book() -> None:
     assert multiplier_at(T0 + timedelta(days=2), same) == F(1, 1000)
     with pytest.raises(ValueError):
         multiplier_at(T0, [(T0, F(1)), (T0, F(2))])
+
+
+def _brute(candles, excluded, k):  # type: ignore[no-untyped-def]
+    out = []
+    for t in range(1, len(candles) - k + 1):
+        span = range(t - 1, t + k)
+        if any(excluded[i] for i in span) or any(candles[i] is None for i in span):
+            continue
+        previous = candles[t - 1]
+        high = max(candles[i].high for i in range(t, t + k))
+        low = min(candles[i].low for i in range(t, t + k))
+        top, bottom = max(high, previous.close), min(low, previous.close)
+        out.append((top - bottom) / bottom)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_sliding_ranges_match_a_direct_computation(seed: int) -> None:
+    import random
+
+    from tools.calibracion.estadisticos import Minuto, coverage_of_windows
+    from tools.calibracion.medidas import Vela, range_samples
+
+    rng = random.Random(seed)
+    n = rng.randrange(1, 200)
+    candles = []
+    for _ in range(n):
+        if rng.random() < 0.1:
+            candles.append(None)
+            continue
+        low = F(rng.randrange(90, 110))
+        high = low + F(rng.randrange(0, 10))
+        candles.append(Vela(high, low, low + (high - low) * F(rng.randrange(0, 5), 4)))
+    excluded = [rng.random() < 0.05 for _ in range(n)]
+    for k in (1, 2, 5, 15):
+        got = range_samples(candles, excluded, k)
+        assert got == _brute(candles, excluded, k)
+        states = [
+            Minuto.NO_ELEGIBLE if x else Minuto.SIN_MUESTRA if c is None else Minuto.MUESTRA
+            for c, x in zip(candles, excluded, strict=True)
+        ]
+        assert len(got) == coverage_of_windows(states, k).samples

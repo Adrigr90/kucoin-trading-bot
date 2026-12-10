@@ -7,6 +7,7 @@ rounded, upwards to 6 decimals, by the caller (``estadisticos.round_up_6``).
 from __future__ import annotations
 
 import itertools
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -127,6 +128,53 @@ def k_atr(ratios: Iterable[Sample]) -> Quantile:
 
 
 # --- g and g(tau) ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Vela:
+    high: Fraction
+    low: Fraction
+    close: Fraction
+
+
+def range_samples(
+    candles: Sequence[Vela | None], excluded: Sequence[bool], k: int
+) -> list[Fraction]:
+    """The relative true range of each complete window ``[t, t+k)`` of a source (§6.11.5).
+
+    ``candles[i]`` is the usable candle of minute ``i`` of the window, or ``None``;
+    ``excluded[i]`` says that minute ``i`` is ``no_elegible``. A window counts when none of its
+    ``k+1`` minutes (``t-1`` to ``t+k-1``) is excluded, and gives a sample when all of them have
+    a candle: ``(max(H, C_{t-1}) - min(L, C_{t-1}))/min(L, C_{t-1})`` with the high and low of
+    the ``k`` minutes. Sliding maxima and minima keep it linear in the number of minutes."""
+    if k < 1 or len(candles) != len(excluded):
+        raise ValueError("k >= 1 and one exclusion flag per minute")
+    samples: list[Fraction] = []
+    highs: deque[int] = deque()
+    lows: deque[int] = deque()
+    run = 0  # consecutive minutes with a candle and not excluded, ending at i
+    for i, candle in enumerate(candles):
+        run = run + 1 if candle is not None and not excluded[i] else 0
+        if candle is not None:
+            while highs and candles[highs[-1]].high <= candle.high:  # type: ignore[union-attr]
+                highs.pop()
+            highs.append(i)
+            while lows and candles[lows[-1]].low >= candle.low:  # type: ignore[union-attr]
+                lows.pop()
+            lows.append(i)
+        start = i - k + 1  # the window [start, i]
+        while highs and highs[0] < start:
+            highs.popleft()
+        while lows and lows[0] < start:
+            lows.popleft()
+        if start < 1 or run < k + 1:
+            continue
+        previous = candles[start - 1]
+        top = max(candles[highs[0]].high, previous.close)  # type: ignore[union-attr]
+        bottom = min(candles[lows[0]].low, previous.close)  # type: ignore[union-attr]
+        if bottom > 0:
+            samples.append((top - bottom) / bottom)
+    return samples
 
 
 def larger_of_sources(per_source: Sequence[Quantile]) -> Quantile:

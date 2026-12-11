@@ -33,3 +33,18 @@ def test_the_tests_failing_without_a_mutant_measure_nothing(
     monkeypatch.setattr(tool, "_connect", never)
     lines = tool.measure(run=lambda: (1, {"test_x"}, set()))
     assert [verdict for verdict, _ in lines] == ["ERROR"]
+
+
+def test_the_last_line_holds_the_whole_measure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = [
+        ("BIEN", "sin mutante: las pruebas pasan"),
+        ("CAZADO", "18 (la huella): falla test_a"),
+        ("VIVO", "21 (el recuento): las pruebas pasan"),
+        ("CAZADO", "23 (la cola): falla test_b"),
+    ]
+    monkeypatch.setattr(tool, "measure", lambda: lines)
+    assert tool.main() == 1
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last == "RESUMEN sin mutante: las pruebas pasan; CAZADO 18, 23; VIVO 21"

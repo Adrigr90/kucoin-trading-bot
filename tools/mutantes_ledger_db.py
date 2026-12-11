@@ -194,6 +194,12 @@ def main() -> int:
         return 2
     for verdict, text in lines:
         print(f"{verdict:<7} {text}")
+    # The last lines are what the CI publishes (ci/step.sh): the whole measure in one line.
+    by_verdict: dict[str, list[str]] = {}
+    for verdict, text in lines[1:]:
+        by_verdict.setdefault(verdict, []).append(text.split(" ", 1)[0])
+    summary = "; ".join(f"{v} {', '.join(n)}" for v, n in sorted(by_verdict.items()))
+    print(f"RESUMEN {lines[0][1]}; {summary or 'ningún mutante'}")
     verdicts = {verdict for verdict, _ in lines}
     if "ERROR" in verdicts:
         return 2

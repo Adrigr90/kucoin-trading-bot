@@ -544,6 +544,24 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "17 procesado_hasta tomado del progreso de la fuente",
+        "S24",
+        (
+            Edit(
+                MOTOR,
+                "    w = marca(mercado.canales, hasta, tiempos.L, V)"
+                " if mercado.canales else None\n",
+                "    w = (\n"
+                "        __import__('kbot.sim.marca', fromlist=['progreso']).progreso(\n"
+                "            mercado.canales[0], hasta, tiempos.L, V\n"
+                "        )\n"
+                "        if mercado.canales\n"
+                "        else None\n"
+                "    )\n",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

@@ -42,6 +42,7 @@ from kbot.sim.lote import (
     entrada_futuros,
     entrada_spot,
 )
+from kbot.sim.marca import Canal, marca
 from kbot.sim.orden import Suceso, componentes
 from kbot.sim.ordenes import (
     Disparo,
@@ -96,6 +97,7 @@ class Mercado:
     pruebas_libro: tuple[datetime, ...] = ()
     desconexiones: tuple[Desconexion, ...] = ()
     funding: tuple[TasaFunding, ...] = ()
+    canales: tuple[Canal, ...] = ()  # the last and the mark of the instrument, for W
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +137,7 @@ class Simulacion:
     recorrido: Recorrido | None
     suspenso: str | None  # what the position waits for, if it is in suspense
     sin_cota: bool
+    procesado_hasta: datetime | None = None  # W at hasta: everything up to it is processed
 
 
 # Priorities at the same instant: the liquidation first (§7.2.5), then the rest.
@@ -265,8 +268,9 @@ def simular(
     """Replay one position with everything released up to ``hasta``."""
     lam, c, V = tiempos.lam, tiempos.c, tiempos.V
     t_x0 = plan.t_d + lam
+    w = marca(mercado.canales, hasta, tiempos.L, V) if mercado.canales else None
     if t_x0 > hasta:
-        return Simulacion(posicion, None, (), (), None, None, None, False)
+        return Simulacion(posicion, None, (), (), None, None, None, False, w)
     lote = _entrada(posicion, plan, mercado, t_x0, V)
     book = posicion.book
     for event in lote.events:
@@ -274,7 +278,7 @@ def simular(
     entry = Asentado("entrada", t_x0, t_x0, t_x0 + c, lote.events)
     posicion = replace(posicion, book=book, consumo=MappingProxyType(dict(lote.consumo)))
     if lote.cancelled:
-        return Simulacion(posicion, lote, (entry,), (), None, None, None, False)
+        return Simulacion(posicion, lote, (entry,), (), None, None, None, False, w)
     t_con0 = t_x0 + c
     t_act = t_con0 + lam
     orders = [Orden(plan.stop_id, "stop", "supervisado", plan.stop)]
@@ -301,6 +305,7 @@ def simular(
         recorrido,
         run.suspenso,
         run.sin_cota,
+        w,
     )
 
 

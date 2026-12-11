@@ -10,6 +10,7 @@ from kbot.ledger.book import Book, aplicar
 from kbot.ledger.events import Apertura, Reserva
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Comision, Futuros, Libro, Nivel
+from kbot.sim.marca import CanalPeriodico, CanalSucesos
 from kbot.sim.motor import Mercado, Plan, TasaFunding, ValorMark, simular
 from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import Posicion
@@ -155,3 +156,15 @@ def test_the_stop_is_supervised_with_the_last_never_with_the_mark() -> None:
     marks = [ValorMark(at(20), D("94"), at(22))]  # the mark crosses the stop, the last does not
     sim = run(position(), plan(), market([op(1, 20, "96")], marks=marks))
     assert sim.disparo is None and not sim.posicion.cerrada, "S24 | the mark never triggers it"
+
+
+def test_procesado_hasta_is_the_mark_of_all_channels_and_a_quiet_mark_holds_it() -> None:
+    last = CanalSucesos("last", tuple(at(s) for s in range(0, 101)))
+    mark = CanalPeriodico("mark", tuple((at(s), at(s + 1)) for s in range(0, 30)))
+    m = replace(market(), canales=(last, mark))
+    sim = run(position(), plan(), m, until=100)
+    assert sim.procesado_hasta == at(29), "S24 | the quiet mark holds W, so it blocks"
+    healthy = replace(m, canales=(last,))
+    assert run(position(), plan(), healthy, until=100).procesado_hasta == at(98), (
+        "S24 | a healthy channel without operations advances by time: t - L"
+    )

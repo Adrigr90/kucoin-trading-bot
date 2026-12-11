@@ -8,10 +8,12 @@ quantizations, L14 the context of each entry, L15 the reconciliation, L16 the da
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_FLOOR, ROUND_HALF_EVEN
 from decimal import Decimal as D
 from fractions import Fraction as F
+from typing import Any
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -987,17 +989,57 @@ def test_an_event_that_cannot_be_stored_is_refused(event: Event) -> None:
     r.refuses(event)
 
 
-def test_a_stored_request_of_another_shape_is_a_discrepancy() -> None:
-    """F5E1A-04: a request whose fee is not an object fails the replay as a discrepancy,
-    never as an exception of the reconciliation."""
-    from kbot.ledger.entries import request_sha256
-
+def _closed_with_a_fee() -> tuple[Run, list[dict[str, Any]]]:
     r = Run()
     long_futures(r, "f", "100", contracts=2)
     r.post(CierreFutures(day(0), r.key(), "f", 1, D("59000"), fee("0.04")))
-    saved = [stored(rec, rec.request) for rec in r.records]
-    request = {**saved[-1]["request"], "fee": "0.04"}
+    return r, [stored(rec, rec.request) for rec in r.records]
+
+
+def _with_fee_at(request: dict[str, Any], at: object) -> dict[str, Any]:
+    return {**request, "fee": {**request["fee"], "at": at}}
+
+
+STORED_SHAPES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "fee de texto": lambda q: {**q, "fee": "0.04"},
+    "fee lista": lambda q: {**q, "fee": ["0.04"]},
+    "at número": lambda q: {**q, "at": 42},
+    "at objeto": lambda q: {**q, "at": {}},
+    "at null": lambda q: {**q, "at": None},
+    "fee.at número": lambda q: _with_fee_at(q, 42),
+    "fee.at objeto": lambda q: _with_fee_at(q, {}),
+    "fee.at null": lambda q: _with_fee_at(q, None),
+}
+
+
+def test_a_stored_request_as_booked_reconciles() -> None:
+    """F5E1A-04: the valid cases stay valid, both instants written as booked."""
+    _, saved = _closed_with_a_fee()
+    assert "at" in saved[-1]["request"] and "at" in saved[-1]["request"]["fee"]
+    assert reconciliar(saved).consistente, "L15 | the booked requests reconcile"
+
+
+@pytest.mark.parametrize("change", sorted(STORED_SHAPES))
+def test_a_stored_request_of_another_shape_is_a_discrepancy(change: str) -> None:
+    """F5E1A-04: a request of another shape, with its hash recomputed, fails the replay as a
+    discrepancy with its event and reason, never as an exception of the reconciliation."""
+    from kbot.ledger.entries import request_sha256
+
+    r, saved = _closed_with_a_fee()
+    request = STORED_SHAPES[change](saved[-1]["request"])
     saved[-1] = {**saved[-1], "request": request, "request_sha256": request_sha256(request)}
+    _no_exception_and_a_discrepancy(r, saved)
+
+
+def test_a_stored_request_that_has_no_hash_is_a_discrepancy() -> None:
+    """F5E1A-04: a float in a damaged request cannot be canonicalized; its hash is a
+    discrepancy, not a JcsError."""
+    r, saved = _closed_with_a_fee()
+    saved[-1] = {**saved[-1], "request": {**saved[-1]["request"], "price": 59000.5}}
+    _no_exception_and_a_discrepancy(r, saved)
+
+
+def _no_exception_and_a_discrepancy(r: Run, saved: list[dict[str, Any]]) -> None:
     try:
         result = reconciliar(saved)
     except Exception as error:  # the rule is that nothing escapes
@@ -1005,6 +1047,7 @@ def test_a_stored_request_of_another_shape_is_a_discrepancy() -> None:
     assert (result.consistente, result.event_id) == (False, r.records[-1].event_id), (
         f"L15 | {result}"
     )
+    assert result.motivo, f"L15 | a discrepancy without its reason: {result}"
 
 
 def test_the_ledger_never_publishes_its_roundings(monkeypatch: pytest.MonkeyPatch) -> None:

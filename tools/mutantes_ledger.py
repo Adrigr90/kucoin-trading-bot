@@ -36,6 +36,7 @@ from tools.mutantes_riesgo import Edit, Failure, Mutant
 
 REPO = Path(__file__).resolve().parents[1]
 LEDGER = REPO / "src" / "kbot" / "ledger"
+EVENTS_PY = LEDGER / "events.py"
 BOOK = LEDGER / "book.py"
 MEASURES = LEDGER / "measures.py"
 ENTRIES = LEDGER / "entries.py"
@@ -390,6 +391,29 @@ MUTANTS = (
                 BOOK,
                 "ROUND_HALF_EVEN, reason=reason, recorder=events.append, publish=False",
                 "ROUND_HALF_EVEN, reason=reason, recorder=events.append, publish=True",
+            ),
+        ),
+    ),
+    Mutant(
+        "el instante guardado sin comprobar su tipo",
+        "L15",
+        (
+            Edit(
+                EVENTS_PY,
+                "    if type(text) is not str:\n"
+                '        raise ValueError(f"not an instant: {text!r}")\n',
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "la huella deja escapar el error de canonicalización",
+        "L15",
+        (
+            Edit(
+                RECONCILE,
+                "except (ValueError, KeyError, TypeError) as error:",
+                "except (KeyError, TypeError) as error:",
             ),
         ),
     ),

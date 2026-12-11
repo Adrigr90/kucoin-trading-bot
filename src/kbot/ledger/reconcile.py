@@ -39,7 +39,13 @@ def reconciliar(events: Iterable[dict[str, Any]]) -> Resultado:
     book = Book()
     for saved in events:
         event_id = saved["event_id"]
-        if request_sha256(saved["request"]) != saved["request_sha256"]:
+        try:
+            # F5E1A-04: a request that cannot be canonicalized (a float, say) is a
+            # discrepancy too, not an exception.
+            same = request_sha256(saved["request"]) == saved["request_sha256"]
+        except (ValueError, KeyError, TypeError) as error:
+            return Resultado(False, event_id, None, f"the request does not give its hash: {error}")
+        if not same:
             return Resultado(False, event_id, None, "the request does not give its hash")
         try:
             event = from_request(saved["dedupe_key"], event_id, saved["request"])

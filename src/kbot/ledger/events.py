@@ -180,7 +180,11 @@ EVENTS: dict[str, type[Event]] = {
 }
 
 
-def _instant(text: str) -> datetime:
+def _instant(text: object) -> datetime:
+    # F5E1A-04: a stored request is read back as JSON; what is not a text is refused here,
+    # before it is converted, as a ValueError the reconciliation reports.
+    if type(text) is not str:
+        raise ValueError(f"not an instant: {text!r}")
     moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if moment.tzinfo is None:
         raise ValueError(f"not an aware instant: {text!r}")
@@ -199,6 +203,8 @@ def from_request(key: str, event_id: str, data: dict[str, Any]) -> Event:
         if raw is None:
             values[item.name] = None
         elif "Fee" in kind:
+            if type(raw) is not dict:
+                raise ValueError(f"{item.name}: not a fee: {raw!r}")
             values[item.name] = Fee(
                 amount=from_canonical(raw["amount"]),
                 currency=raw["currency"],

@@ -1,0 +1,453 @@
+"""The lot of an attempt: an order that acts at its t_x against an admissible book (02 §7.2.5).
+
+Each level of the book is an execution at its exact price; all of them form one lot, booked
+whole or not at all by F5-E5 (F5E2-04). This module only builds the lot as ledger events:
+
+* the identity of each event is (order, attempt, number), its ``dedupe_key``;
+* an entry fits in its reservation with the very amounts its events carry (F5E2-05): in Spot
+  ``Q(q p)``, as the ledger quantizes it; in Futures the margin ``Q(n m p)``, the notional the
+  ledger keeps, with lambda = 1. A level whose amount quantizes to 0 is not executed;
+* a Spot exit sells what is tradeable, and what is not goes to dust: the last sale of the
+  attempt that ends the exit carries the threshold ``u`` as its ``min_base``, and with nothing
+  tradeable the lot is a single ``cierre_polvo``;
+* the liquidity a lot takes from a book is kept by (book, side, price); only a new book
+  renews it (F5E2-06).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
+from fractions import Fraction
+from math import floor
+
+from kbot.core.decimal import MAX_SCALE, RoundingEvent, accounting, quantize_scale, quantize_to_step
+from kbot.ledger.accounts import USDT
+from kbot.ledger.events import (
+    CierreFutures,
+    CierrePolvo,
+    CompraSpot,
+    Event,
+    Fee,
+    Liberacion,
+    MargenFutures,
+    VentaSpot,
+)
+
+ZERO = Decimal(0)
+TINY = Decimal("1E-18")  # the least positive min_base the ledger admits (§7.2.5)
+BID, ASK = "bid", "ask"
+
+
+class LoteError(ValueError):
+    """Inputs a lot cannot be built from."""
+
+
+@dataclass(frozen=True, slots=True)
+class Nivel:
+    price: Decimal
+    qty: Decimal  # base units in Spot, contracts (an integral value) in Futures
+
+
+@dataclass(frozen=True, slots=True)
+class Libro:
+    """An admissible book (§7.2.5): its ``C`` and its levels, best first."""
+
+    book_id: str
+    bids: tuple[Nivel, ...]
+    asks: tuple[Nivel, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Spot:
+    asset: str
+    step: Decimal  # baseOrderStep
+    min_base: Decimal  # minBaseOrderSize
+    min_funds: Decimal  # minFunds
+
+
+@dataclass(frozen=True, slots=True)
+class Futuros:
+    symbol: str
+    multiplier: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class Comision:
+    """The taker rate of the approved set (§6.9.5) and where it comes from."""
+
+    rate: Decimal
+    source: str
+
+
+Consumo = Mapping[tuple[str, str, Decimal], Decimal]
+
+
+@dataclass(frozen=True, slots=True)
+class Lote:
+    order: str
+    attempt: int
+    events: tuple[Event, ...]
+    consumo: Mapping[tuple[str, str, Decimal], Decimal]
+    taken: Decimal  # the quantity executed (base units or contracts)
+    cancelled: bool = False  # an entry cancelled without any execution
+    trace: tuple[RoundingEvent, ...] = field(default=())
+
+
+def clave(order: str, attempt: int, number: int) -> str:
+    """The ``dedupe_key`` of the n-th event of a lot (F5E2-04)."""
+    if not order or attempt < 1 or number < 1:
+        raise LoteError("a key needs an order, an attempt and a number from 1")
+    return f"{order}:{attempt}:{number}"
+
+
+class _Trace:
+    def __init__(self) -> None:
+        self.items: list[RoundingEvent] = []
+
+    def scale(self, value: Decimal, rounding: str, reason: str) -> Decimal:
+        return quantize_scale(
+            value, MAX_SCALE, rounding, reason=reason, recorder=self.items.append, publish=False
+        )
+
+    def step(self, value: Decimal, step: Decimal, rounding: str, reason: str) -> Decimal:
+        return quantize_to_step(
+            value, step, rounding, reason=reason, recorder=self.items.append, publish=False
+        )
+
+
+def _q18(value: Decimal, rounding: str) -> Decimal:
+    """The same rounding as the trace, without recording it: for the search of a size."""
+    return quantize_scale(value, MAX_SCALE, rounding, reason="busqueda", publish=False)
+
+
+def _available(libro: Libro, side: str, level: Nivel, consumo: Consumo) -> Decimal:
+    return level.qty - consumo.get((libro.book_id, side, level.price), ZERO)
+
+
+def _take(consumo: dict, libro: Libro, side: str, price: Decimal, qty: Decimal) -> None:
+    key = (libro.book_id, side, price)
+    consumo[key] = consumo.get(key, ZERO) + qty
+
+
+def _positive(value: Decimal, name: str) -> None:
+    if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+        raise LoteError(f"{name} must be a positive decimal")
+
+
+def umbral(spot: Spot, bid: Decimal) -> Decimal:
+    """``u``: the least multiple of the step that meets minBaseOrderSize and minFunds at the
+    bid (02 §7.2.5). A residue below it cannot be traded."""
+    _positive(spot.step, "step")
+    _positive(bid, "bid")
+    k_base = Fraction(spot.min_base) / Fraction(spot.step)
+    k_funds = Fraction(spot.min_funds) / (Fraction(spot.step) * Fraction(bid))
+    k = max(1, -floor(-k_base), -floor(-k_funds))  # the ceilings, at least one step
+    return spot.step * k
+
+
+def negociable(open_qty: Decimal, spot: Spot, bid: Decimal) -> Decimal:
+    """What is tradeable of ``open_qty``: rounded down to the step, if it reaches ``u``."""
+    if open_qty <= 0:
+        return ZERO
+    s = quantize_to_step(
+        open_qty, spot.step, ROUND_FLOOR, reason="cantidad_negociable", publish=False
+    )
+    return s if s >= umbral(spot, bid) else ZERO
+
+
+def _cancel(
+    order: str, position: str, attempt: int, at: datetime, reserved: Decimal, consumo: Consumo
+) -> Lote:
+    event = Liberacion(at, clave(order, attempt, 1), order, position, reserved, True)
+    return Lote(order, attempt, (event,), dict(consumo), ZERO, cancelled=True)
+
+
+def _close_entry(
+    order: str,
+    position: str,
+    attempt: int,
+    at: datetime,
+    reserved: Decimal,
+    spent: Decimal,
+    events: list[Event],
+) -> None:
+    """The last event of an entry closes its reservation: the release of what was not spent,
+    or the last execution with ``final`` if nothing is left."""
+    if spent < reserved:
+        events.append(
+            Liberacion(
+                at, clave(order, attempt, len(events) + 1), order, position, reserved - spent, True
+            )
+        )
+    else:
+        events[-1] = replace(events[-1], final=True)
+
+
+def entrada_spot(
+    order: str,
+    position: str,
+    attempt: int,
+    at: datetime,
+    libro: Libro,
+    consumo: Consumo,
+    spot: Spot,
+    approved: Decimal,
+    reserved: Decimal,
+    comision: Comision,
+) -> Lote:
+    """A Spot buy at market: the asks, level by level, within the approved quantity and the
+    reservation. The fee is paid in the base asset and spends no cash (02 §7.2.5)."""
+    _positive(approved, "approved")
+    _positive(reserved, "reserved")
+    trace, taken_by = _Trace(), dict(consumo)
+    events: list[Event] = []
+    taken, spent = ZERO, ZERO
+    depth_ended = True
+    with accounting():
+        for level in libro.asks:
+            avail = trace.step(
+                _available(libro, ASK, level, taken_by), spot.step, ROUND_FLOOR, "nivel_al_paso"
+            )
+            if avail <= 0:
+                continue
+            room = reserved - spent
+            cap = Fraction(room) / Fraction(level.price)
+            q = min(avail, approved - taken, spot.step * floor(cap / Fraction(spot.step)))
+            while q > 0 and _q18(q * level.price, ROUND_HALF_EVEN) > room:
+                q -= spot.step
+            amount = (
+                trace.scale(q * level.price, ROUND_HALF_EVEN, "importe_ejecucion")
+                if q > 0
+                else ZERO
+            )
+            if q <= 0 or amount == 0:
+                depth_ended = False
+                break
+            fee_base = trace.scale(q * comision.rate, ROUND_CEILING, "comision")
+            if fee_base >= q:
+                depth_ended = False
+                break
+            events.append(
+                CompraSpot(
+                    at,
+                    clave(order, attempt, len(events) + 1),
+                    order,
+                    position,
+                    spot.asset,
+                    q,
+                    level.price,
+                    Fee(fee_base, spot.asset, comision.rate, comision.source, at),
+                    False,
+                )
+            )
+            _take(taken_by, libro, ASK, level.price, q)
+            taken, spent = taken + q, spent + amount
+            if q < avail:  # the approved quantity or the reservation ends here
+                depth_ended = False
+                break
+            if taken == approved:
+                depth_ended = False
+                break
+    below_minimum = taken < spot.min_base or spent < spot.min_funds
+    if taken == 0 or (below_minimum and not depth_ended):
+        return _cancel(order, position, attempt, at, reserved, consumo)
+    _close_entry(order, position, attempt, at, reserved, spent, events)
+    return Lote(order, attempt, tuple(events), taken_by, taken, trace=tuple(trace.items))
+
+
+def entrada_futuros(
+    order: str,
+    position: str,
+    attempt: int,
+    at: datetime,
+    libro: Libro,
+    consumo: Consumo,
+    futuros: Futuros,
+    direction: int,
+    approved: int,
+    reserved: Decimal,
+    comision: Comision,
+) -> Lote:
+    """A Futures entry at market: whole contracts, each level with its margin Q(n m p), the
+    notional the ledger keeps (lambda = 1), and its taker fee in USDT (02 §7.2.5)."""
+    if direction not in (1, -1) or approved < 1:
+        raise LoteError("an entry needs a direction and approved contracts")
+    _positive(reserved, "reserved")
+    side, levels = (ASK, libro.asks) if direction == 1 else (BID, libro.bids)
+    trace, taken_by = _Trace(), dict(consumo)
+    events: list[Event] = []
+    taken, spent = 0, ZERO
+    m = futuros.multiplier
+
+    def cost(n: int, price: Decimal) -> Decimal:
+        return _q18(n * m * price, ROUND_HALF_EVEN) + _q18(
+            n * m * price * comision.rate, ROUND_CEILING
+        )
+
+    with accounting():
+        for level in levels:
+            avail = int(_available(libro, side, level, taken_by))
+            if avail <= 0:
+                continue
+            room = reserved - spent
+            per = Fraction(m) * Fraction(level.price) * (1 + Fraction(comision.rate))
+            n = min(avail, approved - taken, floor(Fraction(room) / per))
+            while n > 0 and cost(n, level.price) > room:
+                n -= 1
+            while n + 1 <= min(avail, approved - taken) and cost(n + 1, level.price) <= room:
+                n += 1
+            if n <= 0:
+                break
+            margin = trace.scale(n * m * level.price, ROUND_HALF_EVEN, "margen_futures")
+            fee = trace.scale(n * m * level.price * comision.rate, ROUND_CEILING, "comision")
+            if margin == 0:
+                break
+            events.append(
+                MargenFutures(
+                    at,
+                    clave(order, attempt, len(events) + 1),
+                    order,
+                    position,
+                    futuros.symbol,
+                    direction,
+                    m,
+                    n,
+                    level.price,
+                    margin,
+                    False,
+                    Fee(fee, USDT, comision.rate, comision.source, at),
+                )
+            )
+            _take(taken_by, libro, side, level.price, Decimal(n))
+            taken, spent = taken + n, spent + margin + fee
+            if n < avail or taken == approved:
+                break
+    if taken == 0:
+        return _cancel(order, position, attempt, at, reserved, consumo)
+    _close_entry(order, position, attempt, at, reserved, spent, events)
+    return Lote(order, attempt, tuple(events), taken_by, Decimal(taken), trace=tuple(trace.items))
+
+
+def salida_spot(
+    order: str,
+    position: str,
+    attempt: int,
+    at: datetime,
+    libro: Libro,
+    consumo: Consumo,
+    spot: Spot,
+    open_qty: Decimal,
+    comision: Comision,
+) -> Lote:
+    """A Spot sale of what is tradeable into the bids; with nothing tradeable, a single
+    ``cierre_polvo`` at the best bid (02 §7.2.5, F5E2-04). An empty lot waits for a new book."""
+    _positive(open_qty, "open quantity")
+    if not libro.bids:
+        raise LoteError("an exit needs the bids of an admissible book")
+    bid = libro.bids[0].price
+    u = umbral(spot, bid)
+    tradeable = negociable(open_qty, spot, bid)
+    if tradeable == 0:
+        event = CierrePolvo(at, clave(order, attempt, 1), position, spot.asset, bid)
+        return Lote(order, attempt, (event,), dict(consumo), ZERO)
+    trace, taken_by = _Trace(), dict(consumo)
+    events: list[Event] = []
+    sold = ZERO
+    with accounting():
+        for level in libro.bids:
+            avail = trace.step(
+                _available(libro, BID, level, taken_by), spot.step, ROUND_FLOOR, "nivel_al_paso"
+            )
+            q = min(avail, tradeable - sold)
+            if q <= 0:
+                continue
+            fee = trace.scale(q * level.price * comision.rate, ROUND_CEILING, "comision")
+            events.append(
+                VentaSpot(
+                    at,
+                    clave(order, attempt, len(events) + 1),
+                    position,
+                    spot.asset,
+                    q,
+                    level.price,
+                    Fee(fee, USDT, comision.rate, comision.source, at),
+                    TINY,
+                    bid,
+                )
+            )
+            _take(taken_by, libro, BID, level.price, q)
+            sold += q
+            if sold == tradeable:
+                break
+    if events and sold == tradeable:
+        events[-1] = replace(events[-1], min_base=u)  # the residue below u goes to dust
+    return Lote(order, attempt, tuple(events), taken_by, sold, trace=tuple(trace.items))
+
+
+def salida_futuros(
+    order: str,
+    position: str,
+    attempt: int,
+    at: datetime,
+    libro: Libro,
+    consumo: Consumo,
+    futuros: Futuros,
+    direction: int,
+    open_contracts: int,
+    comision: Comision,
+) -> Lote:
+    """A Futures close at market, whole contracts, against the other side of the book."""
+    if direction not in (1, -1) or open_contracts < 1:
+        raise LoteError("a close needs a direction and open contracts")
+    side, levels = (BID, libro.bids) if direction == 1 else (ASK, libro.asks)
+    trace, taken_by = _Trace(), dict(consumo)
+    events: list[Event] = []
+    closed = 0
+    with accounting():
+        for level in levels:
+            n = min(int(_available(libro, side, level, taken_by)), open_contracts - closed)
+            if n <= 0:
+                continue
+            fee = trace.scale(
+                n * futuros.multiplier * level.price * comision.rate, ROUND_CEILING, "comision"
+            )
+            events.append(
+                CierreFutures(
+                    at,
+                    clave(order, attempt, len(events) + 1),
+                    position,
+                    n,
+                    level.price,
+                    Fee(fee, USDT, comision.rate, comision.source, at),
+                )
+            )
+            _take(taken_by, libro, side, level.price, Decimal(n))
+            closed += n
+            if closed == open_contracts:
+                break
+    return Lote(order, attempt, tuple(events), taken_by, Decimal(closed), trace=tuple(trace.items))
+
+
+__all__ = [
+    "ASK",
+    "BID",
+    "TINY",
+    "Comision",
+    "Consumo",
+    "Futuros",
+    "Libro",
+    "Lote",
+    "LoteError",
+    "Nivel",
+    "Spot",
+    "clave",
+    "entrada_futuros",
+    "entrada_spot",
+    "negociable",
+    "salida_futuros",
+    "salida_spot",
+    "umbral",
+]

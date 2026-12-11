@@ -57,9 +57,9 @@ def test_the_causal_order_is_never_broken() -> None:
 
 
 def test_the_known_orders_are_closed_transitively() -> None:
-    entry = Suceso("entrada", at(59.5))  # across the minute: no convention with the next minute
-    exit_ = Suceso("salida", at(30), antes=frozenset({"entrada"}))
-    funding = Suceso("T1", at(90))
+    entry = Suceso("entrada", at(119.5))  # across two minutes: no convention with anyone
+    exit_ = Suceso("salida", at(125), antes=frozenset({"entrada"}))
+    funding = Suceso("T1", at(185))
     after = cierre([entry, exit_, funding], DELTA)
     assert after["entrada"] == {"salida", "T1"}, "S20 | the closure orders the entry first"
     assert componentes([entry, exit_, funding], DELTA) == [], "S20 | nothing competes"
@@ -216,7 +216,10 @@ def test_the_components_and_branches_against_a_brute_force(
             gx |= gy
             groups.remove(gy)
     expected = sorted(sorted(g) for g in groups if len(g) > 1)
-    got = componentes(events, DELTA)
+    try:
+        got = componentes(events, DELTA)
+    except OrdenError as error:
+        raise AssertionError(f"S20 | consistent orders refused: {error}") from error
     assert sorted(sorted(ids(c)) for c in got) == expected, "S20 | the components"
     for component in got:
         names = ids(component)

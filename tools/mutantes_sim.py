@@ -313,7 +313,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "16 un minuto sin asentar clasificado",
+        "propio: un minuto sin asentar clasificado",
         "S16",
         (
             Edit(

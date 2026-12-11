@@ -46,6 +46,7 @@ MARCA = SIM / "marca.py"
 LIBROS = SIM / "libros.py"
 ORDEN = SIM / "orden.py"
 POSICION = SIM / "posicion.py"
+ORDENES = SIM / "ordenes.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_tiempos.py",
@@ -55,6 +56,7 @@ FIXED = [
     "tests/unit/sim/test_libros.py",
     "tests/unit/sim/test_orden.py",
     "tests/unit/sim/test_ramas.py",
+    "tests/unit/sim/test_ordenes.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
 
@@ -478,6 +480,39 @@ MUTANTS = (
                 "    return (*base, memories,"
                 " tuple(sorted(posicion.ordenes, key=lambda o: o.id)))\n",
                 "    return (*base, memories)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "1 la limitada que se ejecuta al tocar su precio",
+        "S23",
+        (
+            Edit(
+                ORDENES,
+                "    return direccion * (precio - objetivo) > 0\n",
+                "    return direccion * (precio - objetivo) >= 0\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "propio: la supervisión que no mira el último last liberado al empezar",
+        "S23",
+        (
+            Edit(
+                ORDENES,
+                "        if stop_atravesado(direccion, stop, last.precio):\n",
+                "        if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "propio: un libro ya usado que vuelve a dar un intento",
+        "S23",
+        (
+            Edit(
+                ORDENES,
+                "                and libro.book_id not in usados\n",
+                "                and True\n",
             ),
         ),
     ),

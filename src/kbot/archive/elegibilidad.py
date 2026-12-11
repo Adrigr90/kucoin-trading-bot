@@ -59,14 +59,19 @@ class Report:
 
 
 def keys(path: Path = RECIPIENTS) -> frozenset[str]:
-    """The public keys of the copies, the main one and the recovery one."""
+    """The public keys of the copies, the main one and the recovery one.
+
+    The file is UTF-8, as installed from ``deploy/etc/kbot/age-recipients.txt``: its comments
+    are free text (the first one cites 02 §13.1); only the keys must be ASCII (E4C4-38)."""
     found = frozenset(
         line.strip()
-        for line in path.read_text(encoding="ascii").splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     )
     if len(found) != 2:
         raise ValueError(f"{path}: {len(found)} keys, not the main one and the recovery one")
+    if not all(key.isascii() for key in found):
+        raise ValueError(f"{path}: a key that is not ASCII")
     return found
 
 

@@ -377,6 +377,14 @@ POSTINGS = (
     " SELECT %s, ordinal + %s, line + %s, ledger_account_id, paper_account_id, unit, amount,"
     " label, label_position_id FROM ledger.postings WHERE event_id = %s AND ordinal = %s"
 )
+CLOSURE = (
+    "INSERT INTO ledger.closures (ledger_account_id, event_id, ordinal, line, paper_account_id)"
+    " SELECT a.ledger_account_id, e.event_id, 0, 0, e.paper_account_id"
+    " FROM ledger.events e JOIN ledger.accounts a USING (paper_account_id)"
+    " WHERE e.event_id = %s AND NOT EXISTS"
+    " (SELECT 1 FROM ledger.closures c WHERE c.ledger_account_id = a.ledger_account_id)"
+    " ORDER BY a.ledger_account_id LIMIT 1"
+)
 
 
 def test_only_a_whole_group_commits(admin: psycopg.Connection) -> None:
@@ -396,9 +404,10 @@ def test_only_a_whole_group_commits(admin: psycopg.Connection) -> None:
         (JOURNAL, (new, 0, source, 0)),
         (POSTINGS + " AND line = 0", (new, 0, 0, source, 0)),
     )
-    # an entry or postings added to an event already committed
+    # an entry, postings or a closure added to an event already committed
     as_fn_owner(admin, (JOURNAL, (source, 1, source, 0)), (POSTINGS, (source, 1, 0, source, 0)))
     as_fn_owner(admin, (POSTINGS, (source, 0, 10, source, 0)))
+    as_fn_owner(admin, (CLOSURE, (source,)))
     assert counts(admin, paper) == before
     assert reconciliar_cuenta(admin, paper).consistente
 

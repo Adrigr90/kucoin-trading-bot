@@ -73,6 +73,12 @@ jobs:
           KBOT_REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: bash ci/step.sh "pytest" uv run pytest -p no:cacheprovider
 
+      - name: Mutantes del ledger en PostgreSQL (02 §5.8.8, F5-E1b)
+        env:
+          KBOT_TEST_DB: "1"
+          KBOT_PGHOST: /var/run/postgresql
+        run: bash ci/step.sh "mutantes del ledger" uv run python -m tools.mutantes_ledger_db
+
   indicators-aarch64:
     name: F3-A3 - indicadores contra TA-Lib en aarch64
     runs-on: ubuntu-24.04-arm

@@ -1333,7 +1333,7 @@ Los decimales se generan dentro de sus pasos y *ticks*, y también con más deci
     39. la reconciliación sin el capital de la cuenta (B5).
   - `tests/unit/test_mutantes_ledger_db.py` lo comprueba con una base simulada: cada mutante cambia su texto una sola vez; cada final se clasifica como se ha dicho; la base y el archivo vuelven a su estado también tras una parada; una referencia que no es entera no abre la base; y sin el contexto de pruebas no se conecta.
 
-  **Medida en la CI de `a3a1bae`** (ejecución 48681795335), con la herramienta de la primera ronda, que clasificaba por el nombre de la prueba que falla: los cinco mutantes, cazados. **La sustituye la medida de la segunda ronda**, que repite los cinco con la clasificación por causas y mide del 36 al 39: MEDIDA_R2.
+  **Medida en la CI de `a3a1bae`** (ejecución 48681795335), con la herramienta de la primera ronda, que clasificaba por el nombre de la prueba que falla: los cinco mutantes, cazados. **La sustituye la medida de la segunda ronda**, que repite los cinco con la clasificación por causas y mide del 36 al 39. **Medida en la CI de `c2ea8b8`** (ejecución 48700195956): sin mutante, las pruebas de `tests/db/test_ledger.py` pasan, enteras y sin omisiones, y los nueve mutantes quedan cazados, cada uno por su regla: el 18 (B1); el 21, el 23, el 23a y el 23b (B2); el 36 (B3); el 37 (B4); y el 38 y el 39 (B5). Ninguno da `OTRA_REGLA` ni `ERROR`. La última línea del paso lo resume: «RESUMEN sin mutante: las pruebas pasan, enteras y sin omisiones; CAZADO 18, 21, 23, 23a, 23b, 36, 37, 38, 39».
 
 #### 5.8.9 Qué no hace F5-E1
 

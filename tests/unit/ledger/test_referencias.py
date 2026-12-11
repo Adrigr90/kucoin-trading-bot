@@ -92,11 +92,30 @@ class Run:
         self.n = 0
         self.post(Apertura(T0, "apertura", CAPITAL))
 
-    def post(self, event: Event):
+    def _apply(self, event: Event):
         self.n += 1
         record, self.book = aplicar(self.book, dataclasses.replace(event, event_id=f"e{self.n}"))
         self.records.append(record)
         return record.entries
+
+    def post(self, event: Event):
+        """A valid event: if the library refuses it, the reference fails by L10, never as a
+        bare error of the library."""
+        try:
+            return self._apply(event)
+        except (LedgerError, EntryError) as error:
+            raise AssertionError(f"L10 | a valid event was refused: {error}") from None
+
+    def refuses(self, event: Event, rule: str = "L11") -> None:
+        """An event that breaks a rule: refused, and the book as it was."""
+        before = self.book
+        try:
+            self._apply(event)
+        except (LedgerError, EntryError):
+            pass
+        else:
+            raise AssertionError(f"{rule} | {type(event).__name__} was booked")
+        assert self.book is before, f"{rule} | the book changed"
 
     def key(self) -> str:
         return f"k{self.n + 1}"
@@ -627,16 +646,10 @@ def test_an_opening_without_a_notional_is_refused() -> None:
     r = Run()
     m = D("0.000000000000000001")
     r.post(Reserva(day(0), r.key(), "o", "p", D("1")))
-    before = r.book
-    try:
-        r.post(
-            MargenFutures(day(0), r.key(), "o", "p", "TINYUSDTM", 1, m, 1, D("0.2"), D("1"), True)
-        )
-    except LedgerError:
-        pass
-    else:
-        raise AssertionError("L10 | an opening without a notional was booked")
-    assert r.book is before, "L11 | the book changed"
+    r.refuses(
+        MargenFutures(day(0), r.key(), "o", "p", "TINYUSDTM", 1, m, 1, D("0.2"), D("1"), True),
+        "L10",
+    )
 
 
 # Context, rules and reconciliation -----------------------------------------------------
@@ -684,23 +697,21 @@ def test_an_entry_out_of_its_context_is_refused() -> None:
         dataclasses.replace(traspaso, context=dataclasses.replace(traspaso.context, asset="ETH")),
         origin,
     ):
-        with pytest.raises(EntryError):
+        try:
             check_entry(broken)
+        except EntryError:
+            pass
+        else:
+            raise AssertionError(f"L14 | {broken.template} out of its context was accepted")
 
 
 def test_an_event_that_breaks_a_rule_leaves_the_book_as_it_was() -> None:
     r = Run()
-    before = r.book
-    with pytest.raises(LedgerError):
-        r.post(Reserva(day(0), r.key(), "o", "p", D("10000.01")))  # cash_free would be negative
-    assert r.book is before, "L11 | the book changed"
-    with pytest.raises(LedgerError):
-        r.post(Apertura(day(0), r.key(), CAPITAL))
+    r.refuses(Reserva(day(0), r.key(), "o", "p", D("10000.01")))  # cash_free would be negative
+    r.refuses(Apertura(day(0), r.key(), CAPITAL))
     r.post(Reserva(day(0), r.key(), "o", "p", D("10")))
-    before = r.book
-    with pytest.raises(LedgerError):  # the buy books, its fee overdraws the reservation
-        r.post(CompraSpot(day(0), r.key(), "o", "p", "BTC", D("1"), D("9.99"), fee("0.02"), False))
-    assert r.book is before, "L11 | half an event was booked"
+    # the buy books, its fee overdraws the reservation: nothing of the event stays
+    r.refuses(CompraSpot(day(0), r.key(), "o", "p", "BTC", D("1"), D("9.99"), fee("0.02"), False))
 
 
 def test_a_closed_account_takes_no_posting() -> None:
@@ -708,14 +719,7 @@ def test_a_closed_account_takes_no_posting() -> None:
     r = Run()
     r.post(Reserva(day(0), r.key(), "o", "p", D("100")))
     r.post(Liberacion(day(0), r.key(), "o", "p", D("100"), True))
-    before = r.book
-    try:
-        r.post(Reserva(day(0), r.key(), "o", "p", D("50")))
-    except LedgerError:
-        pass
-    else:
-        raise AssertionError("L11 | a posting to a closed reservation was booked")
-    assert r.book is before, "L11 | the book changed"
+    r.refuses(Reserva(day(0), r.key(), "o", "p", D("50")))
 
 
 def test_no_silent_rounding_in_the_balances() -> None:
@@ -729,8 +733,11 @@ def test_no_silent_rounding_in_the_balances() -> None:
 
 
 def test_an_event_without_its_identity_is_refused() -> None:
-    with pytest.raises(LedgerError):
+    try:
         aplicar(Book(), Apertura(T0, "a", CAPITAL))
+    except LedgerError:
+        return
+    raise AssertionError("L11 | an event without its event_id was booked")
 
 
 def test_the_reconciliation_replays_each_event_once() -> None:
@@ -852,11 +859,13 @@ def booked_at(precision: int) -> Book:
 
     with localcontext(Context(prec=precision)):
         try:
-            r = Run()
-            r.post(Reserva(day(0), r.key(), "o", "p", D("0.123456789012345678")))
+            _, book = aplicar(Book(), Apertura(T0, "a", CAPITAL, event_id="e1"))
+            _, book = aplicar(
+                book, Reserva(day(0), "r", "o", "p", D("0.123456789012345678"), event_id="e2")
+            )
         except (LedgerError, EntryError) as error:
             raise AssertionError(f"L12 | aplicar at precision {precision}: {error}") from None
-        return r.book
+        return book
 
 
 @pytest.mark.parametrize("precision", [3, 28, 60, 80])
@@ -865,7 +874,7 @@ def test_the_context_of_the_caller_changes_nothing(precision: int) -> None:
     and the scale of an amount is measured by its digits, never rounded."""
     from decimal import Context, localcontext
 
-    a, b = D("123456.789012345678901234"), D("123456.789012345678901233")
+    a, b = D("1.234"), D("1.23")  # balanced only once rounded to 3 digits
     long = D("0.1234567890123456789")
     entry = Run().post(Reserva(day(0), "k", "o", "p", D("1")))[0]
     unbalanced = dataclasses.replace(
@@ -975,14 +984,7 @@ def test_an_event_that_cannot_be_stored_is_refused(event: Event) -> None:
     admitted can be canonicalized, stored and replayed by the reconciliation."""
     r = Run()
     long_futures(r, "f", "100", contracts=2)
-    before = r.book
-    try:
-        r.post(event)
-    except LedgerError:
-        pass
-    else:
-        raise AssertionError(f"L11 | an event that cannot be stored was booked: {event}")
-    assert r.book is before, "L11 | the book changed"
+    r.refuses(event)
 
 
 def test_a_stored_request_of_another_shape_is_a_discrepancy() -> None:
@@ -1020,7 +1022,15 @@ def test_the_ledger_never_publishes_its_roundings(monkeypatch: pytest.MonkeyPatc
         sale_with_dust_and_fee(r)
         long_futures(r, "f", "100", contracts=3)
         group = r.post(CierreFutures(day(0), r.key(), "f", 1, D("59000.3")))
+        r.post(Reserva(day(0), r.key(), "o9", "p9", D("1")))
+        buy = r.post(
+            CompraSpot(
+                day(0), r.key(), "o9", "p9", "ETH", D("0.123456789"), D("0.123456789012345678"),
+                None, False,
+            )
+        )  # fmt: skip
         cantidades_venta_total(D("1.0021"), D("0.001"), D("0.001"))
     except RuntimeError as error:
         raise AssertionError(f"L13 | the ledger published a rounding: {error}") from None
     assert any(e.rounding for e in group), "L13 | the roundings stay in the trace"
+    assert any(e.rounding for e in buy), "L13 | the product is traced"

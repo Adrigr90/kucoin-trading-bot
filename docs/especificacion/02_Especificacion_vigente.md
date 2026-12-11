@@ -3116,175 +3116,290 @@ Siete etapas: el ledger, el simulador y el clasificador, la alimentación, el pu
 
 **Huecos de datos (C24):** la posición queda en suspenso, valorada de forma prudente y sin entradas en el instrumento. Se reintenta el relleno durante 24 h. Lo que se resuelva después se corrige con asientos correctivos.
 
-### 7.2 El simulador y el clasificador (F5-E2) [diseño de detalle del 11 dic 2026, rama `fase-5-e2`, pendiente de revisión; nivel a fondo (§18, «Niveles de revisión»)]
+### 7.2 El simulador y el clasificador (F5-E2) [diseño de detalle del 11 dic 2026, rama `fase-5-e2`. Primera revisión en `90102bd`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5E2-01 a F5E2-12, corregidos abajo; nivel a fondo (§18, «Niveles de revisión»)]
 
-Desarrolla F5-E2 del alcance (`10` §4) con P-F5-1, P-F5-4, P-F5-6, P-F5-7, P-F5-8 y P-F5-9 (§7, «Fase 5»). Aplica §7 y §7.1 sin repetirlos; aquí va solo lo que falta para programarlos. Dos partes, cada una con su revisión de código: **F5-E2a**, la biblioteca pura; **F5-E2b**, el registro de los resultados y la función del clasificador en PostgreSQL.
+Desarrolla F5-E2 del alcance (`10` §4) con P-F5-1, P-F5-4, P-F5-6, P-F5-7, P-F5-8 y P-F5-9 (§7, «Fase 5»). Aplica §7 y §7.1 sin repetirlos; aquí va solo lo que falta para programarlos. Dos partes, cada una con su revisión de código: **F5-E2a**, la biblioteca pura; **F5-E2b**, el registro de los resultados y del clasificador en PostgreSQL.
 
 #### 7.2.1 Qué es y dónde vive
 
-- **`kbot.sim`, una biblioteca pura,** como `kbot.risk` y `kbot.ledger`: sin red, sin base de datos, sin reloj y sin azar, con el contexto contable de `kbot.core.decimal` (§5.7). Recibe como datos las órdenes aprobadas, las observaciones del mercado, los parámetros y el instante (P-F5-8), y devuelve:
-  - **las ejecuciones modeladas,** cada una con su **evidencia**: qué observaciones usó, su `disponible_en` y su estado;
-  - **los eventos contables** que las asientan, como entradas de `kbot.ledger` (§5.8.1). Los asienta F5-E5 con `ledger.post_event`; la biblioteca nunca escribe;
-  - **los sucesos de cada orden:** activada, disparada, ejecutada en parte o del todo, en espera por falta de entradas, cancelada o caducada.
-- **Usa, sin copiarlos,** el modelo de liquidación de §6.8 y las reglas de comisión de §6.9.5 (`kbot.risk`), y las cuantizaciones de §5.8.4. **No decide el riesgo:** cada orden llega aprobada por la puerta (§6.10) o es una salida, y el simulador solo dice si se ejecuta, cuándo y a qué precio.
-- **El clasificador va después y aparte** (§7.2.7): una función pura que, con la evidencia de un resultado, da sus criterios y su estado. En PostgreSQL, solo una función `SECURITY DEFINER` lo registra (§7.2.9).
+- **`kbot.sim`, una biblioteca pura,** como `kbot.risk` y `kbot.ledger`: sin red, sin base de datos, sin reloj y sin azar, con el contexto contable de `kbot.core.decimal` (§5.7). Recibe como datos las órdenes, las observaciones del mercado, los parámetros y el instante (P-F5-8). Su estado (posiciones económicas, órdenes, liquidez consumida, ramas abiertas) también entra y sale como dato, así que un reinicio lo rehace. Devuelve:
+  - **los sucesos económicos** (ejecuciones, liquidaciones y liquidaciones del funding), cada uno con sus dos horas (§7.2.4) y su **evidencia**: qué observaciones usó, su `disponible_en` y lo que se sabía de ellas al usarlas;
+  - **los lotes contables** que los asientan, como entradas de `kbot.ledger` (§5.8.1). Los asienta F5-E5, cada lote en una transacción; la biblioteca nunca escribe;
+  - **los sucesos de cada orden:** colocada, activa, disparada, ejecutada en parte o del todo, en espera, cancelada;
+  - **`procesado_hasta`** (§7.2.3).
+- **Usa, sin copiarlos,** el modelo de liquidación de §6.8 y las reglas de comisión de §6.9.5 (`kbot.risk`), y las cuantizaciones de §5.8.4 (`kbot.ledger`). **No decide el riesgo:** cada entrada llega aprobada por la puerta (§6.10), y el simulador solo dice si se ejecuta, cuándo, cuánto y a qué precio.
+- **El clasificador va después y aparte** (§7.2.7): una función pura que, con una revisión de la evidencia de un resultado, da sus criterios y su estado. En PostgreSQL, solo funciones `SECURITY DEFINER` registran resultados, revisiones y clasificaciones (§7.2.9).
 - **Un solo modelo** (P-F5-1): las simulaciones y los backtests nuevos usan esta biblioteca. El motor de la F3 sigue congelado para sus informes y para la calibración de $T_{max}$ (§6.11.6).
 
 #### 7.2.2 Las órdenes (P-F5-4)
 
-| Tipo | Para qué | Cuándo actúa | Precio | Cantidad |
+| Tipo | Para qué | Dónde está | Precio | Cantidad |
 |---|---|---|---|---|
-| `mercado` de entrada | abre o amplía, con su reserva aprobada | en $t_x$ (§7.2.4) | el recorrido del libro (§7.2.5) | la de la reserva, o lo visible si es menos |
-| `mercado` de salida | cierre por invalidación, por tiempo o por el propietario; solo reduce | en $t_x$ | el recorrido del libro | la abierta, o lo visible si es menos; el resto sigue pendiente |
-| `stop_mercado` | el stop de pérdida; solo reduce | se dispara con el last (P-F5-9) y entonces es una de mercado | el recorrido del libro en su $t_x$ | la abierta |
-| `limitada` | el objetivo; solo reduce | solo si el last la **atraviesa** (§7) | su precio límite | toda la que queda abierta |
+| `mercado` de entrada | abre o amplía, con su reserva aprobada | actúa una vez, en $t_x$ | el recorrido del libro (§7.2.5) | la que cabe en la reserva, hasta la aprobada |
+| `mercado` de salida | cierre por invalidación, por tiempo o por el propietario; solo reduce | actúa en $t_x$ | el recorrido del libro | la abierta, o lo visible si es menos; el resto sigue pendiente |
+| `stop_mercado` | el stop de pérdida; solo reduce | **lo supervisa el sistema**; al dispararse es una de mercado | el recorrido del libro en su $t_x$ | la abierta |
+| `limitada` | el objetivo; solo reduce | **está en el mercado** desde que se coloca | su precio límite | toda la que queda abierta |
 
-- **Las entradas son solo a mercado, y no esperan.** Su reserva vive hasta que la orden se envía (`reservation_ttl`, §6.11.6). Si en su $t_x$ no hay entradas del modelo (§7.2.5), la orden se cancela y la reserva se libera (`liberacion`), sin ejecución ni otro asiento. **La primera ejecución, entera o parcial, consume la reserva entera** (C22, §6.9.8): la parte no ejecutada se cancela, y lo no gastado de la reserva se libera en la misma transacción (F5-E5).
+- **Las entradas son solo a mercado, y no esperan.** La reserva vive hasta que la orden se envía (`reservation_ttl`, §6.11.6). Si en su $t_x$ no hay entradas admisibles (§7.2.5) o no cabe ni el mínimo de la orden, se cancela y la reserva se libera (`liberacion`). **La primera ejecución consume la reserva entera** (C22, §6.9.8): todos sus niveles van en un solo lote (§7.2.5), lo no ejecutado se cancela y lo no gastado se libera en ese mismo lote.
 - **Las salidas no caducan.** Mientras no se ejecuten del todo, la posición conserva su exposición, su stop disparado (`stop_triggered_at`) y su valoración prudente (§6.4.1), y la puerta bloquea las entradas en el instrumento.
-- **El stop y el objetivo de una posición están activos desde la ejecución conocida de su entrada** ($t_x + c$, §7.2.4); antes no hay nada que supervisar.
-- **Una posición tiene a la vez, como mucho, un stop, un objetivo y una salida a mercado.** La ejecución completa de una cancela las otras en el mismo paso; una parcial reduce la cantidad de las otras a lo que queda abierto.
-- **Las cantidades** son las de §6.9.8: en Spot, unidades base múltiplo de `baseOrderStep`; en Futures, contratos enteros. Una ejecución nunca pasa de la cantidad de la orden ni de lo abierto.
+- **El stop empieza a supervisarse y el objetivo se coloca cuando el sistema conoce la entrada** ($t_{con}$, §7.2.4), no antes. Al empezar, el supervisor mira el último last liberado: si ya pasa el stop, el stop se dispara en ese instante. El objetivo se decide en $t_{con}$ y está en el mercado desde $t_{act} = t_{con} + \lambda$.
+- **Una posición tiene a la vez, como mucho, un stop, un objetivo y una salida a mercado.** La cancelación de una orden que está en el mercado (el objetivo) se decide en $t_d$ y es efectiva en $t_d + \lambda$; entre tanto todavía puede ejecutarse.
+- **Solo reduce, en la cronología económica:** ninguna salida ejecuta más de lo que está abierto en el mercado simulado en su hora económica. Si el stop y el objetivo se ejecutan a la vez, el segundo solo toma lo que el primero dejó abierto, y nada si ya no queda.
+- **Las cantidades** son las de §6.9.8: en Spot, múltiplos de `baseOrderStep`; en Futures, contratos enteros. La cantidad de una salida de Spot es lo abierto redondeado hacia abajo al paso (de 0,999 con paso 0,01, se venden 0,99); el resto va a polvo con el último nivel (§7.2.5).
 
-#### 7.2.3 Las observaciones y cuándo están disponibles
+#### 7.2.3 Las observaciones, su progreso y su liberación
 
-Cada observación llega con la hora que le da KuCoin y con **`disponible_en`**, el instante en que el sistema la tuvo (su recepción grabada). **Nunca se usa antes de `disponible_en`** (F5-A10):
-- **el libro** de 50 niveles (§3.3): su hora de publicación `P`, su secuencia `C`, los niveles [precio, cantidad] en texto exacto y el estado del intervalo de 10 s que lo contiene (§3.5). Solo cuenta como libro un estado `valida`;
-- **el last:** en vivo, cada operación con su hora `M` y su precio; en reproducción, la vela de 1 minuto con su estado y su evidencia (§3.4 y §3.5). La vela da un intervalo, no un instante;
+**Cada observación** llega con su canal, la hora que le da KuCoin ($\tau$: `P`, `M` o $T_k$), su secuencia si la tiene y **`disponible_en`**, el instante en que el sistema la tuvo (su recepción grabada). **Nunca se usa antes de `disponible_en`** (F5-A10):
+- **el libro** de 50 niveles (§3.3): `P`, `C` y los niveles [precio, cantidad] en texto exacto, con las comprobaciones de consistencia de §3.3 hechas al recibirlo;
+- **el last:** en vivo, cada operación con su `M`, su precio y su secuencia; en reproducción, la vela de 1 minuto con su estado y su evidencia (§3.4 y §3.5), que da un intervalo y no un instante;
 - **el mark:** en vivo, el valor de cada segundo del canal `mark-price`; en reproducción, la vela propia de 1 minuto, solo de minutos S1 (§3.7);
 - **el funding:** la tasa de cada $T_k$ (§6.9.6);
+- **las pruebas de vida de cada conexión** (mensajes y pongs) y sus desconexiones, con su `disponible_en`;
 - **el instrumento y las comisiones:** los metadatos verificados (§6.8) y el conjunto de parámetros aprobado, con su huella (§6.11.8).
 
-**Quien carga las observaciones aplica las reglas de §3.5** («Evidencia tardía»): `slot_states` y `minute_statuses` de `kbot.market.store`, nunca las tablas de estados solas. En vivo las carga F5-E3; en reproducción, el lector de F5-E7.
+**Tres marcas distintas** (F5E2-02):
 
-#### 7.2.4 Los tiempos (F5-AL-07, P-F5-7)
+| Marca | Qué es | Quién la da |
+|---|---|---|
+| **Progreso de un canal** en $t$ | Hasta qué hora de KuCoin el canal está completo de forma provisional. Un canal por sucesos (operaciones, libros) avanza **por tiempo**: $t - L$ si tiene una prueba de vida con `disponible_en` en $[t - V, t]$, y si no, se queda en la última prueba menos $L$. Un canal periódico (mark) avanza con cada valor y **se congela** si calla (§3.6) | F5-E3, como dato |
+| **Marca de ordenación** $W(t)$ | El mínimo del progreso de los canales que necesitan las posiciones y órdenes vivas (last y mark de sus instrumentos) | la biblioteca, con lo anterior |
+| **`procesado_hasta`** | Hasta qué $W$ el simulador ha procesado todo y su resultado está **asentado**. Es `stops_watermark_at` de la foto (§6.10.3) | la biblioteca la devuelve; F5-E5 la guarda **en la misma transacción** que los efectos de ese paso |
 
-Cinco tiempos, cada uno por separado, y **ninguno con un valor tácito**:
+Así, con la alimentación viva y el bróker parado, `procesado_hasta` no avanza y aparece `stops_sin_supervisar`; un canal de operaciones sano y sin operaciones no lo bloquea; y un mark que calla sí, porque sin él no se supervisa la liquidación.
+
+**La liberación:** el simulador procesa las observaciones **en el orden de su $\tau$**, cada una en el primer instante $t$ con $W(t) \ge \tau$ y `disponible_en` $\le t$ (su $t_{lib}$). Dos de canales distintos con la misma $\tau$, o cuyo orden no está demostrado, se tratan en §7.2.6.
+
+**Una observación tardía** es la que llega cuando $W$ ya pasó su $\tau$. Se procesa al llegar, y si cambia un resultado ya conocido se aplica §3.6: el peor caso, con su corrección (§7.2.8) y su incidente.
+
+#### 7.2.4 Los tiempos y las dos cronologías (F5-AL-07, P-F5-7; F5E2-01 a F5E2-03)
+
+**Seis tiempos, cada uno por separado y ninguno con un valor tácito:**
 
 | Tiempo | Qué es | De dónde sale |
 |---|---|---|
 | $L$ | el retraso de publicación de D26 (hoy 2 s, provisional) | el conjunto de parámetros |
-| $W$ | la marca de agua de los canales que supervisan las posiciones: el mínimo de sus últimas `disponible_en`, menos $L$ (§3.6) | la calcula F5-E3; es `stops_watermark_at` de la foto (§6.10.3) |
-| $q$ | las colas propias: de la `disponible_en` de una observación a la decisión que provoca | lo mide F5-E6 en cada paso; en reproducción, el registrado |
-| $\lambda$ | la latencia del modelo de orden: de la decisión a que la orden actúa en el mercado simulado | un parámetro versionado; lo define F5-E2 y lo mide F5-E6 |
-| $c$ | la espera de confirmación: de la ejecución a que el sistema la conoce | un parámetro versionado, definido y medido aparte (F5-A16) |
+| $V$ | la antigüedad máxima de la última prueba de vida para que un canal cuente como sano | parámetro versionado; lo propone F5-E3 con el intervalo de ping de su conexión |
+| $q$ | las colas propias: de la liberación de una observación a la decisión que provoca | lo mide F5-E6 en cada paso; en reproducción, el registrado |
+| $\lambda$ | la latencia del modelo de orden: de la decisión a que la orden actúa en el mercado simulado | parámetro versionado; lo define F5-E2 y lo mide F5-E6 |
+| $c$ | la espera de confirmación: de un suceso del mercado a que el sistema lo conoce | parámetro versionado, definido y medido aparte (F5-A16) |
+| $\delta$ | la ampliación de los instantes al comparar canales (D26) | el conjunto de parámetros |
 
-- **Una orden decidida en $t_d$ actúa en $t_x = t_d + \lambda$.** Un stop se detecta con la primera observación del last que lo atraviesa, en $t_d$ = su `disponible_en` $+\ q$, y se ejecuta como una orden a mercado en $t_x$.
-- **Una ejecución se conoce en $t_x + c$.** Hasta entonces, para el riesgo, la orden sigue pendiente (§6.4.1).
-- **El recorrido de salida,** del disparo a la ejecución conocida, es $q + \lambda + c$. Es el que F4-E4 pide acreditar en 10 s o menos, con $L$ aparte (§6.11.6); lo mide F5-E6 y lo comprueba F5-A16.
-- **Sin $L$, $\lambda$ o $c$ en el conjunto, no hay simulación** (`parametro_ausente`). Ninguno se convierte en 0.
+Sin cualquiera de ellos en el conjunto no hay simulación (`parametro_ausente`). Ninguno se convierte en 0.
+
+**Las dos cronologías** de cada suceso del mercado:
+- **la económica**, $t_{eco}$: cuándo ocurre en el mercado simulado. Una ejecución propia a mercado, en $t_x$; una limitada, en la $\tau$ de la observación que la atraviesa (con vela, en su minuto, §7.2.5); una liquidación, en la $\tau$ del mark; un funding, en $T_k$;
+- **la conocida**, $t_{con} = \max(t_{eco}, t_{lib}) + c$: cuándo lo sabe el sistema. $t_{lib}$ es la liberación de la observación que lo produjo, y en una ejecución propia, $t_x$.
+
+**Qué cambia en cada una:**
+- **El estado económico** (si la posición existe, cuánto hay abierto) cambia en $t_{eco}$. De él dependen el funding, la liquidación y el «solo reduce».
+- **El estado conocido** (la foto de riesgo y las decisiones: supervisar un stop, colocar o cancelar un objetivo, enviar una orden) cambia en $t_{con}$, aplicando los sucesos en el orden de $t_{eco}$.
+- **El ledger asienta en $t_{con}$, en el orden de $t_{eco}$,** cada suceso con su $t_{eco}$ como hora del evento (§5.8.1).
+
+Por ejemplo, una entrada ejecutada en $t_x$ y conocida en $t_x + c$ ya está abierta económicamente entre tanto: un $T_k$ o un mark de liquidación en ese tramo le afectan, y se asientan después de la entrada. La supervisión de su stop empieza en $t_x + c$ (§7.2.2).
+
+**Una orden decidida en $t_d$ actúa en $t_x = t_d + \lambda$.** Un stop se dispara al liberarse la primera observación del last que lo atraviesa, y se decide en $t_d = t_{lib} + q$. Como la liberación espera a la marca $W$, que va $L$ por detrás, el disparo ya incluye $L$: es el $\tau_{ejec} = \lambda + L$ de §6.4.1.
+
+**El recorrido de salida,** del disparo a la ejecución conocida, es $q + \lambda + c$. Es el que F4-E4 pide acreditar en 10 s o menos, con $L$ aparte (§6.11.6); lo mide F5-E6 y lo comprueba F5-A16.
 
 #### 7.2.5 El modelo de ejecución y sus entradas obligatorias (F5-AL-06)
 
-| Ejecución | Entradas obligatorias | Sin ellas |
+| Ejecución | Entradas obligatorias, conocidas en su instante | Sin ellas |
 |---|---|---|
-| `mercado` y `stop_mercado` disparado | el libro vigente y válido en $t_x$; la comisión valorable | una entrada se cancela y libera su reserva; una salida espera y vuelve a intentarse con el primer libro válido |
-| `limitada` | una observación del last más allá del límite; la comisión valorable | espera |
-| liquidación (Futures) | el mark que alcanza el precio de liquidación del modelo de §6.8 | sin mark no hay liquidación: la posición queda en suspenso (§7.2.8) |
+| `mercado` y `stop_mercado` disparado | el libro admisible en $t_x$; la comisión valorable | una entrada se cancela y libera su reserva; una salida espera un libro nuevo |
+| `limitada` | una observación liberada del last, más allá del límite, posterior a $t_{act}$; la comisión valorable | espera |
+| liquidación (Futures) | el mark liberado que alcanza el precio de liquidación del modelo de §6.8 | sin mark no hay liquidación: la posición queda en suspenso (§7.2.8) |
 | funding en $T_k$ (Futures) | la tasa de $T_k$ y el mark en $T_k$ | la posición queda en suspenso (§7.2.8) |
 
 **Ningún respaldo** (P-F5-6): F5-E2 no declara ningún modelo de respaldo, así que F3 solo cumple o falla. Uno nuevo necesitaría su diseño, con sus entradas y su rango.
 
-**El libro vigente en $t_x$:** el último publicado con `P` $\le t_x$, si el intervalo de 10 s que contiene $t_x$ es `valida` con ese libro como vigente (su `C`). En vivo, F5-E3 da cada libro. En reproducción solo está el último libro válido de cada minuto (`depth_snapshots`): es vigente desde su `P` hasta el final del minuto, y solo si cada intervalo de ese tramo es `valida` con su misma `C`. Fuera de eso no hay libro, y no hay ejecución.
+**El libro admisible en $t_x$ se decide solo con lo conocido en $t_x$** (F5E2-01). Es el último libro del canal con `disponible_en` $\le t_x$, si cumple tres condiciones:
+- pasó las comprobaciones de §3.3 al recibirlo;
+- no hay ninguna desconexión conocida de su canal desde su `disponible_en` hasta $t_x$;
+- hay una prueba de vida del canal con `disponible_en` en $[t_x - V, t_x]$.
 
-**Lo que eso supone para la reproducción:** con lo que graba hoy el grabador, un libro por minuto, casi ningún $t_x$ cae en un tramo vigente, así que un backtest con datos anteriores a F5-E3 apenas ejecuta. No se rellena con nada (P-F5-6). Para que la reproducción de F5-E7 dé lo mismo que el simulado en vivo, F5-E3 guarda cada libro que usa una ejecución.
+El estado terminal del intervalo de 10 s que contiene $t_x$ (§3.5) llega después, y **nunca cambia la ejecución**: solo lo usa el clasificador (§7.2.7). Dos trazas iguales hasta $t_x$ dan la misma ejecución, aunque después una tenga una desconexión y la otra no.
 
-**El recorrido del libro:**
-- comprar recorre los asks, y vender, los bids (§6.9.5);
-- se toman los niveles en orden, enteros salvo el último, del que se toma lo que falta, hasta la cantidad de la orden o hasta agotar lo visible;
-- **cada nivel tomado es una ejecución con su precio exacto**, y da su propio evento contable, en el orden de los niveles. No hay precio medio que cuantizar;
-- **más allá de lo visible no se supone liquidez.** Una entrada se queda en lo visible; una salida ejecuta lo visible y el resto vuelve a intentarse, a mercado, en $t_x + \lambda$ con el libro de entonces;
-- **un hueco** (el primer precio observado ya pasa el stop, tras un silencio o un salto) se ejecuta igual: el libro de $t_x$ ya refleja el hueco, y de ahí sale el deslizamiento. **Sin un precio observado no hay ejecución.**
+**Lo que eso supone para la reproducción:** se aplica la misma regla, con las recepciones grabadas. Con lo que graba hoy el grabador, un libro por minuto y sin las pruebas de vida de cada mensaje, casi ningún $t_x$ tiene libro admisible, así que un backtest con datos anteriores a F5-E3 apenas ejecuta. No se rellena con nada (P-F5-6). Para que la reproducción de F5-E7 dé lo mismo que el simulado en vivo, F5-E3 guarda cada libro y cada prueba de vida que usa una decisión.
 
-**La orden limitada** (el objetivo) se ejecuta solo si el last la atraviesa: una operación (o, con velas, el máximo o el mínimo del minuto) estrictamente por encima del límite al vender, y estrictamente por debajo al comprar. Tocarlo no basta. Se ejecuta entera, a su precio límite, en la hora de esa observación: la orden ya está en el mercado, así que no hay $\lambda$ en ese momento (sí al ponerla).
+**El lote de un intento** (F5E2-04). Un intento es una orden que actúa en $t_x$ con un libro admisible:
+- comprar recorre los asks, y vender, los bids (§6.9.5), nivel a nivel, enteros salvo el último, del que se toma lo que falta, redondeado al paso;
+- **cada nivel es una ejecución con su precio exacto**, y todas las del intento forman **un lote**, que se asienta entero o nada, en una transacción (F5-E5). La foto de riesgo solo ve el estado tras el lote;
+- **los eventos del lote**, en el orden de los niveles:
+  - entrada de Spot: una `compra_spot` por nivel con `final` falso, y al final la `liberacion` con `final` verdadero de lo no gastado (o la última compra con `final`, si no queda nada);
+  - entrada de Futures: un `margen_futures` por nivel, igual;
+  - salida de Spot: una `venta_spot` por nivel. **Todas salvo la última llevan `min_base` = $10^{-18}$**, el menor positivo que admite el ledger (con 18 decimales, cualquier resto positivo lo alcanza), así que ninguna traspasa a polvo; la última lleva el mínimo real y el bid, y es la que traspasa el resto si queda por debajo del mínimo (§5.5.1). Así no hay polvo antes de terminar el lote;
+  - salida de Futures: un `cierre_futures` por nivel, con sus contratos;
+- **el lote tiene una identidad** (la orden y el número de intento), que es la clave de idempotencia de sus eventos (§8). Un fallo a mitad no deja nada, y el reintento del mismo intento da el mismo lote.
 
-**La comisión** es la de tomador del conjunto aprobado (§6.9.5), también en la limitada: solo esa tasa está verificada, y es la mayor (convención prudente). Un par de Spot sin comisión verificada no tiene ejecución (H05). En Spot, una compra paga en la moneda base y una venta en USDT; en Futures, en USDT (§5.8.3). Cada comisión es el producto exacto de la cantidad (o el nocional) del nivel por la tasa, redondeado hacia arriba si pasa de 18 decimales.
+El ledger de F5-E1 no cambia para esto: ya admite `final` en las entradas y un `min_base` positivo en la venta.
 
-**La liquidación** (Futures) se comprueba con el mark **antes** que el stop, en el orden de los mensajes (§7): una observación del mark que alcanza el precio de liquidación del modelo de §6.8 liquida la posición en la hora de esa observación, sin $\lambda$, porque la hace el mercado. Se pierde todo el margen que queda (`liquidacion`, §5.8.3).
+**La financiación de una entrada** (F5E2-05). Antes de emitir el lote, el simulador comprueba que cabe en su reserva al precio del libro, con la misma cuantización que el ledger (§5.8.4):
+- **lo que gasta cada nivel:** en Spot, $\mathrm{Q}(q_i p_i)$, más la comisión si es en USDT (una compra la paga en la moneda base, que no gasta efectivo); en Futures, el margen $n_i m p_i$ (con $\lambda = 1$, §6.9.8) y la comisión de tomador de ese nocional;
+- **se toman niveles mientras lo acumulado quepa en `cash_reserved`;** del último, la mayor cantidad al paso que quepa. Nunca más que la cantidad aprobada: un precio mejor no amplía la orden;
+- **si no cabe ni el mínimo de la orden,** se cancela y libera la reserva, sin ninguna ejecución;
+- **nunca se carga nada a `cash_free` ni al déficit.** Ninguna entrada modelada puede fallar después por `reserva_insuficiente` (§5.8.3).
 
-**El funding** se asienta en cada $T_k$ en que la posición está abierta (su primera ejecución es anterior a $T_k$, y su cierre total no lo es), en orden cronológico (C25, `funding_booked_through`): tasa × valor de la posición al mark de $T_k$ (§6.2.3; B27), con su signo, como `funding`. El mark de $T_k$ es el valor del segundo $T_k$ en vivo, o la apertura de la vela S1 del minuto que empieza en $T_k$ en reproducción.
+**La liquidez consumida** (F5E2-06). Nuestras órdenes no están en el mercado real, así que un libro nuevo no refleja lo que el simulador tomó del anterior. El modelo:
+- por instrumento, lado y libro (su `C`), el simulador lleva lo consumido de cada nivel por todos los lotes;
+- un intento sobre el mismo libro ve cada nivel menos lo consumido;
+- **solo un libro nuevo** (otra `C`, con `P` posterior) renueva la liquidez, con sus niveles tal como llegan. Es un supuesto del modelo, declarado: nuestro consumo no deja huella en el mercado real;
+- una salida sin liquidez restante en el libro vigente **espera un libro nuevo**, sin reintentos en bucle; su siguiente intento es en el primer $t$ con un libro nuevo admisible, más $\lambda$;
+- lo consumido se rehace de los lotes asentados (cada uno guarda su libro y sus cantidades por nivel), así que un reinicio no lo pierde.
 
-#### 7.2.6 El orden de los sucesos (C43, §3.6)
+**Más allá de lo visible no se supone liquidez.** Una entrada se queda en lo visible; una salida ejecuta lo visible y el resto espera, como arriba.
 
-- **Compiten** dos sucesos de una misma posición cuando su orden cambia el resultado: el stop (last) y la liquidación (mark); el stop y el objetivo; cualquiera de ellos y un $T_k$ de funding.
-- **Con instantes,** compiten si sus intervalos, ampliados en $\pm\delta$ (D26), se solapan. **Con velas,** compiten si caen en el mismo minuto; en minutos distintos se acepta el orden de los minutos (§7.1, «Reconstrucción con velas»).
-- **Hoy el orden nunca está demostrado:** las condiciones 1 y 2 de §3.6 no se cumplen. Dos sucesos que compiten dan los dos resultados, y se asienta el peor (§7.2.7).
+**Un hueco** (el primer precio observado ya pasa el stop, tras un silencio o un salto) se ejecuta igual: el libro de $t_x$ ya refleja el hueco, y de ahí sale el deslizamiento. **Sin un precio observado no hay ejecución.**
 
-#### 7.2.7 El clasificador (F5-A4, §7.1)
+**La orden limitada** (el objetivo) se ejecuta solo si el last la atraviesa: una operación estrictamente por encima del límite al vender, y estrictamente por debajo al comprar, con $\tau \ge t_{act}$. Tocarlo no basta. Se ejecuta entera, a su precio límite, en esa $\tau$.
+- **Con velas** (reproducción), una vela de $[m, m+60)$ solo acredita un cruce posterior a la colocación si $m \ge t_{act}$. **La vela del minuto en que se colocó no ejecuta el objetivo:** su máximo pudo ser anterior (F5E2-03), y no se inventa una ejecución. Una ejecución por vela tiene como hora económica su minuto, un intervalo; el evento contable lleva el final del minuto, el primer instante en que es seguro que ocurrió, y la evidencia guarda el intervalo.
+- **El stop con velas** se dispara al liberarse la vela que lo atraviesa. La vela del minuto en que empezó su supervisión sí lo dispara, porque cerrar la exposición es lo prudente, pero no acredita que el cruce fuera posterior: el resultado lleva ese minuto como incierto (§7.2.7).
 
-`clasificar(evidencia)` es una función pura. Da cada criterio (`cumple`, `parcial`, `falla` o `no_aplica`) y el estado:
-- **los minutos relevantes** de un resultado: todos desde que su orden está activa hasta su ejecución conocida ($t_x + c$). En un stop o un objetivo incluyen los anteriores a su disparo, porque que no se disparara antes es parte del resultado;
-- **F1, orden:** `cumple` sin sucesos que compitan; `parcial` si compiten y los dos resultados se pueden calcular; `falla` si el otro resultado no se puede calcular (por ejemplo, le falta su libro);
-- **F2-V, vela:** en cada minuto relevante, `cumple` con una vela `cerrada_cruzada` o `cerrada_rest` (D29); `parcial` con una `discrepante` cuyas dos versiones dan resultados calculables; `falla` sin evidencia (`hueco`, `sin_explicar` o una vela pendiente después de 24 h, §7.2.8). Cuenta el peor minuto;
-- **F2-M, microestructura:** solo si la familia la declara (§12); `cumple` con el flujo en S1 y libro válido en cada minuto relevante; si no, `falla`;
-- **F3, entradas del modelo:** un resultado que existe ya las tuvo, así que cumple. Si faltan, no hay resultado (§7.2.5).
+**La comisión** es la de tomador del conjunto aprobado (§6.9.5), también en la limitada: solo esa tasa está verificada, y es la mayor (convención prudente, no una comisión de creador verificada). Un par de Spot sin comisión verificada no tiene ejecución (H05). En Spot, una compra paga en la moneda base y una venta en USDT; en Futures, en USDT (§5.8.3). Cada comisión es el producto exacto de la cantidad (o el nocional) del nivel por la tasa, redondeado hacia arriba si pasa de 18 decimales.
+
+**La liquidación** (Futures) se comprueba con el mark **antes** que el stop, en el orden de los mensajes (§7): un mark liberado que alcanza el precio de liquidación del modelo de §6.8, con la posición abierta en la cronología económica, la liquida en su $\tau$ (con vela, en su minuto), sin $\lambda$, porque la hace el mercado. Se pierde todo el margen que queda (`liquidacion`, §5.8.3).
+
+**El funding** (F5E2-08) se liquida en cada $T_k$ en que la posición está abierta en la cronología económica (su primera ejecución es anterior a $T_k$, y su cierre total no lo es), en orden cronológico (C25, `funding_booked_through`):
+- **el importe exacto:** tasa × $N m$ × el mark de $T_k$ (§6.2.3, B27). Con tasa positiva pagan los largos. El mark de $T_k$ es el valor del segundo $T_k$ en vivo, o la apertura de la vela S1 del minuto que empieza en $T_k$ en reproducción;
+- **la cuantización:** a 18 decimales, **en contra de la cuenta** (un pago, hacia arriba en valor absoluto; un cobro, hacia abajo). El importe exacto y el redondeo van en la evidencia del resultado (§7.2.7), porque el evento `funding` recibe ya el importe cuantizado;
+- **un importe de 0** (tasa 0, o un importe que redondea a 0) no da evento contable, porque el ledger no admite un apunte de 0. Se registra como un resultado de funding con importe 0 y sin evento (§7.2.9), y F5-E5 avanza `funding_booked_through` hasta $T_k$ en la misma transacción. Así el $T_k$ no queda pendiente;
+- **cada $T_k$ de una posición se liquida una vez:** su identidad (posición, $T_k$) es la clave de idempotencia, con importe o sin él.
+
+#### 7.2.6 El orden de los sucesos y sus ramas (C43, §3.6; F5E2-07)
+
+**Compiten** dos sucesos económicos de una misma posición cuando su orden cambia el resultado y **ese orden no está demostrado**. Está demostrado solo así:
+- **en un mismo canal con secuencia continua** (dos operaciones del last), por su secuencia;
+- **entre canales distintos, con las cuatro condiciones de §3.6.** Hoy nunca: faltan la 1 y la 2. Que dos marcas de tiempo no se solapen, ampliadas en $\pm\delta$, es solo la condición 3, y no basta;
+- **por la convención de §7.1 para las velas:** los sucesos acreditados por velas de minutos distintos se toman en el orden de sus minutos. Es una convención declarada de la reconstrucción con velas, no una prueba del orden.
+
+**Qué sucesos cuentan:** la ejecución del stop en su $t_x$, y no solo su disparo (una liquidación entre el disparo y $t_x$ compite con ella); la ejecución del objetivo; la liquidación; cada $T_k$; y la cancelación efectiva de una orden ($t_d + \lambda$).
+
+**Las ramas:** cada orden posible de los sucesos que compiten (como mucho cuatro, así que 24 órdenes; muchas no son posibles por el «solo reduce»). Cada rama se simula entera, con las entradas de cada suceso en su instante. Una rama a la que le falta una entrada (por ejemplo, el libro de su $t_x$) **no tiene resultado**.
+
+**Qué se asienta:**
+- **si todas las ramas tienen resultado y terminan en el mismo estado residual** (la misma cantidad abierta y cerrada, el mismo polvo con el mismo coste), el rango es [mejor, peor] de su resultado $Res_p$. Se asienta la peor rama, y el resultado es `acotada` si nada más falla;
+- **si no** (una rama conserva otra exposición, o no tiene resultado), no hay un peor caso numérico: el resultado es `no_verificable`. Se asienta, por convención, la rama con resultado que deja **menos exposición abierta**, y entre ellas la de menor $Res_p$. Si ninguna tiene resultado, no se asienta ningún suceso de los que compiten, y la posición queda en suspenso (§7.2.8).
+
+#### 7.2.7 El clasificador (F5-A4, §7.1; F5E2-09 y F5E2-11)
+
+`clasificar(revision)` es una función pura: con una revisión de la evidencia de un resultado, da cada criterio (`cumple`, `parcial`, `falla` o `no_aplica`), el estado, el rango y la rama asentada.
+
+**Qué series necesita cada resultado** ($d$, la dirección de la posición; «minutos» son los de la ventana, enteros o en parte):
+
+| Resultado | F2-V: series, dimensión y ventana | F1 |
+|---|---|---|
+| entrada a mercado | `no_aplica` (sale del libro) | `no_aplica` |
+| salida a mercado | en Futures, mark (mínimo si $d=1$, máximo si $d=-1$) desde la entrada hasta $t_x$: que no hubo liquidación antes; en Spot, `no_aplica` | con liquidación y $T_k$ |
+| stop | last (mínimo si $d=1$, máximo si $d=-1$) desde que se supervisa hasta el disparo: que no se disparó antes; en Futures, además el mark como arriba hasta $t_x$ | con objetivo, liquidación y $T_k$ |
+| objetivo | last (máximo si $d=1$, mínimo si $d=-1$) desde $t_{act}$ hasta su ejecución; en Futures, el mark como arriba | con stop, liquidación y $T_k$ |
+| liquidación | mark (como arriba) desde la entrada hasta su $\tau$ | con stop, objetivo y $T_k$ |
+| funding | mark de $T_k$ (el segundo, o la apertura de su vela) | con el cierre |
+
+**El estado de cada minuto de una serie:**
+- **last:** `cerrada_cruzada`, `cerrada_rest` (D29) o `sin_operaciones_probable` (sin operaciones no hubo cruce) cumplen. Una `discrepante` cumple si la dimensión que se usa es igual en las dos versiones, y es `parcial` si difiere y las dos dan un resultado calculable. `hueco`, `sin_explicar` o una vela pendiente después de 24 h fallan;
+- **mark:** la vela `cerrada_propia` de un minuto S1 (en vivo, sus 60 valores) cumple; cualquier otra cosa falla, porque el mark no se recupera (§3.7);
+- **el minuto en que empezó la supervisión de un stop,** si su vela lo atraviesa: `parcial` si las dos ramas (cruce antes y después) tienen resultado y el mismo estado residual; si no, `falla`;
+- una serie que no está en la fila del resultado no cuenta, aunque falle.
+
+**F1, orden:** `cumple` sin sucesos que compitan; `parcial` si compiten y hay rango (§7.2.6); `falla` si no lo hay.
+
+**F2-M, microestructura:** solo si la familia la declara (§12); `cumple` con el flujo en S1 y libro admisible en cada minuto de $[t_d, t_x]$; si no, `falla`.
+
+**F3, entradas del modelo, se evalúa dos veces** (F5E2-01). Al ejecutar, con lo conocido: sin entradas no hay ejecución ni resultado (§7.1). Al clasificar, con el estado terminal del intervalo de cada libro usado (§3.5): `valida` con ese libro vigente cumple; cualquier otro falla. **Un fallo posterior no borra un resultado que ya existe:** lo deja `no_verificable`. Es una precisión de §7.1, que no contempla un fallo de F3 descubierto después.
 
 **El estado, con la precedencia de §7.1:**
-1. F1, F2-V o F2-M fallan: `no_verificable`, con valoración prudente;
+1. F1, F2-V, F2-M o F3 fallan: `no_verificable`, con valoración prudente;
 2. alguno es `parcial` y ninguno falla: `acotada`, con su rango [mejor, peor], que tiene que existir;
 3. todos cumplen o no aplican: `final_modelo`;
 4. sin clasificar todavía: `provisional`.
 
-**Cuándo se clasifica:** cuando cada minuto relevante tiene su vela cerrada o su estado terminal (§3.5). Hasta entonces el resultado es `provisional`: cuenta para el riesgo y el ledger con el peor caso y **nunca entra en las estadísticas** (§7.1).
+**Cuándo se clasifica:** cuando cada minuto de cada serie de su fila tiene su vela cerrada o su estado terminal (§3.5), y el intervalo de cada libro usado tiene su estado terminal. Hasta entonces el resultado es `provisional`: cuenta para el riesgo y el ledger con la rama asentada y **nunca entra en las estadísticas** (§7.1).
 
-**Una evidencia tardía solo empeora:** §3.5 la cuenta como el peor caso, así que una nueva clasificación nunca da un estado mejor que el registrado (`final_modelo` < `acotada` < `no_verificable`). Cada una es una fila nueva de la auditoría.
+**Las revisiones de la evidencia** (F5E2-11). La evidencia de un resultado no se reescribe: cada evidencia nueva (un mensaje tardío, el relleno, los estados terminales) es **una revisión nueva**, enlazada a la anterior, y cada clasificación se refiere a una revisión exacta. **Lo retenido nunca mejora:**
+- el **estado retenido** es el peor entre el de la revisión y el retenido anterior (`final_modelo` < `acotada` < `no_verificable`);
+- el **peor extremo retenido** es el menor entre el de la revisión y el retenido anterior: una `acotada` cuyo peor extremo pasa de $-100$ a $-50$ conserva $-100$;
+- la **rama asentada** solo cambia a otra con un resultado igual o peor; si cambia, es una corrección (§7.2.8), aunque el estado no cambie.
 
-**Las estadísticas** toman `final_modelo` y `acotada` con su rango, y dan `no_verificable` aparte; `provisional`, nunca.
+**Las estadísticas** toman `final_modelo` y `acotada` con su rango retenido, y dan `no_verificable` aparte; `provisional`, nunca.
 
-#### 7.2.8 Los huecos de datos (C24) y los asientos correctivos
+#### 7.2.8 Los huecos de datos (C24) y los asientos correctivos (F5E2-10)
 
-- **En suspenso:** una posición sin las entradas de su supervisión (la marca de agua vieja, velas sin cerrar en sus minutos o el mark de un $T_k$) queda en suspenso: valoración prudente (§6.9.7), entradas bloqueadas en el instrumento (§6.10.3) y sus órdenes esperando. No se inventa ninguna ejecución.
-- **El relleno, durante 24 h:** las velas de last por REST y el index desde Classic (§3.7). El mark y los libros no se recuperan. Si el relleno muestra que el stop o el objetivo se atravesó durante el hueco, el disparo se detecta cuando llega esa evidencia, en $t_d$ = su `disponible_en` $+\ q$, y se ejecuta en $t_x$ con el libro de entonces. **Nunca hay una ejecución con fecha pasada.** El resultado lleva el hueco en F2-V, así que es `no_verificable`.
+- **En suspenso:** una posición sin las entradas de su supervisión (`procesado_hasta` viejo, velas sin cerrar en sus minutos, el mark de un $T_k$, o sucesos que compiten sin ninguna rama con resultado) queda en suspenso: valoración prudente (§6.9.7), entradas bloqueadas en el instrumento (§6.10.3) y sus órdenes esperando. No se inventa ninguna ejecución.
+- **El relleno, durante 24 h:** las velas de last por REST y el index desde Classic (§3.7). El mark y los libros no se recuperan. Si el relleno muestra que el stop o el objetivo se atravesó durante el hueco, el disparo se decide cuando se libera esa evidencia, en $t_d = t_{lib} + q$, y se ejecuta en $t_x$ con el libro admisible de entonces. **Nunca hay una ejecución con fecha pasada.** El resultado lleva el hueco en F2-V, así que es `no_verificable`.
 - **Un $T_k$ sin mark:** el funding espera, como el resto de la posición. Si a las 24 h sigue sin mark (que no se recupera), la posición se queda en suspenso y abre un incidente con alerta; resolverlo necesita su propio diseño.
-- **Los asientos correctivos** son solo para un mensaje tardío que cambia un resultado ya asentado (§3.6): por ejemplo, un mark tardío que muestra la liquidación antes de un stop ya asentado. Se aplica el peor caso con un evento `correccion`, una plantilla nueva de la lista cerrada de §5.8.3:
-  - solo cuando el resultado asentado y el peor **cierran la misma cantidad**;
-  - mueve la diferencia $\Delta$ entre los dos en `cash_free` y en cada cuenta de resultado (`realized_pnl`, `fees`, `funding`, `liquidation_loss`), con la etiqueta de la posición. Un $\Delta$ que resta paga de `cash_free`, y lo que falte pasa a `deficit_simulado`, como la comisión de una salida (§5.8.3);
-  - **no toca ninguna cuenta de la posición**, que pueden estar cerradas;
-  - el resultado se vuelve a clasificar, nunca a mejor.
 
-  Si las cantidades difieren, no hay corrección: se abre un incidente y la cuenta entra en `parada_general` (§6.10.3) hasta que el propietario la resuelva. Ese caso necesita su propio diseño.
+**Los asientos correctivos** son solo para el caso de §3.6: una evidencia tardía cambia la rama asentada de un resultado ya asentado a otra peor (§7.2.7). Se hace con un evento **`correccion`**, una plantilla nueva de la lista cerrada de §5.8.3:
+- **solo si las dos ramas terminan en el mismo estado residual completo:** las mismas cantidades abiertas y cerradas, el mismo polvo con el mismo coste y los mismos saldos de todas las cuentas de la posición. Entonces solo difieren `cash_free` (o el déficit) y las cuentas de resultado. Si no, no hay corrección: se abre un incidente y la cuenta entra en `parada_general` (§6.10.3) hasta que el propietario lo resuelva. Ese caso necesita su propio diseño. Por ejemplo, dos ventas de la misma cantidad que dejan polvo con distinto coste, o el funding de una posición todavía abierta, que se paga del margen;
+- **la solicitud:** el resultado, la revisión que aplica, la revisión ya aplicada antes (la base), y la diferencia por cuenta entre la rama nueva y lo asentado hasta ahora, **correcciones anteriores incluidas**. Con un resultado original de $+10$, una rama peor de $0$ y después otra de $-5$, las correcciones son $-10$ y $-5$, no $-10$ y $-15$;
+- **los apuntes,** todos con la etiqueta de la posición: en cada cuenta de resultado (`realized_pnl`, `fees`, `funding`, `liquidation_loss`), su diferencia; en `cash_free`, la diferencia de efectivo. Una que resta paga de `cash_free`, y lo que falte pasa a `deficit_simulado`, como la comisión de una salida (§5.8.3). **No toca ninguna cuenta de la posición**, que pueden estar cerradas. Cuadra en USDT, y su $\Delta Res$ es la suma de las diferencias de resultado;
+- **su identidad** es (resultado, revisión): repetirla devuelve el mismo grupo, y la misma clave con otra solicitud da `conflicto_idempotencia`. La corrección, el enlace del resultado a ella y su reclasificación van en la misma transacción (F5-E5).
 
-#### 7.2.9 En PostgreSQL (F5-E2b, migración `0007`)
+#### 7.2.9 En PostgreSQL (F5-E2b, migración `0007`; F5E2-11 y F5E2-12)
 
-- **`trading.sim_results`:** `result_id` (UUID), `paper_account_id`, `position_id`, `order_id`, el tipo (entrada, salida, liquidación, funding o corrección), el `event_id` del evento asentado (clave ajena a `ledger.events`), la evidencia (`jsonb` canónico) con su SHA-256, el caso asentado (`unico` o `peor`) y el rango [mejor, peor] si lo hay. Solo inserción.
-- **`trading.result_states`:** la auditoría, solo de inserción. Por resultado, una fila por clasificación: los cuatro criterios, el estado, el rango, el motivo, la huella de la evidencia que se clasificó, la versión del clasificador, quién la registró (`session_user`) y cuándo (`clock_timestamp()`). El estado vigente es la última fila.
-- **`trading.classify_result(...)`,** de `kbot_fn_owner` y `SECURITY DEFINER`, como `ledger.post_event` (§5.8.6):
-  - bloquea la cuenta simulada (el orden de §8), y solo en `READ COMMITTED` (F5E1B-01);
-  - comprueba que la huella es la de la evidencia guardada, que el estado es el que dan los criterios con la precedencia de §7.2.7, que `acotada` trae su rango, y que la transición está permitida: de `provisional` a cualquiera, y después solo a uno igual o peor;
-  - inserta la fila. Nadie más escribe esas tablas.
-- **En F5-E2 nadie tiene `EXECUTE`;** lo conceden F5-E5 y F5-E6 a `svc-broker`. Los roles de servicio no tienen `INSERT`, `UPDATE` ni `DELETE` directos.
-- **La plantilla `correccion`** entra en `ledger.template_rules` con la `0007`; `kbot.ledger` la añade con sus reglas.
-- **La restauración:** `CURRENT = "0007"` y `HISTORICAL = ("0006", "0005", "0004")`, como en §5.8.6.
+**Tablas,** todas solo de inserción (un disparador rechaza `UPDATE`, `DELETE` y `TRUNCATE`, también para su dueño):
+- **`trading.sim_results`:** `result_id` (UUID, lo da quien llama), `paper_account_id`, `position_id`, el tipo (entrada, salida, stop, objetivo, liquidación, funding), la solicitud canónica y su SHA-256. Únicos: `result_id`, y (`result_id`, `paper_account_id`) para las claves compuestas.
+- **`trading.sim_result_events`:** los eventos contables de un resultado y de sus correcciones: (`result_id`, `event_id`), la revisión que aplica cada corrección, y claves ajenas compuestas (`result_id`, `paper_account_id`) a `trading.sim_results` y (`event_id`, `paper_account_id`) a `ledger.events`. Un disparador exige que el contexto del evento (`position_id`) sea el del resultado. Único: (`result_id`, revisión) para las correcciones, así que ninguna revisión se corrige dos veces.
+- **`trading.sim_evidence`:** (`result_id`, `revision`) como clave; la revisión anterior (`revision` $-1$, salvo la 1); los bytes canónicos de la evidencia (JCS), su SHA-256 y la última `disponible_en` que contiene.
+- **`trading.sim_classifications`:** (`result_id`, `seq`) como clave, con `seq` consecutivo por resultado: **el orden total es `seq`, no la hora**. La revisión clasificada (clave ajena), los cuatro criterios, el estado, el estado retenido, el rango retenido, la rama asentada, la versión del clasificador, quién la registró (`session_user`) y cuándo (`clock_timestamp()`, solo informativo).
+
+**Las funciones,** de `kbot_fn_owner` y `SECURITY DEFINER`, como `ledger.post_event` (§5.8.6): solo en `READ COMMITTED`, bloquean la cuenta simulada primero (el orden de §8), y cada una es idempotente por su clave:
+- **`trading.record_result(cuenta, solicitud)`:** da de alta el resultado con su revisión 1 y sus eventos. Comprueba que cada evento existe en esa cuenta y con ese contexto. La misma clave con la misma huella devuelve lo que hay; con otra, `conflicto_idempotencia`. Un resultado de funding de importe 0 se da de alta sin eventos;
+- **`trading.add_evidence(cuenta, resultado, revisión, bytes, huella)`:** solo la revisión siguiente a la última; comprueba la huella de los bytes;
+- **`trading.classify_result(cuenta, resultado, revisión, clasificación)`:** comprueba la huella de la revisión, que el estado es el que dan los criterios con la precedencia de §7.2.7, que `acotada` trae su rango, y que el estado retenido, el peor extremo retenido y la rama asentada **no mejoran** frente a la última clasificación (§7.2.7). Asigna el `seq` siguiente;
+- **`trading.link_correction(cuenta, resultado, revisión, evento)`:** enlaza un evento `correccion` ya asentado a su resultado y su revisión.
+
+Así, el alta de un resultado y su primera clasificación se confirman enteras o no se publican; dos sesiones sobre la misma cuenta se ordenan por el bloqueo; y una hora igual o regresiva nunca recupera un estado anterior, porque el orden es `seq`.
+
+**Concesiones de `kbot_fn_owner`,** las justas: `SELECT` e `INSERT` en las cuatro tablas; `SELECT` en `ledger.events`. **En F5-E2 nadie tiene `EXECUTE`;** lo conceden F5-E5 y F5-E6 a `svc-broker`. Los roles de servicio no tienen `INSERT`, `UPDATE` ni `DELETE` directos. `tools/grant_policy.py` y `tests/db/test_privileges.py` recogen estas concesiones exactas.
+
+**La plantilla `correccion`** entra en `ledger.template_rules` con la `0007`, y `kbot.ledger` la añade con sus reglas (F5-E2a), con su revisión.
+
+**La restauración:** `CURRENT = "0007"` y `HISTORICAL = ("0006", "0005", "0004")`, como en §5.8.6. La copia `0007` de la prueba lleva resultados, revisiones, clasificaciones y una corrección, y tras restaurar se reconcilian el ledger y la cadena de revisiones.
 
 #### 7.2.10 Pruebas, modelo de averías y mutantes (F5-A3 y F5-A4)
 
-**Casos de referencia, con su resultado exacto** (F5-A3), comprobando en cada uno las ejecuciones, los eventos contables, la exposición y el riesgo pendiente:
-- la limitada atravesada, y la tocada sin atravesar;
-- la entrada parcial: el resto cancelado y la reserva consumida entera; la salida parcial, con el resto pendiente y ejecutado con el libro siguiente;
+**Casos de referencia, con su resultado exacto** (F5-A3). En cada uno se comprueban las ejecuciones, los lotes contables, la exposición económica y la conocida, y el riesgo pendiente:
+- la limitada atravesada, y la tocada sin atravesar; la cancelada durante $\lambda$ y ejecutada entre tanto;
+- con velas, el objetivo colocado en el segundo 40 de un minuto con máximo 110 y límite 105: no se ejecuta con esa vela, sea cual sea el camino dentro del minuto;
+- la entrada de dos niveles; la parcial por profundidad, con el resto cancelado y la reserva consumida entera en el mismo lote; la que agota la reserva por precio, la que deja de caber por la comisión y la que mejora de precio sin ampliarse, en Spot y en Futures largo y corto;
+- la salida de Spot de 0,02 con mínimo 0,01 en dos niveles (0,015 y 0,005): ningún polvo hasta el último nivel; el inventario de 0,999 con paso 0,01; un fallo en cada nivel y su reintento, sin duplicados ni reserva huérfana;
+- la salida de 30 con 10 visibles: los reintentos sobre el mismo libro no recrean liquidez; un libro nuevo igual o con menos cantidad; un reinicio entre intentos; dos salidas que consumen el mismo libro;
 - el hueco; sin precio observado, sin ejecución;
-- la liquidación antes que el stop, y el stop antes que la liquidación;
-- el funding en $T_k$ con tasa positiva y negativa;
-- el libro inválido antes de la aprobación y después (la entrada se cancela y libera su reserva);
-- el stop disparado sin libro y su recuperación: exposición conservada, $\tau_{pend}$ creciente (§6.4.1) y ejecución con el primer libro válido;
+- la liquidación antes que el stop, el disparo antes del mark y la ejecución después, y el stop antes que la liquidación;
+- una entrada seguida de un mark de liquidación o de un $T_k$ antes de conocerse; una salida ejecutada y no conocida frente a otro disparo; una observación con `M` muy anterior a su recepción;
+- el funding con tasa positiva, negativa y 0, un empate de redondeo, más de 18 decimales, un importe que redondea a 0, y la repetición del mismo $T_k$;
+- el libro inválido antes de la aprobación y después: la entrada se cancela y libera su reserva;
+- dos trazas iguales hasta $t_x$, una con desconexión después y otra sin ella: la misma ejecución, y distinta clasificación;
+- el stop disparado sin libro y su recuperación: exposición conservada, $\tau_{pend}$ creciente (§6.4.1) y ejecución con el primer libro admisible;
 - sin comisión valorable, sin ejecución;
-- el stop y la liquidación en el mismo minuto, con evidencia suficiente (`acotada`) e insuficiente (`no_verificable`).
+- el stop y la liquidación en el mismo minuto con evidencia suficiente (`acotada`) e insuficiente (`no_verificable`); dos mensajes del mismo minuto con marcas no solapadas, que siguen compitiendo; tres sucesos que compiten; una rama sin libro;
+- `procesado_hasta`: la alimentación viva con el bróker parado (aparece el bloqueo), el reinicio y la recuperación, un canal sano sin operaciones (no bloquea), un mark que calla (bloquea) y mensajes tardíos.
 
-**El clasificador** (F5-A4): todas las combinaciones de los cuatro criterios dan el estado de la precedencia; `acotada` solo con rango y sin ningún fallo; una reclasificación nunca mejora; `provisional` nunca entra en las estadísticas.
+**El clasificador** (F5-A4): todas las combinaciones de los criterios dan el estado de la precedencia; cada fila de la tabla de series con sus casos (una liquidación o un funding con el mark S1 y el last ausente; un stop con el last suficiente y el mark ausente; una discrepancia solo en una dimensión que no se usa; minutos sin operaciones; los bordes de la supervisión y de la confirmación); `acotada` solo con rango y sin ningún fallo; tres revisiones `final_modelo` → `acotada` → `no_verificable`; una segunda `acotada` con el peor extremo mejor, igual y peor; la misma evidencia repetida y otra fuera de orden; `provisional` nunca en las estadísticas.
 
-**Propiedades con Hypothesis:** secuencias al azar de libros, last, mark, tasas, huecos, mensajes tardíos y órdenes, con estos invariantes:
-- ninguna ejecución sin el libro válido o el last observado de su instante, y ninguna observación usada antes de su `disponible_en`;
-- una entrada consume su reserva entera en la primera ejecución, y nunca ejecuta más que su cantidad;
-- una salida nunca ejecuta más de lo abierto; lo abierto más lo cerrado es lo abierto en las entradas;
-- ninguna ejecución tras una liquidación de la misma posición, ni la liquidación tras un cierre total;
-- los eventos se aplican a `kbot.ledger` y cumplen sus identidades (§5.8.5);
+**Las correcciones:** el ejemplo del polvo (incidente, sin corrección); la sucesión $+10$, $0$, $-5$; cada evidencia repetida y en otro orden; con efectivo suficiente e insuficiente; un original con déficit; el mismo cierre con distinto estado residual; y la reconciliación de la cadena tras restaurar.
+
+**En PostgreSQL** (F5-E2b): un resultado o un evento de otra cuenta o de otro contexto, rechazado; el reintento del alta, de la revisión y de la clasificación sin duplicar; la misma clave con otro contenido, en conflicto; dos sesiones intercaladas; horas iguales o regresivas sin volver a un estado anterior; una clasificación que mejora lo retenido, rechazada; una corrección enlazada dos veces, rechazada; el alta y su primera clasificación, enteras o nada; los privilegios efectivos; y la restauración de §7.2.9.
+
+**Propiedades con Hypothesis:** secuencias al azar de libros, last, mark, tasas, pruebas de vida, desconexiones, huecos, mensajes tardíos y órdenes, con estos invariantes:
+- ninguna ejecución sin el libro admisible o el last liberado de su instante, y ninguna observación usada antes de su `disponible_en`;
+- la ejecución de un instante no depende de nada conocido después;
+- una entrada cabe en su reserva y la consume entera en su primer lote; nunca ejecuta más que su cantidad aprobada;
+- una salida nunca ejecuta más de lo abierto en la cronología económica; lo abierto más lo cerrado es lo abierto en las entradas;
+- la liquidez consumida de un libro nunca pasa de lo que tenía;
+- ningún suceso tras la liquidación de la misma posición, ni la liquidación tras un cierre total;
+- cada $T_k$ se liquida una vez;
+- `procesado_hasta` nunca pasa de lo procesado;
+- lo retenido nunca mejora;
+- los lotes se aplican a `kbot.ledger` y cumplen sus identidades (§5.8.5);
 - las mismas entradas dan la misma salida, byte a byte (P-F5-8).
 
-**Un oráculo propio** (la lección de E4c-4b, `10` §8): un recorrido del libro y una detección del disparo escritos aparte, sobre el registro del propio modelo, nunca sobre las decisiones de los componentes.
+**Un oráculo propio** (la lección de E4c-4b, `10` §8), escrito aparte y sobre el registro del propio modelo, nunca sobre las decisiones de los componentes. Rehace por su cuenta el ciclo de vida de las órdenes, las disponibilidades y las dos cronologías, la liquidez consumida, las ramas y su rango, el funding, el estado residual y la cadena de revisiones.
 
 **Mutantes,** cada uno con la regla que lo caza, y distinguidos de los errores del arnés (como `tools/mutantes_riesgo.py`):
 1. la limitada que se ejecuta al tocar su precio;
 2. la entrada parcial que no consume la reserva entera;
 3. la salida parcial que olvida el resto;
-4. un libro no `valida` usado para ejecutar;
+4. un libro no admisible usado para ejecutar;
 5. una observación usada antes de su `disponible_en`;
 6. el stop disparado con el mark;
 7. la liquidación comprobada después del stop;
@@ -3294,15 +3409,26 @@ Cinco tiempos, cada uno por separado, y **ninguno con un valor tácito**:
 11. un `provisional` en las estadísticas;
 12. una reclasificación a un estado mejor;
 13. una corrección que toca una cuenta de la posición;
-14. el stop y el objetivo ejecutados los dos;
-15. una ejecución más allá de lo visible del libro.
+14. el stop y el objetivo que ejecutan más de lo abierto;
+15. una ejecución más allá de lo visible del libro;
+16. el estado terminal del intervalo usado para decidir la ejecución;
+17. `procesado_hasta` tomado del progreso de la fuente;
+18. la vela del minuto de la colocación que ejecuta el objetivo;
+19. el polvo traspasado en un nivel que no es el último;
+20. la entrada que no comprueba su financiación;
+21. la liquidez que se renueva sin un libro nuevo;
+22. dos marcas no solapadas tomadas como orden demostrado;
+23. el funding sin cuantizar, o un importe 0 que deja el $T_k$ pendiente;
+24. una serie que no es de la fila del resultado haciendo fallar F2-V;
+25. el peor extremo retenido que mejora;
+26. una corrección calculada contra el original, no contra lo asentado.
 
 #### 7.2.11 Qué no hace F5-E2
 
 - Las tablas de órdenes, posiciones y reservas, y la transacción que asienta: F5-E5.
-- La alimentación en vivo y la marca de agua: F5-E3. El puente de las señales: F5-E4. Los procesos y la medida de $q$, $\lambda$ y $c$: F5-E6.
+- La alimentación en vivo, el progreso de cada canal y la grabación de lo que usa cada decisión: F5-E3. El puente de las señales: F5-E4. Los procesos y la medida de $q$, $\lambda$, $c$ y $V$: F5-E6.
 - Ningún modelo de respaldo, ninguna comisión de creador y ningún stop en el mercado: el stop lo supervisa el sistema.
-- Las correcciones que cambian cantidades, y el funding de un $T_k$ sin mark pasadas 24 h: cada uno, con su diseño.
+- Las correcciones que cambian el estado residual, y el funding de un $T_k$ sin mark pasadas 24 h: cada uno, con su diseño.
 
 ## 8. Concurrencia
 
@@ -7139,3 +7265,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 11 dic 2026 | **Correcciones de la primera revisión del código de F5-E1b** (§5.8.6 a §5.8.8): `ledger.post_event` solo en `READ COMMITTED`; la apertura, contada y con el capital de su cuenta (punto 5 y punto 7 nuevo); la reconciliación lee el capital en la misma foto y lo compara con la apertura; las pruebas en PostgreSQL nombran sus reglas B, con la regresión de cada hallazgo; la herramienta de mutantes clasifica por las causas del complemento, exige `KBOT_TEST_DB=1` y `--destino`, y mide además los mutantes 36 a 39. |
 | 11 dic 2026 | **Segunda revisión del código de F5-E1b (commit `dabffb1`): APROBADO.** F5E1B-01 a F5E1B-05, resueltos; sin residuales ni hallazgos nuevos. El revisor contrastó el diff y los 517 archivos del ZIP, pasó 331 pruebas sin PostgreSQL y sus propias sondas (siete casos de capital, once procesos de pytest y cuatro rechazos de contexto); la CI con PostgreSQL y la medida de los nueve mutantes las da por evidencia comunicada. F5-E1 queda completa. |
 | 11 dic 2026 | **Diseño de detalle de F5-E2, el simulador y el clasificador** (§7.2; rama `fase-5-e2`, pendiente de revisión, a fondo): `kbot.sim`, biblioteca pura; las órdenes de P-F5-4 y sus contratos; las observaciones con su `disponible_en`; los cinco tiempos ($L$, $W$, $q$, $\lambda$ y $c$) sin valores tácitos; las entradas obligatorias de cada ejecución, sin respaldo; el recorrido del libro por niveles; la liquidación con el mark antes que el stop; el funding en cada $T_k$; el orden de los sucesos; el clasificador y su precedencia; los huecos (C24) y la plantilla `correccion`; en PostgreSQL (`0007`), los resultados, su auditoría y `trading.classify_result`. |
+| 11 dic 2026 | **Primera revisión del diseño de F5-E2 (commit `90102bd`): APROBABLE CON CORRECCIONES DE DISEÑO.** Doce hallazgos: F5E2-01 ALTO (el estado terminal del intervalo de $t_x$ se usaba antes de conocerlo), F5E2-02 ALTO (la recepción no acredita la supervisión de los stops), F5E2-03 ALTO (las dos cronologías y el minuto de la colocación con velas), F5E2-04 ALTO (los niveles sin una unidad atómica compatible con C22 y el polvo), F5E2-05 ALTO (la entrada sin comprobar su financiación), F5E2-06 MEDIO (los reintentos recreaban liquidez), F5E2-07 ALTO (la competencia y los rangos no conservaban las condiciones de §3.6), F5E2-08 MEDIO (el funding sin cuantizar ni protocolo para 0), F5E2-09 MEDIO (F2-V sin las series de cada resultado), F5E2-10 ALTO (la corrección solo en efectivo y resultado, sin el estado residual ni la base), F5E2-11 MEDIO (sin revisiones de la evidencia; el rango podía mejorar) y F5E2-12 MEDIO (la autoridad y el orden del registro). |
+| 11 dic 2026 | **Correcciones de la primera revisión del diseño de F5-E2** (§7.2): el libro admisible solo con lo conocido en $t_x$, y F3 dos veces; tres marcas (progreso, ordenación y `procesado_hasta`, que es `stops_watermark_at` y se guarda con sus efectos); las dos cronologías; el lote de un intento, con `min_base` $10^{-18}$ salvo en el último nivel; la financiación de la entrada antes del lote; la liquidez consumida por libro; las ramas y lo que se asienta sin rango; el funding cuantizado en contra de la cuenta y el importe 0 sin evento; la tabla de series por resultado; las revisiones de la evidencia y lo retenido; la corrección solo con el mismo estado residual y contra lo asentado; y cuatro funciones del registro con orden por `seq`. |

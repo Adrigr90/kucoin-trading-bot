@@ -1,0 +1,165 @@
+"""The order of the events of a position, its components and their branches (02 §7.2.6).
+
+The order of two events is known only:
+
+* in one channel with a continuous sequence, by the sequence (a ``secuencia`` is given only
+  when it is continuous);
+* by the convention of §7.1, declared and not proved: two events whose instants, widened by
+  ±δ, fall whole in different minutes are taken in the order of their minutes;
+* by the causal order, which no branch breaks (``antes``: the events that come first).
+
+The order between different channels with the four conditions of §3.6 is never available
+today. The known orders are closed transitively; two events whose order is still unknown may
+compete, and the pairs that may compete join their events into components. The branches of a
+component are all the orderings of its events that respect the known orders. ``B_ramas`` is a
+limit of the computation: a component with more branches is not enumerated nor trimmed, it
+stays unbounded (None). Two rules that disagree on a pair, or known orders that close into a
+cycle, are inconsistent data and raise ``OrdenError``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+
+class OrdenError(ValueError):
+    """Events whose known orders contradict each other."""
+
+
+@dataclass(frozen=True, slots=True)
+class Suceso:
+    id: str
+    instante: datetime  # t_eco: the τ of the observation, or t_x
+    canal: str | None = None
+    secuencia: int | None = None  # only within a continuous sequence of its channel
+    antes: frozenset[str] = field(default_factory=frozenset)  # causal predecessors
+
+
+def _minute(moment: datetime) -> datetime:
+    return moment.replace(second=0, microsecond=0)
+
+
+def _minute_of_widened(moment: datetime, delta: timedelta) -> datetime | None:
+    lo, hi = _minute(moment - delta), _minute(moment + delta)
+    return lo if lo == hi else None
+
+
+def orden_directo(a: Suceso, b: Suceso, delta: timedelta) -> int | None:
+    """-1 if ``a`` comes first, 1 if ``b`` does, None if no rule says it (before closure).
+
+    Two rules that both apply and disagree are inconsistent data, not a choice."""
+    verdicts: set[int] = set()
+    if a.id in b.antes:
+        verdicts.add(-1)
+    if b.id in a.antes:
+        verdicts.add(1)
+    if a.canal is not None and a.canal == b.canal and None not in (a.secuencia, b.secuencia):
+        if a.secuencia == b.secuencia:
+            raise OrdenError(f"{a.id} and {b.id} share a sequence number")
+        verdicts.add(-1 if a.secuencia < b.secuencia else 1)  # type: ignore[operator]
+    ma, mb = _minute_of_widened(a.instante, delta), _minute_of_widened(b.instante, delta)
+    if ma is not None and mb is not None and ma != mb:
+        verdicts.add(-1 if ma < mb else 1)
+    if len(verdicts) > 1:
+        raise OrdenError(f"the known orders of {a.id} and {b.id} contradict each other")
+    return verdicts.pop() if verdicts else None
+
+
+def cierre(sucesos: Sequence[Suceso], delta: timedelta) -> dict[str, set[str]]:
+    """For each event, the events known to come after it (transitively)."""
+    ids = [s.id for s in sucesos]
+    if len(set(ids)) != len(ids):
+        raise OrdenError("each event has its own id")
+    after: dict[str, set[str]] = {i: set() for i in ids}
+    for i, a in enumerate(sucesos):
+        for b in sucesos[i + 1 :]:
+            known = orden_directo(a, b, delta)
+            if known == -1:
+                after[a.id].add(b.id)
+            elif known == 1:
+                after[b.id].add(a.id)
+    changed = True
+    while changed:
+        changed = False
+        for i in ids:
+            reach = set(after[i])
+            for j in after[i]:
+                reach |= after[j]
+            if reach != after[i]:
+                after[i] = reach
+                changed = True
+    for i in ids:
+        if i in after[i]:
+            raise OrdenError(f"the known orders put {i} before itself")
+    return after
+
+
+def componentes(
+    sucesos: Sequence[Suceso],
+    delta: timedelta,
+    cambia: Callable[[Suceso, Suceso], bool] | None = None,
+) -> list[list[Suceso]]:
+    """The components of more than one event: the connected classes of the pairs that
+    compete, in the order of the events given.
+
+    A pair competes if its order stays unknown after the closure and ``cambia`` says that its
+    order changes the result or the residual state; without ``cambia`` every such pair is
+    taken to compete (more branches, never fewer)."""
+    after = cierre(sucesos, delta)
+    parent = {s.id: s.id for s in sucesos}
+
+    def root(i: str) -> str:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(sucesos):
+        for b in sucesos[i + 1 :]:
+            unknown = b.id not in after[a.id] and a.id not in after[b.id]
+            if unknown and (cambia is None or cambia(a, b)):
+                parent[root(a.id)] = root(b.id)
+    groups: dict[str, list[Suceso]] = {}
+    for s in sucesos:
+        groups.setdefault(root(s.id), []).append(s)
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def _extensions(ids: list[str], after: dict[str, set[str]]) -> Iterator[tuple[str, ...]]:
+    if not ids:
+        yield ()
+        return
+    for i in ids:
+        if any(i in after[j] for j in ids if j != i):
+            continue  # something still pending comes before it
+        rest = [j for j in ids if j != i]
+        for tail in _extensions(rest, after):
+            yield (i, *tail)
+
+
+def ramas(
+    componente: Sequence[Suceso], todos: Sequence[Suceso], delta: timedelta, limite: int
+) -> list[tuple[str, ...]] | None:
+    """The branches of a component: every ordering of its events that respects the known
+    orders among all the events of the position. None if there are more than ``limite``."""
+    if limite < 1:
+        raise OrdenError("B_ramas is at least 1")
+    after = cierre(todos, delta)
+    out: list[tuple[str, ...]] = []
+    for branch in _extensions([s.id for s in componente], after):
+        out.append(branch)
+        if len(out) > limite:
+            return None
+    return out
+
+
+__all__ = [
+    "OrdenError",
+    "Suceso",
+    "cierre",
+    "componentes",
+    "orden_directo",
+    "ramas",
+]

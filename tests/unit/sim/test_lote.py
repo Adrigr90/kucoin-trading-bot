@@ -246,6 +246,22 @@ def test_a_futures_entry_fits_its_reservation_to_the_unit(direction: int) -> Non
     bought(f"f{direction}", str(exact), lote)
 
 
+@pytest.mark.parametrize("direction", [1, -1])
+def test_a_futures_entry_finances_its_fee_from_its_reservation(direction: int) -> None:
+    """Room for the margins of three contracts but not for their fees: only two fit."""
+    fut = Futuros("XBTUSDTM", D("0.001"))
+    side = {"asks": [("60000", "5")]} if direction == 1 else {"bids": [("60000", "5")]}
+    lote = entrada_futuros("o1", "p", AT, book(**side), {}, fut, direction, 10, D("180"), FEE)
+    assert [e.contracts for e in lote.events if isinstance(e, MargenFutures)] == [2], (
+        "S3 | the reservation pays the margin and its fee"
+    )
+    released = [e for e in lote.events if isinstance(e, Liberacion)]
+    assert [e.amount for e in released] == [D("59.88")], (
+        "S3 | the reservation pays the margin and its fee"
+    )
+    bought(f"fee{direction}", "180", lote)
+
+
 # Spot exits -------------------------------------------------------------------------------------
 
 

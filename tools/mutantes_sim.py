@@ -7,7 +7,7 @@ of G: every cause of every failing test must be an ``AssertionError`` whose mess
 ``tests.unit.sim.reglas.rechaza``, so a refusal that does not happen, or that happens for
 another cause, is a rule too. Two measures, each on a clean Hypothesis database:
 
-* ``fijas``: the fixed cases (``test_lote.py``, ``test_tiempos.py``, ``test_clasificador.py``);
+* ``fijas``: the fixed cases (``FIXED``);
 * ``azar``: the random books and orders against the oracle (``test_lote_propiedades.py``),
   ``--repeat`` times, without shrinking.
 
@@ -42,11 +42,17 @@ LOTE = SIM / "lote.py"
 TIEMPOS = SIM / "tiempos.py"
 CLASIFICADOR = SIM / "clasificador.py"
 VENTANAS = SIM / "ventanas.py"
+MARCA = SIM / "marca.py"
+LIBROS = SIM / "libros.py"
+ORDEN = SIM / "orden.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_tiempos.py",
     "tests/unit/sim/test_clasificador.py",
     "tests/unit/sim/test_ventanas.py",
+    "tests/unit/sim/test_marca.py",
+    "tests/unit/sim/test_libros.py",
+    "tests/unit/sim/test_orden.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
 
@@ -322,6 +328,88 @@ MUTANTS = (
         "39 el intento que no es su libro (un contador en vez del disparador)",
         "S1",
         (Edit(LOTE, '    return f"libro:{libro.book_id}"\n', '    return "libro:1"\n'),),
+    ),
+    Mutant(
+        "43 el progreso de un canal que retrocede al callar",
+        "S17",
+        (
+            Edit(
+                MARCA,
+                "        return min(t, canal.pruebas[n - 1] + V) - L\n",
+                "        return (t if t <= canal.pruebas[n - 1] + V"
+                " else canal.pruebas[n - 1]) - L\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "5 una observación liberada antes de su disponible_en",
+        "S18",
+        (
+            Edit(
+                MARCA,
+                "    for t in sorted(c for c in candidates if c >= disponible_en):\n",
+                "    for t in sorted(candidates):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "5 el valor de un canal periódico usado antes de llegar",
+        "S17",
+        (
+            Edit(
+                MARCA,
+                "    seen = [tau for tau, disponible in canal.valores if disponible <= t]\n",
+                "    seen = [tau for tau, disponible in canal.valores]\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "la liberación que no espera a que t - L llegue a τ",
+        "S18",
+        (
+            Edit(
+                MARCA,
+                "    candidates = {disponible_en, tau + L}\n",
+                "    candidates = {disponible_en}\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "4 un libro que no pasó sus comprobaciones usado para ejecutar",
+        "S19",
+        (Edit(LIBROS, "    if not last.comprobado:\n        return None\n", ""),),
+    ),
+    Mutant(
+        "16 una desconexión conocida después de t_x que cambia la ejecución",
+        "S19",
+        (
+            Edit(
+                LIBROS,
+                "        if cut.disponible_en <= t_x and"
+                " last.disponible_en <= cut.instante <= t_x:\n",
+                "        if last.disponible_en <= cut.instante <= t_x:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "22 dos marcas no solapadas tomadas como orden demostrado",
+        "S20",
+        (
+            Edit(
+                ORDEN,
+                "    ma, mb = _minute_of_widened(a.instante, delta),"
+                " _minute_of_widened(b.instante, delta)\n"
+                "    if ma is not None and mb is not None and ma != mb:\n"
+                "        verdicts.add(-1 if ma < mb else 1)\n",
+                "    if abs(a.instante - b.instante) > 2 * delta:\n"
+                "        verdicts.add(-1 if a.instante < b.instante else 1)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "32 una componente de más de B_ramas ramas recortada en vez de quedar sin cota",
+        "S20",
+        (Edit(ORDEN, "            return None\n", "            return out[:limite]\n"),),
     ),
 )
 

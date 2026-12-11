@@ -1058,7 +1058,7 @@ Una venta que use bien las cuentas de la posición B pero etiquete su resultado 
 | `reserva` | `cash_free` $-x$; `cash_reserved:o` $+x$ | — | — | 0 |
 | `liberacion` | `cash_reserved:o` $-x$; `cash_free` $+x$ | — | `cash_reserved:o` si es la última | 0 |
 | `compra_spot` | `cash_reserved:o` $-I$; `spot_cost:A:p` $+(I-v)$; con $f_b$: `fees` $+v$ | `mercado:A` $-q$; `spot_qty:A:p` $+(q-f_b)$; con $f_b$: `fees_especie:A` $+f_b$ | `cash_reserved:o` si es la última | $-v$ |
-| `venta_spot` | `cash_free` $+I$; `spot_cost:A:p` $-c$; con $f_b$: `fees` $+v$; `realized_pnl` $-(I+v-c)$ | `spot_qty:A:p` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | las de Spot de $p$ si quedan en 0 | $I-c$ |
+| `venta_spot` | `cash_free` $+I$; `spot_cost:A:p` $-c$ si $c > 0$; con $f_b$: `fees` $+v$; `realized_pnl` $-(I+v-c)$ | `spot_qty:A:p` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | las de Spot de $p$ si quedan en 0 | $I-c$ |
 | `comision` | `fees` $+f$; de una entrada: `cash_reserved:o` $-f$; de una salida: `cash_free` $-\min(cash\_free, f)$ y `deficit_simulado` $-$el resto; nunca de la reserva y del efectivo a la vez; en una `venta_polvo`, todo `residual` | — | `cash_reserved:o` si es la última | $-f$ |
 | `margen_futures` | `cash_reserved:o` $-M$; `futures_margin:p` $+M$ | — | `cash_reserved:o` si es la última | 0 |
 | `funding` | `futures_margin:p` $\mp F$; `funding` $\pm F$ | — | — | $\mp F$ |
@@ -1070,6 +1070,8 @@ Una venta que use bien las cuentas de la posición B pero etiquete su resultado 
 | `venta_polvo` | `cash_free` $+I$; `dust_cost:A` $-c$; con $f_b$: `fees` $+v$; `realized_pnl` $-(I+v-c)$, todo `residual` | `dust:A` $-(q+f_b)$; `mercado:A` $+q$; con $f_b$: `fees_especie:A` $+f_b$ | — | $I-c$ |
 
 Con $I = \mathrm{Q}(qP)$, $v = \mathrm{Q}(f_bP)$ y $w = \mathrm{Q}(r\cdot bid)$ (§5.8.4).
+
+- **Una venta parcial sin coste que dar de baja** (F5E1A-01). Si $c$ se cuantiza a 0, o el tope de F5E1-10 lo deja en 0 (cantidad 1 y coste $10^{-18}$, vendiendo 0,1 o 0,9), la venta no lleva apunte en `spot_cost`: en `venta_spot` es opcional. El coste entero se queda en la posición, y lo da de baja la venta total o el `traspaso_polvo` que la vacía.
 
 - **Una comisión de salida sin efectivo** (F5E1-02). La comisión de un cierre, una liquidación o una venta se paga de `cash_free`, y lo que falte pasa a `deficit_simulado`. Así se reconoce una sola vez y nunca deja `cash_free` negativo. El cierre elige su plantilla por $\pi$ frente a $-M_r$, como en §5.4; su comisión es el asiento siguiente del mismo evento. Ejemplo: `cash_free` 0, margen 300, $\pi = -300$ y comisión 0,36. `cierre_futures` devuelve 0, y `comision` deja un déficit de 0,36 con su incidente.
 - **Una comisión de entrada** sale de su reserva, que F5-E5 calcula con la comisión estimada. Si al ejecutar la reserva no alcanza, se rechaza el evento entero (`reserva_insuficiente`): no se asienta solo la ejecución, ni se carga la diferencia a `cash_free` o al déficit. Las entradas nunca crean déficit.
@@ -1112,7 +1114,7 @@ Con $I = \mathrm{Q}(qP)$, $v = \mathrm{Q}(f_bP)$ y $w = \mathrm{Q}(r\cdot bid)$ 
   - el valor exacto antes de redondear, como texto decimal exacto si es un producto, o como fracción exacta si es un cociente;
   - el resultado en la forma canónica, el paso y la regla.
 
-  Va aparte de los importes, y ningún importe operativo lleva más de 18 decimales. Los motivos: `importe_ejecucion`, `valor_comision_base`, `valor_polvo`, `nocional_ejecucion`, `nocional_baja`, `nocional_baja_tope`, `margen_liberado`, `coste_baja` y `coste_baja_tope`; y `venta_total_cantidad` y `venta_total_comision` en `cantidades_venta_total`.
+  Va aparte de los importes, y ningún importe operativo lleva más de 18 decimales. Los motivos: `importe_ejecucion`, `valor_comision_base`, `valor_polvo`, `nocional_ejecucion`, `nocional_baja`, `nocional_baja_tope`, `margen_liberado`, `coste_baja` y `coste_baja_tope`; y `venta_total_cantidad`, `venta_total_cantidad_tope` y `venta_total_comision` en `cantidades_venta_total`. `venta_total_cantidad_tope` es la bajada de $q$, paso a paso con `ROUND_FLOOR`, desde el suelo hasta la cantidad en la que cabe la comisión (F5E1A-03).
 - **La venta total con comisión en base** usa `cantidades_venta_total(q_ab, r, paso)` de esta biblioteca (RC8); el simulador (F5-E2) la llama. El ledger comprueba que $f_b \ge 0$, que $q + f_b \le q_{ab}$ y que el residuo no es negativo.
 - **El polvo:** si tras una venta queda un residuo $r$ mayor que 0 y menor que `minBaseOrderSize`, el mismo evento da `traspaso_polvo` al bid observado (§5.5.1). $c_r$ es todo el saldo que queda en `spot_cost:A:p`. Su salida, `venta_polvo`, da de baja el coste de `dust_cost:A` con la misma regla proporcional y el mismo resto.
 
@@ -1239,7 +1241,8 @@ Los decimales se generan dentro de sus pasos y *ticks*, y también con más deci
 **Un oráculo propio** (la lección de E4c-4b, `10` §8; F5E1-08):
 - es un modelo con `fractions.Fraction` que sigue los eventos sin usar el estado de la biblioteca;
 - **cuantiza él mismo** cada primitiva de §5.8.4 por su propio camino: `ROUND_HALF_EVEN` sobre la fracción exacta, y el resto en los totales;
-- compara **exactamente** las patas, los restos y las trazas: el resultado y el original exacto de cada redondeo;
+- compara **exactamente** las patas, los restos y las trazas: el resultado, el original exacto, su paso y su regla de cada redondeo;
+- lleva sus propias reservas: libera lo que según él queda, nunca el saldo que da el producto, y compara el estado tras cada evento, no solo tras cada regla, con las patas de cada reserva, liberación y funding (F5E1A-05);
 - como propiedad adicional, compara la economía sin cuantizar con un presupuesto de error que calcula el propio oráculo, nunca con los sucesos que declara el producto.
 
 **Mutantes,** cada uno con la regla independiente que lo caza, y distinguidos de los errores del arnés (como `tools/mutantes_riesgo.py`):
@@ -1266,6 +1269,28 @@ Los decimales se generan dentro de sus pasos y *ticks*, y también con más deci
 21. el recuento del grupo ignorado al confirmar (F5-E1b);
 22. el tope del nocional quitado;
 23. la comprobación del grupo encolada solo desde los eventos y los asientos, no desde los apuntes y los cierres (F5-E1b).
+
+**Implementado en F5-E1a, tras la primera revisión del código** (F5E1A-01 a F5E1A-07):
+- **el contexto contable en toda la biblioteca** (F5E1A-02): `aplicar`, `check_entry`, `cantidades_venta_total` y todas las medidas (también el déficit y las vistas) calculan con precisión 80 y la trampa de `Inexact`, sea cual sea el contexto de quien llama; la escala de un importe se mide por sus dígitos, sin `normalize`, que redondea a la precisión del contexto;
+- **la forma de cada evento** (F5E1-04 y F5E1A-04): antes de tocar el libro, `aplicar` comprueba cada campo por su tipo declarado (texto no vacío; entero que no es `bool`, dentro de $\pm(2^{53}-1)$; decimal finito con su forma canónica; booleano; instante con zona; comisión con esas mismas reglas) y que la solicitud canónica devuelve el mismo evento. Lo admitido siempre se puede guardar, canonicalizar y reconciliar, y la reconciliación da como discrepancia, nunca como excepción, una solicitud de otra forma: también un instante o una comisión guardados de otro tipo, que se rechazan antes de convertirlos, y una solicitud que no se puede canonicalizar, porque la huella se calcula dentro del bloque protegido (el residual de F5E1A-04 en la segunda revisión);
+- **sin publicar los redondeos** (F5E1A-07): las cuantizaciones de `kbot.core.decimal` aceptan `publish=False`, y el ledger lo usa siempre: recoge cada redondeo en su traza sin escribirlo en el log ni leer el reloj. La emisión es de la capa exterior; los demás consumidores siguen publicando por defecto;
+- **los mutantes de las correcciones,** cada uno con su regla:
+  24. la reserva que aparta el doble de lo pedido;
+  25. la traza de un producto con otro paso;
+  26. la traza de un cociente con otra regla;
+  27. la venta parcial que exige un apunte de coste;
+  28. `check_entry` en el contexto de quien llama;
+  29. el déficit en el contexto de quien llama;
+  30. la bajada de la cantidad de la venta total sin traza;
+  31. el evento sin comprobar la forma de sus campos;
+  32. la reconciliación que deja escapar un `TypeError`;
+  33. la biblioteca que publica sus redondeos en el log;
+  34. el instante guardado sin comprobar su tipo;
+  35. la huella que deja escapar el error de canonicalización.
+
+  `tools/mutantes_ledger.py` rechaza con salida 2, antes de tocar ningún archivo, un término de `--only` vacío o que no selecciona ningún mutante (F5E1A-06).
+
+  **Medida en la rama** (150 ejemplos y 3 repeticiones de la búsqueda al azar, sin encoger). Los 32 mutantes de la biblioteca se midieron sobre `9650e6d`, y el 32 otra vez sobre `855100b`: la corrección del residual de F5E1A-04 deja la comisión de texto en un `ValueError` previo, y con ella las trazas fijas ya no lo cazaban; ahora lo caza un `event` guardado como lista, que llega a un `TypeError` al rehacer el evento. Las trazas fijas cazan los 32, cada uno con su regla. La búsqueda al azar caza 20 en al menos una repetición; no caza el 8, el 20 y el 22, ni del 27 al 35, cuyos casos no genera (un coste de $10^{-18}$, otro contexto decimal, la venta total con comisión en base, eventos o solicitudes guardadas de otra forma, el log). El 5 lo caza en 2 de 3.
 
 **En PostgreSQL** (CI con PostgreSQL real):
 - cada plantilla se acepta;
@@ -6891,3 +6916,8 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 10 dic 2026 | **Tercera revisión del diseño de F5-E1 (commit `655b49c`): APROBABLE CON CORRECCIONES DE DISEÑO.** Cierra F5E1-03, F5E1-04 y F5E1-10 a F5E1-12. Nuevos: F5E1-13 (MEDIO: el nocional de Futures podía quedar en 0 con contratos, y la foto de la F4 lo exige positivo), F5E1-14 (MEDIO: la defensa por identificador de transacción falla tras restaurar en otro clúster, y una inserción de solo apuntes o cierres no encolaba la comprobación) y F5E1-15 (BAJO: bloques duplicados por el guion de la ronda). |
 | 10 dic 2026 | **Correcciones de la tercera revisión de F5-E1** (§5.8): el tope también para el nocional de Futures y el rechazo de una entrada con nocional cuantizado a 0; sin identificador de transacción, cada inserción en las cuatro tablas encola la comprobación del grupo entero de su evento; los bloques duplicados, quitados. Dos mutantes nuevos. |
 | 10 dic 2026 | **Cuarta revisión del diseño de F5-E1 (commit `3c442b9`): APROBADO.** F5E1-13 a F5E1-15, resueltos; sin hallazgos nuevos. El revisor repitió las comprobaciones exactas y 24.624 construcciones con el validador real `FuturesPosition`. Siguen las revisiones de código de F5-E1a (la biblioteca) y F5-E1b (PostgreSQL y la restauración). |
+| 10 dic 2026 | **Primera revisión del código de F5-E1a (commit `2ec2e97`): APROBABLE CON CORRECCIONES DE CÓDIGO.** Siete hallazgos, ninguno alto: F5E1A-01 (la venta parcial con baja de coste 0, rechazada), F5E1A-02 (el contexto decimal de quien llama), F5E1A-03 (la bajada de la cantidad de la venta total sin traza), F5E1A-04 (eventos admitidos que no se podían guardar ni reconciliar), F5E1A-05 (el oráculo tomaba del producto lo que liberaba y no comparaba el paso ni la regla), F5E1A-06 (`--only` con términos vacíos o sin mutante) y F5E1A-07 (las cuantizaciones escribían en el log y leían el reloj). |
+| 10 dic 2026 | **Correcciones de la primera revisión del código de F5-E1a** (§5.8.3, §5.8.4 y §5.8.8): `spot_cost` opcional en `venta_spot`; el contexto contable en toda la biblioteca y la escala por dígitos; la traza `venta_total_cantidad_tope`; la forma de cada campo y la ida y vuelta canónica antes de tocar el libro; el oráculo con sus propias reservas, el estado tras cada evento y el paso y la regla de cada redondeo; `--only` término a término; `publish=False` en el ledger. Diez mutantes nuevos (24 a 33). |
+| 11 dic 2026 | **Segunda revisión del código de F5-E1a (commit `6fbf140`): APROBABLE CON CORRECCIONES DE CÓDIGO.** Cierra F5E1A-01, -02, -03, -05, -06 y -07, y da por conformes las tres decisiones de código consultadas. Queda el residual MEDIO de F5E1A-04: un instante guardado que no es texto (también el de la comisión) daba `AttributeError`, y un `float` en una solicitud dañada daba `JcsError` al calcular su huella, fuera del bloque protegido de la reconciliación. Sin hallazgos nuevos. |
+| 11 dic 2026 | **Corrección del residual de F5E1A-04** (§5.8.8): la forma guardada se valida antes de convertirla (los instantes del evento y de la comisión, y la comisión como objeto), y la huella se calcula dentro del bloque protegido; nueve formas con la huella rehecha (una, un `event` guardado como lista, llega a un `TypeError`), el `float` y los casos válidos, con los mutantes 34 y 35. |
+| 11 dic 2026 | **Tercera revisión del código de F5-E1a (commit `ec55462`): APROBADO.** F5E1A-04, resuelto, y los otros seis cierres se mantienen; sin hallazgos nuevos. El revisor comprobó el diff y los 506 archivos del ZIP, pasó 84 pruebas, probó 37 solicitudes dañadas (todas dan discrepancia con evento y motivo, sin excepción) y cazó por L15 los mutantes 32, 34 y 35. La aprobación cubre la biblioteca pura; F5-E1b tiene su propia revisión. |

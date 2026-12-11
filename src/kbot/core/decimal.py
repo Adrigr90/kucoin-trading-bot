@@ -109,6 +109,7 @@ def quantize_to_step(
     *,
     reason: str,
     recorder: RoundingRecorder | None = None,
+    publish: bool = True,
 ) -> Decimal:
     """Round ``value`` to a multiple of ``step`` with an explicit rule.
 
@@ -130,7 +131,7 @@ def quantize_to_step(
     result = Decimal(f"{multiple * scaled_step}E-{scale}")
 
     if result != value:
-        _record(RoundingEvent(reason, value, result, step, rounding), recorder)
+        _record(RoundingEvent(reason, value, result, step, rounding), recorder, publish)
     return result
 
 
@@ -141,12 +142,18 @@ def quantize_scale(
     *,
     reason: str,
     recorder: RoundingRecorder | None = None,
+    publish: bool = True,
 ) -> Decimal:
     """Round ``value`` to ``places`` decimals with an explicit rule."""
     if not 0 <= places <= MAX_SCALE:
         raise ValueError(f"places must be between 0 and {MAX_SCALE}")
     return quantize_to_step(
-        value, Decimal(f"1E-{places}"), rounding, reason=reason, recorder=recorder
+        value,
+        Decimal(f"1E-{places}"),
+        rounding,
+        reason=reason,
+        recorder=recorder,
+        publish=publish,
     )
 
 
@@ -156,6 +163,7 @@ def quotient(
     *,
     reason: str,
     recorder: RoundingRecorder | None = None,
+    publish: bool = True,
 ) -> Decimal:
     """Accounting quotient: scale 18 and ROUND_HALF_EVEN, correctly rounded (02 §5.7)."""
     _require_finite(numerator, "numerator")
@@ -175,7 +183,8 @@ def quotient(
     if scaled_result * den != num * 10**QUOTIENT_SCALE:
         approximate = Context(prec=PRECISION).divide(numerator, denominator)
         step = Decimal(f"1E-{QUOTIENT_SCALE}")
-        _record(RoundingEvent(reason, approximate, result, step, ROUND_HALF_EVEN), recorder)
+        event = RoundingEvent(reason, approximate, result, step, ROUND_HALF_EVEN)
+        _record(event, recorder, publish)
     return result
 
 
@@ -226,9 +235,14 @@ def from_canonical(text: str) -> Decimal:
     return Decimal(text)
 
 
-def _record(event: RoundingEvent, recorder: RoundingRecorder | None) -> None:
+def _record(event: RoundingEvent, recorder: RoundingRecorder | None, publish: bool) -> None:
+    """Give the rounding to ``recorder``, and publish it to the log unless ``publish`` is
+    false: a pure caller (the ledger, F5E1A-07) collects it and leaves the emission to the
+    layer outside, so no rounding reads the clock or writes output."""
     if recorder is not None:
         recorder(event)
+    if not publish:
+        return
     _log.info(
         "rounding_applied",
         reason=event.reason,

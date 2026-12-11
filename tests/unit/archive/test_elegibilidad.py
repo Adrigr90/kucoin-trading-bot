@@ -18,6 +18,8 @@ import pytest
 
 from kbot.archive import elegibilidad
 
+REPO = Path(__file__).resolve().parents[3]
+
 MAIN = "age1" + "q" * 58
 RECOVERY = "age1" + "p" * 58
 OTHER_KEY = "age1" + "z" * 58
@@ -219,4 +221,23 @@ def test_the_keys_are_exactly_the_main_one_and_the_recovery_one(tmp_path: Path) 
     assert elegibilidad.keys(path) == {MAIN, RECOVERY}
     path.write_text(f"{MAIN}\n", encoding="ascii")
     with pytest.raises(ValueError, match="1 keys"):
+        elegibilidad.keys(path)
+
+
+def test_the_keys_are_read_from_the_file_as_installed() -> None:
+    """E4C4-38: the installed file has a «§» in its first comment; read as ASCII, the
+    eligibility failed on its first run in the server (11 Dec 2026)."""
+    installed = REPO / "deploy" / "etc" / "kbot" / "age-recipients.txt"
+    assert not installed.read_bytes().isascii()
+    found = elegibilidad.keys(installed)
+    assert len(found) == 2
+    assert all(key.startswith("age1") for key in found)
+
+
+def test_comments_are_free_text_but_keys_are_ascii(tmp_path: Path) -> None:
+    path = tmp_path / "age-recipients.txt"
+    path.write_text(f"# clave (02 §13.1)\n{MAIN}\n# recuperación\n{RECOVERY}\n", encoding="utf-8")
+    assert elegibilidad.keys(path) == {MAIN, RECOVERY}
+    path.write_text(f"{MAIN}\n{RECOVERY}ñ\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not ASCII"):
         elegibilidad.keys(path)

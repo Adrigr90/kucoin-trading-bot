@@ -178,6 +178,15 @@ def _cancel(
     return Lote(order, disparador, (event,), dict(consumo), ZERO, cancelled=True)
 
 
+def cancelar_entrada(
+    order: str, position: str, at: datetime, reserved: Decimal, consumo: Consumo
+) -> Lote:
+    """An entry without an admissible book at its ``t_x``: cancelled, and its reservation
+    released in a single ``liberacion`` (02 §7.2.2)."""
+    _positive(reserved, "reserved")
+    return _cancel(order, position, ENTRADA, at, reserved, consumo)
+
+
 def _close_entry(
     order: str,
     position: str,
@@ -462,6 +471,7 @@ __all__ = [
     "LoteError",
     "Nivel",
     "Spot",
+    "cancelar_entrada",
     "clave",
     "disparador_libro",
     "entrada_futuros",

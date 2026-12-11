@@ -47,6 +47,7 @@ LIBROS = SIM / "libros.py"
 ORDEN = SIM / "orden.py"
 POSICION = SIM / "posicion.py"
 ORDENES = SIM / "ordenes.py"
+MOTOR = SIM / "motor.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_tiempos.py",
@@ -57,6 +58,7 @@ FIXED = [
     "tests/unit/sim/test_orden.py",
     "tests/unit/sim/test_ramas.py",
     "tests/unit/sim/test_ordenes.py",
+    "tests/unit/sim/test_motor.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
 
@@ -513,6 +515,32 @@ MUTANTS = (
                 ORDENES,
                 "                and libro.book_id not in usados\n",
                 "                and True\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "6 el stop disparado con el mark",
+        "S24",
+        (
+            Edit(
+                MOTOR,
+                "    disparo = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)\n",
+                "    disparo = disparo_stop(\n"
+                "        [Operacion(m.tau, m.valor, 0, m.t_lib, m.t_lib) for m in mercado.marks]"
+                " + ops,\n"
+                "        t_con0, posicion.direccion, plan.stop,\n"
+                "    )\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "propio: el stop que se dispara aunque el sistema ya sepa la posición cerrada",
+        "S24",
+        (
+            Edit(
+                MOTOR,
+                "run.cierre_t_con is None or run.cierre_t_con > disparo.instante",
+                "True",
             ),
         ),
     ),

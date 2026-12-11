@@ -45,6 +45,7 @@ VENTANAS = SIM / "ventanas.py"
 MARCA = SIM / "marca.py"
 LIBROS = SIM / "libros.py"
 ORDEN = SIM / "orden.py"
+POSICION = SIM / "posicion.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_tiempos.py",
@@ -53,6 +54,7 @@ FIXED = [
     "tests/unit/sim/test_marca.py",
     "tests/unit/sim/test_libros.py",
     "tests/unit/sim/test_orden.py",
+    "tests/unit/sim/test_ramas.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
 
@@ -410,6 +412,60 @@ MUTANTS = (
         "32 una componente de más de B_ramas ramas recortada en vez de quedar sin cota",
         "S20",
         (Edit(ORDEN, "            return None\n", "            return out[:limite]\n"),),
+    ),
+    Mutant(
+        "8 el funding con el signo cambiado",
+        "S21",
+        (
+            Edit(
+                POSICION,
+                "        exact = memory.direction * tasa",
+                "        exact = -memory.direction * tasa",
+            ),
+        ),
+    ),
+    Mutant(
+        "23 el funding sin cuantizar",
+        "S21",
+        (
+            Edit(
+                POSICION, "        return exact, _q18_up(exact)\n", "        return exact, exact\n"
+            ),
+        ),
+    ),
+    Mutant(
+        "23 un importe 0 que deja el T_k pendiente",
+        "S21",
+        (
+            Edit(
+                POSICION,
+                "        return Aplicado(moved, (), (), funding_cero=suceso.instante)\n",
+                "        return Aplicado(posicion, (), (), funding_cero=suceso.instante)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "31 el estado residual sin los márgenes",
+        "S22",
+        (
+            Edit(
+                POSICION,
+                "if a.kind not in _FREE and v != 0),",
+                "if a.kind not in _FREE | {acc.Kind.FUTURES_MARGIN} and v != 0),",
+            ),
+        ),
+    ),
+    Mutant(
+        "31 el estado residual sin las órdenes vivas",
+        "S22",
+        (
+            Edit(
+                POSICION,
+                "    return (*base, memories,"
+                " tuple(sorted(posicion.ordenes, key=lambda o: o.id)))\n",
+                "    return (*base, memories)\n",
+            ),
+        ),
     ),
 )
 

@@ -1,7 +1,8 @@
 """The expectations of a restore by the head of its hot copy (E4C4-31): the current head is
-checked against the installed code, 0004 against its snapshot, which is what Git had at the
-base commit, and any other head is refused. The later roles are tolerated only with their
-own attributes. The restores themselves, with PostgreSQL, are in tests/db/test_restore_heads.py.
+checked against the installed code, 0005 and 0004 against their snapshots, which are what Git
+had at their base commits (F5E1-11), and any other head is refused. The later roles are
+tolerated only with their own attributes. The restores themselves, with PostgreSQL, are in
+tests/db/test_restore_heads.py.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from kbot.restore import executor, pedidos, politica
 REPO = Path(__file__).resolve().parents[3]
 SNAPSHOT = REPO / "sql" / "historico" / "0004"
 BASE = "16ba003"
+# Each older head with the commit where it was the last one.
+BASES = {"0004": "16ba003", "0005": "2694da6"}
 
 
 def _git(*args: str) -> bytes:
@@ -39,15 +42,22 @@ def test_the_current_head_is_the_last_migration() -> None:
     assert politica.CURRENT not in politica.HISTORICAL
 
 
+def test_every_older_head_has_its_base() -> None:
+    assert set(BASES) == set(politica.HISTORICAL)
+
+
+@pytest.mark.parametrize("head", sorted(BASES))
 @pytest.mark.parametrize("name", ["roles.sql", "security_definer_catalog.json"])
-def test_the_snapshot_files_are_those_of_git_at_the_base(name: str) -> None:
-    assert (SNAPSHOT / name).read_bytes() == _git("show", f"{BASE}:sql/{name}")
+def test_the_snapshot_files_are_those_of_git_at_the_base(head: str, name: str) -> None:
+    snapshot = REPO / "sql" / "historico" / head
+    assert (snapshot / name).read_bytes() == _git("show", f"{BASES[head]}:sql/{name}")
 
 
-def test_the_snapshot_policy_is_that_of_the_code_at_the_base(tmp_path: Path) -> None:
+@pytest.mark.parametrize("head", sorted(BASES))
+def test_the_snapshot_policy_is_that_of_the_code_at_the_base(head: str, tmp_path: Path) -> None:
     """Attributes, login roles and the role matrix, read from the code of the base itself."""
     with tarfile.open(
-        fileobj=io.BytesIO(_git("archive", "--format=tar", BASE, "src", "tools"))
+        fileobj=io.BytesIO(_git("archive", "--format=tar", BASES[head], "src", "tools"))
     ) as tar:
         tar.extractall(tmp_path, filter="data")
     probe = (
@@ -72,8 +82,9 @@ def test_the_snapshot_policy_is_that_of_the_code_at_the_base(tmp_path: Path) -> 
             "SYSTEMROOT": "C:\\Windows",
         },
     )
-    snapshot = json.loads((SNAPSHOT / "politica.json").read_text(encoding="utf-8"))
-    assert snapshot["cabeza"] == "0004" and snapshot["base"] == BASE
+    path = REPO / "sql" / "historico" / head / "politica.json"
+    snapshot = json.loads(path.read_text(encoding="utf-8"))
+    assert snapshot["cabeza"] == head and snapshot["base"] == BASES[head]
     assert {k: snapshot[k] for k in ("atributos", "roles_con_login", "permisos")} == json.loads(
         done.stdout
     )
@@ -104,6 +115,21 @@ def test_a_copy_of_0004_has_its_own_and_tolerates_only_the_later_roles() -> None
     assert not any("deletion" in s or "make_eligible" in s for s in signatures)
 
 
+def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
+    """A copy taken before F5-E1b: its roles are those of today, so nothing is tolerated, and
+    neither its matrix nor its catalog knows the ledger or kbot_fn_owner's grants."""
+    snapshot = REPO / "sql" / "historico" / "0005"
+    policy = politica.for_manifest({"versiones": {"alembic": ["0005"]}}, REPO)
+    assert policy.roles_sql == snapshot / "roles.sql"
+    assert policy.catalog_json == snapshot / "security_definer_catalog.json"
+    assert policy.login_roles == LOGIN_ROLES and policy.tolerated == {}
+    assert not any(role == "kbot_fn_owner" for role, _, _, _ in policy.grants)
+    assert not any(target.startswith("ledger.") for _, _, _, target in policy.grants)
+    signatures = {f["signature"] for f in json.loads(policy.catalog_json.read_text("utf-8"))}
+    assert "market.retire_day(date,uuid)" in signatures
+    assert not any(s.startswith("ledger.") for s in signatures)
+
+
 @pytest.mark.parametrize(
     "manifest",
     [
@@ -112,7 +138,7 @@ def test_a_copy_of_0004_has_its_own_and_tolerates_only_the_later_roles() -> None
         {"versiones": {"alembic": []}},
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
-        {"versiones": {"alembic": ["0006"]}},
+        {"versiones": {"alembic": ["0007"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )

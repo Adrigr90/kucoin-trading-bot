@@ -30,6 +30,8 @@ TABLE_PRIVILEGES = [
     "MAINTAIN",
 ]
 SCHEMA_PRIVILEGES = ["USAGE", "CREATE"]
+# The privileges a role can hold on one column without holding them on the table.
+COLUMN_PRIVILEGES = ["SELECT", "INSERT", "UPDATE", "REFERENCES"]
 CHECKED_SCHEMAS = sorted(SCHEMAS | {"public"})
 # Every role that must not own anything, plus the PUBLIC pseudo-role.
 NON_OWNERS = [*LOGIN_ROLES, FUNCTION_OWNER, "public"]
@@ -104,6 +106,30 @@ def table_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[s
         (role, target, priv.upper()) for role, priv, kind, target in allowed if kind == "table"
     }
     return _difference("table privilege", {tuple(row) for row in granted}, expected)
+
+
+def column_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[str]:
+    """The privileges held on a column but not on its table (F5-E1b, 02 §5.8.6): only those of
+    the matrix, today the UPDATE of one column that SELECT ... FOR UPDATE needs. A privilege
+    on the whole table is the table check's to see."""
+    granted = conn.execute(
+        f"""
+        SELECT who.name, c.oid::regclass::text || '.' || a.attname, p.privilege
+        FROM unnest(%s::text[]) AS who(name)
+        CROSS JOIN pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+        CROSS JOIN unnest(%s::text[]) AS p(privilege)
+        WHERE n.nspname = ANY(%s) AND c.relkind IN {RELKINDS}
+          AND has_column_privilege(who.name, c.oid, a.attnum, p.privilege)
+          AND NOT has_table_privilege(who.name, c.oid, p.privilege)
+        """,  # noqa: S608 - a constant list of relation kinds
+        (_checked(conn), COLUMN_PRIVILEGES, CHECKED_SCHEMAS),
+    ).fetchall()
+    expected = {
+        (role, target, priv.upper()) for role, priv, kind, target in allowed if kind == "column"
+    }
+    return _difference("column privilege", {tuple(row) for row in granted}, expected)
 
 
 def schema_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[str]:
@@ -214,6 +240,7 @@ def problems(
     return [
         *membership_problems(conn),
         *table_problems(conn, allowed),
+        *column_problems(conn, allowed),
         *schema_problems(conn, allowed),
         *function_problems(conn, allowed),
         *database_problems(conn, login_roles),

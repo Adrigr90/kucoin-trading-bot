@@ -15,7 +15,8 @@ import psycopg
 import pytest
 
 from kbot.db.roles import BACKUP, DATABASE, FUNCTION_OWNER, LOGIN_ROLES, OWNER, SCHEMAS
-from tools.grant_policy import ALLOWED_GRANTS
+from kbot.ops import privileges
+from tools.grant_policy import ALLOWED_GRANTS, LOCK_COLUMN
 from tools.grant_policy import SCHEMA as SCHEMA_KIND
 from tools.grant_policy import TABLE as TABLE_KIND
 
@@ -92,6 +93,33 @@ def test_effective_table_privileges(admin: psycopg.Connection) -> None:
     expected = {(BACKUP, relation, "SELECT") for relation in relations}
     expected |= MATRIX_TABLE_PRIVILEGES
     assert set(granted) == expected
+
+
+def test_effective_column_privileges(admin: psycopg.Connection) -> None:
+    """F5-E1b (02 §5.8.6): the only privilege on a column without its table is the UPDATE of
+    the paper accounts that kbot_fn_owner needs for SELECT ... FOR UPDATE."""
+    granted = admin.execute(
+        """
+        SELECT who.name, c.oid::regclass::text || '.' || a.attname, p.privilege
+        FROM unnest(%s::text[]) AS who(name)
+        CROSS JOIN pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+        CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p(privilege)
+        WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND has_column_privilege(who.name, c.oid, a.attnum, p.privilege)
+          AND NOT has_table_privilege(who.name, c.oid, p.privilege)
+        """,
+        (NON_OWNERS, CHECKED_SCHEMAS),
+    ).fetchall()
+    assert set(granted) == {(FUNCTION_OWNER, LOCK_COLUMN, "UPDATE")}
+    assert privileges.column_problems(admin, []) != []
+    assert (
+        privileges.column_problems(
+            admin, [(g.role, g.privilege, g.kind, g.target) for g in ALLOWED_GRANTS]
+        )
+        == []
+    )
 
 
 def test_effective_schema_privileges(admin: psycopg.Connection) -> None:

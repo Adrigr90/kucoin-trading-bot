@@ -26,9 +26,10 @@ from kbot.ops import pgcheck, privileges
 
 # The head of the installed code. A new migration must say here how its copies are checked
 # (the test of this module compares it with the last migration).
-CURRENT = "0005"
-# The older heads that the retained copies can still have, each with its snapshot.
-HISTORICAL = ("0004",)
+CURRENT = "0006"
+# The older heads that the retained copies can still have, each with its snapshot: 0005 since
+# F5-E1b (F5E1-11), and 0004 while a copy of it is kept.
+HISTORICAL = ("0005", "0004")
 
 Attributes = dict[str, tuple[bool, int, list[str]]]
 

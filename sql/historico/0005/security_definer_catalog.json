@@ -1,0 +1,112 @@
+[
+  {
+    "signature": "market.authorize_day_copy_deletion(text,date,text[],text[],uuid[],bigint)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "bd41d42e3e88af5d21dc3f0b5f43178b4c5b134d1877e630a166be66d1e5d829"
+  },
+  {
+    "signature": "market.begin_backup_copy(text)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "bdf7f803aa7f4884082c9cb4dc20ce7daf4175368ca8a521f98065077dad81c5"
+  },
+  {
+    "signature": "market.end_backup_copy(bigint,text,text[])",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "344f4b3837575c35e2d6956fc94a53bb36d362d2566088c5b6de79ffdcbebd0b"
+  },
+  {
+    "signature": "market.end_day_copy_deletion(bigint,text)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "3bf0db779ff28869283f3cebc1b3eb065bfc4c069b25de4f1a3210741a2a2e19"
+  },
+  {
+    "signature": "market.make_eligible(uuid,text,text)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "4e1e39e25115572fa36d4ab9de9e4c9e2465697d6ad7cf99195d41b620e83763"
+  },
+  {
+    "signature": "market.object_has_deletion_intent(text,text)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "999cc95e47e19658169a38d5f57ec37fd100585ad04bb1878a21598f455bc9e6"
+  },
+  {
+    "signature": "market.pending_day_copy_deletions(text)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "676d7f22596543a72bda56ca35652fb21b8fcc12debaaa368fc826783ed5c6ad"
+  },
+  {
+    "signature": "market.prepare_partitions()",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "bd0b01c364847275fac4cd87fb9e39be0fbedaa716abeaf6a581ad21d0c167e2"
+  },
+  {
+    "signature": "market.require_proof()",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "c39ae81dac4ee433aedc72a58c0050c82253d8b392718a673052c57e63611ed5"
+  },
+  {
+    "signature": "market.retire_day(date,uuid)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "6e8764387da2a0a0d99700e0b033b12d408432c5003c8fad799e4661d7aa49ea"
+  },
+  {
+    "signature": "market.seal_day(date)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "73afd6f22e757123330c08f85732933e96ffae85ebb67afd94727c378f5d6f27"
+  }
+]

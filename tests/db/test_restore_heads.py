@@ -1,4 +1,5 @@
-"""E4C4-31 with PostgreSQL: the copies of before 0005 still restore after the update.
+"""E4C4-31 and F5E1-11 with PostgreSQL: the copies of before 0005 and of 0005 still restore
+after the update.
 
 A cluster "of then" gets the roles and the migrations of Git at the base commit (head 0004),
 and the code of then takes its hot copy; ``pg_dumpall`` takes its global objects. The
@@ -7,6 +8,10 @@ that the installation leaves (those of the cluster of the CI, with the later rol
 copy of the current head restores with the latter. An extra privilege in the hot copy, a
 later role with other attributes or a membership, and global objects older than the hot copy
 stop the restore: no check becomes a warning.
+
+The same for head 0005 (base 2694da6, before the ledger), and the copy of the current head
+carries a booked ledger: once restored, its reconciliation is consistent, a request sent again
+gives its group without a duplicate, and nothing is appended to a committed event (F5E1-14).
 """
 
 from __future__ import annotations
@@ -18,18 +23,23 @@ import os
 import subprocess
 import sys
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from kbot.backup import local
+from kbot.ledger.db import reconciliar_cuenta, stored_events
 from kbot.restore import executor, politica, steps
 from kbot.restore.cluster import BINDIR, Cluster
+from tests.db.test_ledger import POSTINGS, book, counts
 from tests.db.test_restore import _identity, _tool
+from tests.unit.ledger.escenarios import SEQUENCES
 
 pytestmark = pytest.mark.skipif(
     not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18"
@@ -37,6 +47,7 @@ pytestmark = pytest.mark.skipif(
 
 REPO = Path(__file__).resolve().parents[2]
 BASE = "16ba003"
+BASE_0005 = "2694da6"
 NOW = datetime(2026, 12, 1, 10, 40, tzinfo=UTC)
 THEN_PORT = 5481
 
@@ -144,9 +155,12 @@ def _head(copy: Copy) -> list[str]:
     return list(manifest["versiones"]["alembic"])
 
 
-@pytest.fixture(scope="module")
-def then(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
-    root = tmp_path_factory.mktemp("cabeza-0004")
+def _then(
+    tmp_path_factory: pytest.TempPathFactory, base: str, head: str, port: int
+) -> Iterator[Then]:
+    """A cluster of then: the roles and migrations of Git at ``base``, its hot copy taken by
+    the code of then, and its global objects."""
+    root = tmp_path_factory.mktemp(f"cabeza-{head}")
     code = root / "codigo"
     archive = subprocess.run(
         [
@@ -155,7 +169,7 @@ def then(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
             str(REPO),
             "archive",
             "--format=tar",
-            BASE,
+            base,
             "src",
             "tools",
             "migrations",
@@ -168,7 +182,7 @@ def then(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(code, filter="data")
     # Production of then: its bootstrap superuser is postgres, and roles.sql runs as it.
-    cluster = Cluster(root=root / "produccion", superuser="postgres", port=THEN_PORT)
+    cluster = Cluster(root=root / "produccion", superuser="postgres", port=port)
     cluster.root.mkdir()
     identity, recipients = _identity(root)
     try:
@@ -187,19 +201,19 @@ def then(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
             env={
                 **made.env(),
                 "KBOT_DB_ADMIN_URL": f"postgresql+psycopg://postgres@/kbot?host={cluster.socket}",
-                "PGPORT": str(THEN_PORT),
+                "PGPORT": str(port),
             },
         )
         assert migrated.returncode == 0, migrated.stderr[-3000:]
         made.hot = made.hot_copy("caliente")
-        assert _head(made.hot) == ["0004"]
-        made.globals_sql = root / "globales-0004.sql"
+        assert _head(made.hot) == [head]
+        made.globals_sql = root / f"globales-{head}.sql"
         subprocess.run(
             [
                 str(BINDIR / "pg_dumpall"),
                 "--globals-only",
                 f"--host={cluster.socket}",
-                f"--port={THEN_PORT}",
+                f"--port={port}",
                 "--username=postgres",
                 f"--file={made.globals_sql}",
             ],
@@ -207,10 +221,21 @@ def then(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
             capture_output=True,
         )
         text = made.globals_sql.read_text(encoding="utf-8")
-        assert "CREATE ROLE kbot_backup;" in text and "kbot_retire" not in text
+        assert "CREATE ROLE kbot_backup;" in text
+        assert ("CREATE ROLE kbot_retire;" in text) == (head != "0004")
         yield made
     finally:
         cluster.destroy()
+
+
+@pytest.fixture(scope="module")
+def then(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
+    yield from _then(tmp_path_factory, BASE, "0004", THEN_PORT)
+
+
+@pytest.fixture(scope="module")
+def then_0005(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
+    yield from _then(tmp_path_factory, BASE_0005, "0005", 5488)
 
 
 @pytest.fixture(scope="module")
@@ -238,6 +263,9 @@ def installed_globals(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> 
 def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
     root = tmp_path_factory.mktemp("caliente-actual")
     identity, recipients = _identity(root)
+    with psycopg.connect(f"host={pghost} dbname=kbot user=postgres", autocommit=True) as conn:
+        for name, build in SEQUENCES.items():
+            book(conn, build(f"copia-{name}-{os.getpid()}"))
     copies = root / "copias"
     copies.mkdir()
     copy = local.hot_copy(
@@ -253,8 +281,15 @@ def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
     return made
 
 
-def _restore(tmp_path: Path, port: int, hot: Copy, globals_sql: Path) -> dict[str, Any]:
-    """The integral restore of ``root``'s plan, with the expectations it chooses."""
+def _restore(
+    tmp_path: Path,
+    port: int,
+    hot: Copy,
+    globals_sql: Path,
+    check: Callable[[psycopg.Connection], None] | None = None,
+) -> dict[str, Any]:
+    """The integral restore of ``root``'s plan, with the expectations it chooses; ``check``
+    runs on the restored cluster, started again, before it is removed."""
     plan = {
         "tipo": "integral",
         "muestra": False,
@@ -270,7 +305,12 @@ def _restore(tmp_path: Path, port: int, hot: Copy, globals_sql: Path) -> dict[st
     work.mkdir()
     cluster = Cluster(root=root, superuser=getpass.getuser(), port=port)
     try:
-        return steps.run(cluster, inputs, work, floor=0)
+        result = steps.run(cluster, inputs, work, floor=0)
+        if check is not None and result.get("estado") == "completa":
+            cluster.start()
+            with psycopg.connect(cluster.dsn("kbot"), autocommit=True) as conn:
+                check(conn)
+        return result
     finally:
         cluster.destroy()
 
@@ -293,10 +333,64 @@ def test_a_hot_copy_of_0004_restores_with_the_global_objects_of_after_the_update
     _complete(_restore(tmp_path, 5483, then.hot, installed_globals))
 
 
+def _the_ledger_survives(conn: psycopg.Connection) -> None:
+    """F5E1-11 and F5E1-14 on the restored cluster."""
+    rows = conn.execute("SELECT DISTINCT paper_account_id FROM ledger.events").fetchall()
+    papers = sorted(row[0] for row in rows)
+    assert len(papers) >= len(SEQUENCES)
+    for paper in papers:
+        result = reconciliar_cuenta(conn, paper)
+        assert result.consistente, (paper, result)
+    paper = papers[-1]
+    group = stored_events(conn, paper)[0]  # the opening: its accounts are never closed
+    before = counts(conn, paper)
+    again = conn.execute("SELECT ledger.post_event(%s, %s)", (paper, Jsonb(group))).fetchone()
+    assert again is not None and again[0] == group
+    assert counts(conn, paper) == before
+    with pytest.raises(psycopg.errors.RaiseException, match="ledger: "), conn.transaction():
+        conn.execute("SET LOCAL ROLE kbot_fn_owner")
+        conn.execute(POSTINGS, (group["event_id"], 0, 50, group["event_id"], 0))
+    assert counts(conn, paper) == before
+
+    # F5E1B-03: a capital changed as a corruption would is found after the restore too
+    def shift(delta: int) -> None:
+        with conn.transaction():
+            conn.execute("SET LOCAL session_replication_role = replica")
+            conn.execute(
+                "UPDATE trading.paper_accounts SET capital = capital + %s"
+                " WHERE paper_account_id = %s",
+                (delta, paper),
+            )
+
+    shift(1)
+    try:
+        changed = reconciliar_cuenta(conn, paper)
+    finally:
+        shift(-1)
+    assert (changed.consistente, changed.event_id, changed.ordinal) == (
+        False,
+        group["event_id"],
+        0,
+    ), changed
+    assert reconciliar_cuenta(conn, paper).consistente
+
+
 def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_installed(
     current_hot: Copy, installed_globals: Path, tmp_path: Path
 ) -> None:
-    _complete(_restore(tmp_path, 5484, current_hot, installed_globals))
+    _complete(_restore(tmp_path, 5484, current_hot, installed_globals, _the_ledger_survives))
+
+
+def test_a_hot_copy_of_0005_restores_with_its_own_global_objects(
+    then_0005: Then, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5489, then_0005.hot, then_0005.globals_sql))
+
+
+def test_a_hot_copy_of_0005_restores_with_the_global_objects_installed(
+    then_0005: Then, installed_globals: Path, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5490, then_0005.hot, installed_globals))
 
 
 def test_global_objects_older_than_the_hot_copy_are_said_as_such(

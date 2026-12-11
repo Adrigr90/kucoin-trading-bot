@@ -1009,6 +1009,8 @@ STORED_SHAPES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "fee.at número": lambda q: _with_fee_at(q, 42),
     "fee.at objeto": lambda q: _with_fee_at(q, {}),
     "fee.at null": lambda q: _with_fee_at(q, None),
+    # a TypeError of the replay (an unhashable kind of event), not of the shape of a field
+    "event lista": lambda q: {**q, "event": [q["event"]]},
 }
 
 

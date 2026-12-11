@@ -44,9 +44,13 @@ def test_the_minute_convention_takes_whole_minutes_in_their_order() -> None:
     a = Suceso("a", at(70), canal="mark")
     b = Suceso("b", at(10), canal="last")
     assert orden_directo(a, b, DELTA) == 1, "S20 | distinct whole minutes are ordered"
-    edge = Suceso("e", at(59.5), canal="mark")
-    later = Suceso("l", at(130), canal="last")
-    assert orden_directo(edge, later, DELTA) is None, "S20 | a widened instant across a minute"
+    edge = Suceso("e", at(59.5), canal="mark")  # touches minutes 0 and 1
+    assert orden_directo(edge, Suceso("n", at(90), canal="last"), DELTA) is None, (
+        "S20 | an instant across a minute competes with the minutes it touches"
+    )
+    assert orden_directo(edge, Suceso("l", at(130), canal="last"), DELTA) == -1, (
+        "S20 | and is ordered with the minutes it does not touch"
+    )
 
 
 def test_the_causal_order_is_never_broken() -> None:
@@ -57,12 +61,13 @@ def test_the_causal_order_is_never_broken() -> None:
 
 
 def test_the_known_orders_are_closed_transitively() -> None:
-    entry = Suceso("entrada", at(119.5))  # across two minutes: no convention with anyone
-    exit_ = Suceso("salida", at(125), antes=frozenset({"entrada"}))
-    funding = Suceso("T1", at(185))
-    after = cierre([entry, exit_, funding], DELTA)
-    assert after["entrada"] == {"salida", "T1"}, "S20 | the closure orders the entry first"
-    assert componentes([entry, exit_, funding], DELTA) == [], "S20 | nothing competes"
+    entry = Suceso("entrada", at(70))
+    first = Suceso("op1", at(75), canal="last", secuencia=1, antes=frozenset({"entrada"}))
+    second = Suceso("op2", at(80), canal="last", secuencia=2)
+    assert orden_directo(entry, second, DELTA) is None, "S20 | no rule orders them directly"
+    after = cierre([entry, first, second], DELTA)
+    assert after["entrada"] == {"op1", "op2"}, "S20 | the closure orders the entry first"
+    assert componentes([entry, first, second], DELTA) == [], "S20 | nothing competes"
 
 
 def test_three_events_that_compete_have_six_branches_and_known_orders_remove_some() -> None:
@@ -138,10 +143,10 @@ def test_inconsistent_orders_are_refused() -> None:
 EXAMPLES = int(os.environ.get("KBOT_SIM_EXAMPLES", "300"))
 
 
-def _whole_minute(moment: datetime) -> int | None:
+def _minutes(moment: datetime) -> tuple[int, int]:
     lo = int((moment - DELTA - T0).total_seconds() // 60)
     hi = int((moment + DELTA - T0).total_seconds() // 60)
-    return lo if lo == hi else None
+    return lo, hi
 
 
 def _rules(a: Suceso, b: Suceso) -> set[bool]:
@@ -154,9 +159,9 @@ def _rules(a: Suceso, b: Suceso) -> set[bool]:
     same = a.canal is not None and a.canal == b.canal
     if same and a.secuencia is not None and b.secuencia is not None:
         out.add(a.secuencia < b.secuencia)
-    ma, mb = _whole_minute(a.instante), _whole_minute(b.instante)
-    if ma is not None and mb is not None and ma != mb:
-        out.add(ma < mb)
+    (a_lo, a_hi), (b_lo, b_hi) = _minutes(a.instante), _minutes(b.instante)
+    if a_hi < b_lo or b_hi < a_lo:
+        out.add(a_hi < b_lo)
     return out
 
 

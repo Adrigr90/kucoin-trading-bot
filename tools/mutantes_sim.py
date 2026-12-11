@@ -399,12 +399,26 @@ MUTANTS = (
         (
             Edit(
                 ORDEN,
-                "    ma, mb = _minute_of_widened(a.instante, delta),"
-                " _minute_of_widened(b.instante, delta)\n"
-                "    if ma is not None and mb is not None and ma != mb:\n"
-                "        verdicts.add(-1 if ma < mb else 1)\n",
+                "    if a_hi < b_lo:\n        verdicts.add(-1)\n"
+                "    elif b_hi < a_lo:\n        verdicts.add(1)\n",
                 "    if abs(a.instante - b.instante) > 2 * delta:\n"
                 "        verdicts.add(-1 if a.instante < b.instante else 1)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "propio: un instante que cruza el minuto, sin orden con nadie",
+        "S20",
+        (
+            Edit(
+                ORDEN,
+                "    if a_hi < b_lo:\n",
+                "    if a_hi < b_lo and a_lo == a_hi and b_lo == b_hi:\n",
+            ),
+            Edit(
+                ORDEN,
+                "    elif b_hi < a_lo:\n",
+                "    elif b_hi < a_lo and a_lo == a_hi and b_lo == b_hi:\n",
             ),
         ),
     ),

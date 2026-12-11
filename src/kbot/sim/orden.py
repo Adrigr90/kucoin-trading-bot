@@ -5,7 +5,9 @@ The order of two events is known only:
 * in one channel with a continuous sequence, by the sequence (a ``secuencia`` is given only
   when it is continuous);
 * by the convention of §7.1, declared and not proved: two events whose instants, widened by
-  ±δ, fall whole in different minutes are taken in the order of their minutes;
+  ±δ, fall in different minutes are taken in the order of their minutes. An instant whose
+  widening crosses a minute touches two minutes; it is ordered by minutes with another event
+  only if every minute it touches comes before (or after) every minute the other touches;
 * by the causal order, which no branch breaks (``antes``: the events that come first).
 
 The order between different channels with the four conditions of §3.6 is never available
@@ -41,9 +43,9 @@ def _minute(moment: datetime) -> datetime:
     return moment.replace(second=0, microsecond=0)
 
 
-def _minute_of_widened(moment: datetime, delta: timedelta) -> datetime | None:
-    lo, hi = _minute(moment - delta), _minute(moment + delta)
-    return lo if lo == hi else None
+def _minutes_of_widened(moment: datetime, delta: timedelta) -> tuple[datetime, datetime]:
+    """The first and the last minute that the instant, widened by ±δ, touches."""
+    return _minute(moment - delta), _minute(moment + delta)
 
 
 def orden_directo(a: Suceso, b: Suceso, delta: timedelta) -> int | None:
@@ -59,9 +61,14 @@ def orden_directo(a: Suceso, b: Suceso, delta: timedelta) -> int | None:
         if a.secuencia == b.secuencia:
             raise OrdenError(f"{a.id} and {b.id} share a sequence number")
         verdicts.add(-1 if a.secuencia < b.secuencia else 1)  # type: ignore[operator]
-    ma, mb = _minute_of_widened(a.instante, delta), _minute_of_widened(b.instante, delta)
-    if ma is not None and mb is not None and ma != mb:
-        verdicts.add(-1 if ma < mb else 1)
+    (a_lo, a_hi), (b_lo, b_hi) = (
+        _minutes_of_widened(a.instante, delta),
+        _minutes_of_widened(b.instante, delta),
+    )
+    if a_hi < b_lo:
+        verdicts.add(-1)
+    elif b_hi < a_lo:
+        verdicts.add(1)
     if len(verdicts) > 1:
         raise OrdenError(f"the known orders of {a.id} and {b.id} contradict each other")
     return verdicts.pop() if verdicts else None

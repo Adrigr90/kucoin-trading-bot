@@ -9,6 +9,7 @@ from decimal import Decimal as D
 import pytest
 
 from kbot.ledger import accounts as acc
+from kbot.ledger.book import LedgerError
 from kbot.ledger.entries import Template
 from kbot.ledger.events import (
     CierreFutures,
@@ -37,6 +38,7 @@ from kbot.sim.lote import (
 )
 from tests.unit.ledger.escenarios import Libro as Cuenta
 from tests.unit.ledger.escenarios import day
+from tests.unit.sim.reglas import rechaza
 
 AT = day(0)
 FEE = Comision(D("0.001"), "conjunto:prueba")
@@ -55,7 +57,14 @@ def book(
 
 
 def apply(cuenta: Cuenta, lote) -> list:
-    return [cuenta.post(event) for event in lote.events]
+    """The lot posted to the ledger; a refusal is a broken rule (S5), not a harness error."""
+    records = []
+    for event in lote.events:
+        try:
+            records.append(cuenta.post(event))
+        except LedgerError as error:
+            raise AssertionError(f"S5 | el ledger rechaza el lote: {error}") from error
+    return records
 
 
 def bought(prefix: str, reserved: str, lote) -> Cuenta:
@@ -70,20 +79,23 @@ def bought(prefix: str, reserved: str, lote) -> Cuenta:
 
 def test_each_event_has_its_own_key() -> None:
     lote = entrada_spot(
-        "o1", "p", 1, AT, book(asks=[("100", "1"), ("101", "2")]), {}, BTC, D("2"), D("202"), FEE
+        "o1", "p", AT, book(asks=[("100", "1"), ("101", "2")]), {}, BTC, D("2"), D("202"), FEE
     )
     keys = [event.key for event in lote.events]
-    assert keys == ["o1:1:1", "o1:1:2", "o1:1:3"]
-    assert len({(event.name, event.key) for event in lote.events}) == len(keys)
-    with pytest.raises(LoteError):
-        clave("o1", 0, 1)
+    assert keys == ["o1:entrada:1", "o1:entrada:2", "o1:entrada:3"], (
+        "S1 | each event has its own key"
+    )
+    assert len({(event.name, event.key) for event in lote.events}) == len(keys), (
+        "S1 | each event has its own key"
+    )
+    with rechaza("S1", LoteError):
+        clave("o1", "", 1)
 
 
 def test_the_same_inputs_rebuild_the_same_lot() -> None:
     args = (
         "o1",
         "p",
-        1,
         AT,
         book(asks=[("100", "1"), ("101", "2")]),
         {},
@@ -92,7 +104,31 @@ def test_the_same_inputs_rebuild_the_same_lot() -> None:
         D("202"),
         FEE,
     )
-    assert entrada_spot(*args) == entrada_spot(*args)
+    assert entrada_spot(*args) == entrada_spot(*args), "S8 | the same inputs rebuild the same lot"
+
+
+def test_a_retry_rebuilds_the_same_keys_and_a_new_book_is_a_new_attempt() -> None:
+    """The residual of F5E2-04: the attempt is its trigger, the book, never a counter."""
+    libro = book(bids=[("100", "10")])
+    first = salida_spot("x1", "p", AT, libro, {}, BTC, D("30"), FEE)
+    # A lost response: the retry, from the same durable inputs, is the same request.
+    retry = salida_spot("x1", "p", AT, libro, {}, BTC, D("30"), FEE)
+    assert [e.key for e in retry.events] == [e.key for e in first.events] == ["x1:libro:C1:1"], (
+        "S1 | a retry rebuilds the same keys"
+    )
+    assert retry == first, "S1 | a retry rebuilds the same lot"
+    # Once booked, the same book gives nothing more, and a new book is a new trigger.
+    again = salida_spot("x1", "p", AT, libro, first.consumo, BTC, D("20"), FEE)
+    assert again.events == (), "S1 | the same book never acts twice"
+    renewed = salida_spot(
+        "x1", "p", AT, book(bids=[("99", "25")], c="C2"), first.consumo, BTC, D("20"), FEE
+    )
+    assert {e.key for e in renewed.events} == {"x1:libro:C2:1"}, "S1 | a new book, a new attempt"
+    for wrong in ("", "intento:2", "libro:", "libro:C 1", "2"):
+        with rechaza("S1", LoteError):
+            clave("x1", wrong, 1)
+    with rechaza("S1", LoteError):
+        clave("x:1", "entrada", 1)
 
 
 # Spot entries ---------------------------------------------------------------------------------
@@ -100,51 +136,69 @@ def test_the_same_inputs_rebuild_the_same_lot() -> None:
 
 def test_a_two_level_entry_releases_what_it_did_not_spend() -> None:
     lote = entrada_spot(
-        "o1", "p", 1, AT, book(asks=[("100", "1"), ("101", "2")]), {}, BTC, D("2"), D("202"), FEE
+        "o1", "p", AT, book(asks=[("100", "1"), ("101", "2")]), {}, BTC, D("2"), D("202"), FEE
     )
     buys = [e for e in lote.events if isinstance(e, CompraSpot)]
     assert [(e.q, e.price, e.final) for e in buys] == [
         (D("1"), D("100"), False),
         (D("1"), D("101"), False),
-    ]
-    assert lote.events[-1] == Liberacion(AT, "o1:1:3", "o1", "p", D("1"), True)
+    ], "S3 | a two level entry releases what it did not spend"
+    assert lote.events[-1] == Liberacion(AT, "o1:entrada:3", "o1", "p", D("1"), True), (
+        "S3 | a two level entry releases what it did not spend"
+    )
     cuenta = bought("e2", "202", lote)
-    assert cuenta.book.balance(acc.spot_qty("BTC", "p")) == D("2") - D("0.002")
-    assert acc.reserved("o1") in cuenta.book.closed
+    assert cuenta.book.balance(acc.spot_qty("BTC", "p")) == D("2") - D("0.002"), (
+        "S3 | a two level entry releases what it did not spend"
+    )
+    assert acc.reserved("o1") in cuenta.book.closed, (
+        "S3 | a two level entry releases what it did not spend"
+    )
 
 
 def test_an_entry_never_grows_with_a_better_price() -> None:
-    lote = entrada_spot("o1", "p", 1, AT, book(asks=[("50", "10")]), {}, BTC, D("2"), D("200"), FEE)
-    assert lote.taken == D("2")
-    assert lote.events[-1] == Liberacion(AT, "o1:1:2", "o1", "p", D("100"), True)
+    lote = entrada_spot("o1", "p", AT, book(asks=[("50", "10")]), {}, BTC, D("2"), D("200"), FEE)
+    assert lote.taken == D("2"), "S2 | an entry never grows with a better price"
+    assert lote.events[-1] == Liberacion(AT, "o1:entrada:2", "o1", "p", D("100"), True), (
+        "S2 | an entry never grows with a better price"
+    )
 
 
 def test_a_partial_entry_by_depth_cancels_the_rest_in_the_same_lot() -> None:
-    lote = entrada_spot(
-        "o1", "p", 1, AT, book(asks=[("100", "0.5")]), {}, BTC, D("2"), D("200"), FEE
+    lote = entrada_spot("o1", "p", AT, book(asks=[("100", "0.5")]), {}, BTC, D("2"), D("200"), FEE)
+    assert lote.taken == D("0.5") and not lote.cancelled, (
+        "S3 | a partial entry by depth cancels the rest in the same lot"
     )
-    assert lote.taken == D("0.5") and not lote.cancelled
     cuenta = bought("dp", "200", lote)
-    assert cuenta.book.balance(acc.CASH_FREE) == D("10000") - D("50")
+    assert cuenta.book.balance(acc.CASH_FREE) == D("10000") - D("50"), (
+        "S3 | a partial entry by depth cancels the rest in the same lot"
+    )
 
 
 def test_an_entry_that_no_longer_fits_its_minimum_is_cancelled() -> None:
     expensive = Spot("BTC", D("0.01"), D("0.5"), D("0.1"))
     lote = entrada_spot(
-        "o1", "p", 1, AT, book(asks=[("1000", "5")]), {}, expensive, D("2"), D("200"), FEE
+        "o1", "p", AT, book(asks=[("1000", "5")]), {}, expensive, D("2"), D("200"), FEE
     )
-    assert lote.cancelled and lote.taken == 0
-    assert lote.events == (Liberacion(AT, "o1:1:1", "o1", "p", D("200"), True),)
+    assert lote.cancelled and lote.taken == 0, (
+        "S3 | an entry that no longer fits its minimum is cancelled"
+    )
+    assert lote.events == (Liberacion(AT, "o1:entrada:1", "o1", "p", D("200"), True),), (
+        "S3 | an entry that no longer fits its minimum is cancelled"
+    )
     bought("cancel", "200", lote)
 
 
 def test_an_entry_whose_last_level_fits_exactly_uses_the_whole_reservation() -> None:
     lote = entrada_spot(
-        "o1", "p", 1, AT, book(asks=[("100", "1"), ("101", "1")]), {}, BTC, D("2"), D("201"), NO_FEE
+        "o1", "p", AT, book(asks=[("100", "1"), ("101", "1")]), {}, BTC, D("2"), D("201"), NO_FEE
     )
-    assert isinstance(lote.events[-1], CompraSpot) and lote.events[-1].final
+    assert isinstance(lote.events[-1], CompraSpot) and lote.events[-1].final, (
+        "S3 | an entry whose last level fits exactly uses the whole reservation"
+    )
     cuenta = bought("exacta", "201", lote)
-    assert acc.reserved("o1") in cuenta.book.closed
+    assert acc.reserved("o1") in cuenta.book.closed, (
+        "S3 | an entry whose last level fits exactly uses the whole reservation"
+    )
 
 
 # Futures entries ------------------------------------------------------------------------------
@@ -154,14 +208,20 @@ def test_the_margin_is_the_notional_the_ledger_keeps() -> None:
     """The review's case: n = 1, m = 0.1, price 1.000000000000000001: a margin of 0.1."""
     fut = Futuros("AUSDTM", D("0.1"))
     lote = entrada_futuros(
-        "o1", "p", 1, AT, book(asks=[("1.000000000000000001", "5")]), {}, fut, 1, 1, D("1"), FEE
+        "o1", "p", AT, book(asks=[("1.000000000000000001", "5")]), {}, fut, 1, 1, D("1"), FEE
     )
     margin = lote.events[0]
-    assert isinstance(margin, MargenFutures)
-    assert margin.margin == D("0.1") and margin.fee.amount == D("0.000100000000000001")
+    assert isinstance(margin, MargenFutures), "S3 | the margin is the notional the ledger keeps"
+    assert margin.margin == D("0.1") and margin.fee.amount == D("0.000100000000000001"), (
+        "S3 | the margin is the notional the ledger keeps"
+    )
     cuenta = bought("m", "1", lote)
-    assert cuenta.book.balance(acc.margin("p")) == D("0.1")
-    assert cuenta.book.futures["p"].notional == D("0.1")
+    assert cuenta.book.balance(acc.margin("p")) == D("0.1"), (
+        "S3 | the margin is the notional the ledger keeps"
+    )
+    assert cuenta.book.futures["p"].notional == D("0.1"), (
+        "S3 | the margin is the notional the ledger keeps"
+    )
 
 
 @pytest.mark.parametrize("direction", [1, -1])
@@ -178,9 +238,11 @@ def test_a_futures_entry_fits_its_reservation_to_the_unit(direction: int) -> Non
         (D(n) * D("0.001") * D(p) * (1 + D("0.001")) for n, p in (("2", "60000"), ("1", other))),
         D(0),
     )
-    lote = entrada_futuros("o1", "p", 1, AT, book(**side), {}, fut, direction, 10, exact, FEE)
-    assert [e.contracts for e in lote.events if isinstance(e, MargenFutures)] == [2, 1]
-    assert lote.events[-1].final
+    lote = entrada_futuros("o1", "p", AT, book(**side), {}, fut, direction, 10, exact, FEE)
+    assert [e.contracts for e in lote.events if isinstance(e, MargenFutures)] == [2, 1], (
+        "S6 | a futures entry fits its reservation to the unit"
+    )
+    assert lote.events[-1].final, "S6 | a futures entry fits its reservation to the unit"
     bought(f"f{direction}", str(exact), lote)
 
 
@@ -189,12 +251,15 @@ def test_a_futures_entry_fits_its_reservation_to_the_unit(direction: int) -> Non
 
 def test_the_threshold_and_what_is_tradeable() -> None:
     eth = Spot("ETH", D("0.01"), D("0.001"), D("0"))
-    assert umbral(eth, D("1000")) == D("0.01")
-    assert negociable(D("0.999"), eth, D("1000")) == D("0.99")
-    assert negociable(D("0.00999"), eth, D("1000")) == 0
+    assert umbral(eth, D("1000")) == D("0.01"), "S7 | the threshold and what is tradeable"
+    assert negociable(D("0.999"), eth, D("1000")) == D("0.99"), (
+        "S7 | the threshold and what is tradeable"
+    )
+    assert negociable(D("0.00999"), eth, D("1000")) == 0, "S7 | the threshold and what is tradeable"
     funds = Spot("X", D("1"), D("1"), D("10"))
-    assert umbral(funds, D("3")) == D("4")  # 4 * 3 >= 10
-    assert negociable(D("3.5"), funds, D("3")) == 0
+    # 4 * 3 >= 10
+    assert umbral(funds, D("3")) == D("4"), "S7 | the threshold and what is tradeable"
+    assert negociable(D("3.5"), funds, D("3")) == 0, "S7 | the threshold and what is tradeable"
 
 
 def test_an_exit_sells_what_is_tradeable_and_the_rest_goes_to_dust() -> None:
@@ -203,17 +268,23 @@ def test_an_exit_sells_what_is_tradeable_and_the_rest_goes_to_dust() -> None:
     cuenta = Cuenta("dust")
     cuenta.post(Reserva(AT, "r", "o0", "p", D("999")))
     cuenta.post(CompraSpot(AT, "c", "o0", "p", "ETH", D("0.999"), D("1000"), None, True))
-    lote = salida_spot("x1", "p", 1, AT, book(bids=[("1000", "10")]), {}, eth, D("0.999"), FEE)
+    lote = salida_spot("x1", "p", AT, book(bids=[("1000", "10")]), {}, eth, D("0.999"), FEE)
     (sale,) = lote.events
-    assert isinstance(sale, VentaSpot) and sale.q == D("0.99") and sale.min_base == D("0.01")
+    assert isinstance(sale, VentaSpot) and sale.q == D("0.99") and sale.min_base == D("0.01"), (
+        "S7 | an exit sells what is tradeable and the rest goes to dust"
+    )
     records = apply(cuenta, lote)
     assert [e.template for e in records[0].entries] == [
         Template.VENTA_SPOT,
         Template.COMISION,
         Template.TRASPASO_POLVO,
-    ]
-    assert cuenta.book.balance(acc.dust("ETH")) == D("0.009")
-    assert acc.spot_qty("ETH", "p") in cuenta.book.closed
+    ], "S7 | an exit sells what is tradeable and the rest goes to dust"
+    assert cuenta.book.balance(acc.dust("ETH")) == D("0.009"), (
+        "S7 | an exit sells what is tradeable and the rest goes to dust"
+    )
+    assert acc.spot_qty("ETH", "p") in cuenta.book.closed, (
+        "S7 | an exit sells what is tradeable and the rest goes to dust"
+    )
 
 
 def test_nothing_tradeable_is_a_single_dust_close() -> None:
@@ -221,10 +292,14 @@ def test_nothing_tradeable_is_a_single_dust_close() -> None:
     cuenta.post(Reserva(AT, "r", "o0", "p", D("600")))
     cuenta.post(CompraSpot(AT, "c", "o0", "p", "BTC", D("0.01"), D("60000"), None, True))
     cuenta.post(VentaSpot(AT, "v", "p", "BTC", D("0.00001"), D("60000"), None, TINY, D("60000")))
-    lote = salida_spot("x1", "p", 1, AT, book(bids=[("60000", "1")]), {}, BTC, D("0.00999"), FEE)
-    assert lote.events == (CierrePolvo(AT, "x1:1:1", "p", "BTC", D("60000")),)
+    lote = salida_spot("x1", "p", AT, book(bids=[("60000", "1")]), {}, BTC, D("0.00999"), FEE)
+    assert lote.events == (CierrePolvo(AT, "x1:libro:C1:1", "p", "BTC", D("60000")),), (
+        "S7 | nothing tradeable is a single dust close"
+    )
     apply(cuenta, lote)
-    assert acc.spot_qty("BTC", "p") in cuenta.book.closed
+    assert acc.spot_qty("BTC", "p") in cuenta.book.closed, (
+        "S7 | nothing tradeable is a single dust close"
+    )
 
 
 def test_no_dust_before_the_last_level() -> None:
@@ -234,12 +309,17 @@ def test_no_dust_before_the_last_level() -> None:
     cuenta.post(Reserva(AT, "r", "o0", "p", D("2")))
     cuenta.post(CompraSpot(AT, "c", "o0", "p", "C", D("0.02"), D("100"), None, True))
     lote = salida_spot(
-        "x1", "p", 1, AT, book(bids=[("100", "0.015"), ("99", "1")]), {}, coin, D("0.02"), FEE
+        "x1", "p", AT, book(bids=[("100", "0.015"), ("99", "1")]), {}, coin, D("0.02"), FEE
     )
-    assert [(e.q, e.min_base) for e in lote.events] == [(D("0.015"), TINY), (D("0.005"), D("0.01"))]
+    assert [(e.q, e.min_base) for e in lote.events] == [
+        (D("0.015"), TINY),
+        (D("0.005"), D("0.01")),
+    ], "S7 | no dust before the last level"
     records = apply(cuenta, lote)
-    assert Template.TRASPASO_POLVO not in {e.template for r in records for e in r.entries}
-    assert acc.spot_qty("C", "p") in cuenta.book.closed
+    assert Template.TRASPASO_POLVO not in {e.template for r in records for e in r.entries}, (
+        "S7 | no dust before the last level"
+    )
+    assert acc.spot_qty("C", "p") in cuenta.book.closed, "S7 | no dust before the last level"
 
 
 def test_a_partial_exit_keeps_the_rest_open_and_the_retry_does_not_recreate_liquidity() -> None:
@@ -247,17 +327,25 @@ def test_a_partial_exit_keeps_the_rest_open_and_the_retry_does_not_recreate_liqu
     cuenta.post(Reserva(AT, "r", "o0", "p", D("3000")))
     cuenta.post(CompraSpot(AT, "c", "o0", "p", "BTC", D("30"), D("100"), None, True))
     libro = book(bids=[("100", "10")])
-    first = salida_spot("x1", "p", 1, AT, libro, {}, BTC, D("30"), FEE)
-    assert first.taken == D("10") and all(e.min_base == TINY for e in first.events)
-    apply(cuenta, first)
-    again = salida_spot("x1", "p", 2, AT, libro, first.consumo, BTC, D("20"), FEE)
-    assert again.events == () and again.taken == 0
-    renewed = salida_spot(
-        "x1", "p", 2, AT, book(bids=[("99", "25")], c="C2"), first.consumo, BTC, D("20"), FEE
+    first = salida_spot("x1", "p", AT, libro, {}, BTC, D("30"), FEE)
+    assert first.taken == D("10") and all(e.min_base == TINY for e in first.events), (
+        "S4 | a partial exit keeps the rest open and the retry does not recreate liquidity"
     )
-    assert renewed.taken == D("20")
+    apply(cuenta, first)
+    again = salida_spot("x1", "p", AT, libro, first.consumo, BTC, D("20"), FEE)
+    assert again.events == () and again.taken == 0, (
+        "S4 | a partial exit keeps the rest open and the retry does not recreate liquidity"
+    )
+    renewed = salida_spot(
+        "x1", "p", AT, book(bids=[("99", "25")], c="C2"), first.consumo, BTC, D("20"), FEE
+    )
+    assert renewed.taken == D("20"), (
+        "S4 | a partial exit keeps the rest open and the retry does not recreate liquidity"
+    )
     apply(cuenta, renewed)
-    assert acc.spot_qty("BTC", "p") in cuenta.book.closed
+    assert acc.spot_qty("BTC", "p") in cuenta.book.closed, (
+        "S4 | a partial exit keeps the rest open and the retry does not recreate liquidity"
+    )
 
 
 # Futures exits ---------------------------------------------------------------------------------
@@ -274,8 +362,10 @@ def test_a_futures_close_takes_the_other_side(direction: int) -> None:
         )
     )
     libro = book(bids=[("60100", "4"), ("60000", "9")], asks=[("60200", "3"), ("60300", "9")])
-    lote = salida_futuros("x1", "p", 1, AT, libro, {}, fut, direction, 10, FEE)
+    lote = salida_futuros("x1", "p", AT, libro, {}, fut, direction, 10, FEE)
     prices = [e.price for e in lote.events if isinstance(e, CierreFutures)]
-    assert prices == ([D("60100"), D("60000")] if direction == 1 else [D("60200"), D("60300")])
+    assert prices == ([D("60100"), D("60000")] if direction == 1 else [D("60200"), D("60300")]), (
+        "S2 | a futures close takes the other side"
+    )
     apply(cuenta, lote)
-    assert acc.margin("p") in cuenta.book.closed
+    assert acc.margin("p") in cuenta.book.closed, "S2 | a futures close takes the other side"

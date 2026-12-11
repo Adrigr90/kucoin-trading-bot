@@ -1,0 +1,428 @@
+"""Mutation testing of the simulator of F5-E2a (02 §7.2.10): it puts back, one at a time, the
+bugs the design lists, and checks that the tests catch each one by its rule S.
+
+The classification is the one of ``tools/mutantes_riesgo.py`` (F4E3-22), with rules S instead
+of G: every cause of every failing test must be an ``AssertionError`` whose message starts with
+``S<n> | ``; any other cause measures nothing. A refusal is checked with
+``tests.unit.sim.reglas.rechaza``, so a refusal that does not happen, or that happens for
+another cause, is a rule too. Two measures, each on a clean Hypothesis database:
+
+* ``fijas``: the fixed cases (``test_lote.py``, ``test_tiempos.py``, ``test_clasificador.py``);
+* ``azar``: the random books and orders against the oracle (``test_lote_propiedades.py``),
+  ``--repeat`` times, without shrinking.
+
+A mutant is caught if the fixed cases catch it with its own rule, or if every repetition of
+the search catches it by some rule S. The number in each label is the mutant's in §7.2.10.
+It ends with 2 if any measure measured nothing or the options measure nothing, with 1 if a
+mutant escapes, and with 0 otherwise.
+
+Usage, from the repository root (it restores every file it touches; never while another test
+runs on the same checkout)::
+
+    python -m tools.mutantes_sim [--examples N] [--repeat N] [--only TEXT ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from tools import mutantes_riesgo as base
+from tools.mutantes_riesgo import Edit, Failure, Mutant
+
+REPO = Path(__file__).resolve().parents[1]
+SIM = REPO / "src" / "kbot" / "sim"
+LOTE = SIM / "lote.py"
+TIEMPOS = SIM / "tiempos.py"
+CLASIFICADOR = SIM / "clasificador.py"
+VENTANAS = SIM / "ventanas.py"
+FIXED = [
+    "tests/unit/sim/test_lote.py",
+    "tests/unit/sim/test_tiempos.py",
+    "tests/unit/sim/test_clasificador.py",
+    "tests/unit/sim/test_ventanas.py",
+]
+SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
+
+MUTANTS = (
+    Mutant(
+        "2 la entrada parcial que no consume la reserva entera",
+        "S3",
+        (
+            Edit(
+                LOTE,
+                "    if spent < reserved:\n        events.append(",
+                "    if False:\n        events.append(",
+            ),
+        ),
+    ),
+    Mutant(
+        "3 la salida parcial que pasa el resto a polvo",
+        "S7",
+        (Edit(LOTE, "    if events and sold == tradeable:\n", "    if events:\n"),),
+    ),
+    Mutant(
+        "9 un parámetro de tiempo ausente tratado como 0",
+        "S9",
+        (
+            Edit(
+                TIEMPOS,
+                "    for name in NOMBRES:\n"
+                "        if conjunto.get(name) is None:\n"
+                "            raise ParametroAusente(name)\n"
+                "    return Tiempos(**{name: conjunto[name] for name in NOMBRES})\n",
+                "    return Tiempos(**{name: conjunto.get(name) or _ZERO for name in NOMBRES})\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "10 la precedencia cambiada: acotada con un criterio que falla",
+        "S11",
+        (
+            Edit(
+                CLASIFICADOR,
+                "    if Criterio.FALLA in criterios.all():\n"
+                "        return Estado.NO_VERIFICABLE\n"
+                "    if Criterio.PARCIAL in criterios.all():\n"
+                "        return Estado.ACOTADA\n",
+                "    if Criterio.PARCIAL in criterios.all():\n"
+                "        return Estado.ACOTADA\n"
+                "    if Criterio.FALLA in criterios.all():\n"
+                "        return Estado.NO_VERIFICABLE\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "11 un provisional en las estadísticas",
+        "S13",
+        (
+            Edit(
+                CLASIFICADOR,
+                "    if clasificacion is None:\n        return None\n",
+                "    if clasificacion is None:\n        return Estado.PROVISIONAL\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "12 una reclasificación a un estado mejor",
+        "S12",
+        (
+            Edit(
+                CLASIFICADOR, "        peor(state, anterior.estado_retenido),\n", "        state,\n"
+            ),
+        ),
+    ),
+    Mutant(
+        "12 la rama asentada que cambia a un resultado mejor",
+        "S12",
+        (
+            Edit(
+                CLASIFICADOR,
+                "    if rama != anterior.rama_retenida and rama.res >"
+                " anterior.rama_retenida.res:\n",
+                "    if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "14 una salida de Futures que ejecuta más de lo abierto",
+        "S2",
+        (
+            Edit(
+                LOTE,
+                "            n = min(int(_available(libro, side, level, taken_by)), "
+                "open_contracts - closed)\n",
+                "            n = int(_available(libro, side, level, taken_by))\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "15 una venta más allá de lo visible del libro",
+        "S4",
+        (
+            Edit(
+                LOTE,
+                "            q = min(avail, tradeable - sold)\n",
+                "            q = tradeable - sold\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "19 el polvo traspasado en un nivel que no es el último",
+        "S7",
+        (
+            Edit(
+                LOTE,
+                "                    TINY,\n                    bid,\n",
+                "                    u,\n                    bid,\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "20 la entrada de Spot que no comprueba su financiación",
+        "S3",
+        (
+            Edit(
+                LOTE,
+                "            q = min(avail, approved - taken, spot.step * floor(cap / "
+                "Fraction(spot.step)))\n"
+                "            while q > 0 and _q18(q * level.price, ROUND_HALF_EVEN) > room:\n",
+                "            q = min(avail, approved - taken)\n            while False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "20 la entrada de Futures sin la comisión en su financiación",
+        "S3",
+        (
+            Edit(
+                LOTE,
+                "        return _q18(n * m * price, ROUND_HALF_EVEN) + _q18(\n"
+                "            n * m * price * comision.rate, ROUND_CEILING\n"
+                "        )\n",
+                "        return _q18(n * m * price, ROUND_HALF_EVEN)\n",
+            ),
+            Edit(
+                LOTE,
+                "            per = Fraction(m) * Fraction(level.price) * (1 +"
+                " Fraction(comision.rate))\n",
+                "            per = Fraction(m) * Fraction(level.price)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "21 la liquidez que se renueva sin un libro nuevo",
+        "S4",
+        (
+            Edit(
+                LOTE,
+                "    return level.qty - consumo.get((libro.book_id, side, level.price), ZERO)\n",
+                "    return level.qty\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "25 el peor extremo retenido que mejora",
+        "S12",
+        (
+            Edit(
+                CLASIFICADOR,
+                "    retained_worst = anterior.peor_retenido\n",
+                "    retained_worst = worst_now\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "27 la espera de liberación fuera del recorrido",
+        "S10",
+        (
+            Edit(
+                TIEMPOS,
+                "    limite_total = recorrido.cruce + tiempos_.tau_ejec\n",
+                "    limite_total = (recorrido.t_lib or recorrido.cruce) + tiempos_.tau_ejec\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "27 un recorrido abierto publicado como conforme",
+        "S10",
+        (
+            Edit(
+                TIEMPOS,
+                "True if recorrido.completo else None, (), None)\n",
+                "True, (), None)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "28 dos eventos de un lote con la misma clave",
+        "S1",
+        (
+            Edit(
+                LOTE,
+                '    return f"{order}:{disparador}:{number}"\n',
+                '    return f"{order}:{disparador}:1"\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "29 el umbral de polvo igual a minBaseOrderSize",
+        "S7",
+        (Edit(LOTE, "    return spot.step * k\n", "    return spot.min_base\n"),),
+    ),
+    Mutant(
+        "29 una venta de 0",
+        "S2",
+        (
+            Edit(
+                LOTE,
+                "            q = min(avail, tradeable - sold)\n            if q <= 0:\n",
+                "            q = min(avail, tradeable - sold)\n            if q < 0:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "30 el margen de Futures sin cuantizar como el nocional del ledger",
+        "S3",
+        (
+            Edit(
+                LOTE,
+                "            margin = trace.scale(n * m * level.price, ROUND_HALF_EVEN,"
+                ' "margen_futures")\n',
+                "            margin = trace.scale(n * m * level.price, ROUND_CEILING,"
+                ' "margen_futures")\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "33 una ventana de descarte con el extremo equivocado (el mínimo de un objetivo largo)",
+        "S14",
+        (
+            Edit(
+                VENTANAS,
+                "    return Ventana(Serie.LAST, _against(direction, False), t_act, hasta,"
+                ' Uso.DESCARTE, "objetivo")\n',
+                "    return Ventana(Serie.LAST, _against(direction, True), t_act, hasta,"
+                ' Uso.DESCARTE, "objetivo")\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "37 sin_operaciones_probable que cumple en una ventana",
+        "S15",
+        (
+            Edit(
+                VENTANAS,
+                '    if minuto.terminal == "sin_operaciones_probable":\n        return'
+                " Minuto.ALTERNATIVA\n",
+                '    if minuto.terminal == "sin_operaciones_probable":\n        return'
+                " Minuto.CUMPLE\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "16 un minuto sin asentar clasificado",
+        "S16",
+        (
+            Edit(
+                VENTANAS,
+                "    if Minuto.ESPERA in seen:  # classified only when every minute is settled"
+                " (§7.2.7)\n",
+                "    if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "39 el intento que no es su libro (un contador en vez del disparador)",
+        "S1",
+        (Edit(LOTE, '    return f"libro:{libro.book_id}"\n', '    return "libro:1"\n'),),
+    ),
+)
+
+RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")
+
+
+def _run(selection: list[str], examples: int) -> tuple[int, str, list[Failure]]:
+    shutil.rmtree(REPO / ".hypothesis", ignore_errors=True)
+    handle, name = tempfile.mkstemp(prefix="kbot-causas-", suffix=".jsonl")
+    os.close(handle)
+    written = Path(name)
+    env = dict(
+        os.environ,
+        PYTHONDONTWRITEBYTECODE="1",
+        KBOT_SIM_EXAMPLES=str(examples),
+        KBOT_SIM_SHRINK="0",
+        KBOT_CAUSAS=name,
+    )
+    try:
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-p",
+                "no:randomly",
+                "-p",
+                base.PLUGIN,
+                *selection,
+            ],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            check=False,
+        )
+        return done.returncode, done.stdout, base.read_failures(written)
+    finally:
+        written.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--examples", type=int, default=300)
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--only", nargs="*", default=[])
+    args = parser.parse_args(argv)
+    unmatched = [o for o in args.only if not o or not any(o in m.label for m in MUTANTS)]
+    selected = [m for m in MUTANTS if not args.only or any(o in m.label for o in args.only)]
+    problems = [
+        *([f"--repeat {args.repeat}: al menos 1"] if args.repeat < 1 else []),
+        *([f"--examples {args.examples}: al menos 1"] if args.examples < 1 else []),
+        *([f"--only: términos vacíos o sin mutante {unmatched}"] if unmatched else []),
+        *(["no hay ningún mutante que medir"] if not selected else []),
+    ]
+    if problems:
+        print("NO SE MIDE  " + "; ".join(problems))
+        return 2
+    base.RULES = RULES_S  # classify() reads the rule pattern from its module
+    runs = {"fijas": FIXED, "azar": SEARCH}
+    escaped = errors = 0
+    for mutant in selected:
+        originals = {edit.path: edit.path.read_bytes() for edit in mutant.edits}
+        texts = {path: data.decode("utf-8") for path, data in originals.items()}
+        for edit in mutant.edits:
+            if texts[edit.path].count(edit.old) != 1:
+                print(f"NO SE APLICA  {mutant.label}: el texto que muta no está una sola vez")
+                return 2
+            texts[edit.path] = texts[edit.path].replace(edit.old, edit.new)
+        try:
+            for path, text in texts.items():
+                path.write_bytes(text.encode("utf-8"))
+            caught = False
+            for how, selection in runs.items():
+                times = args.repeat if how == "azar" else 1
+                outcomes = []
+                for n in range(times):
+                    measure = base.classify(*_run(selection, args.examples), mutant.rule, how)
+                    outcomes.append(measure.outcome)
+                    where = how if times == 1 else f"{how} {n + 1}/{times}"
+                    print(base._line(where, mutant, measure), flush=True)
+                if "ERROR" in outcomes:
+                    errors += 1
+                    continue
+                if how == "fijas":
+                    caught = caught or outcomes == ["CAZADO"]
+                else:
+                    caught = caught or all(o in ("CAZADO", "OTRA_REGLA") for o in outcomes)
+            escaped += not caught
+        finally:
+            for path, data in originals.items():
+                path.write_bytes(data)
+    if errors:
+        return 2
+    return 1 if escaped else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

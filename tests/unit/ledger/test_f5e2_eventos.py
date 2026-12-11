@@ -17,10 +17,12 @@ from kbot.ledger import accounts as acc
 from kbot.ledger.book import Book, LedgerError, aplicar
 from kbot.ledger.entries import Template
 from kbot.ledger.events import (
+    CierreFutures,
     CierrePolvo,
     CompraSpot,
     Correccion,
     Event,
+    MargenFutures,
     Reserva,
     VentaSpot,
 )
@@ -194,3 +196,75 @@ def test_the_book_is_untouched_when_an_event_is_refused() -> None:
         aplicar(r.book, correccion(r, realized_pnl="-1"))
     assert r.book is before
     assert isinstance(before, Book)
+
+
+# the signs of a correction, between two real branches (F5E2-16) ----------------------------
+
+RESULT = (acc.REALIZED_PNL, acc.FEES, acc.FUNDING, acc.LIQUIDATION_LOSS)
+
+
+def futures_branch(prefix: str, direction: int, close: str, close_fee: str | None = None) -> Libro:
+    """One contract of m = 1 at 100, with 1000 of capital, closed at ``close``."""
+    r = Libro(prefix, capital=D("1000"))
+    r.post(Reserva(day(0), r.key(), "o1", "p", D("100")))
+    r.post(
+        MargenFutures(
+            day(0), r.key(), "o1", "p", "XUSDTM", direction, D(1), 1, D(100), D(100), True
+        )
+    )
+    r.post(
+        CierreFutures(
+            day(1), r.key(), "p", 1, D(close), fee(close_fee) if close_fee is not None else None
+        )
+    )
+    return r
+
+
+@pytest.mark.parametrize(
+    ("label", "booked", "new", "delta"),
+    [
+        ("de un beneficio de 10 a 0", (1, "110", None), (1, "100", None), "-10"),
+        ("una pérdida que crece", (1, "95", None), (1, "90", None), "-5"),
+        ("un original con déficit", (-1, "1200", None), (-1, "1300", None), "-100"),
+        ("delta 0 repartido de otra forma", (1, "111", "1"), (1, "110", None), "0"),
+    ],
+)
+def test_a_correction_books_the_signed_differences_of_the_balances(
+    label: str, booked: tuple, new: tuple, delta: str
+) -> None:
+    a = futures_branch(f"a-{label}", *booked)
+    b = futures_branch(f"b-{label}", *new)
+    diffs = {account: bal(b, account) - bal(a, account) for account in RESULT}
+    res_before, cash_before, deficit_before = (
+        a.book.res.get("p", D(0)),
+        bal(a, acc.CASH_FREE),
+        bal(a, acc.DEFICIT),
+    )
+    assert b.book.res.get("p", D(0)) - res_before == D(delta)
+    # The result differences add up to -delta; cash and deficit, to delta.
+    assert sum(diffs.values()) == -D(delta)
+    record = a.post(
+        correccion(
+            a,
+            realized_pnl=str(diffs[acc.REALIZED_PNL]),
+            fees=str(diffs[acc.FEES]),
+            funding=str(diffs[acc.FUNDING]),
+            liquidation_loss=str(diffs[acc.LIQUIDATION_LOSS]),
+        )
+    )
+    (entry,) = record.entries
+    legs = {p.account: p.amount for p in entry.postings}
+    assert {k: v for k, v in legs.items() if k in RESULT} == {k: v for k, v in diffs.items() if v}
+    cash_legs = legs.get(acc.CASH_FREE, D(0)) + legs.get(acc.DEFICIT, D(0))
+    assert cash_legs == D(delta)
+    assert sum(legs.values()) == 0
+    assert a.book.res.get("p", D(0)) - res_before == D(delta)
+    for account in RESULT:
+        assert bal(a, account) == bal(b, account)
+    # The net resources (cash minus deficit) are the new branch's, and the deficit never shrinks.
+    assert bal(a, acc.CASH_FREE) + bal(a, acc.DEFICIT) == bal(b, acc.CASH_FREE) + bal(
+        b, acc.DEFICIT
+    )
+    assert bal(a, acc.DEFICIT) <= deficit_before and bal(a, acc.CASH_FREE) <= cash_before
+    if D(delta) == 0:
+        assert acc.CASH_FREE not in legs and acc.DEFICIT not in legs

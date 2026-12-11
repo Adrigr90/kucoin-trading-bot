@@ -3,7 +3,10 @@
 Each level of the book is an execution at its exact price; all of them form one lot, booked
 whole or not at all by F5-E5 (F5E2-04). This module only builds the lot as ledger events:
 
-* the identity of each event is (order, attempt, number), its ``dedupe_key``;
+* the identity of each event is (order, trigger, number), its ``dedupe_key``. The trigger is a
+  durable datum, never a counter (F5E2-04): ``entrada`` for the single attempt of an entry,
+  ``libro:<C>`` for an exit, the admissible book it acts with. An order acts at most once with
+  each book, so a retry rebuilds the same keys and a new book is a new attempt;
 * an entry fits in its reservation with the very amounts its events carry (F5E2-05): in Spot
   ``Q(q p)``, as the ledger quantizes it; in Futures the margin ``Q(n m p)``, the notional the
   ledger keeps, with lambda = 1. A level whose amount quantizes to 0 is not executed;
@@ -16,6 +19,7 @@ whole or not at all by F5-E5 (F5E2-04). This module only builds the lot as ledge
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -88,7 +92,7 @@ Consumo = Mapping[tuple[str, str, Decimal], Decimal]
 @dataclass(frozen=True, slots=True)
 class Lote:
     order: str
-    attempt: int
+    disparador: str
     events: tuple[Event, ...]
     consumo: Mapping[tuple[str, str, Decimal], Decimal]
     taken: Decimal  # the quantity executed (base units or contracts)
@@ -96,11 +100,20 @@ class Lote:
     trace: tuple[RoundingEvent, ...] = field(default=())
 
 
-def clave(order: str, attempt: int, number: int) -> str:
-    """The ``dedupe_key`` of the n-th event of a lot (F5E2-04)."""
-    if not order or attempt < 1 or number < 1:
-        raise LoteError("a key needs an order, an attempt and a number from 1")
-    return f"{order}:{attempt}:{number}"
+ENTRADA = "entrada"
+_TRIGGER = re.compile(r"^(entrada|(libro|op|vela):[^:\s]+)$")
+
+
+def disparador_libro(libro: Libro) -> str:
+    """The trigger of an attempt that acts with ``libro``: its ``C`` (02 §7.2.5)."""
+    return f"libro:{libro.book_id}"
+
+
+def clave(order: str, disparador: str, number: int) -> str:
+    """The ``dedupe_key`` of the n-th event of a lot (F5E2-04): (order, trigger, number)."""
+    if not order or ":" in order or not _TRIGGER.match(disparador) or number < 1:
+        raise LoteError("a key needs an order, a durable trigger and a number from 1")
+    return f"{order}:{disparador}:{number}"
 
 
 class _Trace:
@@ -159,16 +172,16 @@ def negociable(open_qty: Decimal, spot: Spot, bid: Decimal) -> Decimal:
 
 
 def _cancel(
-    order: str, position: str, attempt: int, at: datetime, reserved: Decimal, consumo: Consumo
+    order: str, position: str, disparador: str, at: datetime, reserved: Decimal, consumo: Consumo
 ) -> Lote:
-    event = Liberacion(at, clave(order, attempt, 1), order, position, reserved, True)
-    return Lote(order, attempt, (event,), dict(consumo), ZERO, cancelled=True)
+    event = Liberacion(at, clave(order, disparador, 1), order, position, reserved, True)
+    return Lote(order, disparador, (event,), dict(consumo), ZERO, cancelled=True)
 
 
 def _close_entry(
     order: str,
     position: str,
-    attempt: int,
+    disparador: str,
     at: datetime,
     reserved: Decimal,
     spent: Decimal,
@@ -179,7 +192,12 @@ def _close_entry(
     if spent < reserved:
         events.append(
             Liberacion(
-                at, clave(order, attempt, len(events) + 1), order, position, reserved - spent, True
+                at,
+                clave(order, disparador, len(events) + 1),
+                order,
+                position,
+                reserved - spent,
+                True,
             )
         )
     else:
@@ -189,7 +207,6 @@ def _close_entry(
 def entrada_spot(
     order: str,
     position: str,
-    attempt: int,
     at: datetime,
     libro: Libro,
     consumo: Consumo,
@@ -233,7 +250,7 @@ def entrada_spot(
             events.append(
                 CompraSpot(
                     at,
-                    clave(order, attempt, len(events) + 1),
+                    clave(order, ENTRADA, len(events) + 1),
                     order,
                     position,
                     spot.asset,
@@ -253,15 +270,14 @@ def entrada_spot(
                 break
     below_minimum = taken < spot.min_base or spent < spot.min_funds
     if taken == 0 or (below_minimum and not depth_ended):
-        return _cancel(order, position, attempt, at, reserved, consumo)
-    _close_entry(order, position, attempt, at, reserved, spent, events)
-    return Lote(order, attempt, tuple(events), taken_by, taken, trace=tuple(trace.items))
+        return _cancel(order, position, ENTRADA, at, reserved, consumo)
+    _close_entry(order, position, ENTRADA, at, reserved, spent, events)
+    return Lote(order, ENTRADA, tuple(events), taken_by, taken, trace=tuple(trace.items))
 
 
 def entrada_futuros(
     order: str,
     position: str,
-    attempt: int,
     at: datetime,
     libro: Libro,
     consumo: Consumo,
@@ -308,7 +324,7 @@ def entrada_futuros(
             events.append(
                 MargenFutures(
                     at,
-                    clave(order, attempt, len(events) + 1),
+                    clave(order, ENTRADA, len(events) + 1),
                     order,
                     position,
                     futuros.symbol,
@@ -326,15 +342,14 @@ def entrada_futuros(
             if n < avail or taken == approved:
                 break
     if taken == 0:
-        return _cancel(order, position, attempt, at, reserved, consumo)
-    _close_entry(order, position, attempt, at, reserved, spent, events)
-    return Lote(order, attempt, tuple(events), taken_by, Decimal(taken), trace=tuple(trace.items))
+        return _cancel(order, position, ENTRADA, at, reserved, consumo)
+    _close_entry(order, position, ENTRADA, at, reserved, spent, events)
+    return Lote(order, ENTRADA, tuple(events), taken_by, Decimal(taken), trace=tuple(trace.items))
 
 
 def salida_spot(
     order: str,
     position: str,
-    attempt: int,
     at: datetime,
     libro: Libro,
     consumo: Consumo,
@@ -347,12 +362,13 @@ def salida_spot(
     _positive(open_qty, "open quantity")
     if not libro.bids:
         raise LoteError("an exit needs the bids of an admissible book")
+    disparador = disparador_libro(libro)
     bid = libro.bids[0].price
     u = umbral(spot, bid)
     tradeable = negociable(open_qty, spot, bid)
     if tradeable == 0:
-        event = CierrePolvo(at, clave(order, attempt, 1), position, spot.asset, bid)
-        return Lote(order, attempt, (event,), dict(consumo), ZERO)
+        event = CierrePolvo(at, clave(order, disparador, 1), position, spot.asset, bid)
+        return Lote(order, disparador, (event,), dict(consumo), ZERO)
     trace, taken_by = _Trace(), dict(consumo)
     events: list[Event] = []
     sold = ZERO
@@ -368,7 +384,7 @@ def salida_spot(
             events.append(
                 VentaSpot(
                     at,
-                    clave(order, attempt, len(events) + 1),
+                    clave(order, disparador, len(events) + 1),
                     position,
                     spot.asset,
                     q,
@@ -384,13 +400,12 @@ def salida_spot(
                 break
     if events and sold == tradeable:
         events[-1] = replace(events[-1], min_base=u)  # the residue below u goes to dust
-    return Lote(order, attempt, tuple(events), taken_by, sold, trace=tuple(trace.items))
+    return Lote(order, disparador, tuple(events), taken_by, sold, trace=tuple(trace.items))
 
 
 def salida_futuros(
     order: str,
     position: str,
-    attempt: int,
     at: datetime,
     libro: Libro,
     consumo: Consumo,
@@ -403,6 +418,7 @@ def salida_futuros(
     if direction not in (1, -1) or open_contracts < 1:
         raise LoteError("a close needs a direction and open contracts")
     side, levels = (BID, libro.bids) if direction == 1 else (ASK, libro.asks)
+    disparador = disparador_libro(libro)
     trace, taken_by = _Trace(), dict(consumo)
     events: list[Event] = []
     closed = 0
@@ -417,7 +433,7 @@ def salida_futuros(
             events.append(
                 CierreFutures(
                     at,
-                    clave(order, attempt, len(events) + 1),
+                    clave(order, disparador, len(events) + 1),
                     position,
                     n,
                     level.price,
@@ -428,12 +444,15 @@ def salida_futuros(
             closed += n
             if closed == open_contracts:
                 break
-    return Lote(order, attempt, tuple(events), taken_by, Decimal(closed), trace=tuple(trace.items))
+    return Lote(
+        order, disparador, tuple(events), taken_by, Decimal(closed), trace=tuple(trace.items)
+    )
 
 
 __all__ = [
     "ASK",
     "BID",
+    "ENTRADA",
     "TINY",
     "Comision",
     "Consumo",
@@ -444,6 +463,7 @@ __all__ = [
     "Nivel",
     "Spot",
     "clave",
+    "disparador_libro",
     "entrada_futuros",
     "entrada_spot",
     "negociable",

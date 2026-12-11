@@ -19,6 +19,7 @@ from kbot.sim.clasificador import (
     estadistica,
     estado,
 )
+from tests.unit.sim.reglas import rechaza
 
 C, P, F, N = Criterio.CUMPLE, Criterio.PARCIAL, Criterio.FALLA, Criterio.NO_APLICA
 TODOS = Criterios(C, C, N, C)
@@ -33,7 +34,9 @@ def test_every_combination_gives_the_state_of_the_precedence(combo: tuple[Criter
         if P in combo
         else Estado.FINAL_MODELO
     )
-    assert estado(Criterios(*combo)) is expected
+    assert estado(Criterios(*combo)) is expected, (
+        "S11 | every combination gives the state of the precedence"
+    )
 
 
 def first(
@@ -43,12 +46,14 @@ def first(
 
 
 def test_acotada_needs_its_range_and_settles_the_worst_branch() -> None:
-    with pytest.raises(ClasificadorError):
+    with rechaza("S11", ClasificadorError):
         first(Criterios(P, C, N, C))
-    with pytest.raises(ClasificadorError):
+    with rechaza("S11", ClasificadorError):
         first(Criterios(P, C, N, C), (D("10"), D("-5")), res="10")
     ok = first(Criterios(P, C, N, C), (D("10"), D("-5")), res="-5")
-    assert ok.estado is Estado.ACOTADA and ok.peor_retenido == D("-5")
+    assert ok.estado is Estado.ACOTADA and ok.peor_retenido == D("-5"), (
+        "S11 | acotada needs its range and settles the worst branch"
+    )
 
 
 def test_three_revisions_only_get_worse() -> None:
@@ -59,17 +64,19 @@ def test_three_revisions_only_get_worse() -> None:
         Estado.FINAL_MODELO,
         Estado.ACOTADA,
         Estado.NO_VERIFICABLE,
-    ]
+    ], "S12 | three revisions only get worse"
     # A later revision that would be final_modelo keeps no_verificable retained.
     four = clasificar(4, TODOS, None, Rama("b", D("0")), three)
-    assert four.estado is Estado.FINAL_MODELO and four.estado_retenido is Estado.NO_VERIFICABLE
+    assert four.estado is Estado.FINAL_MODELO and four.estado_retenido is Estado.NO_VERIFICABLE, (
+        "S12 | three revisions only get worse"
+    )
 
 
 def test_the_worst_extreme_retained_never_improves() -> None:
     acotada = Criterios(P, C, N, C)
     one = first(acotada, (D("10"), D("-100")), res="-100")
     # A better worst extreme would move the settled branch to a better result: refused.
-    with pytest.raises(ClasificadorError):
+    with rechaza("S12", ClasificadorError):
         clasificar(2, acotada, (D("10"), D("-50")), Rama("b", D("-50")), one)
     same = clasificar(2, acotada, (D("10"), D("-100")), one.rama, one)
     worse = clasificar(3, acotada, (D("10"), D("-150")), Rama("c", D("-150")), same)
@@ -78,26 +85,32 @@ def test_the_worst_extreme_retained_never_improves() -> None:
         D("-100"),
         D("-150"),
         D("-150"),
-    ]
-    assert final.estado_retenido is Estado.ACOTADA
+    ], "S12 | the worst extreme retained never improves"
+    assert final.estado_retenido is Estado.ACOTADA, (
+        "S12 | the worst extreme retained never improves"
+    )
 
 
 def test_the_branch_never_moves_to_a_better_result() -> None:
     one = first(res="0")
-    with pytest.raises(ClasificadorError):
+    with rechaza("S12", ClasificadorError):
         clasificar(2, TODOS, None, Rama("mejor", D("5")), one)
     worse = clasificar(2, TODOS, None, Rama("peor", D("-5")), one)
-    assert corrige(one, worse)
-    assert not corrige(one, clasificar(2, TODOS, None, one.rama, one))
+    assert corrige(one, worse), "S12 | the branch never moves to a better result"
+    assert not corrige(one, clasificar(2, TODOS, None, one.rama, one)), (
+        "S12 | the branch never moves to a better result"
+    )
 
 
 def test_the_same_or_an_earlier_revision_is_refused() -> None:
     one = first()
     for revision in (0, 1):
-        with pytest.raises(ClasificadorError):
+        with rechaza("S12", ClasificadorError):
             clasificar(revision, TODOS, None, one.rama, one)
 
 
 def test_a_provisional_result_never_reaches_the_statistics() -> None:
-    assert estadistica(None) is None
-    assert estadistica(first()) is Estado.FINAL_MODELO
+    assert estadistica(None) is None, "S13 | a provisional result never reaches the statistics"
+    assert estadistica(first()) is Estado.FINAL_MODELO, (
+        "S13 | a provisional result never reaches the statistics"
+    )

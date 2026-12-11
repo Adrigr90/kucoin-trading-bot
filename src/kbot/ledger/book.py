@@ -42,7 +42,9 @@ from kbot.ledger.entries import (
 from kbot.ledger.events import (
     Apertura,
     CierreFutures,
+    CierrePolvo,
     CompraSpot,
+    Correccion,
     Event,
     Fee,
     Funding,
@@ -404,19 +406,66 @@ class _Apply:
         if residue == 0 or residue >= min_base:
             return
         # A residue that cannot be traded: to the residual portfolio, in the same event.
+        self._to_dust(ev.asset, ev.position, residue, bid)
+
+    def _to_dust(self, asset: str, position: str, residue: Decimal, bid: Decimal) -> None:
+        """The ``traspaso_polvo`` of what is left of a position, which closes it (§5.5.1)."""
+        qty, cost = acc.spot_qty(asset, position), acc.spot_cost(asset, position)
         t = _Draft(Template.TRASPASO_POLVO)
         left = self.bal(cost)
         value = t.trace.product(residue * bid, "valor_polvo")
-        p = of(ev.position)
-        t.add(acc.dust_cost(ev.asset), value, RESIDUAL)
+        p = of(position)
+        t.add(acc.dust_cost(asset), value, RESIDUAL)
         t.add(cost, -left, p)
         t.add(acc.REALIZED_PNL, -(value - left), p)
-        t.add(acc.dust(ev.asset), residue, RESIDUAL)
+        t.add(acc.dust(asset), residue, RESIDUAL)
         t.add(qty, -residue, p)
         t.closes.extend([cost, qty])
-        t.origins = (ev.position,)
-        self.dust_origins[ev.asset] = (*self.dust_origins.get(ev.asset, ()), ev.position)
+        t.origins = (position,)
+        self.dust_origins[asset] = (*self.dust_origins.get(asset, ()), position)
         self.post(t)
+
+    def cierre_polvo(self, ev: CierrePolvo) -> None:
+        """All the open quantity of a Spot position with nothing tradeable, to dust (F5E2-04):
+        the simulator decides that nothing is tradeable; the ledger only takes all of it."""
+        if ev.asset == USDT:
+            raise LedgerError("a Spot position of USDT")
+        bid = _input(ev.bid, "bid")
+        qty = acc.spot_qty(ev.asset, ev.position)
+        if qty in self.book.closed:
+            raise LedgerError("the position is closed")
+        held = self.bal(qty)
+        if held <= 0:
+            raise LedgerError("no open quantity to move to dust")
+        self._to_dust(ev.asset, ev.position, held, bid)
+
+    # Corrections ------------------------------------------------------------------------
+
+    def correccion(self, ev: Correccion) -> None:
+        """The difference of the result accounts between two branches; ``-delta`` from
+        cash_free, the rest to the deficit, as the fee of an exit (02 §7.2.8, F5E2-10)."""
+        if ev.base < 1 or ev.revision <= ev.base:
+            raise LedgerError("a correction applies a revision after its base")
+        diffs = (
+            (acc.REALIZED_PNL, _input(ev.realized_pnl, "realized_pnl", positive=False)),
+            (acc.FEES, _input(ev.fees, "fees", positive=False)),
+            (acc.FUNDING, _input(ev.funding, "funding", positive=False)),
+            (acc.LIQUIDATION_LOSS, _input(ev.liquidation_loss, "liquidation_loss", positive=False)),
+        )
+        if all(value == 0 for _, value in diffs):
+            raise LedgerError("a correction without any difference")
+        owed = sum((value for _, value in diffs), ZERO)
+        if owed < 0:
+            raise LedgerError("a correction never improves a result")
+        d = _Draft(Template.CORRECCION)
+        p = of(ev.position)
+        for account, value in diffs:
+            d.add(account, value, p)
+        taken = min(self.bal(acc.CASH_FREE), owed)
+        d.add(acc.CASH_FREE, -taken, p)
+        d.add(acc.DEFICIT, -(owed - taken), p)
+        d.deficit = owed - taken
+        self.post(d)
 
     def venta_polvo(self, ev: VentaPolvo) -> None:
         d = _Draft(Template.VENTA_POLVO)
@@ -669,6 +718,8 @@ _HANDLERS = {
     CierreFutures: "cierre",
     Liquidacion: "liquidacion",
     VentaPolvo: "venta_polvo",
+    CierrePolvo: "cierre_polvo",
+    Correccion: "correccion",
 }
 
 

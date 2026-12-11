@@ -20,21 +20,21 @@ from kbot.ledger.accounts import QUALIFIERS
 from kbot.ledger.db import as_stored, payload, reconciliar_grupos
 from kbot.ledger.entries import CLOSES, RULES, Template
 from kbot.ledger.reconcile import stored
-from tests.unit.ledger.escenarios import SEQUENCES, templates
+from tests.unit.ledger.escenarios import ALL_SEQUENCES, PENDING_0007, SEQUENCES, templates
 
 MIGRATION = Path(__file__).resolve().parents[3] / "migrations" / "versions" / "0006_ledger.sql"
 
 
 def test_the_sequences_cover_every_template() -> None:
     covered: set[Template] = set()
-    for build in SEQUENCES.values():
+    for build in ALL_SEQUENCES.values():
         covered |= templates(build("x"))
     assert covered == set(Template)
 
 
-@pytest.mark.parametrize("name", sorted(SEQUENCES))
+@pytest.mark.parametrize("name", sorted(ALL_SEQUENCES))
 def test_the_payload_read_back_is_what_the_reconciliation_compares(name: str) -> None:
-    libro = SEQUENCES[name](name)
+    libro = ALL_SEQUENCES[name](name)
     groups = [payload(record) for record in libro.records]
     for record, group in zip(libro.records, groups, strict=True):
         assert as_stored(json.loads(json.dumps(group))) == stored(record, record.request)
@@ -75,6 +75,7 @@ def library_rules() -> set[tuple[object, ...]]:
             ",".join(QUALIFIERS[rule.kind]),
         )
         for template, rules in RULES.items()
+        if template not in PENDING_0007
         for rule in rules
     }
 

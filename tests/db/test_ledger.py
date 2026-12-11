@@ -34,7 +34,7 @@ from kbot.ledger.db import (
 from kbot.ledger.entries import RULES, EventRecord, Template
 from kbot.ledger.events import Liberacion, Reserva
 from kbot.ledger.reconcile import stored
-from tests.unit.ledger.escenarios import SEQUENCES, Libro, day, templates
+from tests.unit.ledger.escenarios import PENDING_0007, SEQUENCES, Libro, day, templates
 
 pytestmark = pytest.mark.db
 
@@ -130,7 +130,7 @@ def test_every_template_is_booked_and_reconciles(admin: psycopg.Connection) -> N
         assert result.consistente, (name, result)
         assert len(stored_events(admin, paper)) == len(libro.records)
         seen |= templates(libro)
-    assert seen == set(Template)
+    assert seen == set(Template) - PENDING_0007
 
 
 def test_the_rules_of_the_migration_are_those_of_the_library(admin: psycopg.Connection) -> None:
@@ -140,6 +140,7 @@ def test_the_rules_of_the_migration_are_those_of_the_library(admin: psycopg.Conn
     expected = {
         (str(template), str(r.kind), str(r.label), str(r.sign), r.required)
         for template, rules in RULES.items()
+        if template not in PENDING_0007
         for r in rules
     }
     assert {tuple(row) for row in rows} == expected

@@ -15,13 +15,14 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from datetime import UTC
+from decimal import Decimal
 from typing import Any
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from kbot.core import jcs
-from kbot.core.decimal import to_canonical
+from kbot.core.decimal import from_canonical, to_canonical
 from kbot.ledger.accounts import Account
 from kbot.ledger.entries import Entry, EventRecord, LabelKind
 from kbot.ledger.reconcile import Resultado, reconciliar
@@ -206,33 +207,76 @@ def post(conn: psycopg.Connection, paper_account_id: int, record: EventRecord) -
     return row[0]
 
 
-def stored_events(conn: psycopg.Connection, paper_account_id: int) -> list[dict[str, Any]]:
-    """Every event of the paper account, in one REPEATABLE READ READ ONLY snapshot, in the
-    order of entry_seq. The connection must not be inside a transaction."""
+CAPITAL_SQL = "SELECT capital FROM trading.paper_accounts WHERE paper_account_id = %s"
+
+
+def stored_account(
+    conn: psycopg.Connection, paper_account_id: int
+) -> tuple[Decimal | None, list[dict[str, Any]]]:
+    """The capital of the paper account (None if it does not exist) and every event of it, in
+    the order of entry_seq, both in one REPEATABLE READ READ ONLY snapshot (F5E1B-03). The
+    connection must not be inside a transaction."""
     with conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL TimeZone = 'UTC'")
+        account = conn.execute(CAPITAL_SQL, (paper_account_id,)).fetchone()
         rows = conn.execute(GROUPS_SQL, (paper_account_id,)).fetchall()
-    return [row[0] for row in rows]
+    return (account[0] if account else None), [row[0] for row in rows]
+
+
+def stored_events(conn: psycopg.Connection, paper_account_id: int) -> list[dict[str, Any]]:
+    """Every event of the paper account, as :func:`stored_account` reads them."""
+    return stored_account(conn, paper_account_id)[1]
 
 
 def reconciliar_grupos(groups: Iterable[dict[str, Any]]) -> Resultado:
     return reconciliar(as_stored(group) for group in groups)
 
 
+def reconciliar_capital(capital: Decimal | None, groups: list[dict[str, Any]]) -> Resultado:
+    """The apertura books the capital the paper account was created with (F5E1B-03): a group
+    that replays well can still belong to an account of another capital, and then the two
+    forms of the equity would start from different amounts."""
+    if capital is None:
+        return Resultado(False, None, None, "the paper account does not exist")
+    if not groups:
+        return Resultado(True)
+    first = groups[0]
+    event_id = first.get("event_id") if isinstance(first, dict) else None
+    try:
+        request = first["request"]
+        if request["event"] != "apertura":
+            return Resultado(False, event_id, 0, "the first event is not the apertura")
+        booked = from_canonical(request["capital"])
+    except (ValueError, KeyError, TypeError) as error:
+        return Resultado(False, event_id, 0, f"the apertura cannot be read: {error!r}")
+    if booked != capital:
+        return Resultado(
+            False, event_id, 0, f"the apertura books {booked} and the paper account has {capital}"
+        )
+    return Resultado(True)
+
+
 def reconciliar_cuenta(conn: psycopg.Connection, paper_account_id: int) -> Resultado:
-    """The reconciliation of §5.8.7 of one paper account."""
-    return reconciliar_grupos(stored_events(conn, paper_account_id))
+    """The reconciliation of §5.8.7 of one paper account, with its capital (F5E1B-03)."""
+    capital, groups = stored_account(conn, paper_account_id)
+    result = reconciliar_grupos(groups)
+    if not result.consistente:
+        return result
+    return reconciliar_capital(capital, groups)
 
 
 __all__ = [
+    "CAPITAL_SQL",
     "CONFLICT",
     "GROUPS_SQL",
     "ConflictoIdempotencia",
     "as_stored",
     "payload",
     "post",
+    "reconciliar_capital",
     "reconciliar_cuenta",
     "reconciliar_grupos",
+    "stored_account",
     "stored_events",
 ]

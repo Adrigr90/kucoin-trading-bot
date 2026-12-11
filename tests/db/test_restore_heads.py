@@ -352,6 +352,28 @@ def _the_ledger_survives(conn: psycopg.Connection) -> None:
         conn.execute(POSTINGS, (group["event_id"], 0, 50, group["event_id"], 0))
     assert counts(conn, paper) == before
 
+    # F5E1B-03: a capital changed as a corruption would is found after the restore too
+    def shift(delta: int) -> None:
+        with conn.transaction():
+            conn.execute("SET LOCAL session_replication_role = replica")
+            conn.execute(
+                "UPDATE trading.paper_accounts SET capital = capital + %s"
+                " WHERE paper_account_id = %s",
+                (delta, paper),
+            )
+
+    shift(1)
+    try:
+        changed = reconciliar_cuenta(conn, paper)
+    finally:
+        shift(-1)
+    assert (changed.consistente, changed.event_id, changed.ordinal) == (
+        False,
+        group["event_id"],
+        0,
+    ), changed
+    assert reconciliar_cuenta(conn, paper).consistente
+
 
 def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_installed(
     current_hot: Copy, installed_globals: Path, tmp_path: Path

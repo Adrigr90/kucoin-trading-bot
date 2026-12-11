@@ -7,7 +7,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "60c49dc7b02052a30115a6d0f58c467e0a602ecdec577882a4258b93d3b55aa8"
+    "body_sha256": "c74c6dea7437cad64f81993d8a265bde40b1c942e4858eca2ecdf9da5a0e96f4"
   },
   {
     "signature": "ledger.forbid_change()",
@@ -27,7 +27,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "8368905a513126ebde7e34c93a1ad0e70bf75fe0d5655ecda7181a07e5ab3fda"
+    "body_sha256": "f465edf38e0278db952187a92188a04aafa49e398e48ab0eac8bb0febb992869"
   },
   {
     "signature": "ledger.reject_closed_posting()",

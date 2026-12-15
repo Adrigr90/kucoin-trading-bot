@@ -52,6 +52,7 @@ MOTOR = SIM / "motor.py"
 CORRECCION = SIM / "correccion.py"
 VIVO = SIM / "vivo.py"
 RESULTADO = SIM / "resultado.py"
+ALTERNATIVAS = SIM / "alternativas.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_lote_bordes.py",
@@ -67,6 +68,10 @@ FIXED = [
     "tests/unit/sim/test_correccion.py",
     "tests/unit/sim/test_vivo.py",
     "tests/unit/sim/test_resultado.py",
+    "tests/unit/sim/test_contable.py",
+    "tests/unit/sim/test_ramas_vivas.py",
+    "tests/unit/sim/test_tardios.py",
+    "tests/unit/sim/test_alternativas.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py", "tests/unit/sim/test_oraculo_motor.py"]
 
@@ -846,6 +851,108 @@ MUTANTS = (
         "F5E2A-08 una rama sin los redondeos de sus sucesos",
         "S7",
         (Edit(RAMAS, "        trace.extend(applied.redondeos)\n", "        pass\n"),),
+    ),
+    Mutant(
+        "F5E2A-10 el suceso asentado con su t_eco, no con su t_con",
+        "S24",
+        (Edit(MOTOR, "    return replace(suceso, contable=at)\n", "    return suceso\n"),),
+    ),
+    Mutant(
+        "F5E2A-11 un T_k sin su mark o su tasa que se salta",
+        "S21",
+        (
+            Edit(
+                MOTOR,
+                "        rate, mark = rates.get(t_k), by_tau.get(t_k)\n",
+                "        rate, mark = rates.get(t_k), by_tau.get(t_k)\n"
+                "        if rate is None or mark is None:\n"
+                "            continue\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-12 los datos tardíos hasta el último asentado más delta",
+        "S25",
+        (
+            Edit(
+                VIVO,
+                'orden_directo(booked, Suceso("dato", _instante(d)), delta) != -1',
+                "_instante(d) <= ultimo + delta",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-13 el estado residual sin el disparo del stop",
+        "S26",
+        (
+            Edit(
+                POSICION,
+                "    memories = (posicion.funding_hasta, posicion.stop_disparado)\n",
+                "    memories = (posicion.funding_hasta,)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-14 las ramas abiertas que no siguen hasta el horizonte",
+        "S27",
+        (Edit(MOTOR, "        if not res.acotada and not ctx.rama:\n", "        if False:\n"),),
+    ),
+    Mutant(
+        "F5E2A-15 el rango en el contexto de quien llama",
+        "S11",
+        (
+            Edit(
+                RESULTADO,
+                "    with accounting():\n        worst = sim.posicion.res\n",
+                "    if True:\n        worst = sim.posicion.res\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-16 el redondeo del funding fuera de la traza",
+        "S7",
+        (
+            Edit(
+                POSICION,
+                'reason="funding", recorder=recorder, publish=False',
+                'reason="funding", recorder=None, publish=False',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 las alternativas de los minutos, siempre sin cota",
+        "S28",
+        (
+            Edit(
+                RESULTADO,
+                "    con_rango = pedidas <= hechas and all(a.acotada for a in alternativas)\n",
+                "    con_rango = False\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 una alternativa acotada sin comparar el estado residual",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        if estado_residual(alt.posicion, vigentes) != base:\n"
+                "            return Alternativa(minute, motivo, False)\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-18 un resultado provisional clasificado",
+        "S11",
+        (
+            Edit(
+                RESULTADO,
+                "    if reason is not None:\n"
+                '        raise SinClasificar(f"provisional: {reason}")\n',
+                "",
+            ),
+        ),
     ),
 )
 

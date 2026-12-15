@@ -47,9 +47,11 @@ def test_a_discrepancy_that_crosses_nothing_is_partial_with_a_degenerate_range()
     sim = run(position(), plan(), m)
     s = series({minute(0): discrepant(maximos=("101", "102"))})
     ev, found = judge(sim, plan(), m, s)
-    assert [(a.motivo, a.acotada, a.mejor) for a in found] == [("objetivo", True, None)]
-    assert ev.criterios.f2v is Criterio.PARCIAL, "S17 | an alternative, bounded"
-    assert ev.rango == (D(-11), D(-11)), "S17 | nothing changes: a degenerate range"
+    assert [(a.motivo, a.acotada, a.mejor) for a in found] == [("objetivo", True, None)], (
+        "S28 | one alternative, degenerate"
+    )
+    assert ev.criterios.f2v is Criterio.PARCIAL, "S28 | an alternative, bounded"
+    assert ev.rango == (D(-11), D(-11)), "S28 | nothing changes: a degenerate range"
 
 
 def test_another_result_with_the_same_residual_state_is_partial_with_its_range() -> None:
@@ -59,9 +61,11 @@ def test_another_result_with_the_same_residual_state_is_partial_with_its_range()
     s = series({minute(0): discrepant(maximos=("101", "111"))})
     ev, found = judge(sim, plan(), m, s)
     (a,) = found
-    assert a.acotada and (a.mejor, a.peor) == (D(20), D(-11)) and a.linea is None
-    assert ev.criterios.f2v is Criterio.PARCIAL
-    assert ev.rango == (D(20), D(-11)), "S17 | the best of the alternative, the worst booked"
+    assert a.acotada and (a.mejor, a.peor) == (D(20), D(-11)) and a.linea is None, (
+        "S28 | bounded, not worse"
+    )
+    assert ev.criterios.f2v is Criterio.PARCIAL, "S28 | partial"
+    assert ev.rango == (D(20), D(-11)), "S28 | the best of the alternative, the worst booked"
 
 
 def test_another_residual_state_has_no_bound_and_fails() -> None:
@@ -69,12 +73,12 @@ def test_another_residual_state_has_no_bound_and_fails() -> None:
     # acted then, and the book it consumed is still the last one at the end.
     m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)])
     sim = run(position(), plan(), m)
-    assert sim.posicion.res == D(20)
+    assert sim.posicion.res == D(20), "S28 | the target sells both"
     s = series({minute(1): PROBABLE})
     ev, found = judge(sim, plan(), m, s)
     stop = next(a for a in found if a.motivo == "stop")
-    assert not stop.acotada, "S17 | the stop's alternative leaves another residual state"
-    assert ev.criterios.f2v is Criterio.FALLA and ev.rango is None
+    assert not stop.acotada, "S28 | the stop's alternative leaves another residual state"
+    assert ev.criterios.f2v is Criterio.FALLA and ev.rango is None, "S28 | no range"
 
 
 def test_an_alternative_without_its_book_has_no_result_and_no_bound() -> None:
@@ -84,7 +88,7 @@ def test_an_alternative_without_its_book_has_no_result_and_no_bound() -> None:
     s = series({minute(1): PROBABLE})
     _, found = judge(sim, plan(), m, s)
     stop = next(a for a in found if a.motivo == "stop")
-    assert not stop.acotada, "S17 | the stop waits for a book that does not come"
+    assert not stop.acotada, "S28 | the stop waits for a book that does not come"
 
 
 def test_an_alternative_not_simulated_fails() -> None:
@@ -92,7 +96,7 @@ def test_an_alternative_not_simulated_fails() -> None:
     sim = run(position(), plan(), m)
     s = series({minute(0): discrepant(maximos=("101", "111"))})
     ev = evaluar(sim, plan(), TIEMPOS.lam, True, at(HASTA), s, VALID | {"C2": "valida"}, m)
-    assert ev.criterios.f2v is Criterio.FALLA, "S17 | never partial without simulating it"
+    assert ev.criterios.f2v is Criterio.FALLA, "S28 | never partial without simulating it"
 
 
 # Long 2 at 100 with a bad book at 5 (bid 90): a crossing in minute 0 before 21 exits at 90.
@@ -117,26 +121,30 @@ def test_a_worse_bounded_alternative_is_booked_with_one_correction() -> None:
     s = series({minute(0): discrepant(minimos=("95", "94"))})
     sim = run(position(), plan(), m)
     discard, crossing = (a for a in alts(sim, plan(), m, s) if a.motivo == "stop")
-    assert crossing.acotada and crossing.mejor is None, "S17 | both versions cross: no change"
-    assert discard.acotada and discard.linea is not None, "S17 | a crossing before 21 s"
-    assert (discard.mejor, discard.peor) == (D(-2), D(-20)), "S17 | out at 99, or at 90"
+    assert crossing.acotada and crossing.mejor is None, "S28 | both versions cross: no change"
+    assert discard.acotada and discard.linea is not None, "S28 | a crossing before 21 s"
+    assert (discard.mejor, discard.peor) == (D(-2), D(-20)), "S28 | out at 99, or at 90"
     one = _first(m, s, 30)
-    assert one.vivo.bloqueada, "S17 | at 30 the book consumed is still the last: no bound"
+    assert one.vivo.bloqueada, "S28 | at 30 the book consumed is still the last: no bound"
     two = _step(one, m, s, 45)
-    assert two.revision is not None and two.revision.desenlace == "corregida"
-    assert len([e for e in two.eventos if isinstance(e, Correccion)]) == 1
-    assert two.vivo.linea.posicion.res == D(-20) and not two.vivo.bloqueada
+    assert two.revision is not None and two.revision.desenlace == "corregida", "S28 | a correction"
+    assert len([e for e in two.eventos if isinstance(e, Correccion)]) == 1, "S28 | one"
+    assert two.vivo.linea.posicion.res == D(-20) and not two.vivo.bloqueada, (
+        "S28 | out at 90, unblocked"
+    )
     p = position()
     assert balances(ledger(p, one, two)) == balances(followed(two)), "S24 | booked = followed"
     three = _step(two, m, s, 60)
-    assert three.revision is None and three.eventos == () and not three.vivo.bloqueada
+    assert three.revision is None and three.eventos == () and not three.vivo.bloqueada, (
+        "S28 | applied once"
+    )
 
 
 def test_the_block_ends_when_the_evidence_removes_the_alternative() -> None:
     m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)])
     one = _first(m, series({minute(1): PROBABLE}), 200)
-    assert one.vivo.bloqueada, "S17 | an alternative without a bound blocks the account"
+    assert one.vivo.bloqueada, "S28 | an alternative without a bound blocks the account"
     two = _step(one, m, series({minute(1): PROBABLE}), 210)
-    assert two.vivo.bloqueada
+    assert two.vivo.bloqueada, "S28 | still without its evidence"
     three = _step(two, m, series(), 220)
-    assert not three.vivo.bloqueada and three.revision is None, "S17 | the evidence arrives"
+    assert not three.vivo.bloqueada and three.revision is None, "S28 | the evidence arrives"

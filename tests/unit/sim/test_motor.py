@@ -12,7 +12,7 @@ from kbot.ledger.events import Apertura, Reserva
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Comision, Futuros, Libro, Nivel
 from kbot.sim.marca import CanalPeriodico, CanalSucesos
-from kbot.sim.motor import Mercado, MotorError, Plan, TasaFunding, ValorMark, simular
+from kbot.sim.motor import Mercado, MotorError, Plan, Simulacion, TasaFunding, ValorMark, simular
 from kbot.sim.ordenes import Operacion, VelaLast
 from kbot.sim.posicion import Posicion
 from kbot.sim.tiempos import Tiempos
@@ -237,3 +237,39 @@ def test_a_replay_uses_the_operations_or_the_candles() -> None:
     except MotorError:
         return
     raise AssertionError("S24 | a replay with both operations and candles is refused")
+
+
+def _slow_short(mark_tau: float) -> Simulacion:
+    """A short of one contract with a lambda of 100 s, so that the minutes order the events
+    (§7.2.6, C2): the entry at 101 with the book of 98; the stop at 150 crossed at 105 and
+    triggered at its release, 107, acting at 207.1 with the book of 205 (ask 160); a mark
+    that reaches P_liq at ``mark_tau``."""
+    slow = replace(TIEMPOS, lam=100 * S)
+    books = [
+        received("C1", 98, bid="100", ask="101"),
+        received("C2", 205, bid="150", ask="160"),
+        received("C3", 380),
+    ]
+    marks = (ValorMark(at(mark_tau), D("199.8"), at(mark_tau + 0.5)),)
+    m = market([op(1, 105, "150")], books, proofs=[at(s) for s in range(0, 401)], marks=marks)
+    pl = plan(contracts=1, stop="150", target=None)
+    try:
+        return simular(position(direction=-1), pl, m, slow, Q, at(400), 24)
+    except (LedgerError, EntryError) as error:
+        raise AssertionError(f"S5 | el ledger rechaza: {error}") from error
+
+
+def test_a_mark_between_the_trigger_and_the_execution_liquidates_first() -> None:
+    sim = _slow_short(150)
+    assert sim.disparo is not None and sim.disparo.instante == at(107), "S21 | triggered at 107"
+    assert not sim.resoluciones, "S21 | 12:02:30 and 12:03:27 are ordered: nothing competes"
+    assert sim.posicion.res == D("-100"), (
+        "S21 | the mark of 150 liquidates before the exit of 207.1: the margin is lost"
+    )
+
+
+def test_an_exit_before_the_mark_closes_and_nothing_is_liquidated() -> None:
+    sim = _slow_short(300)
+    assert sim.posicion.res == D("-60"), "S21 | bought back at 160 at 207.1"
+    names = [e.name for a in sim.asentados for e in a.eventos]
+    assert "liquidacion" not in names, "S21 | the mark of 300 finds it closed"

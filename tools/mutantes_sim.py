@@ -804,6 +804,21 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "7 la liquidación comprobada después del stop",
+        "S21",
+        (
+            Edit(
+                MOTOR,
+                "    for item in base:\n        push(item)\n",
+                "    for item in base:\n"
+                "        if disparo is not None and isinstance(item.suceso, MarkLiquidacion)"
+                " and item.suceso.instante >= disparo.instante:\n"
+                "            continue\n"
+                "        push(item)\n",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

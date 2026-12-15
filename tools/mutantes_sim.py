@@ -819,6 +819,17 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "26 una corrección contra el original: la base no pasa a lo asentado",
+        "S22",
+        (
+            Edit(
+                VIVO,
+                "frozenset(), numero, numero)\n",
+                "frozenset(), numero, vivo.base)\n",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

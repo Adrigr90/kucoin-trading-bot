@@ -10,6 +10,7 @@ from decimal import Decimal as D
 
 from kbot.ledger import accounts as acc
 from kbot.ledger.book import Book, LedgerError, aplicar
+from kbot.ledger.entries import EntryError
 from kbot.ledger.events import Apertura, Funding, Liquidacion, Reserva
 from kbot.sim import posicion as _posicion
 from kbot.sim import ramas as _ramas
@@ -39,7 +40,7 @@ def _ledger(call, *args):
     """A refusal of the ledger fails by its rule (S5), not as an error without a rule."""
     try:
         return call(*args)
-    except LedgerError as error:
+    except (LedgerError, EntryError) as error:
         raise AssertionError(f"S5 | el ledger rechaza: {error}") from error
 
 
@@ -299,4 +300,23 @@ def test_a_component_over_the_limit_books_nothing() -> None:
     res = resolver(p, events, data, DELTA, 24, frozenset())
     assert res.ramas is None and not res.acotada and res.asentada is None, (
         "S22 | over B_ramas: unbounded and nothing booked"
+    )
+
+
+def test_a_target_whose_income_rounds_to_zero_does_not_execute() -> None:
+    """A limit sale of 1e-18 at 0.4: Q(4e-19) is 0, which the ledger refuses (F5E2A-03). It
+    does not execute, and the position and its target stay as they were."""
+    tiny = Spot("T", D("1E-18"), D("1E-18"), D("0"))
+    book = book_(opened(), Reserva(T0, "reserva", "o1", "p", D("1E-18")))
+    lote = entrada_spot(
+        "o1", "p", T0, libro("E", asks=[("1", "1E-18")]), {}, tiny, D("1E-18"), D("1E-18"), NO_FEE
+    )
+    for event in lote.events:
+        book = book_(book, event)
+    position = Posicion(
+        "p", tiny, 1, book, ordenes=(Orden("obj1", "objetivo", "activo", D("0.4")),)
+    )
+    got = aplicar_suceso(position, Limitada("obj@1", at(1), "obj1", D("0.4"), "op:7", FEE))
+    assert got.eventos == () and got.posicion == position, (
+        "S5 | a target whose income rounds to zero does not execute"
     )

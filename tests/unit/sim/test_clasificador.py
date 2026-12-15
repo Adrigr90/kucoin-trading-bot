@@ -73,15 +73,23 @@ def test_three_revisions_only_get_worse() -> None:
 
 
 def test_the_worst_extreme_retained_never_improves() -> None:
+    """The example of §7.2.7 (F5E2A-05): [10, -100] with branch A, then [10, -50], which is
+    admitted as evidence and keeps A and -100, then a worse one, -150."""
     acotada = Criterios(P, C, N, C)
     one = first(acotada, (D("10"), D("-100")), res="-100")
-    # A better worst extreme would move the settled branch to a better result: refused.
-    with rechaza("S12", ClasificadorError):
-        clasificar(2, acotada, (D("10"), D("-50")), Rama("b", D("-50")), one)
-    same = clasificar(2, acotada, (D("10"), D("-100")), one.rama, one)
-    worse = clasificar(3, acotada, (D("10"), D("-150")), Rama("c", D("-150")), same)
+    better = clasificar(2, acotada, (D("10"), D("-50")), Rama("b", D("-50")), one)
+    assert better.rango == (D("10"), D("-50")) and better.rama == Rama("b", D("-50")), (
+        "S12 | the evidence of each revision is kept"
+    )
+    assert better.rama_retenida == one.rama and not corrige(one, better), (
+        "S12 | the worst extreme retained never improves"
+    )
+    worse = clasificar(3, acotada, (D("10"), D("-150")), Rama("c", D("-150")), better)
+    assert worse.rama_retenida == Rama("c", D("-150")) and corrige(better, worse), (
+        "S12 | the worst extreme retained never improves"
+    )
     final = clasificar(4, TODOS, None, worse.rama, worse)
-    assert [same.peor_retenido, worse.peor_retenido, final.peor_retenido] == [
+    assert [better.peor_retenido, worse.peor_retenido, final.peor_retenido] == [
         D("-100"),
         D("-150"),
         D("-150"),
@@ -93,10 +101,15 @@ def test_the_worst_extreme_retained_never_improves() -> None:
 
 def test_the_branch_never_moves_to_a_better_result() -> None:
     one = first(res="0")
-    with rechaza("S12", ClasificadorError):
-        clasificar(2, TODOS, None, Rama("mejor", D("5")), one)
-    worse = clasificar(2, TODOS, None, Rama("peor", D("-5")), one)
-    assert corrige(one, worse), "S12 | the branch never moves to a better result"
+    better = clasificar(2, TODOS, None, Rama("mejor", D("5")), one)
+    assert better.rama == Rama("mejor", D("5")) and better.rama_retenida == one.rama, (
+        "S12 | the branch never moves to a better result"
+    )
+    assert not corrige(one, better), "S12 | the branch never moves to a better result"
+    worse = clasificar(3, TODOS, None, Rama("peor", D("-5")), better)
+    assert worse.rama_retenida == Rama("peor", D("-5")) and corrige(better, worse), (
+        "S12 | the branch never moves to a better result"
+    )
     assert not corrige(one, clasificar(2, TODOS, None, one.rama, one)), (
         "S12 | the branch never moves to a better result"
     )

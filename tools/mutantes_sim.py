@@ -50,6 +50,7 @@ ORDENES = SIM / "ordenes.py"
 MOTOR = SIM / "motor.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
+    "tests/unit/sim/test_lote_bordes.py",
     "tests/unit/sim/test_tiempos.py",
     "tests/unit/sim/test_clasificador.py",
     "tests/unit/sim/test_ventanas.py",
@@ -136,9 +137,9 @@ MUTANTS = (
         (
             Edit(
                 CLASIFICADOR,
-                "    if rama != anterior.rama_retenida and rama.res >"
-                " anterior.rama_retenida.res:\n",
-                "    if False:\n",
+                "    retained = rama if rama.res <= anterior.rama_retenida.res else"
+                " anterior.rama_retenida\n",
+                "    retained = rama\n",
             ),
         ),
     ),
@@ -182,10 +183,9 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "            q = min(avail, approved - taken, spot.step * floor(cap / "
-                "Fraction(spot.step)))\n"
-                "            while q > 0 and _q18(q * level.price, ROUND_HALF_EVEN) > room:\n",
-                "            q = min(avail, approved - taken)\n            while False:\n",
+                "    q = min(tope, step * floor(bound))\n"
+                "    if q > 0 and _q18(q * price, ROUND_HALF_EVEN) > room:\n",
+                "    q = tope\n    if False:\n",
             ),
         ),
     ),
@@ -559,6 +559,101 @@ MUTANTS = (
                 "        if mercado.canales\n"
                 "        else None\n"
                 "    )\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-01 el umbral fuera del contexto contable",
+        "S8",
+        (Edit(LOTE, "@exact\ndef umbral(", "def umbral("),),
+    ),
+    Mutant(
+        "F5E2A-01 la entrada de Spot fuera del contexto contable",
+        "S8",
+        (Edit(LOTE, "@exact\ndef entrada_spot(", "def entrada_spot("),),
+    ),
+    Mutant(
+        "F5E2A-02 una compra sin coste neto",
+        "S5",
+        (
+            Edit(
+                LOTE,
+                "        if amount == 0 or fee_base >= q or amount - fee_value <= 0:\n",
+                "        if amount == 0 or fee_base >= q:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-03 una venta de importe 0",
+        "S5",
+        (
+            Edit(
+                LOTE,
+                "        if income == 0:\n            fin = NO_REPRESENTABLE\n            break\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-03 una venta que salta el nivel no representable",
+        "S5",
+        (
+            Edit(
+                LOTE,
+                "        if income == 0:\n            fin = NO_REPRESENTABLE\n            break\n",
+                "        if income == 0:\n"
+                "            fin = NO_REPRESENTABLE\n"
+                "            continue\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-03 la limitada de importe 0",
+        "S5",
+        (
+            Edit(
+                POSICION,
+                "            if _q18_half_even(q * suceso.precio) == 0:\n",
+                "            if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-04 la búsqueda que para en el cociente sin cuantizar",
+        "S3",
+        (
+            Edit(
+                LOTE,
+                "    bound = (Fraction(room) + HALF_ULP) / ",
+                "    bound = Fraction(room) / ",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-05 la rama asentada que no empeora con la evidencia",
+        "S12",
+        (
+            Edit(
+                CLASIFICADOR,
+                "    retained = rama if rama.res <= anterior.rama_retenida.res else"
+                " anterior.rama_retenida\n",
+                "    retained = anterior.rama_retenida\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-06 F2-V que compara el texto",
+        "S16",
+        (Edit(VENTANAS, "_precio(pair[0]) == _precio(pair[1])", "pair[0] == pair[1]"),),
+    ),
+    Mutant(
+        "F5E2A-07 la cancelación sin su traza",
+        "S3",
+        (
+            Edit(
+                LOTE,
+                "ZERO, True, trace, motivo)\n",
+                "ZERO, True, (), motivo)\n",
             ),
         ),
     ),

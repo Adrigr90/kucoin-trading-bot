@@ -56,14 +56,14 @@ class Disparo:
 def stop_atravesado(direccion: int, stop: Decimal, precio: Decimal) -> bool:
     if direccion not in (1, -1):
         raise OrdenesError("a direction is +1 or -1")
-    return direccion * (precio - stop) <= 0
+    return precio <= stop if direccion == 1 else precio >= stop  # exact, in any context
 
 
 def objetivo_atravesado(direccion: int, objetivo: Decimal, precio: Decimal) -> bool:
     """A long sells its target: crossed by a price strictly above it; a short, below."""
     if direccion not in (1, -1):
         raise OrdenesError("a direction is +1 or -1")
-    return direccion * (precio - objetivo) > 0
+    return precio > objetivo if direccion == 1 else precio < objetivo
 
 
 def _released(operaciones: Sequence[Operacion]) -> list[Operacion]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -142,3 +143,30 @@ def test_f2v_from_the_minutes_of_the_windows() -> None:
     for waiting in ([Minuto.CUMPLE, Minuto.ESPERA], [Minuto.FALLA, Minuto.ESPERA]):
         with rechaza("S16", SinClasificar):
             f2v(waiting, True)
+
+
+@pytest.mark.parametrize("dimension", [Dimension.MINIMO, Dimension.MAXIMO])
+def test_a_discrepant_minute_compares_the_values_not_their_text(dimension: Dimension) -> None:
+    """F5E2A-06: "1" and "1.00" are the same extreme; 1e-18 apart they are not."""
+    cases = [
+        (("1", "1.00"), Minuto.CUMPLE),
+        (("1E+2", "100.000"), Minuto.CUMPLE),
+        ((Decimal("0.5"), "0.50"), Minuto.CUMPLE),
+        (("1", "1.000000000000000001"), Minuto.ALTERNATIVA),
+        (("0.999999999999999999", "1.0"), Minuto.ALTERNATIVA),
+    ]
+    other = ("3", "4")  # the other dimension differs, and must not count
+    for pair, expected in cases:
+        minimos, maximos = (pair, other) if dimension is Dimension.MINIMO else (other, pair)
+        got = minuto_last(MinutoLast("discrepante", "datos", minimos, maximos), dimension)
+        assert got is expected, f"S16 | a discrepant minute compares the values: {pair}"
+
+
+@pytest.mark.parametrize("bad", [1.0, "NaN", "Infinity", "uno", None])
+def test_a_discrepant_extreme_that_is_not_a_finite_decimal_is_refused(bad: object) -> None:
+    minuto = MinutoLast("discrepante", "datos", ("1", bad), ("3", "4"))  # type: ignore[arg-type]
+    try:
+        minuto_last(minuto, Dimension.MINIMO)
+    except VentanasError:
+        return
+    raise AssertionError(f"S16 | an extreme that is not a finite decimal is refused: {bad!r}")

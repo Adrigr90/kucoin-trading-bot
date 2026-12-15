@@ -4,7 +4,9 @@
 a partial one without failures, ``acotada``, which needs its range; all fulfilled or not
 applicable, ``final_modelo``. ``clasificar`` adds what is retained across revisions, which
 never improves (F5E2-11): the worst state, the lowest worst extreme, and the settled branch,
-which only changes to one with an equal or worse result.
+which only changes to one with an equal or worse result. The range and the branch of each
+revision are its evidence, kept apart from what is retained: a revision with a better worst
+extreme is admitted and changes nothing retained (F5E2A-05).
 """
 
 from __future__ import annotations
@@ -105,8 +107,9 @@ def clasificar(
     worst_now = rango[1] if rango is not None else None
     if anterior is None:
         return Clasificacion(revision, criterios, state, rango, rama, state, worst_now, rama)
-    if rama != anterior.rama_retenida and rama.res > anterior.rama_retenida.res:
-        raise ClasificadorError("the settled branch only changes to an equal or worse result")
+    # The branch of this revision is admitted as evidence; the settled one only changes to a
+    # result equal or worse (F5E2A-05): a better one keeps what was settled, with no gain.
+    retained = rama if rama.res <= anterior.rama_retenida.res else anterior.rama_retenida
     retained_worst = anterior.peor_retenido
     if worst_now is not None:
         retained_worst = worst_now if retained_worst is None else min(retained_worst, worst_now)
@@ -118,7 +121,7 @@ def clasificar(
         rama,
         peor(state, anterior.estado_retenido),
         retained_worst,
-        rama,
+        retained,
     )
 
 

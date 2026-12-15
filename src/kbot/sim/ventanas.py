@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 
 from kbot.sim.clasificador import Criterio
@@ -121,8 +122,21 @@ class MinutoLast:
 
     estado: str | None
     terminal: str | None
-    minimos: tuple[str, str] | None = None
-    maximos: tuple[str, str] | None = None
+    minimos: tuple[str | Decimal, str | Decimal] | None = None
+    maximos: tuple[str | Decimal, str | Decimal] | None = None
+
+
+def _precio(text: str | Decimal) -> Decimal:
+    """An extreme of the last as an exact finite decimal; never a float."""
+    if not isinstance(text, (str, Decimal)):
+        raise VentanasError(f"an extreme is a decimal text, not {type(text).__name__}")
+    try:
+        value = Decimal(text)
+    except InvalidOperation as error:
+        raise VentanasError(f"not a decimal: {text!r}") from error
+    if not value.is_finite():
+        raise VentanasError(f"not a finite decimal: {text!r}")
+    return value
 
 
 def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
@@ -132,7 +146,8 @@ def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
         pair = minuto.minimos if dimension is Dimension.MINIMO else minuto.maximos
         if pair is None:
             raise VentanasError("a discrepant minute needs both versions of its extreme")
-        return Minuto.CUMPLE if pair[0] == pair[1] else Minuto.ALTERNATIVA
+        # The same value in both versions, compared exactly: "1" and "1.00" are equal (F5E2A-06).
+        return Minuto.CUMPLE if _precio(pair[0]) == _precio(pair[1]) else Minuto.ALTERNATIVA
     if minuto.terminal == "sin_operaciones_probable":
         return Minuto.ALTERNATIVA
     if minuto.terminal in ("hueco", "sin_explicar"):

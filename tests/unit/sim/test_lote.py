@@ -10,7 +10,7 @@ import pytest
 
 from kbot.ledger import accounts as acc
 from kbot.ledger.book import LedgerError
-from kbot.ledger.entries import Template
+from kbot.ledger.entries import EntryError, Template
 from kbot.ledger.events import (
     CierreFutures,
     CierrePolvo,
@@ -62,7 +62,7 @@ def apply(cuenta: Cuenta, lote) -> list:
     for event in lote.events:
         try:
             records.append(cuenta.post(event))
-        except LedgerError as error:
+        except (LedgerError, EntryError) as error:
             raise AssertionError(f"S5 | el ledger rechaza el lote: {error}") from error
     return records
 

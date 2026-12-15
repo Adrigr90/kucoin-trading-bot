@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
 from fractions import Fraction
 from types import MappingProxyType
 
@@ -176,6 +176,10 @@ def _sin(orden: str, posicion: Posicion) -> tuple[Orden, ...]:
     return tuple(o for o in posicion.ordenes if o.id != orden)
 
 
+def _q18_half_even(value: Decimal) -> Decimal:
+    return quantize_scale(value, MAX_SCALE, ROUND_HALF_EVEN, reason="busqueda", publish=False)
+
+
 def _q18_up(value: Decimal) -> Decimal:
     return quantize_scale(value, MAX_SCALE, ROUND_CEILING, reason="busqueda", publish=False)
 
@@ -245,6 +249,8 @@ def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
             q = negociable(posicion.abierto, spot, suceso.precio)
             if q == 0:
                 return Aplicado(posicion, (), ())  # nothing tradeable at its price
+            if _q18_half_even(q * suceso.precio) == 0:
+                return Aplicado(posicion, (), ())  # an income of 0, refused by the ledger
             fee = _q18_up(q * suceso.precio * rate)
             event: Event = VentaSpot(
                 at,

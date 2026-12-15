@@ -33,6 +33,12 @@ def test_another_trigger_order_state_or_attempt_is_another_residual_state() -> N
     states = [estado_residual(x, frozenset()) for x in (trigger, placed, waiting, again)]
     assert p.abierto == trigger.abierto == placed.abierto == waiting.abierto, "S26 | same balance"
     assert len({base, *states}) == 5, "S26 | trigger, state and attempt set the futures apart"
+    # The same order state since the same instant, crossed at another tau: another future.
+    other = aplicar_suceso(p, Memoria("d", at(6), "s1", "disparado", disparo=at(5))).posicion
+    assert [o.estado for o in other.ordenes] == [o.estado for o in trigger.ordenes], (
+        "S26 | same states"
+    )
+    assert estado_residual(other, frozenset()) != states[0], "S26 | the trigger is a memory"
 
 
 def test_the_orders_are_supervised_from_the_entry_and_the_target_active_from_t_act() -> None:

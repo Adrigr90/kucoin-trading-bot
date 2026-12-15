@@ -75,9 +75,9 @@ def test_another_residual_state_has_no_bound_and_fails() -> None:
     sim = run(position(), plan(), m)
     assert sim.posicion.res == D(20), "S28 | the target sells both"
     s = series({minute(1): PROBABLE})
-    ev, found = judge(sim, plan(), m, s)
-    stop = next(a for a in found if a.motivo == "stop")
+    stop = next(a for a in alts(sim, plan(), m, s) if a.motivo == "stop")
     assert not stop.acotada, "S28 | the stop's alternative leaves another residual state"
+    ev, _ = judge(sim, plan(), m, s)
     assert ev.criterios.f2v is Criterio.FALLA and ev.rango is None, "S28 | no range"
 
 
@@ -86,8 +86,7 @@ def test_an_alternative_without_its_book_has_no_result_and_no_bound() -> None:
     m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)], proofs=[at(0)])
     sim = run(position(), plan(), m)
     s = series({minute(1): PROBABLE})
-    _, found = judge(sim, plan(), m, s)
-    stop = next(a for a in found if a.motivo == "stop")
+    stop = next(a for a in alts(sim, plan(), m, s) if a.motivo == "stop")
     assert not stop.acotada, "S28 | the stop waits for a book that does not come"
 
 

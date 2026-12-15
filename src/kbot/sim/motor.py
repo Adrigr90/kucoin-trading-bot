@@ -18,8 +18,15 @@ economic hours, the liquidation before anything else at the same instant:
 The stop only triggers while the system does not know the position closed: an event that
 closes it with ``t_con`` before the trigger cancels the stop. The events whose order is
 unknown (``kbot.sim.orden``) form a component, resolved by its branches
-(``kbot.sim.ramas``); an event without its inputs, or a component with nothing to book,
-leaves the position in suspense and the replay stops there.
+(``kbot.sim.ramas``); an event without its inputs (a ``T_k`` without its mark or its rate
+too, F5E2A-11), or a component with nothing to book, leaves the position in suspense and the
+replay stops there.
+
+Each event is booked with its ``t_con`` as the hour of the event (F5E2A-10). The decisions of
+the system that book nothing (the trigger, the state of each order, the attempt) are events
+of their own (``Memoria``), so that each branch keeps its memories (F5E2A-13). A component
+without a bound lets each other branch go on by itself, with its own state, up to ``hasta``:
+there it is bounded if all of them share the residual state (F5E2A-14, ``_horizonte``).
 """
 
 from __future__ import annotations

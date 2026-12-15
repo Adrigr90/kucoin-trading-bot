@@ -232,6 +232,16 @@ def rango(sim: Simulacion) -> tuple[Decimal, Decimal]:
     return (worst + gap, worst)
 
 
+def criterios_venta_polvo(libro: str, intervalos: Mapping[str, str | None]) -> Criterios:
+    """A sale of the residual portfolio: it leaves from its book (F3 with that book's
+    terminal state); F1, F2-V and F2-M do not apply (§7.2.7). Each sale is a revision of the
+    residual result."""
+    if libro not in intervalos or intervalos[libro] is None:
+        raise SinClasificar(f"the interval of the book {libro} has no terminal state")
+    f3_ = Criterio.CUMPLE if intervalos[libro] == "valida" else Criterio.FALLA
+    return Criterios(Criterio.NO_APLICA, Criterio.NO_APLICA, Criterio.NO_APLICA, f3_)
+
+
 def es_operacion(sim: Simulacion) -> bool:
     """A cycle counts as an operation only if its entry executed something: a cancelled
     entry, or one whose ``t_x`` has not come, is a cycle without an operation (§7.1)."""
@@ -259,6 +269,7 @@ def evaluar(
 __all__ = [
     "Evaluacion",
     "Series",
+    "criterios_venta_polvo",
     "es_operacion",
     "evaluar",
     "f1",

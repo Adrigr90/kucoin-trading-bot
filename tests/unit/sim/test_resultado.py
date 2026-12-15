@@ -8,7 +8,14 @@ from decimal import Decimal as D
 
 from kbot.sim.clasificador import Criterio, Estado, estado
 from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark
-from kbot.sim.resultado import Evaluacion, Series, es_operacion, evaluar, f2_micro
+from kbot.sim.resultado import (
+    Evaluacion,
+    Series,
+    criterios_venta_polvo,
+    es_operacion,
+    evaluar,
+    f2_micro,
+)
 from kbot.sim.ventanas import MinutoLast, MinutoMark, SinClasificar, Uso
 from tests.unit.sim.reglas import rechaza
 from tests.unit.sim.test_motor import (
@@ -131,3 +138,13 @@ def test_f2m_needs_the_flow_in_s1_and_a_book_in_every_minute() -> None:
     assert f2_micro(True, tramos, flow, lambda k: k == minute(0)) is Criterio.FALLA, (
         "S11 | the second minute without an admissible book"
     )
+
+
+def test_a_dust_sale_is_judged_only_by_its_book() -> None:
+    ok = criterios_venta_polvo("C9", {"C9": "valida"})
+    assert ok.all() == (Criterio.NO_APLICA,) * 3 + (Criterio.CUMPLE,), "S11 | only F3 applies"
+    assert estado(ok) is Estado.FINAL_MODELO, "S11 | final with a valid book"
+    bad = criterios_venta_polvo("C9", {"C9": "invalida"})
+    assert estado(bad) is Estado.NO_VERIFICABLE, "S11 | not verifiable with another state"
+    with rechaza("S11", SinClasificar, "terminal"):
+        criterios_venta_polvo("C9", {})

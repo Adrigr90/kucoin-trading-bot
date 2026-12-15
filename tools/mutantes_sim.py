@@ -48,6 +48,7 @@ ORDEN = SIM / "orden.py"
 POSICION = SIM / "posicion.py"
 ORDENES = SIM / "ordenes.py"
 MOTOR = SIM / "motor.py"
+CORRECCION = SIM / "correccion.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_lote_bordes.py",
@@ -60,6 +61,7 @@ FIXED = [
     "tests/unit/sim/test_ramas.py",
     "tests/unit/sim/test_ordenes.py",
     "tests/unit/sim/test_motor.py",
+    "tests/unit/sim/test_correccion.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
 
@@ -697,6 +699,45 @@ MUTANTS = (
                 "                pass\n            elif",
             ),
         ),
+    ),
+    Mutant(
+        "13 una corrección entre ramas con otro estado residual: toca la posición",
+        "S22",
+        (
+            Edit(
+                CORRECCION,
+                "    if not corregible(asentada, nueva, vigentes):\n",
+                "    if False and not corregible(asentada, nueva, vigentes):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "34 una corrección con la diferencia de efectivo, no la de los recursos netos",
+        "S22",
+        (
+            Edit(
+                CORRECCION,
+                "    if all(value == 0 for value in diffs):\n",
+                "    if nueva.book.balance(acc.CASH_FREE) == asentada.book.balance(acc.CASH_FREE):"
+                "\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "40 las diferencias de las cuentas de resultado con el signo de Delta",
+        "S22",
+        (
+            Edit(
+                CORRECCION,
+                "    diffs = [nueva.book.balance(cuenta) - asentada.book.balance(cuenta) for",
+                "    diffs = [asentada.book.balance(cuenta) - nueva.book.balance(cuenta) for",
+            ),
+        ),
+    ),
+    Mutant(
+        "una corrección que mejora el resultado asentado",
+        "S22",
+        (Edit(CORRECCION, "    if delta(asentada, nueva) > 0:\n", "    if False:\n"),),
     ),
 )
 

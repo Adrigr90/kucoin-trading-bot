@@ -450,11 +450,7 @@ MUTANTS = (
     Mutant(
         "23 el funding sin cuantizar",
         "S21",
-        (
-            Edit(
-                POSICION, "        return exact, _q18_up(exact)\n", "        return exact, exact\n"
-            ),
-        ),
+        (Edit(POSICION, "        return exact, paid\n", "        return exact, exact\n"),),
     ),
     Mutant(
         "23 un importe 0 que deja el T_k pendiente",
@@ -462,8 +458,10 @@ MUTANTS = (
         (
             Edit(
                 POSICION,
-                "        return Aplicado(moved, (), (), funding_cero=suceso.instante)\n",
-                "        return Aplicado(posicion, (), (), funding_cero=suceso.instante)\n",
+                "        return Aplicado(moved, (), (), funding_cero=suceso.instante, redondeos="
+                "tuple(trace))\n",
+                "        return Aplicado(posicion, (), (), funding_cero=suceso.instante, redondeos="
+                "tuple(trace))\n",
             ),
         ),
     ),
@@ -544,7 +542,7 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "run.cierre_t_con is None or run.cierre_t_con > disparo.instante",
+                "sin_stop.cierre_t_con is None or sin_stop.cierre_t_con > disparo.instante",
                 "True",
             ),
         ),
@@ -705,8 +703,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "                run.sin_cota = True\n            else:",
-                "                pass\n            else:",
+                "            run.sin_cota = True\n        else:",
+                "            pass\n        else:",
             ),
         ),
     ),
@@ -772,9 +770,15 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "la cota de una revisión juzgada con los libros de su componente, no los de ahora",
-        "S22",
-        (Edit(VIVO, "        if r.ramas is None:\n", "        if True:\n"),),
+        "la cota posterior juzgada sin la liquidez consumida de los libros de ahora",
+        "S27",
+        (
+            Edit(
+                MOTOR,
+                "    vigentes = _vigentes(ctx.mercado, ctx.hasta)\n",
+                "    vigentes = frozenset()\n",
+            ),
+        ),
     ),
     Mutant(
         "24 una serie fuera de las ventanas de la posición haciendo fallar F2-V",
@@ -794,8 +798,8 @@ MUTANTS = (
         (
             Edit(
                 RESULTADO,
-                "        (r.mejor - r.peor for r in sim.resoluciones",
-                "        (ZERO * r.mejor for r in sim.resoluciones",
+                "                gap += r.mejor - r.peor\n",
+                "                gap += ZERO\n",
             ),
         ),
     ),
@@ -816,12 +820,12 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "    for item in base:\n        push(item)\n",
+                "    for item in base:\n        _push(st, item)\n",
                 "    for item in base:\n"
-                "        if disparo is not None and isinstance(item.suceso, MarkLiquidacion)"
-                " and item.suceso.instante >= disparo.instante:\n"
+                "        if ctx.disparo is not None and isinstance(item.suceso, MarkLiquidacion)"
+                " and item.suceso.instante >= ctx.disparo.instante:\n"
                 "            continue\n"
-                "        push(item)\n",
+                "        _push(st, item)\n",
             ),
         ),
     ),
@@ -831,8 +835,9 @@ MUTANTS = (
         (
             Edit(
                 VIVO,
-                "frozenset(), numero, numero)\n",
-                "frozenset(), numero, vivo.base)\n",
+                "        pendientes=frozenset(),\n        revision=numero,\n        base=numero,\n",
+                "        pendientes=frozenset(),\n        revision=numero,\n"
+                "        base=vivo.base,\n",
             ),
         ),
     ),

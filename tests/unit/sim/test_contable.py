@@ -73,9 +73,14 @@ def test_a_stop_exit_known_after_midnight_gives_its_result_to_the_next_day() -> 
 def test_a_late_confirmation_moves_only_the_accounting_date() -> None:
     m = market([op(1, 20, "95")], [received("C1", 0), received("C2", 21, bid="94.5")])
     slow = replace(TIEMPOS, c=timedelta(seconds=7))
+    from kbot.ledger.book import LedgerError
+    from kbot.ledger.entries import EntryError
     from kbot.sim.motor import simular
 
-    sim = simular(position(), plan(target=None), m, slow, timedelta(seconds=0.1), at(300), 24)
+    try:
+        sim = simular(position(), plan(target=None), m, slow, timedelta(seconds=0.1), at(300), 24)
+    except (LedgerError, EntryError) as error:
+        raise AssertionError(f"S5 | el ledger rechaza: {error}") from error
     for asentado in sim.asentados:
         assert all(e.at == asentado.t_con for e in asentado.eventos), (
             "S24 | every event at its t_con, with the c of the set"

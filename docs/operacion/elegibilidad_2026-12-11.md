@@ -1,4 +1,4 @@
-# La elegibilidad y la retirada (E4c-4b) en el servidor, 10 a 13 de diciembre de 2026
+# La elegibilidad y la retirada (E4c-4b) en el servidor, 10 a 15 de diciembre de 2026
 
 **Revisión: pendiente.**
 
@@ -65,7 +65,20 @@ Medido el 11 dic, de 03:14 a 03:15 UTC: 236 versiones y 86 marcas de borrado. Lo
 
 La subida de 8,0 a 12,1 GB desde el 10 dic son **versiones anteriores**, sobre todo las 3,94 GB de `previa`, que esperan al ciclo de vida del cubo. No son copias actuales. La versión anterior más antigua lo era desde el 10 dic a las 00:55:10 UTC, y ninguna tenía más de 3 días.
 
-**[Pendiente, 13 dic después de las 03:00 UTC]** La medida que comprueba que las 64 versiones anteriores de día (153.677.006 bytes) ya no están, y el ocupado de entonces.
+**Después del ciclo de vida** (medido el 15 dic a las 15:21:35 UTC; el informe preveía medirlo el 13 dic, y no se hizo hasta el 15): 104 versiones y 16 marcas de borrado. Lo ocupado son 8.801.570.155 bytes:
+- versiones actuales: 6.939.707.854 bytes;
+- versiones anteriores: 1.861.862.301 bytes.
+
+| Prefijo | Actuales | Anteriores |
+|---|---|---|
+| `caliente` | 20 objetos, 2.520.149.947 B | 16 objetos, 1.861.862.301 B |
+| `dia` | 44 objetos, 1.411.591.428 B | 0 objetos |
+| `globales` | 4 objetos, 9.706 B | 0 objetos |
+| `previa` | 4 objetos, 3.007.956.773 B | 0 objetos |
+
+**Las 64 versiones anteriores de día (153.677.006 bytes) ya no están**, ni las de `previa` y `globales`. Solo quedan versiones anteriores de `caliente`, la rotación normal de la copia cada 6 h: la más antigua lo es desde el 14 dic a las 00:55:10 UTC, y ninguna tiene más de 3 días. Los 8 objetos actuales de día más que el 11 dic son los días 2026-12-08 a 2026-12-11, archivados después (volcado y manifiesto de cada uno).
+
+**Las ejecuciones de cada noche** hasta el 15 dic, según el registro del servidor (medido a las 15:22:07 UTC): `kbot-archive-daily` terminó bien cada día; `kbot-archive-elegibilidad`, también, con «generations made eligible: none» el 14 y el 15 dic (no hay generaciones nuevas con su copia externa y su restauración); y `kbot-retirar`, con «days retired: 0» del 12 al 15 dic.
 
 ## La retirada
 
@@ -76,5 +89,4 @@ La subida de 8,0 a 12,1 GB desde el 10 dic son **versiones anteriores**, sobre t
 
 ## Lo que queda
 
-- **13 dic:** la medida del cubo tras el ciclo de vida, de arriba.
 - **18 ene 2027:** la primera retirada real de la base, con su medida.

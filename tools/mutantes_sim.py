@@ -67,7 +67,7 @@ FIXED = [
     "tests/unit/sim/test_vivo.py",
     "tests/unit/sim/test_resultado.py",
 ]
-SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
+SEARCH = ["tests/unit/sim/test_lote_propiedades.py", "tests/unit/sim/test_oraculo_motor.py"]
 
 MUTANTS = (
     Mutant(

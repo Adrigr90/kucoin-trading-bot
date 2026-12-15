@@ -50,6 +50,7 @@ ORDENES = SIM / "ordenes.py"
 MOTOR = SIM / "motor.py"
 CORRECCION = SIM / "correccion.py"
 VIVO = SIM / "vivo.py"
+RESULTADO = SIM / "resultado.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_lote_bordes.py",
@@ -64,6 +65,7 @@ FIXED = [
     "tests/unit/sim/test_motor.py",
     "tests/unit/sim/test_correccion.py",
     "tests/unit/sim/test_vivo.py",
+    "tests/unit/sim/test_resultado.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
 
@@ -767,6 +769,40 @@ MUTANTS = (
         "la cota de una revisión juzgada con los libros de su componente, no los de ahora",
         "S22",
         (Edit(VIVO, "        if r.ramas is None:\n", "        if True:\n"),),
+    ),
+    Mutant(
+        "24 una serie fuera de las ventanas de la posición haciendo fallar F2-V",
+        "S14",
+        (
+            Edit(
+                RESULTADO,
+                "    for minute in ventana.minutos():\n",
+                "    for minute in sorted("
+                "series.last if ventana.serie is Serie.LAST else series.mark):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el rango sin la distancia de cada componente acotada",
+        "S11",
+        (
+            Edit(
+                RESULTADO,
+                "        (r.mejor - r.peor for r in sim.resoluciones",
+                "        (ZERO * r.mejor for r in sim.resoluciones",
+            ),
+        ),
+    ),
+    Mutant(
+        "42 un ciclo sin ejecución contado como operación",
+        "S13",
+        (
+            Edit(
+                RESULTADO,
+                "    return sim.entrada is not None and not sim.entrada.cancelled and",
+                "    return sim.entrada is not None or not sim.entrada.cancelled and",
+            ),
+        ),
     ),
 )
 

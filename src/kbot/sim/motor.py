@@ -145,6 +145,8 @@ class Simulacion:
     suspenso: str | None  # what the position waits for, if it is in suspense
     sin_cota: bool
     procesado_hasta: datetime | None = None  # W at hasta: everything up to it is processed
+    libros: tuple[str, ...] = ()  # the books of the market executions, entry first (F3)
+    precautoria: tuple[Decimal, Decimal] | None = None  # [best, worst] of a bounded one
 
 
 # Priorities at the same instant: the liquidation first (§7.2.5), then the rest.
@@ -326,6 +328,7 @@ def simular(
     entry = replace(entry, posicion=posicion)
     base = _market_items(posicion, plan, mercado, t_x0, t_act, hasta)
     disparo: Disparo | DisparoVela | None
+    precautoria: tuple[Decimal, Decimal] | None = None
     if mercado.velas:
         velas = [v for v in mercado.velas if v.t_lib <= hasta]
         disparo = disparo_stop_velas(velas, t_con0, posicion.direccion, plan.stop)
@@ -347,11 +350,15 @@ def simular(
                 run.posicion, vigentes
             ):
                 run.sin_cota = True
-            elif sin_stop.posicion.res < run.posicion.res:
-                run = sin_stop  # the same residual state: the worst is booked
+            else:
+                both = (sin_stop.posicion.res, run.posicion.res)
+                precautoria = (max(both), min(both))
+                if sin_stop.posicion.res < run.posicion.res:
+                    run = sin_stop  # the same residual state: the worst is booked
     else:
         disparo = None
     recorrido = _recorrido(disparo, run, q, lam, c) if disparo is not None else None
+    entry_book = next(iter(lote.consumo), (None,))[0]  # the book of the entry
     return Simulacion(
         run.posicion,
         lote,
@@ -362,6 +369,8 @@ def simular(
         run.suspenso,
         run.sin_cota,
         w,
+        tuple(b for b in (entry_book, *run.libros) if b is not None),
+        precautoria,
     )
 
 
@@ -379,6 +388,7 @@ class _Run:
     cierre_t_con: datetime | None = None
     salida_t_x: datetime | None = None  # the t_x of the attempt that closed by the stop
     espera_desde: datetime | None = None
+    libros: list[str] = field(default_factory=list)
 
 
 def _linea(
@@ -494,6 +504,11 @@ def _linea(
             settled = _asentado(group, res.asentada.eventos, c, run.posicion)
         applied_order.extend(i.orden for i in group)
         run.asentados.append(settled)
+        run.libros.extend(
+            i.suceso.libro.book_id
+            for i in group
+            if isinstance(i.suceso, SalidaMercado) and i.suceso.libro is not None
+        )
         if before.abierto != 0 and run.posicion.cerrada and run.cierre_t_con is None:
             run.cierre_t_con = settled.t_con
             exits = [i.suceso.instante for i in group if isinstance(i.suceso, SalidaMercado)]

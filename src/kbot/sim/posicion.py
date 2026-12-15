@@ -13,6 +13,7 @@ and nothing once the position is closed. An event that needs an input it does no
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
@@ -106,13 +107,14 @@ class SalidaMercado:
     orden: str
     libro: Libro | None
     comision: Comision | None
+    contable: datetime | None = None  # its t_con, the accounting date (F5E2A-10)
 
 
 @dataclass(frozen=True, slots=True)
 class Limitada:
     """The target crossed by the last at ``instante`` (its tau, or its minute with candles):
-    all that is open at its limit price; ``contable`` is the hour of the ledger event (the end
-    of the minute with candles)."""
+    all that is open at its limit price; ``contable`` is the hour of the ledger event, its
+    t_con (F5E2A-10)."""
 
     id: str
     instante: datetime
@@ -132,6 +134,7 @@ class MarkLiquidacion:
     instante: datetime
     mark: Decimal
     r_mod: Decimal
+    contable: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +145,7 @@ class FundingTk:
     instante: datetime
     tasa: Decimal | None
     mark: Decimal | None
+    contable: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,13 +169,26 @@ class Aplicado:
     redondeos: tuple[RoundingEvent, ...] = ()  # the simulator's own roundings (§6.9.4)
 
 
-def _book(posicion: Posicion, events: tuple[Event, ...]) -> tuple[Book, tuple[EventRecord, ...]]:
+def contable(event: Event, at: datetime) -> Event:
+    """The event at its accounting date, its t_con (02 §7.2.4; F5E2A-10), and its fee with it:
+    the ledger books it when it is known. Its economic hour stays in the evidence."""
+    fee = getattr(event, "fee", None)
+    if isinstance(fee, Fee):
+        return replace(event, at=at, fee=replace(fee, at=at))  # type: ignore[call-arg]
+    return replace(event, at=at)
+
+
+def _book(
+    posicion: Posicion, events: tuple[Event, ...], at: datetime | None
+) -> tuple[Book, tuple[EventRecord, ...], tuple[Event, ...]]:
+    if at is not None:
+        events = tuple(contable(event, at) for event in events)
     book, records = posicion.book, []
     for event in events:
         # The ids come from F5-E5 (P-F5-8); in a branch, the key stands for it.
         record, book = aplicar(book, replace(event, event_id=f"sim:{event.key}"))
         records.append(record)
-    return book, tuple(records)
+    return book, tuple(records), events
 
 
 def _sin(orden: str, posicion: Posicion) -> tuple[Orden, ...]:
@@ -223,11 +240,11 @@ def aplicar_suceso(posicion: Posicion, suceso: SucesoEconomico) -> Aplicado:
         return Aplicado(posicion, (), ())  # reduce-only: nothing open, nothing happens
     if isinstance(suceso, SalidaMercado):
         lote = _salida(posicion, suceso)
-        book, records = _book(posicion, lote.events)
+        book, records, events = _book(posicion, lote.events, suceso.contable)
         moved = replace(posicion, book=book, consumo=MappingProxyType(dict(lote.consumo)))
         if moved.cerrada:
             moved = replace(moved, ordenes=())
-        return Aplicado(moved, lote.events, records, redondeos=lote.trace)
+        return Aplicado(moved, events, records, redondeos=lote.trace)
     if isinstance(suceso, Limitada):
         return _limitada(posicion, suceso)
     if isinstance(suceso, MarkLiquidacion):
@@ -242,7 +259,7 @@ def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
         return Aplicado(posicion, (), ())  # cancelled before its crossing: nothing
     if suceso.comision is None:
         raise SinEntrada(f"{suceso.id}: no fee")
-    at = suceso.contable or suceso.instante
+    at = suceso.instante
     key = clave(suceso.orden, suceso.disparador, 1)
     rate, source = suceso.comision.rate, suceso.comision.source
     trace: list[RoundingEvent] = []
@@ -273,13 +290,13 @@ def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
             event = CierreFutures(
                 at, key, posicion.id, n, suceso.precio, Fee(fee, USDT, rate, source, at)
             )
-    book, records = _book(posicion, (event,))
+    book, records, events = _book(posicion, (event,), suceso.contable)
     moved = replace(posicion, book=book)
     if moved.cerrada:
         moved = replace(moved, ordenes=())
     else:
         moved = replace(moved, ordenes=_sin(suceso.orden, moved))
-    return Aplicado(moved, (event,), records, redondeos=tuple(trace))
+    return Aplicado(moved, events, records, redondeos=tuple(trace))
 
 
 def liquida(posicion: Posicion, mark: Decimal, r_mod: Decimal) -> bool:
@@ -301,17 +318,26 @@ def _liquidacion(posicion: Posicion, suceso: MarkLiquidacion) -> Aplicado:
     if not liquida(posicion, suceso.mark, suceso.r_mod):
         return Aplicado(posicion, (), ())
     event = Liquidacion(suceso.instante, f"{posicion.id}:liquidacion", posicion.id)
-    book, records = _book(posicion, (event,))
-    return Aplicado(replace(posicion, book=book, ordenes=()), (event,), records)
+    book, records, events = _book(posicion, (event,), suceso.contable)
+    return Aplicado(replace(posicion, book=book, ordenes=()), events, records)
 
 
-def importe_funding(posicion: Posicion, tasa: Decimal, mark: Decimal) -> tuple[Decimal, Decimal]:
+def importe_funding(
+    posicion: Posicion,
+    tasa: Decimal,
+    mark: Decimal,
+    recorder: Callable[[RoundingEvent], None] | None = None,
+) -> tuple[Decimal, Decimal]:
     """The exact funding ``d rate N m mark`` (positive: paid) and its amount at 18 decimals,
-    against the account (§7.2.5): a payment rounds up, a receipt toward zero."""
+    against the account (§7.2.5): a payment rounds up, a receipt toward zero. A rounding that
+    changes it goes to ``recorder``, with the exact amount (F5E2A-16)."""
     memory = posicion.book.futures[posicion.id]
     with accounting():
         exact = memory.direction * tasa * memory.contracts * memory.multiplier * mark
-        return exact, _q18_up(exact)
+        paid = quantize_scale(
+            exact, MAX_SCALE, ROUND_CEILING, reason="funding", recorder=recorder, publish=False
+        )
+        return exact, paid
 
 
 def _funding(posicion: Posicion, suceso: FundingTk) -> Aplicado:
@@ -321,14 +347,16 @@ def _funding(posicion: Posicion, suceso: FundingTk) -> Aplicado:
         return Aplicado(posicion, (), ())  # each T_k once (C25)
     if suceso.tasa is None or suceso.mark is None:
         raise SinEntrada(f"{suceso.id}: no rate or no mark at T_k")
-    _, paid = importe_funding(posicion, suceso.tasa, suceso.mark)
+    trace: list[RoundingEvent] = []
+    _, paid = importe_funding(posicion, suceso.tasa, suceso.mark, trace.append)
     moved = replace(posicion, funding_hasta=suceso.instante)
     if paid == 0:
-        return Aplicado(moved, (), (), funding_cero=suceso.instante)
+        # No event, but its rounding to 0 is in the evidence, in its order (F5E2A-16).
+        return Aplicado(moved, (), (), funding_cero=suceso.instante, redondeos=tuple(trace))
     stamp = suceso.instante.strftime("%Y%m%dT%H%M%SZ")
     event = Funding(suceso.instante, f"{posicion.id}:funding:{stamp}", posicion.id, paid)
-    book, records = _book(posicion, (event,))
-    return Aplicado(replace(moved, book=book), (event,), records)
+    book, records, events = _book(posicion, (event,), suceso.contable)
+    return Aplicado(replace(moved, book=book), events, records, redondeos=tuple(trace))
 
 
 # The residual state (§7.2.6) ----------------------------------------------------------------
@@ -372,6 +400,7 @@ __all__ = [
     "SinEntrada",
     "SucesoEconomico",
     "aplicar_suceso",
+    "contable",
     "estado_residual",
     "importe_funding",
     "liquida",

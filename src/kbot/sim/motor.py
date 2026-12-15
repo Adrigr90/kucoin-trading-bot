@@ -68,6 +68,7 @@ from kbot.sim.posicion import (
     SinEntrada,
     SucesoEconomico,
     aplicar_suceso,
+    contable,
     estado_residual,
     liquida,
 )
@@ -90,6 +91,7 @@ class ValorMark:
 class TasaFunding:
     t_k: datetime
     tasa: Decimal
+    t_lib: datetime | None = None  # its release; None: at T_k
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +104,9 @@ class Mercado:
     pruebas_libro: tuple[datetime, ...] = ()
     desconexiones: tuple[Desconexion, ...] = ()
     funding: tuple[TasaFunding, ...] = ()
+    # The settlements T_k expected (the schedule of the instrument): a T_k without its rate is
+    # still expected (F5E2A-11). Each rate's T_k is expected too.
+    tks: tuple[datetime, ...] = ()
     canales: tuple[Canal, ...] = ()  # the last and the mark of the instrument, for W
     velas: tuple[VelaLast, ...] = ()  # replay with candles: the last as 1-minute candles
 
@@ -149,6 +154,10 @@ class Simulacion:
     procesado_hasta: datetime | None = None  # W at hasta: everything up to it is processed
     libros: tuple[str, ...] = ()  # the books of the market executions, entry first (F3)
     precautoria: tuple[Decimal, Decimal] | None = None  # [best, worst] of a bounded one
+    # The instant of the first event not processed, in suspense (F5E2A-11): nothing from it
+    # on is processed, so ``procesado_hasta`` stays before it.
+    pendiente: datetime | None = None
+    incidente: bool = False  # a T_k still without its mark or rate 24 h later (§7.2.8)
 
 
 # Priorities at the same instant: the liquidation first (§7.2.5), then the rest.
@@ -158,6 +167,8 @@ _VENTANA = timedelta(minutes=2)
 _MINUTO = timedelta(minutes=1)
 _MEDIO_MINUTO = timedelta(seconds=30)  # stands for a candle minute in the order (delta < 30 s)
 _CLOSES_BY_EXIT = frozenset({"venta_spot", "cierre_futures", "cierre_polvo"})
+_US = timedelta(microseconds=1)
+_INCIDENTE = timedelta(hours=24)
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,7 +245,6 @@ def _market_items(
                         plan.objetivo,
                         f"vela:{stamp}",
                         plan.comision,
-                        vela.minuto + _MINUTO,
                     ),
                     vela.t_lib,
                     Suceso(sid, vela.minuto + _MEDIO_MINUTO, "last"),
@@ -278,20 +288,35 @@ def _market_items(
             )
         )
     by_tau = {m.tau: m for m in marks}
-    for f in mercado.funding:
-        mark = by_tau.get(f.t_k)
-        if f.t_k <= t_x0 or mark is None:
-            continue  # before the first execution, or its mark not released yet
-        sid = f"funding:{_stamp(f.t_k)}"
+    rates = {f.t_k: f for f in mercado.funding if _lib(f) <= hasta}
+    previous: frozenset[str] = frozenset()
+    for t_k in sorted({*mercado.tks, *(f.t_k for f in mercado.funding)}):
+        if t_k <= t_x0 or t_k > hasta:
+            continue  # before the first execution, or not due yet
+        # A T_k due without its rate or its mark is kept, and leaves the position in suspense
+        # at T_k until they are released (F5E2A-11, §7.2.8).
+        rate, mark = rates.get(t_k), by_tau.get(t_k)
+        sid = f"funding:{_stamp(t_k)}"
+        released = max(_lib(rate), mark.t_lib) if rate is not None and mark is not None else t_k
         items.append(
             _Item(
-                FundingTk(sid, f.t_k, f.tasa, mark.valor),
-                mark.t_lib,
-                Suceso(sid, f.t_k),
+                FundingTk(
+                    sid,
+                    t_k,
+                    rate.tasa if rate is not None else None,
+                    mark.valor if mark is not None else None,
+                ),
+                released,
+                Suceso(sid, t_k, antes=previous),  # each T_k after the one before (C25)
                 _OTRO,
             )
         )
+        previous = frozenset({sid})
     return items
+
+
+def _lib(rate: TasaFunding) -> datetime:
+    return rate.t_lib if rate.t_lib is not None else rate.t_k
 
 
 def simular(
@@ -314,9 +339,11 @@ def simular(
         return Simulacion(posicion, None, (), (), None, None, None, False, w)
     lote = _entrada(posicion, plan, mercado, t_x0, V)
     book = posicion.book
-    for event in lote.events:
+    # The ledger books the entry at its t_con (F5E2A-10).
+    events = tuple(contable(event, t_x0 + c) for event in lote.events)
+    for event in events:
         book = _book(book, event)
-    entry = Asentado("entrada", t_x0, t_x0, t_x0 + c, lote.events, redondeos=lote.trace)
+    entry = Asentado("entrada", t_x0, t_x0, t_x0 + c, events, redondeos=lote.trace)
     posicion = replace(posicion, book=book, consumo=MappingProxyType(dict(lote.consumo)))
     if lote.cancelled:
         entry = replace(entry, posicion=posicion)
@@ -361,6 +388,8 @@ def simular(
         disparo = None
     recorrido = _recorrido(disparo, run, q, lam, c) if disparo is not None else None
     entry_book = next(iter(lote.consumo), (None,))[0]  # the book of the entry
+    if w is not None and run.pendiente is not None:
+        w = min(w, run.pendiente - _US)
     return Simulacion(
         run.posicion,
         lote,
@@ -373,6 +402,8 @@ def simular(
         w,
         tuple(b for b in (entry_book, *run.libros) if b is not None),
         precautoria,
+        run.pendiente,
+        run.incidente,
     )
 
 
@@ -391,6 +422,8 @@ class _Run:
     salida_t_x: datetime | None = None  # the t_x of the attempt that closed by the stop
     espera_desde: datetime | None = None
     libros: list[str] = field(default_factory=list)
+    pendiente: datetime | None = None
+    incidente: bool = False
 
 
 def _linea(
@@ -480,18 +513,25 @@ def _linea(
             group = [by_id[x.id] for x in mine if x.id in by_id]
             heap = [h for h in heap if h[3].orden.id not in ids]
             heapq.heapify(heap)
+        # The accounting date of what it books: when the last of them is known (F5E2A-10).
+        t_con = max(_t_con(i.suceso.instante, i.t_lib, c) for i in group)
         if len(group) == 1:
             try:
-                applied = aplicar_suceso(before, first_item.suceso)
+                applied = aplicar_suceso(before, _con(first_item.suceso, t_con))
             except SinEntrada as missing:
                 run.suspenso = str(missing)
+                run.pendiente = first_item.suceso.instante
+                run.incidente = (
+                    isinstance(first_item.suceso, FundingTk)
+                    and hasta - first_item.suceso.instante >= _INCIDENTE
+                )
                 return run
             run.posicion = applied.posicion
             settled = _asentado(group, applied.eventos, c, run.posicion, applied.redondeos)
         else:
             res = resolver(
                 before,
-                [i.suceso for i in group],
+                [_con(i.suceso, t_con) for i in group],
                 [*recent, *(i.orden for i in group)],
                 delta,
                 b_ramas,
@@ -501,6 +541,7 @@ def _linea(
             run.sin_cota = run.sin_cota or not res.acotada
             if res.asentada is None or res.asentada.posicion is None:
                 run.suspenso = "una componente sin ninguna rama con resultado"
+                run.pendiente = min(i.suceso.instante for i in group)
                 return run
             run.posicion = res.asentada.posicion
             settled = _asentado(
@@ -526,6 +567,11 @@ def _linea(
                     usados = usados | {item.suceso.libro.book_id}
                 _next_attempt(run, mercado, item.suceso.instante, usados, V, lam, hasta, attempt)
     return run
+
+
+def _con(suceso: SucesoEconomico, at: datetime) -> SucesoEconomico:
+    """The event with its accounting date, if it books anything (F5E2A-10)."""
+    return suceso if isinstance(suceso, Cancelacion) else replace(suceso, contable=at)
 
 
 def _cambia(before: Posicion, a: SucesoEconomico, b: SucesoEconomico) -> bool:

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from kbot.core.decimal import accounting
 from kbot.sim.clasificador import Criterio, Criterios
 from kbot.sim.motor import Mercado, Plan, Simulacion
 from kbot.sim.ventanas import (
@@ -210,26 +211,31 @@ def f2_micro(
 
 
 def f3(sim: Simulacion, intervalos: Mapping[str, str | None]) -> Criterio:
-    """F3 when classifying: the terminal state of the interval of each book used."""
+    """F3 when classifying: the terminal state of the interval of each book used. A book
+    still without it leaves the result provisional, even if another one already fails: a known
+    failure does not end the wait for the rest of the evidence (F5E2A-18)."""
     if sim.entrada is None:
         return Criterio.NO_APLICA
     for book in sim.libros:
         if book not in intervalos or intervalos[book] is None:
             raise SinClasificar(f"the interval of the book {book} has no terminal state")
-        if intervalos[book] != "valida":
-            return Criterio.FALLA
+    if any(intervalos[book] != "valida" for book in sim.libros):
+        return Criterio.FALLA
     return Criterio.CUMPLE
 
 
 def rango(sim: Simulacion) -> tuple[Decimal, Decimal]:
-    worst = sim.posicion.res
-    gap = sum(
-        (r.mejor - r.peor for r in sim.resoluciones if r.mejor is not None and r.peor is not None),
-        ZERO,
-    )
-    if sim.precautoria is not None:
-        gap += sim.precautoria[0] - sim.precautoria[1]
-    return (worst + gap, worst)
+    """[best, worst] of ``Res_p``: the settled (worst) result plus the distance of each bounded
+    alternative, added exactly in the accounting context, whatever the caller's (F5E2A-15)."""
+    with accounting():
+        worst = sim.posicion.res
+        gap = ZERO
+        for r in sim.resoluciones:
+            if r.mejor is not None and r.peor is not None:
+                gap += r.mejor - r.peor
+        if sim.precautoria is not None:
+            gap += sim.precautoria[0] - sim.precautoria[1]
+        return (worst + gap, worst)
 
 
 def criterios_venta_polvo(libro: str, intervalos: Mapping[str, str | None]) -> Criterios:
@@ -240,6 +246,21 @@ def criterios_venta_polvo(libro: str, intervalos: Mapping[str, str | None]) -> C
         raise SinClasificar(f"the interval of the book {libro} has no terminal state")
     f3_ = Criterio.CUMPLE if intervalos[libro] == "valida" else Criterio.FALLA
     return Criterios(Criterio.NO_APLICA, Criterio.NO_APLICA, Criterio.NO_APLICA, f3_)
+
+
+def provisional(sim: Simulacion, hasta: datetime) -> str | None:
+    """Why the result is still provisional at ``hasta``, or None once it can be classified:
+    its position closed, or its entry cancelled without an execution, and known (§7.2.7,
+    «Cuándo se clasifica»; F5E2A-18). The minutes and the books wait apart (SinClasificar)."""
+    if sim.entrada is None:
+        return "the entry has not acted yet"
+    if sim.suspenso is not None:
+        return f"in suspense: {sim.suspenso}"
+    if not sim.posicion.cerrada:
+        return "the position is still open"
+    if any(a.t_con > hasta for a in sim.asentados):
+        return "its closing is not known yet"
+    return None
 
 
 def es_operacion(sim: Simulacion) -> bool:
@@ -259,7 +280,11 @@ def evaluar(
     mercado: Mercado,
     f2m: Criterio = Criterio.NO_APLICA,
 ) -> Evaluacion:
-    """The criteria of the result and, with a partial one, its range."""
+    """The criteria of the result and, with a partial one, its range. Only a result that can
+    be classified: a provisional one raises SinClasificar (F5E2A-18)."""
+    reason = provisional(sim, hasta)
+    if reason is not None:
+        raise SinClasificar(f"provisional: {reason}")
     tabla = ventanas(sim, plan, lam, futuros, hasta, mercado)
     criterios = Criterios(f1(sim), f2_vela(sim, tabla, series), f2m, f3(sim, intervalos))
     parcial = Criterio.PARCIAL in criterios.all()
@@ -276,6 +301,7 @@ __all__ = [
     "f2_micro",
     "f2_vela",
     "f3",
+    "provisional",
     "rango",
     "ventanas",
 ]

@@ -4,7 +4,9 @@ position, F1, F2-V, F2-M, F3 and the range."""
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_UP, localcontext
 from decimal import Decimal as D
+from types import SimpleNamespace
 
 from kbot.sim.clasificador import Criterio, Estado, estado
 from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark
@@ -15,6 +17,9 @@ from kbot.sim.resultado import (
     es_operacion,
     evaluar,
     f2_micro,
+    f3,
+    provisional,
+    rango,
 )
 from kbot.sim.ventanas import MinutoLast, MinutoMark, SinClasificar, Uso
 from tests.unit.sim.reglas import rechaza
@@ -148,3 +153,78 @@ def test_a_dust_sale_is_judged_only_by_its_book() -> None:
     assert estado(bad) is Estado.NO_VERIFICABLE, "S11 | not verifiable with another state"
     with rechaza("S11", SinClasificar, "terminal"):
         criterios_venta_polvo("C9", {})
+
+
+# F5E2A-15: the range in its own context ------------------------------------------------------
+
+
+def test_the_range_is_exact_whatever_the_context_of_the_caller() -> None:
+    worst = D("12.34567890123456789")
+    gaps = (
+        SimpleNamespace(mejor=D("1.000000000000000001"), peor=D("-3.333333333333333333")),
+        SimpleNamespace(mejor=None, peor=None),
+        SimpleNamespace(mejor=D("7"), peor=D("7")),
+    )
+    cases = [((), (worst, worst)), (gaps, (D("16.679012234567901224"), worst))]
+    for resoluciones, expected in cases:
+        for precautoria in (None, (D("0.5"), D("0.25"))):
+            sim = SimpleNamespace(
+                posicion=SimpleNamespace(res=worst),
+                resoluciones=resoluciones,
+                precautoria=precautoria,
+            )
+            extra = D("0.25") if precautoria else D(0)
+            for precision in (3, 28, 60, 80):
+                for rounding in (ROUND_DOWN, ROUND_UP, ROUND_HALF_EVEN):
+                    with localcontext() as ctx:
+                        ctx.prec, ctx.rounding = precision, rounding
+                        best, low = rango(sim)  # type: ignore[arg-type]
+                    assert (best, low) == (expected[0] + extra, expected[1]), (
+                        f"S11 | [best, worst] exact at precision {precision}, {rounding}"
+                    )
+                    assert str(low) == "12.34567890123456789" and best >= low, (
+                        "S11 | its worst end as booked, and never above the best"
+                    )
+
+
+# F5E2A-18: no classification while the result is provisional ---------------------------------
+
+
+def test_an_open_position_is_provisional_and_never_final() -> None:
+    m = market()
+    sim = run(position(), plan(target=None), m, 20)
+    assert provisional(sim, at(20)) == "the position is still open", "S11 | provisional"
+    with rechaza("S11", SinClasificar, "provisional"):
+        evaluar(sim, plan(target=None), TIEMPOS.lam, True, at(20), series(), VALID, m)
+
+
+def test_a_closing_is_classified_only_once_it_is_known() -> None:
+    sim, m = stop_exit()  # the exit at t_x 22.3, known at 22.8
+    assert provisional(sim, at(22.7)) == "its closing is not known yet", "S11 | not yet"
+    assert provisional(sim, at(22.8)) is None, "S11 | known: it can be classified"
+    with rechaza("S11", SinClasificar, "provisional"):
+        evaluar(sim, plan(), TIEMPOS.lam, True, at(22.7), series(), VALID, m)
+    ev = evaluar(sim, plan(), TIEMPOS.lam, True, at(300), series(), VALID, m)
+    assert estado(ev.criterios) is Estado.FINAL_MODELO, "S11 | then final_modelo"
+
+
+def test_a_cancelled_entry_is_classified_once_its_release_is_known() -> None:
+    m = market(proofs=[])
+    sim = run(position(), plan(), m)
+    assert provisional(sim, at(1.2)) == "its closing is not known yet", "S11 | t_con 1.7"
+    assert provisional(sim, at(1.7)) is None, "S11 | then it can"
+    assert provisional(run(position(), plan(), m, until=1), at(1)) is not None, (
+        "S11 | before its t_x, provisional"
+    )
+
+
+def test_a_failed_book_does_not_end_the_wait_for_another_in_either_order() -> None:
+    sim, m = stop_exit()
+    for books in ({"C1": "invalida", "C2": None}, {"C1": None, "C2": "invalida"}):
+        with rechaza("S11", SinClasificar, "terminal"):
+            f3(sim, books)
+        with rechaza("S11", SinClasificar, "terminal"):
+            judge(sim, plan(), m, series(), books)
+    assert f3(sim, {"C1": "invalida", "C2": "valida"}) is Criterio.FALLA, (
+        "S11 | with every terminal state, a failure fails"
+    )

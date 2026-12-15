@@ -198,8 +198,8 @@ def test_the_candle_of_the_placing_minute_never_executes_the_target() -> None:
     assert target.suceso.startswith("objetivo:vela:20261211T120100"), (
         "S24 | the target executes with the candle of minute 1"
     )
-    assert target.t_eco == at(90) and target.eventos[0].at == at(120), (
-        "S24 | its minute stands for it, and the ledger event takes the end of the minute"
+    assert target.t_eco == at(90) and target.eventos[0].at == target.t_con == at(121.5), (
+        "S24 | its minute stands for it, and the ledger books it when its candle is known"
     )
     assert sim.posicion.cerrada and sim.posicion.res == D("20"), "S24 | two contracts at 110"
 

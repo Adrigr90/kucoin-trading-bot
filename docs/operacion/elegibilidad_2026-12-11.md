@@ -1,6 +1,6 @@
 # La elegibilidad y la retirada (E4c-4b) en el servidor, 10 a 15 de diciembre de 2026
 
-**Revisión: pendiente.**
+**Revisión: APROBADO en `1a42500` (nivel ligero), con las observaciones E4C4-39 y E4C4-40 corregidas al integrarlo.**
 
 El código de E4c-4b lo aprobó el revisor en `78197d1` y se integró en `main` el 10 dic (`81fd721`). Se instaló tres veces, con la delegación del propietario:
 - `v0.2.16-elegibilidad`, que se paró en una comprobación (E4C4-37);
@@ -11,7 +11,7 @@ Claude ejecutó cada orden por SSH desde el PC del propietario. Cada cifra de ab
 
 ## Antes de instalar
 
-**El cubo** (10 dic, 17:23 UTC, tras `v0.2.16`, antes de la primera acreditación):
+**El cubo** (leído el 10 dic a las 17:23:16 UTC del estado de la subida, cuyo listado del cubo es de las 16:55:02 UTC; antes de que terminara la instalación de `v0.2.16`, a las 18:05, y de la primera acreditación):
 - ocupado: 8.003.880.424 bytes (`Bucket.used`, todas las versiones que no son marcas de borrado);
 - 63 copias verificadas, 49 de ellas de día, de `dia-2026-10-19` a `dia-2026-12-06`.
 
@@ -52,7 +52,7 @@ El borrado del servidor fue tras la copia caliente de las 02:40. El del cubo lo 
 
 ## El cubo por versiones
 
-Medido el 11 dic, de 03:14 a 03:15 UTC: 236 versiones y 86 marcas de borrado. Lo ocupado son 12.113.219.537 bytes:
+Medido el 11 dic, de 03:14 a 03:15 UTC: 236 entradas en el listado, 150 versiones con datos y 86 marcas de borrado. Lo ocupado son 12.113.219.537 bytes:
 - versiones actuales: 6.792.298.519 bytes;
 - versiones anteriores: 5.320.921.018 bytes.
 
@@ -65,7 +65,7 @@ Medido el 11 dic, de 03:14 a 03:15 UTC: 236 versiones y 86 marcas de borrado. Lo
 
 La subida de 8,0 a 12,1 GB desde el 10 dic son **versiones anteriores**, sobre todo las 3,94 GB de `previa`, que esperan al ciclo de vida del cubo. No son copias actuales. La versión anterior más antigua lo era desde el 10 dic a las 00:55:10 UTC, y ninguna tenía más de 3 días.
 
-**Después del ciclo de vida** (medido el 15 dic a las 15:21:35 UTC; el informe preveía medirlo el 13 dic, y no se hizo hasta el 15): 104 versiones y 16 marcas de borrado. Lo ocupado son 8.801.570.155 bytes:
+**Después del ciclo de vida** (medido el 15 dic a las 15:21:35 UTC; el informe preveía medirlo el 13 dic, y no se hizo hasta el 15): 104 entradas en el listado, 88 versiones con datos y 16 marcas de borrado. Lo ocupado son 8.801.570.155 bytes:
 - versiones actuales: 6.939.707.854 bytes;
 - versiones anteriores: 1.861.862.301 bytes.
 

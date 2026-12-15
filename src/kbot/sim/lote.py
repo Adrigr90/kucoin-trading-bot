@@ -20,7 +20,7 @@ whole or not at all by F5-E5 (F5E2-04). This module only builds the lot as ledge
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
@@ -184,12 +184,23 @@ def umbral(spot: Spot, bid: Decimal) -> Decimal:
 
 
 @exact
-def negociable(open_qty: Decimal, spot: Spot, bid: Decimal) -> Decimal:
-    """What is tradeable of ``open_qty``: rounded down to the step, if it reaches ``u``."""
+def negociable(
+    open_qty: Decimal,
+    spot: Spot,
+    bid: Decimal,
+    recorder: Callable[[RoundingEvent], None] | None = None,
+) -> Decimal:
+    """What is tradeable of ``open_qty``: rounded down to the step, if it reaches ``u``. The
+    rounding goes to ``recorder``, if any (the trace of a lot, F5E2A-08)."""
     if open_qty <= 0:
         return ZERO
     s = quantize_to_step(
-        open_qty, spot.step, ROUND_FLOOR, reason="cantidad_negociable", publish=False
+        open_qty,
+        spot.step,
+        ROUND_FLOOR,
+        reason="cantidad_negociable",
+        recorder=recorder,
+        publish=False,
     )
     return s if s >= umbral(spot, bid) else ZERO
 
@@ -334,6 +345,20 @@ def entrada_spot(
     return Lote(order, ENTRADA, tuple(events), taken_by, taken, trace=items, motivo=fin)
 
 
+def _mayor_contratos(tope: int, cabe: Callable[[int], bool]) -> int:
+    """The largest ``n`` in ``[0, tope]`` with ``cabe(n)``, for a ``cabe`` true at 0 and that
+    only turns false as ``n`` grows (the cost of ``n`` contracts never falls): bisection, with
+    at most ``ceil(log2(tope + 1))`` evaluations (F5E2A-09)."""
+    lo, hi = 0, tope
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if cabe(mid):
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 @exact
 def entrada_futuros(
     order: str,
@@ -369,12 +394,9 @@ def entrada_futuros(
         if avail <= 0:
             continue
         room = reserved - spent
-        per = Fraction(m) * Fraction(level.price) * (1 + Fraction(rate))
-        n = min(avail, approved - taken, floor(Fraction(room) / per))
-        while n > 0 and cost(n, level.price) > room:
-            n -= 1
-        while n + 1 <= min(avail, approved - taken) and cost(n + 1, level.price) <= room:
-            n += 1
+        n = _mayor_contratos(
+            min(avail, approved - taken), lambda k, p=level.price, r=room: cost(k, p) <= r
+        )
         if n <= 0:
             fin = SIN_FINANCIACION
             break
@@ -438,11 +460,11 @@ def salida_spot(
     disparador = disparador_libro(libro)
     bid = libro.bids[0].price
     u = umbral(spot, bid)
-    tradeable = negociable(open_qty, spot, bid)
+    trace, taken_by = _Trace(), dict(consumo)
+    tradeable = negociable(open_qty, spot, bid, trace.items.append)
     if tradeable == 0:
         event = CierrePolvo(at, clave(order, disparador, 1), position, spot.asset, bid)
-        return Lote(order, disparador, (event,), dict(consumo), ZERO)
-    trace, taken_by = _Trace(), dict(consumo)
+        return Lote(order, disparador, (event,), taken_by, ZERO, trace=tuple(trace.items))
     events: list[Event] = []
     sold = ZERO
     fin: str | None = None

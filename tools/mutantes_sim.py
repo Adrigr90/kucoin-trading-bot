@@ -199,11 +199,6 @@ MUTANTS = (
                 " ROUND_CEILING)\n",
                 "        return _q18(n * m * price, ROUND_HALF_EVEN)\n",
             ),
-            Edit(
-                LOTE,
-                "        per = Fraction(m) * Fraction(level.price) * (1 + Fraction(rate))\n",
-                "        per = Fraction(m) * Fraction(level.price)\n",
-            ),
         ),
     ),
     Mutant(
@@ -652,6 +647,34 @@ MUTANTS = (
                 LOTE,
                 "ZERO, True, trace, motivo)\n",
                 "ZERO, True, (), motivo)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-08 la venta sin el redondeo de lo negociable",
+        "S7",
+        (
+            Edit(
+                LOTE,
+                "    tradeable = negociable(open_qty, spot, bid, trace.items.append)\n",
+                "    tradeable = negociable(open_qty, spot, bid)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-09 la búsqueda de Futures que se queda corta",
+        "S3",
+        (Edit(LOTE, "            hi = mid - 1\n", "            hi = mid - 2\n"),),
+    ),
+    Mutant(
+        "F5E2A-09 la búsqueda de Futures lineal",
+        "S3",
+        (
+            Edit(
+                LOTE,
+                "    while lo < hi:\n        mid = (lo + hi + 1) // 2\n",
+                "    while lo < hi and cabe(lo + 1):\n        lo += 1\n    while False:\n"
+                "        mid = (lo + hi + 1) // 2\n",
             ),
         ),
     ),

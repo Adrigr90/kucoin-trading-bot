@@ -356,3 +356,100 @@ def test_a_consumed_level_is_skipped_not_a_stop() -> None:
     assert [(e.q, e.price) for e in lote.events] == [(D("1"), D("99"))] and lote.motivo is None, (
         "S2 | a consumed level is skipped, not a stop"
     )
+
+
+# F5E2A-08: the rounding of what is tradeable is in the trace ---------------------------------
+
+
+def _negociable(lote) -> list[tuple[str, D, D, D, str]]:
+    return [r for r in _reasons(lote) if r[0] == "cantidad_negociable"]
+
+
+def test_the_tradeable_quantity_keeps_its_rounding() -> None:
+    eth = Spot("ETH", D("0.01"), D("0.001"), D("0"))
+    whole = salida_spot("x1", "p", AT, book(bids=[("1000", "10")]), {}, eth, D("0.999"), FEE)
+    partial = salida_spot("x1", "p", AT, book(bids=[("1000", "0.5")]), {}, eth, D("0.999"), FEE)
+    dust = salida_spot("x1", "p", AT, book(bids=[("1000", "10")]), {}, eth, D("0.00999"), FEE)
+    expected = ("cantidad_negociable", D("0.999"), D("0.99"), D("0.01"), "ROUND_FLOOR")
+    assert _negociable(whole) == [expected] and _negociable(partial) == [expected], (
+        "S7 | the tradeable quantity keeps its rounding, once"
+    )
+    assert _negociable(dust) == [
+        ("cantidad_negociable", D("0.00999"), D("0"), D("0.01"), "ROUND_FLOOR")
+    ], "S7 | a dust close keeps the rounding that explains it"
+    assert [e.q for e in whole.events] == [D("0.99")] and partial.taken == D("0.5"), (
+        "S7 | the economy does not change"
+    )
+
+
+# F5E2A-09: the Futures search is a bisection ---------------------------------------------------
+
+
+def _cost(n: int, m: F, p: F, r: F) -> int:
+    return q_half_even(n * m * p) + ceil(n * m * p * r)
+
+
+def test_the_futures_search_is_bounded_and_finds_the_largest(monkeypatch) -> None:
+    """The review's case: 3,000,000 contracts of 1e-18 at 0.000001, reserved 2e-18: the
+    largest that fits is 1,499,999, found with at most 22 evaluations (two roundings each)."""
+    import kbot.sim.lote as lote_module
+
+    calls = []
+    original = lote_module._q18
+
+    def counted(value, rounding):
+        calls.append(1)
+        return original(value, rounding)
+
+    monkeypatch.setattr(lote_module, "_q18", counted)
+    tiny = Futuros("TUSDTM", D("1E-18"))
+    lote = entrada_futuros(
+        "o1", "p", AT, book(asks=[("0.000001", "3000000")]), {}, tiny, 1, 3000000, D("2E-18"), FEE
+    )
+    (margin,) = [e for e in lote.events if isinstance(e, MargenFutures)]
+    assert margin.contracts == 1499999, "S3 | the futures search finds the largest that fits"
+    assert len(calls) <= 2 * 22, "S3 | the futures search is a bisection"
+    monkeypatch.undo()
+    bought("f9", "2E-18", lote)
+
+
+def test_the_futures_search_against_an_enumeration() -> None:
+    r = F(1, 1000)
+    for m in (F(1, 10**18), F(1, 1000), F(1)):
+        for p in (F(1, 10**6), F(2, 5), F(1, 2), F(3), F(123456789, 10**4)):
+            unit = m * p * (1 + r)  # the cost of one contract, about
+            for steps in (0, 1, 2, 3, 7, 20):
+                room = q_half_even(unit * 10**18 * steps) if unit else 0
+                reserved = D(room) * D("1E-18") if room else D("1E-18")
+                expected = max(
+                    (n for n in range(0, 31) if _cost(n, m * 10**18, p, r) <= units(reserved)),
+                    default=0,
+                )
+                lote = entrada_futuros(
+                    "o1",
+                    "p",
+                    AT,
+                    book(asks=[(str(D(p.numerator) / D(p.denominator)), "30")]),
+                    {},
+                    Futuros("T", D(m.numerator) / D(m.denominator)),
+                    1,
+                    30,
+                    reserved,
+                    FEE,
+                )
+                got = sum(e.contracts for e in lote.events if isinstance(e, MargenFutures))
+                margin_zero = expected and q_half_even(expected * m * 10**18 * p) == 0
+                assert got == (0 if margin_zero else expected), (
+                    f"S3 | the futures search against an enumeration: m={m} p={p} room={room}"
+                )
+
+
+def test_no_positive_margin_that_fits_cancels_the_entry() -> None:
+    tiny = Futuros("TUSDTM", D("1E-18"))
+    lote = entrada_futuros(
+        "o1", "p", AT, book(asks=[("0.4", "50")]), {}, tiny, 1, 10, D("1E-18"), FEE
+    )
+    assert lote.cancelled and lote.motivo == NO_REPRESENTABLE, (
+        "S3 | no positive margin that fits cancels the entry"
+    )
+    bought("f9z", "1E-18", lote)

@@ -6,7 +6,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
-from kbot.ledger.book import Book, aplicar
+from kbot.ledger.book import Book, LedgerError, aplicar
+from kbot.ledger.entries import EntryError
 from kbot.ledger.events import Apertura, Reserva
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Comision, Futuros, Libro, Nivel
@@ -29,7 +30,11 @@ def at(seconds: float) -> datetime:
 
 
 def book_(book: Book, event) -> Book:
-    return aplicar(book, replace(event, event_id=f"t:{event.key}"))[1]
+    """A fixture event booked; a refusal is a broken rule (S5), not a harness error."""
+    try:
+        return aplicar(book, replace(event, event_id=f"t:{event.key}"))[1]
+    except (LedgerError, EntryError) as error:
+        raise AssertionError(f"S5 | el ledger rechaza: {error}") from error
 
 
 def position(reserved: str = "1000", direction: int = 1) -> Posicion:
@@ -73,7 +78,11 @@ def market(ops=(), books=None, proofs=None, marks=(), funding=()) -> Mercado:
 
 
 def run(p: Posicion, pl: Plan, m: Mercado, until: float = 300):
-    return simular(p, pl, m, TIEMPOS, Q, at(until), 24)
+    """The replay; a refusal of the ledger inside it is a broken rule (S5)."""
+    try:
+        return simular(p, pl, m, TIEMPOS, Q, at(until), 24)
+    except (LedgerError, EntryError) as error:
+        raise AssertionError(f"S5 | el ledger rechaza: {error}") from error
 
 
 def test_an_entry_without_a_book_is_cancelled_and_releases_its_reservation() -> None:

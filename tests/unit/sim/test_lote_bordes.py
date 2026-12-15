@@ -343,3 +343,16 @@ def test_a_futures_close_without_enough_depth_keeps_its_reason() -> None:
         "S4 | a close without enough depth keeps its reason"
     )
     apply(cuenta, lote)
+
+
+def test_a_consumed_level_is_skipped_not_a_stop() -> None:
+    """A level the lots already took is passed over (0 left is no sale, never a stop): the
+    sale goes on to the next level of the same book."""
+    spot = Spot("BTC", D("0.01"), D("0.01"), D("0"))
+    consumed = {("C1", "bid", D("100")): D("5")}
+    lote = salida_spot(
+        "x1", "p", AT, book(bids=[("100", "5"), ("99", "5")]), consumed, spot, D("1"), FEE
+    )
+    assert [(e.q, e.price) for e in lote.events] == [(D("1"), D("99"))] and lote.motivo is None, (
+        "S2 | a consumed level is skipped, not a stop"
+    )

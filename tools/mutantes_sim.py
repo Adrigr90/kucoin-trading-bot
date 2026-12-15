@@ -149,9 +149,9 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "            n = min(int(_available(libro, side, level, taken_by)), "
+                "        n = min(int(_available(libro, side, level, taken_by)), "
                 "open_contracts - closed)\n",
-                "            n = int(_available(libro, side, level, taken_by))\n",
+                "        n = int(_available(libro, side, level, taken_by))\n",
             ),
         ),
     ),
@@ -161,8 +161,8 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "            q = min(avail, tradeable - sold)\n",
-                "            q = tradeable - sold\n",
+                "        q = min(avail, tradeable - sold)\n",
+                "        q = tradeable - sold\n",
             ),
         ),
     ),
@@ -172,8 +172,8 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "                    TINY,\n                    bid,\n",
-                "                    u,\n                    bid,\n",
+                "                TINY,\n                bid,\n",
+                "                u,\n                bid,\n",
             ),
         ),
     ),
@@ -195,16 +195,14 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "        return _q18(n * m * price, ROUND_HALF_EVEN) + _q18(\n"
-                "            n * m * price * comision.rate, ROUND_CEILING\n"
-                "        )\n",
+                "        return _q18(n * m * price, ROUND_HALF_EVEN) + _q18(n * m * price * rate,"
+                " ROUND_CEILING)\n",
                 "        return _q18(n * m * price, ROUND_HALF_EVEN)\n",
             ),
             Edit(
                 LOTE,
-                "            per = Fraction(m) * Fraction(level.price) * (1 +"
-                " Fraction(comision.rate))\n",
-                "            per = Fraction(m) * Fraction(level.price)\n",
+                "        per = Fraction(m) * Fraction(level.price) * (1 + Fraction(rate))\n",
+                "        per = Fraction(m) * Fraction(level.price)\n",
             ),
         ),
     ),
@@ -274,8 +272,8 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "            q = min(avail, tradeable - sold)\n            if q <= 0:\n",
-                "            q = min(avail, tradeable - sold)\n            if q < 0:\n",
+                "        q = min(avail, tradeable - sold)\n        if q <= 0:\n",
+                "        q = min(avail, tradeable - sold)\n        if q < 0:\n",
             ),
         ),
     ),
@@ -285,9 +283,9 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "            margin = trace.scale(n * m * level.price, ROUND_HALF_EVEN,"
+                "        margin = trace.scale(n * m * level.price, ROUND_HALF_EVEN,"
                 ' "margen_futures")\n',
-                "            margin = trace.scale(n * m * level.price, ROUND_CEILING,"
+                "        margin = trace.scale(n * m * level.price, ROUND_CEILING,"
                 ' "margen_futures")\n',
             ),
         ),
@@ -491,8 +489,8 @@ MUTANTS = (
         (
             Edit(
                 ORDENES,
-                "    return direccion * (precio - objetivo) > 0\n",
-                "    return direccion * (precio - objetivo) >= 0\n",
+                "    return precio > objetivo if direccion == 1 else precio < objetivo\n",
+                "    return precio >= objetivo if direccion == 1 else precio <= objetivo\n",
             ),
         ),
     ),

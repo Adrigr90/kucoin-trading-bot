@@ -69,7 +69,11 @@ def libro(c: str, bids=(), asks=()) -> Libro:
 
 
 def book_(book: Book, event) -> Book:
-    return aplicar(book, replace(event, event_id=f"t:{event.key}"))[1]
+    """A fixture event booked; a refusal is a broken rule (S5), not a harness error."""
+    try:
+        return aplicar(book, replace(event, event_id=f"t:{event.key}"))[1]
+    except (LedgerError, EntryError) as error:
+        raise AssertionError(f"S5 | el ledger rechaza: {error}") from error
 
 
 def opened(capital: str = "10000") -> Book:

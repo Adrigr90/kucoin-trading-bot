@@ -53,12 +53,17 @@ class SinEntrada(LookupError):
 
 @dataclass(frozen=True, slots=True)
 class Orden:
-    """A live exit order of the position, as data for the residual state (§7.2.6)."""
+    """A live exit order of the position, as data for the residual state (§7.2.6): its state
+    since ``desde``, the attempt it is in and, while it waits, the rest it still has to exit
+    (F5E2A-13). Two branches whose orders differ in any of them have different futures."""
 
     id: str
     tipo: str  # stop, objetivo or salida
     estado: str  # supervisado, disparado, colocado, activo, en_cancelacion or pendiente
     precio: Decimal | None = None
+    desde: datetime | None = None
+    intento: int | None = None
+    pendiente: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +113,7 @@ class SalidaMercado:
     libro: Libro | None
     comision: Comision | None
     contable: datetime | None = None  # its t_con, the accounting date (F5E2A-10)
+    intento: int = 1  # the attempt of the exit order it executes
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +163,22 @@ class Cancelacion:
     orden: str
 
 
-SucesoEconomico = SalidaMercado | Limitada | MarkLiquidacion | FundingTk | Cancelacion
+@dataclass(frozen=True, slots=True)
+class Memoria:
+    """A decision of the system that only changes the memories of the position (§7.2.6,
+    F5E2A-13): the state of a live order from ``instante`` (``None``: no longer live), the
+    attempt it is in, and with the trigger of the stop, the tau of its crossing. It books
+    nothing, and nothing happens once the position is closed."""
+
+    id: str
+    instante: datetime
+    orden: str
+    estado: str | None
+    intento: int | None = None
+    disparo: datetime | None = None
+
+
+SucesoEconomico = SalidaMercado | Limitada | MarkLiquidacion | FundingTk | Cancelacion | Memoria
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,12 +259,18 @@ def aplicar_suceso(posicion: Posicion, suceso: SucesoEconomico) -> Aplicado:
         return Aplicado(replace(posicion, ordenes=_sin(suceso.orden, posicion)), (), ())
     if posicion.cerrada:
         return Aplicado(posicion, (), ())  # reduce-only: nothing open, nothing happens
+    if isinstance(suceso, Memoria):
+        return Aplicado(_memoria(posicion, suceso), (), ())
     if isinstance(suceso, SalidaMercado):
         lote = _salida(posicion, suceso)
         book, records, events = _book(posicion, lote.events, suceso.contable)
         moved = replace(posicion, book=book, consumo=MappingProxyType(dict(lote.consumo)))
         if moved.cerrada:
             moved = replace(moved, ordenes=())
+        else:
+            # What is left waits for a new book: its rest and its attempt (F5E2A-13).
+            pending = Memoria(suceso.id, suceso.instante, suceso.orden, "pendiente", suceso.intento)
+            moved = _memoria(moved, pending)
         return Aplicado(moved, events, records, redondeos=lote.trace)
     if isinstance(suceso, Limitada):
         return _limitada(posicion, suceso)
@@ -252,6 +279,27 @@ def aplicar_suceso(posicion: Posicion, suceso: SucesoEconomico) -> Aplicado:
     if isinstance(suceso, FundingTk):
         return _funding(posicion, suceso)
     raise PosicionError(f"unknown event {type(suceso).__name__}")
+
+
+def _memoria(posicion: Posicion, suceso: Memoria) -> Posicion:
+    ordenes = []
+    for orden in posicion.ordenes:
+        if orden.id != suceso.orden:
+            ordenes.append(orden)
+        elif suceso.estado is not None:
+            ordenes.append(
+                replace(
+                    orden,
+                    estado=suceso.estado,
+                    desde=suceso.instante,
+                    intento=suceso.intento if suceso.intento is not None else orden.intento,
+                    pendiente=posicion.abierto if suceso.estado == "pendiente" else None,
+                )
+            )
+    moved = replace(posicion, ordenes=tuple(ordenes))
+    if suceso.disparo is not None:
+        moved = replace(moved, stop_disparado=suceso.disparo)
+    return moved
 
 
 def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
@@ -393,6 +441,7 @@ __all__ = [
     "FundingTk",
     "Limitada",
     "MarkLiquidacion",
+    "Memoria",
     "Orden",
     "Posicion",
     "PosicionError",

@@ -1,0 +1,142 @@
+"""The alternatives of the minutes of the windows (02 §7.2.6, §7.2.7; F5E2A-17): simulated,
+bounded with a range when they share the residual state, without a bound otherwise, with the
+account blocked until evidence bounds them, and the worse one booked with one correction."""
+
+from __future__ import annotations
+
+from decimal import Decimal as D
+
+from kbot.ledger.events import Correccion
+from kbot.sim.alternativas import alternativas
+from kbot.sim.clasificador import Criterio
+from kbot.sim.motor import Mercado, Plan, Simulacion
+from kbot.sim.resultado import Series, evaluar
+from kbot.sim.ventanas import MinutoLast
+from kbot.sim.vivo import Paso, avanzar, iniciar
+from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received, run
+from tests.unit.sim.test_resultado import VALID, minute, series
+from tests.unit.sim.test_vivo import balances, followed, ledger
+
+HASTA = 300
+
+
+def alts(sim: Simulacion, pl: Plan, m: Mercado, s: Series, until: float = HASTA):
+    return alternativas(sim, position(), pl, m, TIEMPOS, Q, at(until), 24, s)
+
+
+def judge(sim: Simulacion, pl: Plan, m: Mercado, s: Series):
+    found = alts(sim, pl, m, s)
+    books = {b: "valida" for b in sim.libros} | VALID
+    return evaluar(sim, pl, TIEMPOS.lam, True, at(HASTA), s, books, m, alternativas=found), found
+
+
+def discrepant(minimos=("95", "95"), maximos=("100", "100")) -> MinutoLast:
+    return MinutoLast("discrepante", None, minimos, maximos)
+
+
+PROBABLE = MinutoLast(None, "sin_operaciones_probable")
+
+# Long 2 at 100; the stop at 95 crossed at 20, released at 22: out at 94.5 with C2 (-11).
+# C3 at 40 renews the last book, so no consumption sets two closed lines apart at the end.
+STOP_BOOKS = [received("C1", 0), received("C2", 21, bid="94.5"), received("C3", 40)]
+STOP_OPS = [op(1, 10, "96"), op(2, 20, "95")]
+
+
+def test_a_discrepancy_that_crosses_nothing_is_partial_with_a_degenerate_range() -> None:
+    m = market(STOP_OPS, STOP_BOOKS)
+    sim = run(position(), plan(), m)
+    s = series({minute(0): discrepant(maximos=("101", "102"))})
+    ev, found = judge(sim, plan(), m, s)
+    assert [(a.motivo, a.acotada, a.mejor) for a in found] == [("objetivo", True, None)]
+    assert ev.criterios.f2v is Criterio.PARCIAL, "S17 | an alternative, bounded"
+    assert ev.rango == (D(-11), D(-11)), "S17 | nothing changes: a degenerate range"
+
+
+def test_another_result_with_the_same_residual_state_is_partial_with_its_range() -> None:
+    m = market(STOP_OPS, STOP_BOOKS)
+    sim = run(position(), plan(), m)
+    # The other version reaches 111: the target could have sold both at 110 in that minute.
+    s = series({minute(0): discrepant(maximos=("101", "111"))})
+    ev, found = judge(sim, plan(), m, s)
+    (a,) = found
+    assert a.acotada and (a.mejor, a.peor) == (D(20), D(-11)) and a.linea is None
+    assert ev.criterios.f2v is Criterio.PARCIAL
+    assert ev.rango == (D(20), D(-11)), "S17 | the best of the alternative, the worst booked"
+
+
+def test_another_residual_state_has_no_bound_and_fails() -> None:
+    # The target sells at 150; a minute before, no operations, probably: the stop could have
+    # acted then, and the book it consumed is still the last one at the end.
+    m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)])
+    sim = run(position(), plan(), m)
+    assert sim.posicion.res == D(20)
+    s = series({minute(1): PROBABLE})
+    ev, found = judge(sim, plan(), m, s)
+    stop = next(a for a in found if a.motivo == "stop")
+    assert not stop.acotada, "S17 | the stop's alternative leaves another residual state"
+    assert ev.criterios.f2v is Criterio.FALLA and ev.rango is None
+
+
+def test_an_alternative_without_its_book_has_no_result_and_no_bound() -> None:
+    # No proof of life after 30 s: in minute 1, the attempt of the stop finds no book.
+    m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)], proofs=[at(0)])
+    sim = run(position(), plan(), m)
+    s = series({minute(1): PROBABLE})
+    _, found = judge(sim, plan(), m, s)
+    stop = next(a for a in found if a.motivo == "stop")
+    assert not stop.acotada, "S17 | the stop waits for a book that does not come"
+
+
+def test_an_alternative_not_simulated_fails() -> None:
+    m = market(STOP_OPS, STOP_BOOKS)
+    sim = run(position(), plan(), m)
+    s = series({minute(0): discrepant(maximos=("101", "111"))})
+    ev = evaluar(sim, plan(), TIEMPOS.lam, True, at(HASTA), s, VALID | {"C2": "valida"}, m)
+    assert ev.criterios.f2v is Criterio.FALLA, "S17 | never partial without simulating it"
+
+
+# Long 2 at 100 with a bad book at 5 (bid 90): a crossing in minute 0 before 21 exits at 90.
+WORSE_BOOKS = [
+    received("C1", 0),
+    received("C0", 5, bid="90"),
+    received("C2", 21, bid="94.5"),
+    received("C3", 40),
+]
+
+
+def _first(m: Mercado, s: Series, until: float) -> Paso:
+    return iniciar(position(), plan(), m, TIEMPOS, Q, at(until), 24, s)
+
+
+def _step(paso: Paso, m: Mercado, s: Series, until: float) -> Paso:
+    return avanzar(paso.vivo, position(), plan(), m, TIEMPOS, Q, at(until), 24, "r-p", s)
+
+
+def test_a_worse_bounded_alternative_is_booked_with_one_correction() -> None:
+    m = market(STOP_OPS, WORSE_BOOKS)
+    s = series({minute(0): discrepant(minimos=("95", "94"))})
+    sim = run(position(), plan(), m)
+    discard, crossing = (a for a in alts(sim, plan(), m, s) if a.motivo == "stop")
+    assert crossing.acotada and crossing.mejor is None, "S17 | both versions cross: no change"
+    assert discard.acotada and discard.linea is not None, "S17 | a crossing before 21 s"
+    assert (discard.mejor, discard.peor) == (D(-2), D(-20)), "S17 | out at 99, or at 90"
+    one = _first(m, s, 30)
+    assert one.vivo.bloqueada, "S17 | at 30 the book consumed is still the last: no bound"
+    two = _step(one, m, s, 45)
+    assert two.revision is not None and two.revision.desenlace == "corregida"
+    assert len([e for e in two.eventos if isinstance(e, Correccion)]) == 1
+    assert two.vivo.linea.posicion.res == D(-20) and not two.vivo.bloqueada
+    p = position()
+    assert balances(ledger(p, one, two)) == balances(followed(two)), "S24 | booked = followed"
+    three = _step(two, m, s, 60)
+    assert three.revision is None and three.eventos == () and not three.vivo.bloqueada
+
+
+def test_the_block_ends_when_the_evidence_removes_the_alternative() -> None:
+    m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)])
+    one = _first(m, series({minute(1): PROBABLE}), 200)
+    assert one.vivo.bloqueada, "S17 | an alternative without a bound blocks the account"
+    two = _step(one, m, series({minute(1): PROBABLE}), 210)
+    assert two.vivo.bloqueada
+    three = _step(two, m, series(), 220)
+    assert not three.vivo.bloqueada and three.revision is None, "S17 | the evidence arrives"

@@ -31,12 +31,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from types import MappingProxyType
 
-from kbot.core.decimal import RoundingEvent
+from kbot.core.decimal import RoundingEvent, accounting
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.events import Event
 from kbot.sim.libros import Desconexion, LibroRecibido, libro_admisible
 from kbot.sim.lote import (
     Comision,
+    Libro,
     Lote,
     Spot,
     cancelar_entrada,
@@ -62,6 +63,7 @@ from kbot.sim.posicion import (
     FundingTk,
     Limitada,
     MarkLiquidacion,
+    Memoria,
     Orden,
     Posicion,
     SalidaMercado,
@@ -72,8 +74,10 @@ from kbot.sim.posicion import (
     estado_residual,
     liquida,
 )
-from kbot.sim.ramas import Resolucion, resolver
+from kbot.sim.ramas import Rama, Resolucion, resolver
 from kbot.sim.tiempos import Recorrido, Tiempos
+
+ZERO = Decimal(0)
 
 
 class MotorError(ValueError):
@@ -160,8 +164,9 @@ class Simulacion:
     incidente: bool = False  # a T_k still without its mark or rate 24 h later (§7.2.8)
 
 
-# Priorities at the same instant: the liquidation first (§7.2.5), then the rest.
-_LIQ, _OTRO = 0, 1
+# Priorities at the same instant: the liquidation first (§7.2.5), then the rest, and the
+# decisions of the system (memories, the trigger) after the market events.
+_LIQ, _OTRO, _MEM = 0, 1, 2
 # Beyond two minutes the order is known by the minutes (with delta below a minute).
 _VENTANA = timedelta(minutes=2)
 _MINUTO = timedelta(minutes=1)
@@ -175,8 +180,11 @@ _INCIDENTE = timedelta(hours=24)
 class _Item:
     suceso: SucesoEconomico
     t_lib: datetime
-    orden: Suceso
+    orden: Suceso | None  # None: a decision of the system, outside every component
     prioridad: int
+    # Set off by the trigger of the stop: dropped by a line that knew the position closed
+    # before the trigger (§7.2.5), each line with what it knows then (F5E2A-13).
+    condicional: bool = False
 
 
 def _t_con(t_eco: datetime, t_lib: datetime, c: timedelta) -> datetime:
@@ -327,9 +335,15 @@ def simular(
     q: timedelta,
     hasta: datetime,
     b_ramas: int,
+    eleccion: tuple[tuple[str, int], ...] = (),
 ) -> Simulacion:
     """Replay one position with everything released up to ``hasta``: the last as operations,
-    or as 1-minute candles where there are no operations (§7.2.5), never both."""
+    or as 1-minute candles where there are no operations (§7.2.5), never both.
+
+    ``eleccion`` picks, by the key of a component (``Resolucion.clave``), the branch the line
+    follows there (by default the one booked when the component is resolved). The live mode
+    uses it once a bound shows that the worst branch is another one (F5E2A-14). A key that no
+    component of the line has is ignored."""
     if mercado.operaciones and mercado.velas:
         raise MotorError("a replay takes the last as operations or as candles, not both")
     lam, c, V = tiempos.lam, tiempos.c, tiempos.V
@@ -350,42 +364,49 @@ def simular(
         return Simulacion(posicion, lote, (entry,), (), None, None, None, False, w)
     t_con0 = t_x0 + c
     t_act = t_con0 + lam
-    orders = [Orden(plan.stop_id, "stop", "supervisado", plan.stop)]
+    # The stop supervised from t_con0; the target decided then and active from t_act (§7.2.2):
+    # memories of the position, with the instant of each state (F5E2A-13).
+    orders = [Orden(plan.stop_id, "stop", "supervisado", plan.stop, t_con0)]
     if plan.objetivo_id is not None:
-        orders.append(Orden(plan.objetivo_id, "objetivo", "activo", plan.objetivo))
+        orders.append(Orden(plan.objetivo_id, "objetivo", "colocado", plan.objetivo, t_con0))
     posicion = replace(posicion, ordenes=tuple(orders))
     entry = replace(entry, posicion=posicion)
     base = _market_items(posicion, plan, mercado, t_x0, t_act, hasta)
+    if plan.objetivo_id is not None and t_act <= hasta:
+        activo = Memoria(f"activo:{plan.objetivo_id}", t_act, plan.objetivo_id, "activo")
+        base.append(_memoria(activo))
     disparo: Disparo | DisparoVela | None
-    precautoria: tuple[Decimal, Decimal] | None = None
     if mercado.velas:
         velas = [v for v in mercado.velas if v.t_lib <= hasta]
         disparo = disparo_stop_velas(velas, t_con0, posicion.direccion, plan.stop)
     else:
         ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
         disparo = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)
+    ctx = _Ctx(plan, mercado, tiempos, q, hasta, b_ramas, eleccion, disparo)
     # The stop only triggers if the system does not know the position closed by then: that
-    # is decided on the line without the stop, whose events all come before its trigger.
-    run = _linea(posicion, plan, mercado, base, None, tiempos, q, hasta, b_ramas, entry)
-    if disparo is not None and (run.cierre_t_con is None or run.cierre_t_con > disparo.instante):
-        sin_stop = run
-        run = _linea(posicion, plan, mercado, base, disparo, tiempos, q, hasta, b_ramas, entry)
-        if disparo.precautoria:
-            # The candle of the minute the supervision started: the crossing may have come
-            # before it (no trigger) or after (the exit). Two alternatives (§7.2.5, §7.2.6):
-            # without the same residual state, unbounded, and the exit stays booked.
-            vigentes = _vigentes(mercado, hasta)
-            if estado_residual(sin_stop.posicion, vigentes) != estado_residual(
-                run.posicion, vigentes
-            ):
-                run.sin_cota = True
-            else:
-                both = (sin_stop.posicion.res, run.posicion.res)
-                precautoria = (max(both), min(both))
-                if sin_stop.posicion.res < run.posicion.res:
-                    run = sin_stop  # the same residual state: the worst is booked
+    # is decided on the line without the stop, whose events all come before its trigger. What
+    # the trigger sets off is scheduled anyway: a branch that goes on by itself decides it
+    # with what it knows (F5E2A-13, F5E2A-14).
+    sin_stop = _linea(posicion, base, replace(ctx, disparo=None), entry, False)
+    if disparo is None:
+        run = sin_stop
     else:
-        disparo = None
+        triggered = sin_stop.cierre_t_con is None or sin_stop.cierre_t_con > disparo.instante
+        run = _linea(posicion, base, ctx, entry, triggered)
+    disparo = run.disparo
+    precautoria: tuple[Decimal, Decimal] | None = None
+    if disparo is not None and disparo.precautoria:
+        # The candle of the minute the supervision started: the crossing may have come
+        # before it (no trigger) or after (the exit). Two alternatives (§7.2.5, §7.2.6):
+        # without the same residual state, unbounded, and the exit stays booked.
+        vigentes = _vigentes(mercado, hasta)
+        if estado_residual(sin_stop.posicion, vigentes) != estado_residual(run.posicion, vigentes):
+            run.sin_cota = True
+        else:
+            both = (sin_stop.posicion.res, run.posicion.res)
+            precautoria = (max(both), min(both))
+            if sin_stop.posicion.res < run.posicion.res:
+                run = sin_stop  # the same residual state: the worst is booked
     recorrido = _recorrido(disparo, run, q, lam, c) if disparo is not None else None
     entry_book = next(iter(lote.consumo), (None,))[0]  # the book of the entry
     if w is not None and run.pendiente is not None:
@@ -394,7 +415,7 @@ def simular(
         run.posicion,
         lote,
         (entry, *run.asentados),
-        run.resoluciones,
+        tuple(run.resoluciones),
         disparo,
         recorrido,
         run.suspenso,
@@ -411,6 +432,24 @@ def _book(book: Book, event: Event) -> Book:
     return aplicar(book, replace(event, event_id=f"sim:{event.key}"))[1]
 
 
+@dataclass(frozen=True, slots=True)
+class _Ctx:
+    plan: Plan
+    mercado: Mercado
+    tiempos: Tiempos
+    q: timedelta
+    hasta: datetime
+    b_ramas: int
+    eleccion: tuple[tuple[str, int], ...]
+    disparo: Disparo | DisparoVela | None
+    rama: bool = False  # a branch that goes on by itself (F5E2A-14): it never forks again
+
+
+# Where a branch that goes on ends at the horizon: its position and the distance of the
+# bounded components it met after it; None if it has no result there.
+_Hoja = tuple[Posicion, Decimal] | None
+
+
 @dataclass
 class _Run:
     posicion: Posicion
@@ -424,79 +463,103 @@ class _Run:
     libros: list[str] = field(default_factory=list)
     pendiente: datetime | None = None
     incidente: bool = False
+    disparo: Disparo | DisparoVela | None = None  # the trigger, if this line had it
+    # Each component of the line whose branches leave different residual states: its index,
+    # the branch followed, and where each other branch ends at the horizon (F5E2A-14).
+    abiertas: list[tuple[int, int, list[tuple[int, _Hoja]]]] = field(default_factory=list)
+
+
+@dataclass
+class _Estado:
+    """A line being replayed: what a branch copies to go on by itself (F5E2A-14)."""
+
+    run: _Run
+    heap: list[tuple[datetime, int, str, _Item]]
+    attempts: int = 0
+    usados: frozenset[str] = frozenset()
+    stop_ids: list[str] = field(default_factory=list)
+    aplicados: list[Suceso] = field(default_factory=list)
+    # Whether what the trigger sets off goes on in this line: decided for the line itself;
+    # None in a branch that goes on by itself, which decides it with what it knows.
+    disparo_ok: bool | None = None
+
+    def copia(self) -> _Estado:
+        run = replace(
+            self.run,
+            asentados=list(self.run.asentados),
+            resoluciones=list(self.run.resoluciones),
+            libros=list(self.run.libros),
+            abiertas=[],
+        )
+        return _Estado(
+            run,
+            list(self.heap),
+            self.attempts,
+            self.usados,
+            list(self.stop_ids),
+            list(self.aplicados),
+            None,
+        )
+
+
+def _push(st: _Estado, item: _Item) -> None:
+    heapq.heappush(st.heap, (item.suceso.instante, item.prioridad, item.suceso.id, item))
+
+
+def _memoria(suceso: Memoria, condicional: bool = False) -> _Item:
+    return _Item(suceso, suceso.instante, None, _MEM, condicional)
+
+
+def _disparada(st: _Estado, ctx: _Ctx) -> bool:
+    """Whether the stop triggers in this line: decided for the line, or, in a branch going on
+    by itself, if it did not know the position closed by the trigger."""
+    d, run = ctx.disparo, st.run
+    if d is None:
+        return False
+    if st.disparo_ok is not None:
+        return st.disparo_ok
+    return run.cierre_t_con is None or run.cierre_t_con > d.instante
+
+
+def _activo(st: _Estado, ctx: _Ctx, item: _Item) -> bool:
+    return not item.condicional or _disparada(st, ctx)
 
 
 def _linea(
-    posicion: Posicion,
-    plan: Plan,
-    mercado: Mercado,
-    base: Sequence[_Item],
-    disparo: Disparo | DisparoVela | None,
-    tiempos: Tiempos,
-    q: timedelta,
-    hasta: datetime,
-    b_ramas: int,
-    entry: Asentado,
+    posicion: Posicion, base: Sequence[_Item], ctx: _Ctx, entry: Asentado, disparo_ok: bool
 ) -> _Run:
-    lam, c, V, delta = tiempos.lam, tiempos.c, tiempos.V, tiempos.delta
-    run = _Run(posicion, [], [])
-    heap: list[tuple[datetime, int, str, _Item]] = []
-
-    def push(item: _Item) -> None:
-        heapq.heappush(heap, (item.suceso.instante, item.prioridad, item.suceso.id, item))
-
+    st = _Estado(_Run(posicion, [], []), [], aplicados=[entry_suceso(entry)])
+    st.disparo_ok = disparo_ok
     for item in base:
-        push(item)
-    attempts = 0
-    usados: frozenset[str] = frozenset()
-    stop_ids: list[str] = []
+        _push(st, item)
+    if ctx.disparo is not None:
+        _disparar(st, ctx)
+    run = _seguir(st, ctx)
+    run.disparo = ctx.disparo if disparo_ok else None
+    _horizonte(run, ctx)
+    return run
 
-    def attempt(t_x: datetime, libro) -> None:
-        nonlocal attempts
-        attempts += 1
-        sid = f"stop:{attempts}"
-        antes = frozenset(stop_ids[-1:])
-        stop_ids.append(sid)
-        push(
-            _Item(
-                SalidaMercado(sid, t_x, plan.stop_id, libro, plan.comision),
-                t_x,
-                Suceso(sid, t_x, antes=antes),
-                _OTRO,
-            )
-        )
 
-    if disparo is not None:
-        t_d = disparo.instante + q
-        t_x = t_d + lam
-        if t_x <= hasta:
-            first = primer_intento(
-                mercado.libros, mercado.desconexiones, mercado.pruebas_libro, t_x, V
-            )
-            if first is not None:
-                attempt(t_x, first.libro)
-            else:
-                _next_attempt(run, mercado, t_x, usados, V, lam, hasta, attempt)
-        else:
-            run.espera_desde = disparo.instante
-        if plan.objetivo_id is not None and t_d + lam <= hasta:
-            sid = f"cancelacion:{plan.objetivo_id}"
-            push(
-                _Item(
-                    Cancelacion(sid, t_d + lam, plan.objetivo_id),
-                    t_d + lam,
-                    Suceso(sid, t_d + lam),
-                    _OTRO,
-                )
-            )
-
-    applied_order: list[Suceso] = [entry_suceso(entry)]
-    while heap:
-        _, _, _, first_item = heapq.heappop(heap)
-        horizon = first_item.suceso.instante + _VENTANA
-        window = [h[3] for h in heap if h[0] <= horizon]
-        recent = [s for s in applied_order if s.instante >= first_item.suceso.instante - _VENTANA]
-        by_id = {i.orden.id: i for i in (first_item, *window)}
+def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
+    """Replay the line from its state until nothing is left or it waits."""
+    run, delta, c = st.run, ctx.tiempos.delta, ctx.tiempos.c
+    while st.heap:
+        _, _, _, first = heapq.heappop(st.heap)
+        if not _activo(st, ctx, first):
+            continue  # this line knew the position closed before the trigger
+        if isinstance(first.suceso, Memoria):
+            run.posicion = aplicar_suceso(run.posicion, first.suceso).posicion
+            continue
+        if first.orden is None:
+            raise MotorError(f"{first.suceso.id}: a market event without its order data")
+        horizon = first.suceso.instante + _VENTANA
+        window = [
+            h[3]
+            for h in st.heap
+            if h[0] <= horizon and h[3].orden is not None and _activo(st, ctx, h[3])
+        ]
+        recent = [s for s in st.aplicados if s.instante >= first.suceso.instante - _VENTANA]
+        by_id = {i.orden.id: i for i in (first, *window) if i.orden is not None}
         before = run.posicion
 
         def cambia(a: Suceso, b: Suceso, before: Posicion = before, by_id=by_id) -> bool:
@@ -504,74 +567,228 @@ def _linea(
                 return False  # already applied: not reopened (first version)
             return _cambia(before, by_id[a.id].suceso, by_id[b.id].suceso)
 
-        data = [*recent, *(i.orden for i in by_id.values())]
+        data = [*recent, *(i.orden for i in by_id.values() if i.orden is not None)]
         comps = componentes(data, delta, cambia)
-        mine = next((cp for cp in comps if any(x.id == first_item.orden.id for x in cp)), None)
-        group = [first_item]
+        mine = next((cp for cp in comps if any(x.id == first.orden.id for x in cp)), None)
+        group = [first]
         if mine is not None:
             ids = {x.id for x in mine}
             group = [by_id[x.id] for x in mine if x.id in by_id]
-            heap = [h for h in heap if h[3].orden.id not in ids]
-            heapq.heapify(heap)
+            st.heap = [h for h in st.heap if h[3].orden is None or h[3].orden.id not in ids]
+            heapq.heapify(st.heap)
         # The accounting date of what it books: when the last of them is known (F5E2A-10).
         t_con = max(_t_con(i.suceso.instante, i.t_lib, c) for i in group)
         if len(group) == 1:
             try:
-                applied = aplicar_suceso(before, _con(first_item.suceso, t_con))
+                applied = aplicar_suceso(before, _con(first.suceso, t_con))
             except SinEntrada as missing:
                 run.suspenso = str(missing)
-                run.pendiente = first_item.suceso.instante
+                run.pendiente = first.suceso.instante
                 run.incidente = (
-                    isinstance(first_item.suceso, FundingTk)
-                    and hasta - first_item.suceso.instante >= _INCIDENTE
+                    isinstance(first.suceso, FundingTk)
+                    and ctx.hasta - first.suceso.instante >= _INCIDENTE
                 )
                 return run
             run.posicion = applied.posicion
             settled = _asentado(group, applied.eventos, c, run.posicion, applied.redondeos)
-        else:
-            res = resolver(
-                before,
-                [_con(i.suceso, t_con) for i in group],
-                [*recent, *(i.orden for i in group)],
-                delta,
-                b_ramas,
-                _vigentes(mercado, max(i.suceso.instante for i in group)),
-            )
-            run.resoluciones.append(res)
-            run.sin_cota = run.sin_cota or not res.acotada
-            if res.asentada is None or res.asentada.posicion is None:
-                run.suspenso = "una componente sin ninguna rama con resultado"
-                run.pendiente = min(i.suceso.instante for i in group)
-                return run
-            run.posicion = res.asentada.posicion
-            settled = _asentado(
-                group, res.asentada.eventos, c, run.posicion, res.asentada.redondeos
-            )
-        applied_order.extend(i.orden for i in group)
-        run.asentados.append(settled)
-        run.libros.extend(
-            i.suceso.libro.book_id
-            for i in group
-            if isinstance(i.suceso, SalidaMercado) and i.suceso.libro is not None
-        )
-        if before.abierto != 0 and run.posicion.cerrada and run.cierre_t_con is None:
-            run.cierre_t_con = settled.t_con
-            exits = [i.suceso.instante for i in group if isinstance(i.suceso, SalidaMercado)]
-            if exits and any(e.name in _CLOSES_BY_EXIT for e in settled.eventos):
-                run.salida_t_x = max(exits)
-        if run.posicion.cerrada:
+            _tras(st, ctx, group, settled, before)
             continue
-        for item in group:
-            if isinstance(item.suceso, SalidaMercado):
-                if item.suceso.libro is not None:
-                    usados = usados | {item.suceso.libro.book_id}
-                _next_attempt(run, mercado, item.suceso.instante, usados, V, lam, hasta, attempt)
+        res = resolver(
+            before,
+            [_con(i.suceso, t_con) for i in group],
+            [*recent, *(i.orden for i in group if i.orden is not None)],
+            delta,
+            ctx.b_ramas,
+            _vigentes(ctx.mercado, max(i.suceso.instante for i in group)),
+        )
+        k = len(run.resoluciones)
+        clave = "+".join(sorted(i.suceso.id for i in group))
+        res = replace(res, clave=clave)
+        choice = _eleccion(res, ctx.eleccion)
+        if choice is None or res.ramas is None:
+            run.resoluciones.append(res)
+            run.sin_cota = True
+            run.suspenso = "una componente sin ninguna rama con resultado"
+            run.pendiente = min(i.suceso.instante for i in group)
+            return run
+        if not res.acotada and not ctx.rama:
+            # Each other branch goes on by itself with its own orders, up to the horizon: a
+            # bound may come later, when they all reach the same residual state (F5E2A-14).
+            otras: list[tuple[int, _Hoja]] = []
+            for j, rama in enumerate(res.ramas):
+                if j == choice:
+                    continue
+                if rama.posicion is None:
+                    otras.append((j, None))
+                    continue
+                child = st.copia()
+                _rama(child, ctx, group, rama, before)
+                desde = len(child.run.resoluciones)
+                otras.append((j, _hoja(_seguir(child, replace(ctx, rama=True)), desde)))
+            run.abiertas.append((k, choice, otras))
+        run.resoluciones.append(replace(res, eleccion=choice))
+        run.sin_cota = run.sin_cota or not res.acotada
+        _rama(st, ctx, group, res.ramas[choice], before)
     return run
+
+
+def _eleccion(res: Resolucion, eleccion: tuple[tuple[str, int], ...]) -> int | None:
+    """The branch the line follows: the one asked for, if it has a result, or the booked one."""
+    if res.ramas is None or res.asentada is None:
+        return None
+    default = next(j for j, rama in enumerate(res.ramas) if rama is res.asentada)
+    asked = dict(eleccion).get(res.clave or "")
+    if res.acotada or asked is None or not 0 <= asked < len(res.ramas):
+        return default
+    return asked if res.ramas[asked].posicion is not None else default
+
+
+def _rama(st: _Estado, ctx: _Ctx, group: Sequence[_Item], rama: Rama, before: Posicion) -> None:
+    if rama.posicion is None:
+        raise MotorError("a branch without a result cannot be followed")
+    st.run.posicion = rama.posicion
+    settled = _asentado(group, rama.eventos, ctx.tiempos.c, rama.posicion, rama.redondeos)
+    _tras(st, ctx, group, settled, before)
+
+
+def _tras(
+    st: _Estado, ctx: _Ctx, group: Sequence[_Item], settled: Asentado, before: Posicion
+) -> None:
+    """What follows a booked event or component: the order, the books, the closing, and the
+    next attempt of an exit that left something open."""
+    run = st.run
+    st.aplicados.extend(i.orden for i in group if i.orden is not None)
+    run.asentados.append(settled)
+    run.libros.extend(
+        i.suceso.libro.book_id
+        for i in group
+        if isinstance(i.suceso, SalidaMercado) and i.suceso.libro is not None
+    )
+    if before.abierto != 0 and run.posicion.cerrada and run.cierre_t_con is None:
+        run.cierre_t_con = settled.t_con
+        exits = [i.suceso.instante for i in group if isinstance(i.suceso, SalidaMercado)]
+        if exits and any(e.name in _CLOSES_BY_EXIT for e in settled.eventos):
+            run.salida_t_x = max(exits)
+    if run.posicion.cerrada:
+        return
+    for item in group:
+        if isinstance(item.suceso, SalidaMercado):
+            if item.suceso.libro is not None:
+                st.usados = st.usados | {item.suceso.libro.book_id}
+            _next_attempt(st, ctx, item.suceso.instante)
+
+
+def _disparar(st: _Estado, ctx: _Ctx) -> None:
+    """What the trigger of the stop sets off, scheduled from the start so that it competes
+    with what comes before it: its memories, its first attempt (or the wait for a book) and
+    the cancellation of the target. Each item is dropped by a line that knew the position
+    closed before the trigger (``_disparada``)."""
+    d, plan, m = ctx.disparo, ctx.plan, ctx.mercado
+    if d is None:
+        return
+    lam, V, hasta = ctx.tiempos.lam, ctx.tiempos.V, ctx.hasta
+    stop = plan.stop_id
+    trigger = Memoria(f"disparado:{stop}", d.instante, stop, "disparado", disparo=d.cruce)
+    _push(st, _memoria(trigger, True))
+    t_d = d.instante + ctx.q
+    t_x = t_d + lam
+    if t_x <= hasta:
+        first = primer_intento(m.libros, m.desconexiones, m.pruebas_libro, t_x, V)
+        if first is not None:
+            _intento(st, ctx, t_x, first.libro, True)
+        else:
+            # Decided, with no admissible book at its t_x: it waits for one (§7.2.5).
+            _push(st, _memoria(Memoria(f"colocado:{stop}:1", t_d, stop, "colocado", 1), True))
+            _push(st, _memoria(Memoria(f"pendiente:{stop}:1", t_x, stop, "pendiente", 1), True))
+            _next_attempt(st, ctx, t_x, True)
+    else:
+        st.run.espera_desde = d.instante
+        if t_d <= hasta:
+            _push(st, _memoria(Memoria(f"colocado:{stop}:1", t_d, stop, "colocado", 1), True))
+    if plan.objetivo_id is not None and t_d <= hasta:
+        target = plan.objetivo_id
+        cancelling = Memoria(f"en_cancelacion:{target}", t_d, target, "en_cancelacion")
+        _push(st, _memoria(cancelling, True))
+        if t_d + lam <= hasta:
+            sid = f"cancelacion:{target}"
+            cancel = Cancelacion(sid, t_d + lam, target)
+            _push(st, _Item(cancel, t_d + lam, Suceso(sid, t_d + lam), _OTRO, True))
+
+
+def _intento(
+    st: _Estado, ctx: _Ctx, t_x: datetime, libro: Libro, condicional: bool = False
+) -> None:
+    """An attempt of the exit of the stop: decided at ``t_x - lambda``, acting at ``t_x``."""
+    plan = ctx.plan
+    st.attempts += 1
+    n = st.attempts
+    sid = f"stop:{n}"
+    antes = frozenset(st.stop_ids[-1:])
+    st.stop_ids.append(sid)
+    decided = t_x - ctx.tiempos.lam
+    placed = Memoria(f"colocado:{sid}", decided, plan.stop_id, "colocado", n)
+    _push(st, _memoria(placed, condicional))
+    salida = SalidaMercado(sid, t_x, plan.stop_id, libro, plan.comision, intento=n)
+    _push(st, _Item(salida, t_x, Suceso(sid, t_x, antes=antes), _OTRO, condicional))
+
+
+def _next_attempt(st: _Estado, ctx: _Ctx, desde: datetime, condicional: bool = False) -> None:
+    m, lam, V = ctx.mercado, ctx.tiempos.lam, ctx.tiempos.V
+    nxt = siguiente_intento(m.libros, m.desconexiones, m.pruebas_libro, desde, st.usados, V, lam)
+    if nxt is None or nxt.t_x > ctx.hasta:
+        st.run.espera_desde = st.run.espera_desde or desde
+        return
+    _intento(st, ctx, nxt.t_x, nxt.libro, condicional)
+
+
+def _hoja(run: _Run, desde: int) -> _Hoja:
+    """Where a branch that went on ends: no result if it waits, or if a component it met is
+    not bounded; otherwise its position and the distance of those it met."""
+    if run.suspenso is not None:
+        return None
+    met = run.resoluciones[desde:]
+    if any(not r.acotada or r.mejor is None or r.peor is None for r in met):
+        return None
+    with accounting():
+        gap = sum(
+            (r.mejor - r.peor for r in met if r.mejor is not None and r.peor is not None), ZERO
+        )
+    return run.posicion, gap
+
+
+def _horizonte(run: _Run, ctx: _Ctx) -> None:
+    """Each component left open, at the horizon: bounded once every branch, gone on by itself,
+    has a result and they all share the residual state, with the books still the last
+    admissible now (§7.2.6; F5E2A-14). Its range is then [best, worst] of where they end, and
+    ``peor_rama`` the worst of them, the followed one if it is."""
+    if ctx.rama:
+        return
+    vigentes = _vigentes(ctx.mercado, ctx.hasta)
+    main: _Hoja = (run.posicion, ZERO) if run.suspenso is None else None
+    for k, choice, otras in run.abiertas:
+        hojas = [(choice, main), *otras]
+        ends = [(j, h) for j, h in hojas if h is not None]
+        if len(ends) != len(hojas):
+            continue
+        if len({estado_residual(p, vigentes) for _, (p, _) in ends}) != 1:
+            continue
+        with accounting():
+            mejor = max(p.res + gap for _, (p, gap) in ends)
+        peor = min(p.res for _, (p, _) in ends)
+        peor_rama = (
+            choice if run.posicion.res == peor else next(j for j, (p, _) in ends if p.res == peor)
+        )
+        run.resoluciones[k] = replace(
+            run.resoluciones[k], acotada=True, mejor=mejor, peor=peor, peor_rama=peor_rama
+        )
+    run.sin_cota = any(not r.acotada for r in run.resoluciones)
 
 
 def _con(suceso: SucesoEconomico, at: datetime) -> SucesoEconomico:
     """The event with its accounting date, if it books anything (F5E2A-10)."""
-    return suceso if isinstance(suceso, Cancelacion) else replace(suceso, contable=at)
+    if isinstance(suceso, (Cancelacion, Memoria)):
+        return suceso
+    return replace(suceso, contable=at)
 
 
 def _cambia(before: Posicion, a: SucesoEconomico, b: SucesoEconomico) -> bool:
@@ -622,16 +839,6 @@ def _asentado(
     return Asentado(
         "+".join(i.suceso.id for i in group), t_eco, t_lib, t_con, events, posicion, redondeos
     )
-
-
-def _next_attempt(run, mercado, desde, usados, V, lam, hasta, attempt) -> None:
-    nxt = siguiente_intento(
-        mercado.libros, mercado.desconexiones, mercado.pruebas_libro, desde, usados, V, lam
-    )
-    if nxt is None or nxt.t_x > hasta:
-        run.espera_desde = run.espera_desde or desde
-        return
-    attempt(nxt.t_x, nxt.libro)
 
 
 def _recorrido(

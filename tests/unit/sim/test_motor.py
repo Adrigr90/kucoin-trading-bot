@@ -12,8 +12,8 @@ from kbot.ledger.events import Apertura, Reserva
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Comision, Futuros, Libro, Nivel
 from kbot.sim.marca import CanalPeriodico, CanalSucesos
-from kbot.sim.motor import Mercado, Plan, TasaFunding, ValorMark, simular
-from kbot.sim.ordenes import Operacion
+from kbot.sim.motor import Mercado, MotorError, Plan, TasaFunding, ValorMark, simular
+from kbot.sim.ordenes import Operacion, VelaLast
 from kbot.sim.posicion import Posicion
 from kbot.sim.tiempos import Tiempos
 
@@ -177,3 +177,63 @@ def test_procesado_hasta_is_the_mark_of_all_channels_and_a_quiet_mark_holds_it()
     assert run(position(), plan(), healthy, until=100).procesado_hasta == at(98), (
         "S24 | a healthy channel without operations advances by time: t - L"
     )
+
+
+# replay with candles (02 §7.2.5) -------------------------------------------------------------
+
+
+def vela(minute: int, high: str, low: str, released: float) -> VelaLast:
+    start = at(60 * minute)
+    return VelaLast(start, D(high), D(low), at(released), at(released))
+
+
+def candles(velas, books=None) -> Mercado:
+    return replace(market(books=books), velas=tuple(velas))
+
+
+def test_the_candle_of_the_placing_minute_never_executes_the_target() -> None:
+    """t_act is 1.9 s: the candle of minute 0 crosses 110 but may be earlier; minute 1's does."""
+    sim = run(position(), plan(), candles([vela(0, "111", "99", 61), vela(1, "112", "99", 121)]))
+    (target,) = [a for a in sim.asentados if a.suceso.startswith("objetivo:")]
+    assert target.suceso.startswith("objetivo:vela:20261211T120100"), (
+        "S24 | the target executes with the candle of minute 1"
+    )
+    assert target.t_eco == at(90) and target.eventos[0].at == at(120), (
+        "S24 | its minute stands for it, and the ledger event takes the end of the minute"
+    )
+    assert sim.posicion.cerrada and sim.posicion.res == D("20"), "S24 | two contracts at 110"
+
+
+def test_a_candle_triggers_the_stop_at_its_release() -> None:
+    books = [received("C1", 0), received("C2", 100, bid="94.5")]
+    sim = run(
+        position(), plan(), candles([vela(0, "101", "99", 61), vela(1, "101", "94", 122)], books)
+    )
+    d = sim.disparo
+    assert d is not None and not d.precautoria and (d.instante, d.cruce) == (at(122), at(60)), (
+        "S24 | triggered at the release of the candle, crossing from the start of its minute"
+    )
+    assert sim.posicion.cerrada and sim.posicion.res == D("-11") and not sim.sin_cota, (
+        "S24 | the exit with the book of its t_x"
+    )
+
+
+def test_the_candle_of_the_supervision_minute_is_a_precautionary_exit() -> None:
+    books = [received("C1", 0), received("C2", 50, bid="94.5")]
+    sim = run(position(), plan(), candles([vela(0, "101", "94", 62)], books))
+    d = sim.disparo
+    assert d is not None and d.precautoria and d.cruce == at(1.7), (
+        "S24 | the candle of minute 0 triggers it, from the start of the supervision"
+    )
+    assert sim.posicion.cerrada and sim.sin_cota, (
+        "S24 | its two branches differ in residual state: unbounded, and the exit stays booked"
+    )
+
+
+def test_a_replay_uses_the_operations_or_the_candles() -> None:
+    mixed = replace(market([op(1, 10, "96")]), velas=(vela(1, "101", "94", 122),))
+    try:
+        run(position(), plan(), mixed)
+    except MotorError:
+        return
+    raise AssertionError("S24 | a replay with both operations and candles is refused")

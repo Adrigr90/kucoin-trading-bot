@@ -46,9 +46,13 @@ from kbot.sim.marca import Canal, marca
 from kbot.sim.orden import Suceso, componentes
 from kbot.sim.ordenes import (
     Disparo,
+    DisparoVela,
     Operacion,
+    VelaLast,
     cruce_objetivo,
+    cruce_objetivo_velas,
     disparo_stop,
+    disparo_stop_velas,
     primer_intento,
     siguiente_intento,
 )
@@ -98,6 +102,7 @@ class Mercado:
     desconexiones: tuple[Desconexion, ...] = ()
     funding: tuple[TasaFunding, ...] = ()
     canales: tuple[Canal, ...] = ()  # the last and the mark of the instrument, for W
+    velas: tuple[VelaLast, ...] = ()  # replay with candles: the last as 1-minute candles
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +138,7 @@ class Simulacion:
     entrada: Lote | None  # None: its t_x is after hasta
     asentados: tuple[Asentado, ...]
     resoluciones: tuple[Resolucion, ...]
-    disparo: Disparo | None
+    disparo: Disparo | DisparoVela | None
     recorrido: Recorrido | None
     suspenso: str | None  # what the position waits for, if it is in suspense
     sin_cota: bool
@@ -144,6 +149,8 @@ class Simulacion:
 _LIQ, _OTRO = 0, 1
 # Beyond two minutes the order is known by the minutes (with delta below a minute).
 _VENTANA = timedelta(minutes=2)
+_MINUTO = timedelta(minutes=1)
+_MEDIO_MINUTO = timedelta(seconds=30)  # stands for a candle minute in the order (delta < 30 s)
 _CLOSES_BY_EXIT = frozenset({"venta_spot", "cierre_futures", "cierre_polvo"})
 
 
@@ -203,7 +210,32 @@ def _market_items(
 ) -> list[_Item]:
     items: list[_Item] = []
     ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
-    if plan.objetivo is not None and plan.objetivo_id is not None:
+    if plan.objetivo is not None and plan.objetivo_id is not None and mercado.velas:
+        velas = [v for v in mercado.velas if v.t_lib <= hasta]
+        vela = cruce_objetivo_velas(velas, t_act, posicion.direccion, plan.objetivo)
+        if vela is not None:
+            # With a candle its economic hour is its minute, an interval: the minute stands for
+            # it in the order (it competes with all of its minute), and the ledger event takes
+            # the end of the minute, the first instant it surely happened (§7.2.5).
+            stamp = _stamp(vela.minuto)
+            sid = f"objetivo:vela:{stamp}"
+            items.append(
+                _Item(
+                    Limitada(
+                        sid,
+                        vela.minuto + _MEDIO_MINUTO,
+                        plan.objetivo_id,
+                        plan.objetivo,
+                        f"vela:{stamp}",
+                        plan.comision,
+                        vela.minuto + _MINUTO,
+                    ),
+                    vela.t_lib,
+                    Suceso(sid, vela.minuto + _MEDIO_MINUTO, "last"),
+                    _OTRO,
+                )
+            )
+    elif plan.objetivo is not None and plan.objetivo_id is not None:
         crossing = cruce_objetivo(ops, t_act, posicion.direccion, plan.objetivo)
         if crossing is not None:
             sid = f"objetivo:op:{crossing.secuencia}"
@@ -265,7 +297,10 @@ def simular(
     hasta: datetime,
     b_ramas: int,
 ) -> Simulacion:
-    """Replay one position with everything released up to ``hasta``."""
+    """Replay one position with everything released up to ``hasta``: the last as operations,
+    or as 1-minute candles where there are no operations (§7.2.5), never both."""
+    if mercado.operaciones and mercado.velas:
+        raise MotorError("a replay takes the last as operations or as candles, not both")
     lam, c, V = tiempos.lam, tiempos.c, tiempos.V
     t_x0 = plan.t_d + lam
     w = marca(mercado.canales, hasta, tiempos.L, V) if mercado.canales else None
@@ -286,13 +321,30 @@ def simular(
         orders.append(Orden(plan.objetivo_id, "objetivo", "activo", plan.objetivo))
     posicion = replace(posicion, ordenes=tuple(orders))
     base = _market_items(posicion, plan, mercado, t_x0, t_act, hasta)
-    ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
-    disparo = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)
+    disparo: Disparo | DisparoVela | None
+    if mercado.velas:
+        velas = [v for v in mercado.velas if v.t_lib <= hasta]
+        disparo = disparo_stop_velas(velas, t_con0, posicion.direccion, plan.stop)
+    else:
+        ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
+        disparo = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)
     # The stop only triggers if the system does not know the position closed by then: that
     # is decided on the line without the stop, whose events all come before its trigger.
     run = _linea(posicion, plan, mercado, base, None, tiempos, q, hasta, b_ramas, entry)
     if disparo is not None and (run.cierre_t_con is None or run.cierre_t_con > disparo.instante):
+        sin_stop = run
         run = _linea(posicion, plan, mercado, base, disparo, tiempos, q, hasta, b_ramas, entry)
+        if disparo.precautoria:
+            # The candle of the minute the supervision started: the crossing may have come
+            # before it (no trigger) or after (the exit). Two alternatives (§7.2.5, §7.2.6):
+            # without the same residual state, unbounded, and the exit stays booked.
+            vigentes = _vigentes(mercado, hasta)
+            if estado_residual(sin_stop.posicion, vigentes) != estado_residual(
+                run.posicion, vigentes
+            ):
+                run.sin_cota = True
+            elif sin_stop.posicion.res < run.posicion.res:
+                run = sin_stop  # the same residual state: the worst is booked
     else:
         disparo = None
     recorrido = _recorrido(disparo, run, q, lam, c) if disparo is not None else None
@@ -330,7 +382,7 @@ def _linea(
     plan: Plan,
     mercado: Mercado,
     base: Sequence[_Item],
-    disparo: Disparo | None,
+    disparo: Disparo | DisparoVela | None,
     tiempos: Tiempos,
     q: timedelta,
     hasta: datetime,
@@ -505,16 +557,18 @@ def _next_attempt(run, mercado, desde, usados, V, lam, hasta, attempt) -> None:
     attempt(nxt.t_x, nxt.libro)
 
 
-def _recorrido(disparo: Disparo, run: _Run, q: timedelta, lam: timedelta, c: timedelta):
+def _recorrido(
+    disparo: Disparo | DisparoVela, run: _Run, q: timedelta, lam: timedelta, c: timedelta
+):
     t_d = disparo.instante + q
-    op = disparo.operacion
+    cruce, disponible = disparo.cruce, disparo.disponible_en
     if run.salida_t_x is not None:
         return Recorrido(
-            op.tau, op.disponible_en, disparo.instante, t_d, run.salida_t_x, run.salida_t_x + c
+            cruce, disponible, disparo.instante, t_d, run.salida_t_x, run.salida_t_x + c
         )
     return Recorrido(
-        op.tau,
-        op.disponible_en,
+        cruce,
+        disponible,
         disparo.instante,
         t_d,
         espera="libro",

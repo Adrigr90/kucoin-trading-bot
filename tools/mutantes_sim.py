@@ -678,6 +678,26 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "18 la vela del minuto de colocación que ejecuta el objetivo",
+        "S24",
+        (
+            Edit(
+                ORDENES, "        if v.minuto >= t_act\n", "        if v.minuto + _MINUTO > t_act\n"
+            ),
+        ),
+    ),
+    Mutant(
+        "la salida precautoria de la vela inicial tratada como cierta",
+        "S24",
+        (
+            Edit(
+                MOTOR,
+                "                run.sin_cota = True\n            elif",
+                "                pass\n            elif",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

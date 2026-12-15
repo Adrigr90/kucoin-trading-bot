@@ -23,6 +23,7 @@ from decimal import Decimal
 
 from kbot.sim.libros import Desconexion, LibroRecibido, libro_admisible
 from kbot.sim.lote import Libro
+from kbot.sim.tiempos import cruce_con_velas
 
 
 class OrdenesError(ValueError):
@@ -51,6 +52,46 @@ class Disparo:
     @property
     def cruce(self) -> datetime:
         return self.operacion.tau  # stop_triggered_at
+
+    @property
+    def disponible_en(self) -> datetime:
+        return self.operacion.disponible_en
+
+    @property
+    def precautoria(self) -> bool:
+        return False
+
+
+_MINUTO = timedelta(minutes=1)
+
+
+@dataclass(frozen=True, slots=True)
+class VelaLast:
+    """A 1-minute candle of the last, ``[minuto, minuto + 60 s)``, as released (replay,
+    §7.2.3): an interval, not an instant."""
+
+    minuto: datetime
+    alto: Decimal
+    bajo: Decimal
+    disponible_en: datetime
+    t_lib: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class DisparoVela:
+    """A stop trigger seen on a candle. ``cruce`` is the start of its minute, or the start of
+    the supervision if later (§7.2.4). The candle of the minute in which the supervision
+    started also triggers it: a precautionary exit of the model, which does not prove the
+    crossing came after the entry (§7.2.5)."""
+
+    vela: VelaLast
+    instante: datetime
+    cruce: datetime
+    precautoria: bool
+
+    @property
+    def disponible_en(self) -> datetime:
+        return self.vela.disponible_en
 
 
 def stop_atravesado(direccion: int, stop: Decimal, precio: Decimal) -> bool:
@@ -101,6 +142,42 @@ def cruce_objetivo(
         if o.tau >= t_act and objetivo_atravesado(direccion, objetivo, o.precio)
     ]
     return min(crossing, key=lambda o: (o.tau, o.secuencia)) if crossing else None
+
+
+def disparo_stop_velas(
+    velas: Sequence[VelaLast],
+    inicio: datetime,
+    direccion: int,
+    stop: Decimal,
+) -> DisparoVela | None:
+    """The trigger of a stop supervised from ``inicio`` with candles: at the release of the
+    first candle, not wholly before ``inicio``, whose extreme crosses it."""
+    for v in sorted(velas, key=lambda v: (v.t_lib, v.minuto)):
+        if v.minuto + _MINUTO <= inicio:
+            continue  # wholly before the supervision
+        extreme = v.bajo if direccion == 1 else v.alto
+        if stop_atravesado(direccion, stop, extreme):
+            return DisparoVela(
+                v, max(v.t_lib, inicio), cruce_con_velas(v.minuto, inicio), v.minuto <= inicio
+            )
+    return None
+
+
+def cruce_objetivo_velas(
+    velas: Sequence[VelaLast],
+    t_act: datetime,
+    direccion: int,
+    objetivo: Decimal,
+) -> VelaLast | None:
+    """The first candle that proves a crossing after the target was active: only a candle
+    with ``minuto >= t_act``; the candle of the minute it was placed in never executes it."""
+    crossing = [
+        v
+        for v in velas
+        if v.minuto >= t_act
+        and objetivo_atravesado(direccion, objetivo, v.alto if direccion == 1 else v.bajo)
+    ]
+    return min(crossing, key=lambda v: v.minuto) if crossing else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,11 +238,15 @@ def siguiente_intento(
 
 __all__ = [
     "Disparo",
+    "DisparoVela",
     "Intento",
     "Operacion",
     "OrdenesError",
+    "VelaLast",
     "cruce_objetivo",
+    "cruce_objetivo_velas",
     "disparo_stop",
+    "disparo_stop_velas",
     "objetivo_atravesado",
     "primer_intento",
     "siguiente_intento",

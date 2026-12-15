@@ -11,7 +11,7 @@ from decimal import Decimal as D
 from kbot.ledger import accounts as acc
 from kbot.ledger.book import Book, LedgerError, aplicar
 from kbot.ledger.entries import EntryError
-from kbot.ledger.events import Apertura, Funding, Liquidacion, Reserva
+from kbot.ledger.events import Apertura, CompraSpot, Funding, Liquidacion, Reserva
 from kbot.sim import posicion as _posicion
 from kbot.sim import ramas as _ramas
 from kbot.sim.lote import Comision, Futuros, Libro, Nivel, Spot, entrada_futuros, entrada_spot
@@ -323,4 +323,29 @@ def test_a_target_whose_income_rounds_to_zero_does_not_execute() -> None:
     got = aplicar_suceso(position, Limitada("obj@1", at(1), "obj1", D("0.4"), "op:7", FEE))
     assert got.eventos == () and got.posicion == position, (
         "S5 | a target whose income rounds to zero does not execute"
+    )
+
+
+def test_the_target_and_the_exit_keep_the_rounding_of_the_tradeable_quantity() -> None:
+    """The review's case (F5E2A-08) in a position: 0.999 ETH at the step 0.01 sells 0.99,
+    and the rounding reaches the result of the target, of the market exit and of a branch."""
+    eth = Spot("ETH", D("0.01"), D("0.001"), D("0"))
+    book = book_(opened(), Reserva(T0, "reserva", "o1", "p", D("999")))
+    book = book_(
+        book, CompraSpot(T0, "compra", "o1", "p", "ETH", D("0.999"), D("1000"), None, True)
+    )
+    target_order = Orden("obj1", "objetivo", "activo", D("1100"))
+    p = Posicion("p", eth, 1, book, ordenes=(target_order, STOP))
+    expected = [("cantidad_negociable", D("0.999"), D("0.99"), D("0.01"), "ROUND_FLOOR")]
+    target_ = Limitada("obj@5", at(5), "obj1", D("1100"), "op:7", FEE)
+    exit_ = SalidaMercado("stop@5", at(5), "stop1", libro("B1", bids=(("950", "10"),)), FEE)
+    for suceso in (target_, exit_):
+        applied = aplicar_suceso(p, suceso)
+        got = [(r.reason, r.original, r.result, r.step, r.rounding) for r in applied.redondeos]
+        assert [g for g in got if g[0] == "cantidad_negociable"] == expected, (
+            f"S7 | {suceso.id}: the tradeable quantity keeps its rounding"
+        )
+    branch = simular(p, [exit_])
+    assert any(r.reason == "cantidad_negociable" for r in branch.redondeos), (
+        "S7 | and the branch keeps it"
     )

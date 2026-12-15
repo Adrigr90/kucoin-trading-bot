@@ -19,7 +19,7 @@ from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
 from fractions import Fraction
 from types import MappingProxyType
 
-from kbot.core.decimal import MAX_SCALE, accounting, quantize_scale
+from kbot.core.decimal import MAX_SCALE, RoundingEvent, accounting, quantize_scale
 from kbot.ledger import accounts as acc
 from kbot.ledger.accounts import USDT
 from kbot.ledger.book import Book, aplicar
@@ -30,6 +30,7 @@ from kbot.sim.lote import (
     Consumo,
     Futuros,
     Libro,
+    Lote,
     Spot,
     clave,
     negociable,
@@ -161,6 +162,7 @@ class Aplicado:
     eventos: tuple[Event, ...]
     registros: tuple[EventRecord, ...]
     funding_cero: datetime | None = None  # a T_k settled with 0 and no event (§7.2.5)
+    redondeos: tuple[RoundingEvent, ...] = ()  # the simulator's own roundings (§6.9.4)
 
 
 def _book(posicion: Posicion, events: tuple[Event, ...]) -> tuple[Book, tuple[EventRecord, ...]]:
@@ -184,7 +186,7 @@ def _q18_up(value: Decimal) -> Decimal:
     return quantize_scale(value, MAX_SCALE, ROUND_CEILING, reason="busqueda", publish=False)
 
 
-def _salida(posicion: Posicion, suceso: SalidaMercado) -> tuple[tuple[Event, ...], Consumo]:
+def _salida(posicion: Posicion, suceso: SalidaMercado) -> Lote:
     if suceso.libro is None or suceso.comision is None:
         raise SinEntrada(f"{suceso.id}: no admissible book or no fee at t_x")
     if isinstance(posicion.instrumento, Spot):
@@ -210,7 +212,7 @@ def _salida(posicion: Posicion, suceso: SalidaMercado) -> tuple[tuple[Event, ...
             int(posicion.abierto),
             suceso.comision,
         )
-    return lote.events, lote.consumo
+    return lote
 
 
 def aplicar_suceso(posicion: Posicion, suceso: SucesoEconomico) -> Aplicado:
@@ -220,12 +222,12 @@ def aplicar_suceso(posicion: Posicion, suceso: SucesoEconomico) -> Aplicado:
     if posicion.cerrada:
         return Aplicado(posicion, (), ())  # reduce-only: nothing open, nothing happens
     if isinstance(suceso, SalidaMercado):
-        events, consumo = _salida(posicion, suceso)
-        book, records = _book(posicion, events)
-        moved = replace(posicion, book=book, consumo=MappingProxyType(dict(consumo)))
+        lote = _salida(posicion, suceso)
+        book, records = _book(posicion, lote.events)
+        moved = replace(posicion, book=book, consumo=MappingProxyType(dict(lote.consumo)))
         if moved.cerrada:
             moved = replace(moved, ordenes=())
-        return Aplicado(moved, events, records)
+        return Aplicado(moved, lote.events, records, redondeos=lote.trace)
     if isinstance(suceso, Limitada):
         return _limitada(posicion, suceso)
     if isinstance(suceso, MarkLiquidacion):
@@ -243,10 +245,11 @@ def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
     at = suceso.contable or suceso.instante
     key = clave(suceso.orden, suceso.disparador, 1)
     rate, source = suceso.comision.rate, suceso.comision.source
+    trace: list[RoundingEvent] = []
     with accounting():
         if isinstance(posicion.instrumento, Spot):
             spot = posicion.instrumento
-            q = negociable(posicion.abierto, spot, suceso.precio)
+            q = negociable(posicion.abierto, spot, suceso.precio, trace.append)
             if q == 0:
                 return Aplicado(posicion, (), ())  # nothing tradeable at its price
             if _q18_half_even(q * suceso.precio) == 0:
@@ -276,7 +279,7 @@ def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
         moved = replace(moved, ordenes=())
     else:
         moved = replace(moved, ordenes=_sin(suceso.orden, moved))
-    return Aplicado(moved, (event,), records)
+    return Aplicado(moved, (event,), records, redondeos=tuple(trace))
 
 
 def liquida(posicion: Posicion, mark: Decimal, r_mod: Decimal) -> bool:

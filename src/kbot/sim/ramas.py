@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
+from kbot.core.decimal import RoundingEvent
 from kbot.ledger.events import Event
 from kbot.sim.orden import Suceso, ramas
 from kbot.sim.posicion import Posicion, SinEntrada, SucesoEconomico, aplicar_suceso, estado_residual
@@ -31,7 +32,10 @@ class Rama:
     orden: tuple[str, ...]
     posicion: Posicion | None  # None: the branch has no result
     eventos: tuple[Event, ...]
-    falta: str | None = None  # what it lacked, if it has no result
+    falta: str | None = None
+    redondeos: tuple[
+        RoundingEvent, ...
+    ] = ()  # the simulator's own, in order  # what it lacked, if it has no result
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,14 +51,16 @@ def simular(posicion: Posicion, sucesos: Sequence[SucesoEconomico]) -> Rama:
     """One branch: the events in this order, each on what the previous ones left."""
     order = tuple(s.id for s in sucesos)
     events: list[Event] = []
+    trace: list[RoundingEvent] = []
     for suceso in sucesos:
         try:
             applied = aplicar_suceso(posicion, suceso)
         except SinEntrada as missing:
-            return Rama(order, None, tuple(events), str(missing))
+            return Rama(order, None, tuple(events), str(missing), tuple(trace))
         posicion = applied.posicion
         events.extend(applied.eventos)
-    return Rama(order, posicion, tuple(events))
+        trace.extend(applied.redondeos)
+    return Rama(order, posicion, tuple(events), redondeos=tuple(trace))
 
 
 def resolver(

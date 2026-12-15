@@ -46,6 +46,7 @@ MARCA = SIM / "marca.py"
 LIBROS = SIM / "libros.py"
 ORDEN = SIM / "orden.py"
 POSICION = SIM / "posicion.py"
+RAMAS = SIM / "ramas.py"
 ORDENES = SIM / "ordenes.py"
 MOTOR = SIM / "motor.py"
 CORRECCION = SIM / "correccion.py"
@@ -699,8 +700,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "                run.sin_cota = True\n            elif",
-                "                pass\n            elif",
+                "                run.sin_cota = True\n            else:",
+                "                pass\n            else:",
             ),
         ),
     ),
@@ -829,6 +830,22 @@ MUTANTS = (
                 "frozenset(), numero, vivo.base)\n",
             ),
         ),
+    ),
+    Mutant(
+        "F5E2A-08 el objetivo de Spot sin la traza de lo negociable",
+        "S7",
+        (
+            Edit(
+                POSICION,
+                "negociable(posicion.abierto, spot, suceso.precio, trace.append)",
+                "negociable(posicion.abierto, spot, suceso.precio)",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-08 una rama sin los redondeos de sus sucesos",
+        "S7",
+        (Edit(RAMAS, "        trace.extend(applied.redondeos)\n", "        pass\n"),),
     ),
 )
 

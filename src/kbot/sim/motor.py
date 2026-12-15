@@ -31,6 +31,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from types import MappingProxyType
 
+from kbot.core.decimal import RoundingEvent
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.events import Event
 from kbot.sim.libros import Desconexion, LibroRecibido, libro_admisible
@@ -132,6 +133,7 @@ class Asentado:
     eventos: tuple[Event, ...]
     # The position just after it: what is settled when it is the last booked (live mode).
     posicion: Posicion | None = field(default=None, compare=False)
+    redondeos: tuple[RoundingEvent, ...] = ()  # the simulator's own roundings (§6.9.4)
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,7 +316,7 @@ def simular(
     book = posicion.book
     for event in lote.events:
         book = _book(book, event)
-    entry = Asentado("entrada", t_x0, t_x0, t_x0 + c, lote.events)
+    entry = Asentado("entrada", t_x0, t_x0, t_x0 + c, lote.events, redondeos=lote.trace)
     posicion = replace(posicion, book=book, consumo=MappingProxyType(dict(lote.consumo)))
     if lote.cancelled:
         entry = replace(entry, posicion=posicion)
@@ -485,7 +487,7 @@ def _linea(
                 run.suspenso = str(missing)
                 return run
             run.posicion = applied.posicion
-            settled = _asentado(group, applied.eventos, c, run.posicion)
+            settled = _asentado(group, applied.eventos, c, run.posicion, applied.redondeos)
         else:
             res = resolver(
                 before,
@@ -501,7 +503,9 @@ def _linea(
                 run.suspenso = "una componente sin ninguna rama con resultado"
                 return run
             run.posicion = res.asentada.posicion
-            settled = _asentado(group, res.asentada.eventos, c, run.posicion)
+            settled = _asentado(
+                group, res.asentada.eventos, c, run.posicion, res.asentada.redondeos
+            )
         applied_order.extend(i.orden for i in group)
         run.asentados.append(settled)
         run.libros.extend(
@@ -559,13 +563,19 @@ def entry_suceso(entry: Asentado) -> Suceso:
 
 
 def _asentado(
-    group: Sequence[_Item], events: tuple[Event, ...], c: timedelta, posicion: Posicion
+    group: Sequence[_Item],
+    events: tuple[Event, ...],
+    c: timedelta,
+    posicion: Posicion,
+    redondeos: tuple[RoundingEvent, ...] = (),
 ) -> Asentado:
     """One event, or a whole component: known when the last of them is (§7.2.4)."""
     t_eco = max(i.suceso.instante for i in group)
     t_lib = max(i.t_lib for i in group)
     t_con = max(_t_con(i.suceso.instante, i.t_lib, c) for i in group)
-    return Asentado("+".join(i.suceso.id for i in group), t_eco, t_lib, t_con, events, posicion)
+    return Asentado(
+        "+".join(i.suceso.id for i in group), t_eco, t_lib, t_con, events, posicion, redondeos
+    )
 
 
 def _next_attempt(run, mercado, desde, usados, V, lam, hasta, attempt) -> None:

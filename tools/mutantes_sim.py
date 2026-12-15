@@ -49,6 +49,7 @@ POSICION = SIM / "posicion.py"
 ORDENES = SIM / "ordenes.py"
 MOTOR = SIM / "motor.py"
 CORRECCION = SIM / "correccion.py"
+VIVO = SIM / "vivo.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_lote_bordes.py",
@@ -62,6 +63,7 @@ FIXED = [
     "tests/unit/sim/test_ordenes.py",
     "tests/unit/sim/test_motor.py",
     "tests/unit/sim/test_correccion.py",
+    "tests/unit/sim/test_vivo.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py"]
 
@@ -738,6 +740,33 @@ MUTANTS = (
         "una corrección que mejora el resultado asentado",
         "S22",
         (Edit(CORRECCION, "    if delta(asentada, nueva) > 0:\n", "    if False:\n"),),
+    ),
+    Mutant(
+        "36 reconciled verdadero con una incertidumbre sin cota",
+        "S22",
+        (
+            Edit(
+                VIVO,
+                "        return bool(self.pendientes) or not self.cota\n",
+                "        return not self.cota\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "la línea principal asentada antes de su t_con",
+        "S24",
+        (
+            Edit(
+                VIVO,
+                "    while n < len(linea.asentados) and linea.asentados[n].t_con <= hasta:\n",
+                "    while n < len(linea.asentados):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "la cota de una revisión juzgada con los libros de su componente, no los de ahora",
+        "S22",
+        (Edit(VIVO, "        if r.ramas is None:\n", "        if True:\n"),),
     ),
 )
 

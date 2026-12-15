@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from types import MappingProxyType
@@ -130,6 +130,8 @@ class Asentado:
     t_lib: datetime
     t_con: datetime
     eventos: tuple[Event, ...]
+    # The position just after it: what is settled when it is the last booked (live mode).
+    posicion: Posicion | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,6 +315,7 @@ def simular(
     entry = Asentado("entrada", t_x0, t_x0, t_x0 + c, lote.events)
     posicion = replace(posicion, book=book, consumo=MappingProxyType(dict(lote.consumo)))
     if lote.cancelled:
+        entry = replace(entry, posicion=posicion)
         return Simulacion(posicion, lote, (entry,), (), None, None, None, False, w)
     t_con0 = t_x0 + c
     t_act = t_con0 + lam
@@ -320,6 +323,7 @@ def simular(
     if plan.objetivo_id is not None:
         orders.append(Orden(plan.objetivo_id, "objetivo", "activo", plan.objetivo))
     posicion = replace(posicion, ordenes=tuple(orders))
+    entry = replace(entry, posicion=posicion)
     base = _market_items(posicion, plan, mercado, t_x0, t_act, hasta)
     disparo: Disparo | DisparoVela | None
     if mercado.velas:
@@ -471,7 +475,7 @@ def _linea(
                 run.suspenso = str(missing)
                 return run
             run.posicion = applied.posicion
-            settled = _asentado(group, applied.eventos, c)
+            settled = _asentado(group, applied.eventos, c, run.posicion)
         else:
             res = resolver(
                 before,
@@ -487,7 +491,7 @@ def _linea(
                 run.suspenso = "una componente sin ninguna rama con resultado"
                 return run
             run.posicion = res.asentada.posicion
-            settled = _asentado(group, res.asentada.eventos, c)
+            settled = _asentado(group, res.asentada.eventos, c, run.posicion)
         applied_order.extend(i.orden for i in group)
         run.asentados.append(settled)
         if before.abierto != 0 and run.posicion.cerrada and run.cierre_t_con is None:
@@ -539,12 +543,14 @@ def entry_suceso(entry: Asentado) -> Suceso:
     return Suceso("entrada", entry.t_eco)
 
 
-def _asentado(group: Sequence[_Item], events: tuple[Event, ...], c: timedelta) -> Asentado:
+def _asentado(
+    group: Sequence[_Item], events: tuple[Event, ...], c: timedelta, posicion: Posicion
+) -> Asentado:
     """One event, or a whole component: known when the last of them is (§7.2.4)."""
     t_eco = max(i.suceso.instante for i in group)
     t_lib = max(i.t_lib for i in group)
     t_con = max(_t_con(i.suceso.instante, i.t_lib, c) for i in group)
-    return Asentado("+".join(i.suceso.id for i in group), t_eco, t_lib, t_con, events)
+    return Asentado("+".join(i.suceso.id for i in group), t_eco, t_lib, t_con, events, posicion)
 
 
 def _next_attempt(run, mercado, desde, usados, V, lam, hasta, attempt) -> None:

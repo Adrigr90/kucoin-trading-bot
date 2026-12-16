@@ -10,27 +10,30 @@ position, F1, F2-V, F2-M and F3, from the replay and the state of its data.
 * **F1:** ``cumple`` without competing events; ``parcial`` if they compete and every component
   is bounded; ``falla`` otherwise.
 * **F2-V:** the minutes of the windows (``kbot.sim.ventanas``). The precautionary exit of the
-  first candle is an alternative of its crossing minute: ``parcial`` with the same residual
-  state, ``falla`` without. An alternative of a minute without operations is judged without a
-  bound in this version (``falla``): the alternative order is not simulated, and a result is
-  never ``final_modelo`` because of it.
+  first candle is an alternative of its crossing minute, and each other alternative minute (a
+  ``discrepante`` one, or one without operations, probable) is simulated by
+  ``kbot.sim.alternativas`` (F5E2A-17): ``parcial`` if every one is bounded, ``falla`` if one
+  is not or was not simulated.
 * **F2-M:** only if the family declares it: the flow in S1 and an admissible book in every
   minute of ``[t_d, t_x]`` of each execution at market.
 * **F3:** the terminal state of the interval of each book used: ``valida`` fulfils, anything
   else fails; a book without its terminal state leaves the result unclassified.
 
 The range of ``Res_p`` is ``[best, worst]``: the worst is what is booked, and each bounded
-component (or bounded precautionary exit) adds the distance between its best and its worst,
-because branches with the same residual state have the same future.
+component (or bounded precautionary exit, or bounded alternative of a minute) adds the
+distance between its best and its worst, because branches with the same residual state have
+the same future. A result with a worse alternative not booked yet is not classified.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
+from kbot.core.decimal import accounting
 from kbot.sim.clasificador import Criterio, Criterios
 from kbot.sim.motor import Mercado, Plan, Simulacion
 from kbot.sim.ventanas import (
@@ -50,6 +53,9 @@ from kbot.sim.ventanas import (
     ventana_objetivo,
     ventana_stop,
 )
+
+if TYPE_CHECKING:
+    from kbot.sim.alternativas import Alternativa
 
 ZERO = Decimal(0)
 
@@ -155,8 +161,9 @@ def ventanas(
     return tuple(out)
 
 
-def _minutos(ventana: Ventana, series: Series) -> list[Minuto]:
-    out = []
+def _minutos(ventana: Ventana, series: Series) -> list[tuple[datetime, Minuto]]:
+    """The state of each minute of the window, with its minute."""
+    out: list[tuple[datetime, Minuto]] = []
     for minute in ventana.minutos():
         if ventana.serie is Serie.LAST:
             last = series.last.get(minute)
@@ -164,12 +171,12 @@ def _minutos(ventana: Ventana, series: Series) -> list[Minuto]:
                 raise SinClasificar(f"no state for the minute {minute:%H:%M} of the last")
             if ventana.dimension is None:
                 raise SinClasificar("a window of the last without its dimension")
-            out.append(minuto_last(last, ventana.dimension))
+            out.append((minute, minuto_last(last, ventana.dimension)))
         else:
             mark = series.mark.get(minute)
             if mark is None:
                 raise SinClasificar(f"no state for the minute {minute:%H:%M} of the mark")
-            out.append(minuto_mark(mark))
+            out.append((minute, minuto_mark(mark)))
     return out
 
 
@@ -179,15 +186,27 @@ def f1(sim: Simulacion) -> Criterio:
     return Criterio.PARCIAL if all(r.acotada for r in sim.resoluciones) else Criterio.FALLA
 
 
-def f2_vela(sim: Simulacion, tabla: tuple[Ventana, ...], series: Series) -> Criterio:
-    """The minutes of the windows. Only the precautionary exit has its alternative simulated:
-    with it bounded and no other alternative, ``parcial``."""
-    minutos = [m for v in tabla for m in _minutos(v, series)]
-    otras = Minuto.ALTERNATIVA in minutos
+def f2_vela(
+    sim: Simulacion,
+    tabla: tuple[Ventana, ...],
+    series: Series,
+    alternativas: Sequence[Alternativa] = (),
+) -> Criterio:
+    """The minutes of the windows. Each alternative minute needs its alternative simulated
+    and bounded (``kbot.sim.alternativas``), and the precautionary exit its own: then
+    ``parcial``; one without a bound, or not simulated, ``falla``."""
+    minutos: list[Minuto] = []
+    pedidas: set[tuple[datetime, str]] = set()
+    for v in tabla:
+        states = _minutos(v, series)
+        minutos.extend(s for _, s in states)
+        pedidas |= {(m, v.motivo) for m, s in states if s is Minuto.ALTERNATIVA}
+    hechas = {(a.minuto, a.motivo) for a in alternativas if a.acotada}
+    con_rango = pedidas <= hechas and all(a.acotada for a in alternativas)
     if sim.disparo is not None and sim.disparo.precautoria:
         minutos.append(Minuto.ALTERNATIVA)
-        return f2v(minutos, sim.precautoria is not None and not otras)
-    return f2v(minutos, False)
+        return f2v(minutos, sim.precautoria is not None and con_rango)
+    return f2v(minutos, con_rango)
 
 
 def f2_micro(
@@ -210,26 +229,34 @@ def f2_micro(
 
 
 def f3(sim: Simulacion, intervalos: Mapping[str, str | None]) -> Criterio:
-    """F3 when classifying: the terminal state of the interval of each book used."""
+    """F3 when classifying: the terminal state of the interval of each book used. A book
+    still without it leaves the result provisional, even if another one already fails: a known
+    failure does not end the wait for the rest of the evidence (F5E2A-18)."""
     if sim.entrada is None:
         return Criterio.NO_APLICA
     for book in sim.libros:
         if book not in intervalos or intervalos[book] is None:
             raise SinClasificar(f"the interval of the book {book} has no terminal state")
-        if intervalos[book] != "valida":
-            return Criterio.FALLA
+    if any(intervalos[book] != "valida" for book in sim.libros):
+        return Criterio.FALLA
     return Criterio.CUMPLE
 
 
-def rango(sim: Simulacion) -> tuple[Decimal, Decimal]:
-    worst = sim.posicion.res
-    gap = sum(
-        (r.mejor - r.peor for r in sim.resoluciones if r.mejor is not None and r.peor is not None),
-        ZERO,
-    )
-    if sim.precautoria is not None:
-        gap += sim.precautoria[0] - sim.precautoria[1]
-    return (worst + gap, worst)
+def rango(sim: Simulacion, alternativas: Sequence[Alternativa] = ()) -> tuple[Decimal, Decimal]:
+    """[best, worst] of ``Res_p``: the settled (worst) result plus the distance of each bounded
+    alternative, added exactly in the accounting context, whatever the caller's (F5E2A-15)."""
+    with accounting():
+        worst = sim.posicion.res
+        gap = ZERO
+        for r in sim.resoluciones:
+            if r.mejor is not None and r.peor is not None:
+                gap += r.mejor - r.peor
+        if sim.precautoria is not None:
+            gap += sim.precautoria[0] - sim.precautoria[1]
+        best = worst + gap
+        # Each bounded alternative of a minute adds what its best goes beyond the line's.
+        extra = sum((max(ZERO, a.mejor - best) for a in alternativas if a.mejor is not None), ZERO)
+        return (best + extra, worst)
 
 
 def criterios_venta_polvo(libro: str, intervalos: Mapping[str, str | None]) -> Criterios:
@@ -240,6 +267,21 @@ def criterios_venta_polvo(libro: str, intervalos: Mapping[str, str | None]) -> C
         raise SinClasificar(f"the interval of the book {libro} has no terminal state")
     f3_ = Criterio.CUMPLE if intervalos[libro] == "valida" else Criterio.FALLA
     return Criterios(Criterio.NO_APLICA, Criterio.NO_APLICA, Criterio.NO_APLICA, f3_)
+
+
+def provisional(sim: Simulacion, hasta: datetime) -> str | None:
+    """Why the result is still provisional at ``hasta``, or None once it can be classified:
+    its position closed, or its entry cancelled without an execution, and known (§7.2.7,
+    «Cuándo se clasifica»; F5E2A-18). The minutes and the books wait apart (SinClasificar)."""
+    if sim.entrada is None:
+        return "the entry has not acted yet"
+    if sim.suspenso is not None:
+        return f"in suspense: {sim.suspenso}"
+    if not sim.posicion.cerrada:
+        return "the position is still open"
+    if any(a.t_con > hasta for a in sim.asentados):
+        return "its closing is not known yet"
+    return None
 
 
 def es_operacion(sim: Simulacion) -> bool:
@@ -258,12 +300,23 @@ def evaluar(
     intervalos: Mapping[str, str | None],
     mercado: Mercado,
     f2m: Criterio = Criterio.NO_APLICA,
+    alternativas: Sequence[Alternativa] = (),
 ) -> Evaluacion:
-    """The criteria of the result and, with a partial one, its range."""
+    """The criteria of the result and, with a partial one, its range. Only a result that can
+    be classified: a provisional one raises SinClasificar (F5E2A-18), and so does one with a
+    worse alternative of a minute not booked yet (F5E2A-17). ``alternativas`` are those of
+    the minutes of its windows (``kbot.sim.alternativas``)."""
+    reason = provisional(sim, hasta)
+    if reason is None and any(a.linea is not None for a in alternativas):
+        reason = "a worse alternative of a minute is not booked yet"
+    if reason is not None:
+        raise SinClasificar(f"provisional: {reason}")
     tabla = ventanas(sim, plan, lam, futuros, hasta, mercado)
-    criterios = Criterios(f1(sim), f2_vela(sim, tabla, series), f2m, f3(sim, intervalos))
-    parcial = Criterio.PARCIAL in criterios.all()
-    return Evaluacion(criterios, rango(sim) if parcial else None, tabla)
+    f2 = f2_vela(sim, tabla, series, alternativas)
+    criterios = Criterios(f1(sim), f2, f2m, f3(sim, intervalos))
+    # a range only for acotada: partial and nothing fails (§7.1); a failure is no_verificable
+    parcial = Criterio.PARCIAL in criterios.all() and Criterio.FALLA not in criterios.all()
+    return Evaluacion(criterios, rango(sim, alternativas) if parcial else None, tabla)
 
 
 __all__ = [
@@ -276,6 +329,7 @@ __all__ = [
     "f2_micro",
     "f2_vela",
     "f3",
+    "provisional",
     "rango",
     "ventanas",
 ]

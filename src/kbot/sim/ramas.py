@@ -32,19 +32,26 @@ class Rama:
     orden: tuple[str, ...]
     posicion: Posicion | None  # None: the branch has no result
     eventos: tuple[Event, ...]
-    falta: str | None = None
-    redondeos: tuple[
-        RoundingEvent, ...
-    ] = ()  # the simulator's own, in order  # what it lacked, if it has no result
+    falta: str | None = None  # what it lacked, if it has no result
+    redondeos: tuple[RoundingEvent, ...] = ()  # the simulator's own, in order
 
 
 @dataclass(frozen=True, slots=True)
 class Resolucion:
+    """A component: its branches and what is booked. ``acotada``, ``mejor`` and ``peor`` are
+    those of the component when it is resolved; the engine (``kbot.sim.motor``) updates them
+    at its horizon, once every branch has gone on with its own orders (F5E2A-14).
+    ``clave`` names the component by its events, ``eleccion`` is the branch the line follows,
+    and ``peor_rama`` the worst at the horizon when it is bounded."""
+
     ramas: tuple[Rama, ...] | None  # None: more than B_ramas, not enumerated
     acotada: bool
     mejor: Decimal | None
     peor: Decimal | None
     asentada: Rama | None  # None: nothing of the component is booked (in suspense)
+    eleccion: int | None = None
+    peor_rama: int | None = None
+    clave: str | None = None
 
 
 def simular(posicion: Posicion, sucesos: Sequence[SucesoEconomico]) -> Rama:

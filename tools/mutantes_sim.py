@@ -52,6 +52,7 @@ MOTOR = SIM / "motor.py"
 CORRECCION = SIM / "correccion.py"
 VIVO = SIM / "vivo.py"
 RESULTADO = SIM / "resultado.py"
+ALTERNATIVAS = SIM / "alternativas.py"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_lote_bordes.py",
@@ -67,6 +68,10 @@ FIXED = [
     "tests/unit/sim/test_correccion.py",
     "tests/unit/sim/test_vivo.py",
     "tests/unit/sim/test_resultado.py",
+    "tests/unit/sim/test_contable.py",
+    "tests/unit/sim/test_ramas_vivas.py",
+    "tests/unit/sim/test_tardios.py",
+    "tests/unit/sim/test_alternativas.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py", "tests/unit/sim/test_oraculo_motor.py"]
 
@@ -445,11 +450,7 @@ MUTANTS = (
     Mutant(
         "23 el funding sin cuantizar",
         "S21",
-        (
-            Edit(
-                POSICION, "        return exact, _q18_up(exact)\n", "        return exact, exact\n"
-            ),
-        ),
+        (Edit(POSICION, "        return exact, paid\n", "        return exact, exact\n"),),
     ),
     Mutant(
         "23 un importe 0 que deja el T_k pendiente",
@@ -457,8 +458,10 @@ MUTANTS = (
         (
             Edit(
                 POSICION,
-                "        return Aplicado(moved, (), (), funding_cero=suceso.instante)\n",
-                "        return Aplicado(posicion, (), (), funding_cero=suceso.instante)\n",
+                "        return Aplicado(moved, (), (), funding_cero=suceso.instante, redondeos="
+                "tuple(trace))\n",
+                "        return Aplicado(posicion, (), (), funding_cero=suceso.instante, redondeos="
+                "tuple(trace))\n",
             ),
         ),
     ),
@@ -539,7 +542,7 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "run.cierre_t_con is None or run.cierre_t_con > disparo.instante",
+                "sin_stop.cierre_t_con is None or sin_stop.cierre_t_con > disparo.instante",
                 "True",
             ),
         ),
@@ -700,8 +703,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "                run.sin_cota = True\n            else:",
-                "                pass\n            else:",
+                "            run.sin_cota = True\n        else:",
+                "            pass\n        else:",
             ),
         ),
     ),
@@ -767,9 +770,15 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "la cota de una revisión juzgada con los libros de su componente, no los de ahora",
-        "S22",
-        (Edit(VIVO, "        if r.ramas is None:\n", "        if True:\n"),),
+        "la cota posterior juzgada sin la liquidez consumida de los libros de ahora",
+        "S27",
+        (
+            Edit(
+                MOTOR,
+                "    vigentes = _vigentes(ctx.mercado, ctx.hasta)\n",
+                "    vigentes = frozenset()\n",
+            ),
+        ),
     ),
     Mutant(
         "24 una serie fuera de las ventanas de la posición haciendo fallar F2-V",
@@ -789,8 +798,8 @@ MUTANTS = (
         (
             Edit(
                 RESULTADO,
-                "        (r.mejor - r.peor for r in sim.resoluciones",
-                "        (ZERO * r.mejor for r in sim.resoluciones",
+                "                gap += r.mejor - r.peor\n",
+                "                gap += ZERO\n",
             ),
         ),
     ),
@@ -811,12 +820,12 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "    for item in base:\n        push(item)\n",
+                "    for item in base:\n        _push(st, item)\n",
                 "    for item in base:\n"
-                "        if disparo is not None and isinstance(item.suceso, MarkLiquidacion)"
-                " and item.suceso.instante >= disparo.instante:\n"
+                "        if ctx.disparo is not None and isinstance(item.suceso, MarkLiquidacion)"
+                " and item.suceso.instante >= ctx.disparo.instante:\n"
                 "            continue\n"
-                "        push(item)\n",
+                "        _push(st, item)\n",
             ),
         ),
     ),
@@ -826,8 +835,9 @@ MUTANTS = (
         (
             Edit(
                 VIVO,
-                "frozenset(), numero, numero)\n",
-                "frozenset(), numero, vivo.base)\n",
+                "        pendientes=frozenset(),\n        revision=numero,\n        base=numero,\n",
+                "        pendientes=frozenset(),\n        revision=numero,\n"
+                "        base=vivo.base,\n",
             ),
         ),
     ),
@@ -846,6 +856,299 @@ MUTANTS = (
         "F5E2A-08 una rama sin los redondeos de sus sucesos",
         "S7",
         (Edit(RAMAS, "        trace.extend(applied.redondeos)\n", "        pass\n"),),
+    ),
+    Mutant(
+        "F5E2A-10 el suceso asentado con su t_eco, no con su t_con",
+        "S24",
+        (Edit(MOTOR, "    return replace(suceso, contable=at)\n", "    return suceso\n"),),
+    ),
+    Mutant(
+        "F5E2A-11 un T_k sin su mark o su tasa que se salta",
+        "S21",
+        (
+            Edit(
+                MOTOR,
+                "        rate, mark = rates.get(t_k), by_tau.get(t_k)\n",
+                "        rate, mark = rates.get(t_k), by_tau.get(t_k)\n"
+                "        if rate is None or mark is None:\n"
+                "            continue\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-12 los datos tardíos hasta el último asentado más delta",
+        "S25",
+        (
+            Edit(
+                VIVO,
+                'orden_directo(booked, Suceso("dato", _instante(d)), delta) != -1',
+                "_instante(d) <= ultimo + delta",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-13 el estado residual sin el disparo del stop",
+        "S26",
+        (
+            Edit(
+                POSICION,
+                "    memories = (posicion.funding_hasta, posicion.stop_disparado)\n",
+                "    memories = (posicion.funding_hasta,)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-14 las ramas abiertas que no siguen hasta el horizonte",
+        "S27",
+        (Edit(MOTOR, "        if not res.acotada and not ctx.rama:\n", "        if False:\n"),),
+    ),
+    Mutant(
+        "F5E2A-15 el rango en el contexto de quien llama",
+        "S11",
+        (
+            Edit(
+                RESULTADO,
+                "    with accounting():\n        worst = sim.posicion.res\n",
+                "    if True:\n        worst = sim.posicion.res\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-16 el redondeo del funding fuera de la traza",
+        "S7",
+        (
+            Edit(
+                POSICION,
+                'reason="funding", recorder=recorder, publish=False',
+                'reason="funding", recorder=None, publish=False',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 las alternativas de los minutos, siempre sin cota",
+        "S28",
+        (
+            Edit(
+                RESULTADO,
+                "    con_rango = pedidas <= hechas and all(a.acotada for a in alternativas)\n",
+                "    con_rango = False\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 una alternativa acotada sin comparar el estado residual",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        if estado_residual(alt.posicion, vigentes) != base:\n"
+                "            return Alternativa(minute, motivo, False)\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "un rango con un criterio que falla (no_verificable, no acotada)",
+        "S11",
+        (
+            Edit(
+                RESULTADO,
+                "    parcial = Criterio.PARCIAL in criterios.all() and Criterio.FALLA not in "
+                "criterios.all()\n",
+                "    parcial = Criterio.PARCIAL in criterios.all()\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-12 los datos tardíos con lo que se libera después del paso",
+        "S25",
+        (
+            Edit(
+                VIVO,
+                "        if desde < _liberado(d) <= hasta\n",
+                "        if desde < _liberado(d)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 sin los cambios de minuto de orden_directo",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    known += [minute + k * MINUTE for k in range(-3, 5)]",
+                "    known += []",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la firma del intento sin su orden con los sucesos",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            _como_suceso(ctx, t_x),  # its attempt and the cancellation",
+                "            _en_cola(ctx, t_x),  # its attempt and the cancellation",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la firma del objetivo sin su orden con los sucesos",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            _como_suceso(ctx, op.tau),\n"
+                "            _en_cola(ctx, op.t_lib),  # the release of the target\n",
+                "            _en_cola(ctx, op.t_lib),  # the release of the target\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 los cortes de la liberación sin la decisión ni el intento",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    desde_lib = (ZERO_TIME, q, q + lam, c)\n",
+                "    desde_lib = (ZERO_TIME, c)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la versión liberada al recibirla, sin los canales",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    if not canales:\n        return (recibida,)\n",
+                "    if True:\n        return (recibida,)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 sin la recepción como prueba de vida del last",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        _t_lib(tau, recibida, _con_prueba(canales, recibida), L, V),\n",
+                "        _t_lib(tau, recibida, canales, L, V),\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la firma del objetivo sin su confirmación",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            _en_cola(ctx, op.t_lib + c),  # its confirmation: the closing known"
+                " (_disparada)\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 sin los cortes de los canales",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    return tau | marca_tau, rec | marca_rec\n",
+                "    return tau, rec\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la liberación del last sin su prueba de vida",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            out.append(max(tau + L, canal.pruebas[i]))\n",
+                "            out.append(tau + L)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la recepción más temprana de cada clase",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            recibida = min(d_hi, tau + L)\n",
+                "            recibida = max(d_lo, tau)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 el contexto sin las liberaciones hasta el paso",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        hi = max(hi, hasta + (hi - minute - MINUTE))\n",
+                "        hi = hi\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-20 una versión propia abierta, acotada",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        if not alt.posicion.cerrada and _actua(alt, supuestos):\n",
+                "        if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-20 el disparo propio sin actuar",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    if isinstance(sim.disparo, Disparo) and sim.disparo.operacion in ops:\n"
+                "        return True\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-20 el objetivo propio sin actuar",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                '    return any(ids & set(a.suceso.split("+")) for a in sim.asentados)\n',
+                "    return False\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-19 el libro de la entrada, el primero del consumo",
+        "S11",
+        (
+            Edit(
+                MOTOR,
+                "    return lote, libro.book_id if lote.taken > 0 else None",
+                "    return lote, next(iter(lote.consumo), (None,))[0]",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-18 un resultado provisional clasificado",
+        "S11",
+        (
+            Edit(
+                RESULTADO,
+                "    if reason is not None:\n"
+                '        raise SinClasificar(f"provisional: {reason}")\n',
+                "",
+            ),
+        ),
     ),
 )
 

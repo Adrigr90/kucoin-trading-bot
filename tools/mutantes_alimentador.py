@@ -99,6 +99,18 @@ MUTANTS = [
         "            self._books[key] = (greatest, latest, sequence)\n",
         "            pass\n",
     ),
+    _a(
+        "R7 dos mensajes de una misma lectura del reloj comparten instante",
+        "R7",
+        "            instant = max(reading, last[1] + MICROSECOND)",
+        "            instant = reading",
+    ),
+    _a(
+        "R7 el desempate esconde un reloj que va hacia atrás",
+        "R9",
+        "        if last is not None and reading >= last[0]:",
+        "        if last is not None:",
+    ),
     # R8, disconnections and reconnections
     _a(
         "R8 una caída se escribe aunque ya estuviera caída",
@@ -137,8 +149,8 @@ MUTANTS = [
         "        pass",
     ),
     _a(
-        "R8 una reconexión no borra sus libros",
-        "R8",
+        "R7 una reconexión no empieza una suscripción nueva de sus libros",
+        "R7",
         "            del self._books[key]",
         "            pass",
     ),

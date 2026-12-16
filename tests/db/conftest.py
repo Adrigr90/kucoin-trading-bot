@@ -139,6 +139,21 @@ def fixed_test_days(connect: Callable[..., psycopg.Connection]) -> None:
         create_partitions(conn, min(FIXED_DAYS), max(FIXED_DAYS))
 
 
+@pytest.fixture
+def feed_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder without its feed (02 §7.3.13), for the tests that run it on days of their
+    own. The chain of ``market.feed_batches`` is one, insert-only and on the real clock (the
+    tests of ``test_alimento_grabador.py`` write it now): a run on an earlier day would find
+    the last mark written ahead of its start and stop there, as on a server whose clock went
+    back. The feed in the base has its own tests."""
+    from kbot.ingest.alimento_db import Inicio
+    from kbot.ingest.sinks import DatabaseSink
+
+    monkeypatch.setattr(DatabaseSink, "feed_start", lambda self: Inicio(0, None, (), ()))
+    monkeypatch.setattr(DatabaseSink, "feed_interest", lambda self: ([], []))
+    monkeypatch.setattr(DatabaseSink, "write_feed", lambda self, lote: True)
+
+
 @pytest.fixture(autouse=True)
 def no_current_external_copy(connect: Callable[..., psycopg.Connection]) -> Iterator[None]:
     """Each test ends with no external copy current (02 §13.1, point 4, «E4c-4b», point 2).

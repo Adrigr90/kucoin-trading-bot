@@ -799,6 +799,7 @@ def test_r10_the_feed_writes_its_batches_from_the_streams_and_retries_one_not_wr
         for market in ("SPOT", "FUTURES"):
             recorder._on_state(market, "connected", t, "wss://...")
         recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t + timedelta(seconds=0.1))
+        recorder._on_control("FUTURES", t + timedelta(seconds=0.2))  # a pong: a proof of life
         sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
         try:
             await beat(recorder, t + timedelta(seconds=1))  # its batch fails
@@ -818,6 +819,8 @@ def test_r10_the_feed_writes_its_batches_from_the_streams_and_retries_one_not_wr
     assert [(r.interest_id, r.kind) for r in first.cobertura] == [(1, "abierta")], (
         f"R10 | {first.cobertura}"
     )
+    proofs = [(p.market, p.recibido) for p in first.pruebas]
+    assert ("FUTURES", START + timedelta(seconds=1.2)) in proofs, f"R10 | {proofs}"
     downs = [(d.market, d.cause) for b in sink.feed_batches for d in b.desconexiones]
     assert downs == [("SPOT", "proceso_detenido"), ("FUTURES", "proceso_detenido")], (
         f"R10 | {downs}"

@@ -14,9 +14,19 @@ rules R7 to R9. Every assertion names its rule, for the mutants.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
-from kbot.ingest.alimentador import Alimentador, RelojAtrasado
-from kbot.ingest.alimento import Alimento, Desconexion, Libro, Lote, Mark, Operacion, Prueba
+from kbot.ingest.alimentador import MICROSECOND, Alimentador, RelojAtrasado
+from kbot.ingest.alimento import (
+    Alimento,
+    AlimentoError,
+    Desconexion,
+    Libro,
+    Lote,
+    Mark,
+    Operacion,
+    Prueba,
+)
 from tests.unit.ingest.alimento_comun import BTC, T0, UNIVERSO, XBT, alta, at
 from tests.unit.ingest.messages import book, mark, trade
 from tests.unit.sim.reglas import rechaza
@@ -107,6 +117,66 @@ def test_r7_what_makes_no_row_is_an_anomaly_with_its_proof() -> None:
     assert a.anomalias == 4, f"R7 | anomalies {a.anomalias}"
     assert lote.operaciones == (), f"R7 | {lote.operaciones}"
     assert lote.pruebas == (Prueba("SPOT", at(0.5)),), f"R7 | {lote.pruebas}"
+
+
+def test_r7_a_book_again_or_after_a_bad_one_by_its_sequence() -> None:
+    a = fed()
+    a.mensaje("SPOT", book("SPOT", BTC[1], 1, at(0.5)), at(0.5))
+    batch(a, 1, BTC, rule="R7")
+    a.mensaje("SPOT", book("SPOT", BTC[1], 7, at(1.11)), at(1.11))
+    crossed = book("SPOT", BTC[1], 9, at(1.13))
+    crossed["d"]["b"] = [["101", "1"]]
+    a.mensaje("SPOT", crossed, at(1.13))
+    a.mensaje("SPOT", book("SPOT", BTC[1], 8, at(1.14)), at(1.14))  # after 7: a bad 9 is no step
+    malformed = book("SPOT", BTC[1], 10, at(1.15))
+    del malformed["P"]
+    a.mensaje("SPOT", malformed, at(1.15))
+    a.mensaje("SPOT", malformed, at(1.16))  # the same sequence again: ignored
+    a.mensaje("SPOT", book("SPOT", BTC[1], 11, at(2.11)), at(2.11))
+    a.mensaje("SPOT", book("SPOT", BTC[1], 11, at(2.11)), at(2.12))  # the same book again
+    lote = batch(a, 3, rule="R7")
+    got = [(b.recibido, b.valido, b.reason) for b in lote.libros]
+    assert got == [
+        (at(1.13), False, "crossed book"),
+        (at(1.14), True, None),
+        (at(1.15), False, "malformed message"),
+        (at(2.11), True, None),
+    ], f"R7 | {got}"
+
+
+def test_r7_r9_messages_of_one_reading_of_the_clock_each_at_an_instant_of_its_own() -> None:
+    a = fed()
+    a.mensaje("SPOT", book("SPOT", BTC[1], 1, at(0.5)), at(0.5))
+    batch(a, 1, BTC, rule="R7")
+
+    def bad(sequence: int, moment: float) -> dict[str, Any]:
+        crossed = book("SPOT", BTC[1], sequence, at(moment))
+        crossed["d"]["b"] = [["101", "1"]]
+        return crossed
+
+    try:
+        for sequence in (7, 8, 9):  # three books read at the same 2 ms of the clock
+            a.mensaje("SPOT", book("SPOT", BTC[1], sequence, at(1.1)), at(1.1))
+        a.mensaje("SPOT", book("SPOT", BTC[1], 10, at(1.1)), at(1.1) + MICROSECOND)
+        a.mensaje("SPOT", book("SPOT", BTC[1], 11, at(1.2)), at(1.2))
+        for sequence in (12, 13):
+            a.mensaje("SPOT", bad(sequence, 1.2), at(1.2))
+        lote = batch(a, 2, rule="R7")
+    except AlimentoError as exc:
+        raise AssertionError(f"R7 | two rows of one reading stop the feed: {exc}") from exc
+    mu = MICROSECOND
+    got = [(b.recibido, b.valido, b.sequence) for b in lote.libros]
+    expected = [(at(1.2), True, 11), (at(1.2) + mu, False, 12), (at(1.2) + 2 * mu, False, 13)]
+    assert got == expected, f"R7 | {got}"
+    proofs = [p.recibido for p in lote.pruebas if p.market == "SPOT"]
+    assert proofs == [at(1.2) + 2 * mu], f"R7 | {proofs}"
+    a.mensaje("SPOT", bad(14, 2.5), at(2.5))
+    a.mensaje("SPOT", bad(15, 2.3), at(2.3))  # the clock went back, still after the frontier
+    lote = batch(a, 3, rule="R9")
+    got_at = [b.recibido for b in lote.libros]
+    assert sorted(got_at) == [at(2.3), at(2.5)], f"R9 | a reading moved: {got_at}"
+    with rechaza("R9", RelojAtrasado):  # a reading before the frontier is never moved past it
+        a.mensaje("SPOT", bad(16, 2.9), at(2.9))
 
 
 # -- R8 ----------------------------------------------------------------------------------------

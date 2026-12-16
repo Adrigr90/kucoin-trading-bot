@@ -457,7 +457,9 @@ class Alimento:
             seen = self._claves.get(key)
             if seen is not None:
                 if seen != fila:
-                    raise AlimentoError("two different rows with the same key of its table")
+                    raise AlimentoError(
+                        f"two different rows with the same key of its table: {key[:3]}"
+                    )
                 return  # the same row again
             self._claves[key] = fila
         self._sin_sellar.append(fila)

@@ -27,7 +27,7 @@ next run writes the interval lost.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from kbot.ingest.alimento import (
@@ -64,6 +64,9 @@ def _digits(value: Any) -> str:
     raise AlimentoError(f"not a whole number: {value!r}")
 
 
+MICROSECOND = timedelta(microseconds=1)
+
+
 class Alimentador:
     """The rows, frontiers and disconnections of one run of the recorder for its feed."""
 
@@ -75,12 +78,13 @@ class Alimentador:
         # the greatest C and P of the consistent books of each subscription, and its last C
         self._books: dict[tuple[str, str, int], tuple[int | None, datetime | None, Any]] = {}
         self._frontera: datetime | None = None
+        self._lecturas: dict[str, tuple[datetime, datetime]] = {}  # last reading, instant
 
     # -- the streams -------------------------------------------------------------------------
 
     def mensaje(self, market: str, message: dict[str, Any], received_at: datetime) -> None:
         """A message of ``market``'s stream (``on_message``)."""
-        received_at = as_utc(received_at, "received_at")
+        received_at = self._instante(market, as_utc(received_at, "received_at"))
         self._give(Prueba(market, received_at))
         try:
             row = self._row(market, message, received_at)
@@ -130,6 +134,19 @@ class Alimentador:
             self.feed.frontera(market, now)
 
     # -- inside ------------------------------------------------------------------------------
+
+    def _instante(self, market: str, reading: datetime) -> datetime:
+        """Each message of a market at an instant of its own. The clock can give two messages
+        the same reading (about 2 ms apart on Windows), and two rows of one key would stop the
+        feed (R2). A reading not before the last one is placed at least 1 µs after the last
+        instant given, never before its reading; one before it, a clock that went back, is
+        left as it is for R9."""
+        last = self._lecturas.get(market)
+        instant = reading
+        if last is not None and reading >= last[0]:
+            instant = max(reading, last[1] + MICROSECOND)
+        self._lecturas[market] = (reading, instant)
+        return instant
 
     def _give(self, row: Fila) -> None:
         if self._frontera is not None and row.recibido < self._frontera:

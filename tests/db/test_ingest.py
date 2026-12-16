@@ -34,7 +34,7 @@ from tests.unit.ingest.messages import (
     trade,
 )
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.usefixtures("feed_off")]
 
 Connect = Callable[..., psycopg.Connection]
 Factory = Callable[..., KucoinRestClient]

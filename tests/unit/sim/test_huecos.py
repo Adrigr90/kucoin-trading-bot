@@ -11,8 +11,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from kbot.sim.marca import CanalSucesos, Hueco, MarcaError, progreso
-from kbot.sim.motor import MotorError, fuentes, minutos_vela
+from kbot.sim.marca import CanalSucesos, Hueco, MarcaError, admitida, progreso
+from kbot.sim.motor import MotorError, TasaFunding, ValorMark, fuentes, minutos_vela
 from kbot.sim.ordenes import Operacion
 from tests.unit.sim.test_motor import (
     TIEMPOS,
@@ -22,6 +22,7 @@ from tests.unit.sim.test_motor import (
     op,
     plan,
     position,
+    received,
     run,
     vela,
 )
@@ -375,4 +376,177 @@ def test_a_candle_written_before_the_gap_was_known_comes_at_d() -> None:
     )
     assert paso.revision is not None and paso.revision.desenlace == "sin_cota", (
         "S30 | the candle may come before the stop: a late datum, the revision opens"
+    )
+
+
+# The first review of the code (F5E3A-01..04) ------------------------------------------------
+
+DAY = 86400
+
+
+def deadline_market(minute: int, low: str, high: str, came: float):
+    """A gap from a = 10 to r = 70 (its minutes 0 and 1), the candle of ``minute`` come at
+    ``came``, and a book for the stop then."""
+    v = vela(minute, high, low, came)
+    h = Hueco(at(10), at(12), at(70), ((v.minuto, v.disponible_en),))
+    c = CanalSucesos("last", tuple(at(i) for i in (0, 10, 70, came)), (h,))
+    books = [received("C1", 0), received("LATE", came)]
+    m = replace(market([op(1, 3, "100")], books=books), velas=(v,), canales=(c,))
+    return replace(m, pruebas_libro=(at(0), at(1), at(came))), h
+
+
+@pytest.mark.parametrize("late", [-1, 0, 1])
+def test_a_candle_come_after_24_hours_is_evidence_and_not_a_source(late: int) -> None:
+    """F5E3A-01: the cursor and the engine share the deadline, that instant included."""
+    came = 60 + DAY + late
+    m, h = deadline_market(0, "94", "100", came)
+    admitted = late <= 0
+    assert admitida(at(0), at(came)) is admitted, "S29 | the deadline, that instant included"
+    assert h.resuelto_hasta(at(came + 5), L) == (at(60) if admitted else None), (
+        "S29 | the cursor takes the candle only within 24 h of its minute"
+    )
+    sim = run(position(), plan(target=None), m, came + 5)
+    assert (sim.disparo is not None) is admitted and sim.posicion.cerrada is admitted, (
+        "S30 | the stop with that candle only within 24 h: later it executes nothing"
+    )
+    m, _ = deadline_market(1, "99", "111", 60 + came)
+    sim = run(position(), plan(), m, 60 + came + 5)
+    targets = [s for s in sim.asentados if s.suceso.startswith("objetivo:vela:")]
+    assert bool(targets) is admitted, "S30 | the target with that candle only within 24 h"
+    assert m.velas, "S30 | the late candle stays in the market, evidence for the owner"
+
+
+def test_a_candle_come_before_a_gap_known_late_counts_from_d() -> None:
+    """F5E3A-01: the deadline is of its arrival; known more than 24 h after the minute, the
+    gap releases the candle at d, and the cursor and the engine take it then."""
+    d = 60 + DAY + 30
+    v = replace(vela(0, "100", "94", 100), t_lib=at(d))
+    h = Hueco(at(10), at(d), at(d + 10), ((v.minuto, v.disponible_en),))
+    c = CanalSucesos("last", tuple(at(i) for i in (0, 10, d + 10)), (h,))
+    books = [received("C1", 0), received("D", d)]
+    m = replace(market([op(1, 3, "100")], books=books), velas=(v,), canales=(c,))
+    m = replace(m, pruebas_libro=(at(0), at(1), at(d)))
+    assert h.resuelto_hasta(at(d + 5), L) == at(60), "S29 | come in time, it resolves at d"
+    sim = run(position(), plan(target=None), m, d + 5)
+    assert sim.disparo is not None and sim.posicion.cerrada, "S30 | and it triggers the stop"
+
+
+def test_a_gap_known_later_does_not_judge_the_candle_of_the_first() -> None:
+    """F5E3A-02: two gaps share minute 0; its candle, released at 61 after the first d = 12,
+    is the same source before the second is known (d = 70) and after."""
+    v = vela(0, "100", "94", 61)
+    h1 = Hueco(at(10), at(12), at(20), ((at(0), at(61)),))
+    h2 = Hueco(at(58), at(70), at(75), ((at(0), at(61)),))
+    proofs = tuple(at(i) for i in range(101))
+    both = replace(
+        market([op(1, 3, "100")]), velas=(v,), canales=(CanalSucesos("last", proofs, (h1, h2)),)
+    )
+    alone = replace(both, canales=(CanalSucesos("last", proofs, (h1,)),))
+    for until in (65, 80, 100):
+        try:
+            got = fuentes(both, at(until), L)
+        except MotorError as error:
+            raise AssertionError(f"S30 | a candle released after its first d: {error}") from error
+        assert got[1] == [v], "S30 | the candle of the minute, once"
+        if until == 65:
+            assert got == fuentes(alone, at(until), L), "S30 | the second gap, unknown, is nothing"
+
+
+def late_target(rate: str, target: Operacion, came: float, steps: tuple[float, ...]):
+    """F5E3A-03: a long of two contracts with its target at 110; a gap from a = 121.5 known
+    at d = 125; the candle of minute 1 crosses the target and comes at ``came``; a funding at
+    105 at ``rate``. The live line, stepped."""
+    a, d = 121.5, 125
+    v = vela(1, "111", "99", came)
+    h = Hueco(at(a), at(d), at(130), ((at(60), at(came)), (at(120), at(190))))
+    proofs = sorted({*(at(i) for i in range(122)), at(a), *(at(i) for i in range(130, 301))})
+    c = CanalSucesos("last", tuple(proofs), (h,))
+    m = market(
+        [op(1, 3, "100"), target],
+        books=[received("C1", 0), received("NEW", 200)],
+        marks=[ValorMark(at(105), D(100), at(107))],
+        funding=[TasaFunding(at(105), D(rate))],
+    )
+    return live(position(), plan(), replace(m, velas=(v,), canales=(c,)), steps)
+
+
+def test_a_candle_known_later_with_an_earlier_target_crossing_opens_the_revision() -> None:
+    """F5E3A-03: the target is a limit order in the market: the crossing of the candle stands
+    in the economic order with the operation's, the line confirmed stays (C1), and the
+    revision corrects only what is worse."""
+    known = Operacion(at(121.2), D(111), 2, at(121.5), at(123.2))
+    paid = late_target("-.001", known, 140, (124,))
+    assert paid.vivo.linea.posicion.res == D("20.2"), "S30 | +20.2, the funding received"
+    paso = late_target("-.001", known, 140, (124, 220))
+    assert paso.revision is not None and paso.revision.desenlace == "corregida", (
+        "S30 | the candle closes before the funding: +20, a correction of 0.2"
+    )
+    assert paso.revision.correccion is not None and paso.revision.correccion.funding == D("0.2")
+    paso = late_target(".001", known, 140, (124, 220))
+    assert paso.revision is not None and paso.revision.desenlace == "confirmada", (
+        "S30 | paying the funding the candle would be better: nothing is improved"
+    )
+    assert paso.vivo.linea.posicion.res == D("19.8"), "S30 | -0.2 paid, booked, stays"
+    # The other order: the candle first, then an operation of minute 0 released at 300.
+    earlier = Operacion(at(50), D(111), 2, at(299), at(300))
+    paso = late_target("-.001", earlier, 140, (141, 320))
+    assert paso.revision is not None and paso.revision.desenlace == "confirmada", (
+        "S30 | both close before the funding: the same result"
+    )
+    paso = late_target(".001", earlier, 140, (141, 320))
+    assert paso.revision is not None and paso.revision.desenlace == "conservada", (
+        "S30 | booked the worst branch of the candle; the operation would be better: it stays"
+    )
+    assert paso.vivo.linea.posicion.res == D("19.8")
+
+
+@pytest.mark.parametrize("late", [0, 1])
+def test_a_candle_after_24_hours_opens_no_revision(late: int) -> None:
+    """F5E3A-01 on the revision: at the deadline, the correction; a second after, nothing."""
+    came = 120 + DAY + late
+    known = Operacion(at(121.2), D(111), 2, at(121.5), at(123.2))
+    paso = late_target("-.001", known, came, (124, came + 60))
+    if late:
+        assert paso.revision is None, "S30 | a candle come late corrects nothing by itself"
+        assert paso.vivo.linea.posicion.res == D("20.2")
+    else:
+        assert paso.revision is not None and paso.revision.desenlace == "corregida", (
+            "S30 | at the deadline it is still a source"
+        )
+
+
+@pytest.mark.parametrize("ops", [(), (op(1, 3, "100"),)])
+def test_without_operations_the_gaps_still_choose_the_candles(ops) -> None:
+    """F5E3A-04: a gap from a = 90 (minutes 1 and 2); the candle of minute 0, outside it,
+    crosses the stop. With or without an operation that does nothing, only the candles of the
+    gap are sources: before d none, after d the one of minute 1."""
+    h = Hueco(at(90), at(100), at(130), ((at(60), at(135)),))
+    c = CanalSucesos("last", tuple(at(i) for i in range(301)), (h,))
+    outside = vela(0, "100", "94", 61)
+    m = replace(market(list(ops)), velas=(outside, vela(1, "100", "99", 135)), canales=(c,))
+    assert minutos_vela(m, at(200), L) == {at(60): at(100), at(120): at(100)}, (
+        "S30 | the minutes of the gap, with or without operations"
+    )
+    sim = run(position(), plan(target=None), m, 200)
+    assert sim.disparo is None and not sim.posicion.cerrada, (
+        "S30 | the candle outside the gap is not a source"
+    )
+    m = replace(m, velas=(outside, vela(1, "100", "93", 135)))
+    assert run(position(), plan(target=None), m, 99).disparo is None, "S30 | before d, nothing"
+    sim = run(position(), plan(target=None), m, 200)
+    assert sim.disparo is not None and sim.disparo.cruce >= at(60), (
+        "S30 | after d, the candle of the gap"
+    )
+
+
+def test_candles_without_a_gap_need_the_replay_with_candles_only() -> None:
+    m = replace(market([]), velas=(vela(0, "100", "94", 61),))
+    try:
+        run(position(), plan(target=None), m)
+    except MotorError:
+        pass
+    else:
+        raise AssertionError("S30 | candles without a gap, and not said to be the only source")
+    assert run(position(), plan(target=None), replace(m, solo_velas=True)).disparo is not None, (
+        "S30 | said expressly, every candle is a source"
     )

@@ -73,7 +73,7 @@ class Hueco:
         """The end of the last minute resolved at ``t`` without a jump from the first."""
         first, last = self.minutos(L)
         released = {
-            m for m, disponible in self.velas if disponible <= min(t, m + MINUTO + PLAZO_RELLENO)
+            m for m, disponible in self.velas if disponible <= t and admitida(m, disponible)
         }
         minute, end = first, None
         while minute in released and (last is None or minute <= last):
@@ -91,6 +91,13 @@ class Hueco:
             and end is not None
             and (end > last)
         )
+
+
+def admitida(minuto: datetime, disponible_en: datetime) -> bool:
+    """A candle of a gap counts by itself, for the cursor and for the engine, only if it came
+    within 24 h of the end of its minute, that instant included (§7.2.8, F5E3-06); later, it is
+    evidence for the owner and nothing else (F5E3A-01)."""
+    return disponible_en <= minuto + MINUTO + PLAZO_RELLENO
 
 
 @dataclass(frozen=True, slots=True)

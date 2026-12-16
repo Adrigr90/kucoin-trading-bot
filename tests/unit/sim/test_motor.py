@@ -188,7 +188,7 @@ def vela(minute: int, high: str, low: str, released: float) -> VelaLast:
 
 
 def candles(velas, books=None) -> Mercado:
-    return replace(market(books=books), velas=tuple(velas))
+    return replace(market(books=books), velas=tuple(velas), solo_velas=True)
 
 
 def test_the_candle_of_the_placing_minute_never_executes_the_target() -> None:

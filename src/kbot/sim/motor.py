@@ -51,7 +51,7 @@ from kbot.sim.lote import (
     entrada_futuros,
     entrada_spot,
 )
-from kbot.sim.marca import Canal, CanalSucesos, marca
+from kbot.sim.marca import Canal, CanalSucesos, admitida, marca
 from kbot.sim.orden import Suceso, componentes
 from kbot.sim.ordenes import (
     Disparo,
@@ -119,7 +119,11 @@ class Mercado:
     # still expected (F5E2A-11). Each rate's T_k is expected too.
     tks: tuple[datetime, ...] = ()
     canales: tuple[Canal, ...] = ()  # the last and the mark of the instrument, for W
-    velas: tuple[VelaLast, ...] = ()  # replay with candles: the last as 1-minute candles
+    velas: tuple[VelaLast, ...] = ()  # the last as 1-minute candles: all, or those of the gaps
+    # The replay of history with candles only (§7.2.5), said expressly: every candle is a source
+    # and there are no operations. Otherwise a candle is a source only in a minute of a gap of
+    # the event channels (02 §7.3.6), with or without operations (F5E3A-04).
+    solo_velas: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,11 +247,12 @@ def minutos_vela(
     mercado: Mercado, hasta: datetime, L: timedelta
 ) -> dict[datetime, datetime] | None:
     """The minutes whose last is taken from its candle (02 §7.3.6), each with the instant ``d``
-    its first gap became known: None if every one is (a replay with candles only), else those
-    of the gaps of the event channels known by ``hasta``, from the minute of ``a - L`` to that
-    of ``r`` (to that of ``hasta`` while it lasts). There, the operations released after ``d``
-    are not taken; those released by ``d`` were processed then and stay (C1)."""
-    if mercado.velas and not mercado.operaciones:
+    its first gap became known: None if every one is (the replay with candles only, said
+    expressly), else those of the gaps of the event channels known by ``hasta``, from the
+    minute of ``a - L`` to that of ``r`` (to that of ``hasta`` while it lasts), with or without
+    operations (F5E3A-04). There, the operations released after ``d`` are not taken; those
+    released by ``d`` were processed then and stay (C1)."""
+    if mercado.solo_velas:
         return None
     minutes: dict[datetime, datetime] = {}
     for canal in mercado.canales:
@@ -269,19 +274,16 @@ def _floor_minute(t: datetime) -> datetime:
     return t.replace(second=0, microsecond=0)
 
 
-def _velas_de_hueco(mercado: Mercado, L: timedelta) -> None:
+def _velas_de_hueco(velas: list[VelaLast], de_vela: dict[datetime, datetime]) -> None:
     """A candle of a minute of a gap is a source only once the gap is known: the feed releases
-    it at its ``disponible_en`` or at ``d``, the later (02 §7.3.6). Released before, the live
-    engine would take at ``d`` a datum of an earlier step, which no step can receive."""
-    for canal in mercado.canales:
-        if not isinstance(canal, CanalSucesos):
-            continue
-        for hueco in canal.huecos:
-            first, last = hueco.minutos(L)
-            for v in mercado.velas:
-                inside = v.minuto >= first and (last is None or v.minuto <= last)
-                if inside and v.t_lib < hueco.d:
-                    raise MotorError("a candle of a gap is released once the gap is known")
+    it at its ``disponible_en`` or at the ``d`` of the first gap of its minute, the later (02
+    §7.3.6). Released before, the live engine would take at ``d`` a datum of an earlier step,
+    which no step can receive. Checked with the map of the first ``d`` known by ``hasta``, the
+    same that selects the sources: a gap known later says nothing yet (F5E3A-02)."""
+    for v in velas:
+        d = de_vela.get(v.minuto)
+        if d is not None and v.t_lib < d:
+            raise MotorError("a candle of a gap is released once the gap is known")
 
 
 def fuentes(
@@ -289,16 +291,18 @@ def fuentes(
 ) -> tuple[list[Operacion], list[VelaLast]]:
     """The operations and candles released by ``hasta``. A minute of a gap takes its candle,
     and its operations only if released by the instant the gap was known: what was processed
-    before is settled, and the candle comes to it as a revision (02 §7.3.6)."""
+    before is settled, and the candle comes to it as a revision (02 §7.3.6). A candle that came
+    more than 24 h after its minute is not a source (F5E3A-01): it stays in the market as
+    evidence for the owner."""
     ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
     velas = [v for v in mercado.velas if v.t_lib <= hasta]
     de_vela = minutos_vela(mercado, hasta, L)
     if de_vela is None:
         return ops, velas
-    _velas_de_hueco(mercado, L)
+    _velas_de_hueco(velas, de_vela)
     return (
         [o for o in ops if (d := de_vela.get(_floor_minute(o.tau))) is None or o.t_lib <= d],
-        [v for v in velas if v.minuto in de_vela],
+        [v for v in velas if v.minuto in de_vela and admitida(v.minuto, v.disponible_en)],
     )
 
 
@@ -317,13 +321,10 @@ def _market_items(
     crossing = None
     if plan.objetivo is not None and plan.objetivo_id is not None:
         vela = cruce_objetivo_velas(velas, t_act, posicion.direccion, plan.objetivo)
+        # A limit order resting in the market: both crossings stand in the economic order, and
+        # the first there executes it. A candle known later with an earlier crossing does not
+        # undo what is booked: it is late data, and it opens the revision (C1, F5E3A-03).
         crossing = cruce_objetivo(ops, t_act, posicion.direccion, plan.objetivo)
-        # One source per minute: the first released crossing executes it (F5-E3).
-        if vela is not None and crossing is not None:
-            if (crossing.t_lib, crossing.tau) <= (vela.t_lib, vela.minuto + _MEDIO_MINUTO):
-                vela = None
-            else:
-                crossing = None
     if plan.objetivo is not None and plan.objetivo_id is not None and vela is not None:
         # With a candle its economic hour is its minute, an interval: the minute stands for
         # it in the order (it competes with all of its minute), and the ledger event takes
@@ -345,7 +346,7 @@ def _market_items(
                 _OTRO,
             )
         )
-    elif plan.objetivo is not None and plan.objetivo_id is not None and crossing is not None:
+    if plan.objetivo is not None and plan.objetivo_id is not None and crossing is not None:
         sid = f"objetivo:op:{crossing.secuencia}"
         items.append(
             _Item(
@@ -428,12 +429,15 @@ def simular(
     follows there (by default the one booked when the component is resolved). The live mode
     uses it once a bound shows that the worst branch is another one (F5E2A-14). A key that no
     component of the line has is ignored."""
+    if mercado.solo_velas and mercado.operaciones:
+        raise MotorError("a replay takes the last as operations or as candles, not both")
     if (
-        mercado.operaciones
+        not mercado.solo_velas
         and mercado.velas
         and not any(isinstance(canal, CanalSucesos) and canal.huecos for canal in mercado.canales)
     ):
-        # Both only with the gaps that say which minutes take their candle (02 §7.3.6).
+        # Candles only with the gaps that say which minutes take them (02 §7.3.6), or in the
+        # replay with candles only, said expressly (F5E3A-04).
         raise MotorError("a replay takes the last as operations or as candles, not both")
     lam, c, V = tiempos.lam, tiempos.c, tiempos.V
     t_x0 = plan.t_d + lam

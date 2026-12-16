@@ -58,7 +58,7 @@ def test_a_rate_of_a_t_k_already_past_arrives_later() -> None:
 def test_a_candle_of_the_minute_of_the_booked_event_is_late_data() -> None:
     vela = VelaLast(T0, D("101"), D("99"), T0 + timedelta(seconds=61), T0 + timedelta(seconds=61))
     m = market()
-    m = type(m)(velas=(vela,), libros=m.libros, pruebas_libro=m.pruebas_libro)
+    m = type(m)(velas=(vela,), libros=m.libros, pruebas_libro=m.pruebas_libro, solo_velas=True)
     assert set(_tardios(m, at(30), at(3600), at(40), DELTA)) == {vela}, (
         "S25 | a candle of its minute"
     )

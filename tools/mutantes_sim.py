@@ -1197,7 +1197,7 @@ MUTANTS = (
     Mutant(
         "F5-E3 la vela del relleno sin el plazo de 24 h",
         "S29",
-        (Edit(MARCA, "disponible <= min(t, m + MINUTO + PLAZO_RELLENO)", "disponible <= t"),),
+        (Edit(MARCA, "disponible <= t and admitida(m, disponible)", "disponible <= t"),),
     ),
     Mutant(
         "F5-E3 el hueco resuelto sin el minuto de r",
@@ -1219,7 +1219,14 @@ MUTANTS = (
     Mutant(
         "F5-E3 las velas fuera de los minutos del hueco",
         "S30",
-        (Edit(MOTOR, "        [v for v in velas if v.minuto in de_vela],\n", "        velas,\n"),),
+        (
+            Edit(
+                MOTOR,
+                "        [v for v in velas if v.minuto in de_vela and admitida(v.minuto,"
+                " v.disponible_en)],\n",
+                "        velas,\n",
+            ),
+        ),
     ),
     Mutant(
         "F5-E3 lo procesado antes de d deshecho",
@@ -1251,7 +1258,7 @@ MUTANTS = (
     Mutant(
         "F5-E3 la vela del hueco liberada antes de d",
         "S30",
-        (Edit(MOTOR, "    _velas_de_hueco(mercado, L)\n", ""),),
+        (Edit(MOTOR, "    _velas_de_hueco(velas, de_vela)\n", ""),),
     ),
     Mutant(
         "F5-E3 el hueco antes de conocerlo",
@@ -1276,9 +1283,79 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "            if (crossing.t_lib, crossing.tau) <= ("
-                "vela.t_lib, vela.minuto + _MEDIO_MINUTO):\n",
-                "            if False:\n",
+                "    if plan.objetivo is not None and plan.objetivo_id is not None and crossing"
+                " is not None:\n",
+                "    elif plan.objetivo is not None and plan.objetivo_id is not None and crossing"
+                " is not None:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 el objetivo por la primera liberación",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "        crossing = cruce_objetivo(ops, t_act, posicion.direccion,"
+                " plan.objetivo)\n",
+                "        crossing = cruce_objetivo(ops, t_act, posicion.direccion,"
+                " plan.objetivo)\n"
+                "        if vela is not None and crossing is not None:\n"
+                "            if crossing.t_lib <= vela.t_lib:\n"
+                "                vela = None\n"
+                "            else:\n"
+                "                crossing = None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela llegada tras el plazo como fuente",
+        "S30",
+        (Edit(MOTOR, " and admitida(v.minuto, v.disponible_en)],\n", "],\n"),),
+    ),
+    Mutant(
+        "F5-E3 el plazo sin su instante",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "    return disponible_en <= minuto + MINUTO + PLAZO_RELLENO",
+                "    return disponible_en < minuto + MINUTO + PLAZO_RELLENO",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela llegada tras el plazo en las alternativas",
+        "S30",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "if v.minuto == minute and (de_vela is None or admitida(v.minuto,"
+                " v.disponible_en))",
+                "if v.minuto == minute",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 sin operaciones, todas las velas",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "    if mercado.solo_velas:\n        return None\n",
+                "    if mercado.solo_velas or (mercado.velas and not mercado.operaciones):\n"
+                "        return None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 velas sin hueco ni reproducción de velas",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "        not mercado.solo_velas\n        and mercado.velas\n",
+                "        False\n",
             ),
         ),
     ),

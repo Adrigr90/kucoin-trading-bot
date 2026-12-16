@@ -35,7 +35,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from kbot.sim.lote import Futuros
-from kbot.sim.marca import Canal, CanalSucesos
+from kbot.sim.marca import Canal, CanalSucesos, admitida
 from kbot.sim.marca import t_lib as _t_lib
 from kbot.sim.motor import _VENTANA, Mercado, Plan, Simulacion, minutos_vela, simular
 from kbot.sim.orden import Suceso, orden_directo
@@ -512,7 +512,14 @@ def _versiones(
     end = minute + MINUTE
     de_vela = minutos_vela(mercado, hasta, tiempos.L)
     if de_vela is None or minute in de_vela:  # one source per minute (02 §7.3.6)
-        vela = next((v for v in mercado.velas if v.minuto == minute), None)
+        vela = next(
+            (
+                v
+                for v in mercado.velas
+                if v.minuto == minute and (de_vela is None or admitida(v.minuto, v.disponible_en))
+            ),
+            None,
+        )
         out = []
         for value in values:
             alto = vela.alto if vela is not None else value

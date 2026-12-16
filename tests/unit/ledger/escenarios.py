@@ -17,7 +17,9 @@ from kbot.ledger.entries import EventRecord, Template
 from kbot.ledger.events import (
     Apertura,
     CierreFutures,
+    CierrePolvo,
     CompraSpot,
+    Correccion,
     Event,
     Fee,
     Funding,
@@ -175,12 +177,43 @@ def liquidacion(prefix: str) -> Libro:
     return r
 
 
+def correcciones(prefix: str) -> Libro:
+    """F5-E2 (02 §7.2.5 and §7.2.8): a Spot position with nothing tradeable closed to dust
+    (cierre_polvo) and corrected with cash; then a Futures loss beyond its margin, without
+    cash, corrected into the deficit."""
+    r = Libro(prefix)
+    r.post(Reserva(day(0), r.key(), "o1", "p", D("600")))
+    r.post(
+        CompraSpot(
+            day(0), r.key(), "o1", "p", "BTC", D("0.01"), D("60000"), fee("0.00001", "BTC"), True
+        )
+    )
+    r.post(CierrePolvo(day(0, 1), r.key(), "p", "BTC", D("60000")))
+    r.post(Correccion(day(0, 2), r.key(), "p", "r-p", 2, 1, D("5"), D("0"), D("0"), D("0")))
+    r.post(Reserva(day(1), r.key(), "oa", "a", D("300")))
+    r.post(
+        MargenFutures(day(1), r.key(), "oa", "a", "AUSDTM", 1, M, 10, D("60000"), D("300"), True)
+    )
+    r.post(Reserva(day(1), r.key(), "ob", "b", D("9095")))
+    r.post(MargenFutures(day(1), r.key(), "ob", "b", "BUSDTM", 1, M, 1, D("1000"), D("9095"), True))
+    r.post(CierreFutures(day(1, 1), r.key(), "a", 10, D("28000")))
+    r.post(Correccion(day(1, 2), r.key(), "a", "r-a", 2, 1, D("100"), D("0"), D("0"), D("0")))
+    return r
+
+
 SEQUENCES: dict[str, Callable[[str], Libro]] = {
     "spot": spot,
     "futuros": futuros,
     "deficit": deficit,
     "liquidacion": liquidacion,
 }
+
+# F5-E2: the events that migration 0006 does not admit yet; the 0007 (F5-E2b) adds them,
+# and then they join SEQUENCES.
+SEQUENCES_F5E2: dict[str, Callable[[str], Libro]] = {"correcciones": correcciones}
+ALL_SEQUENCES = SEQUENCES | SEQUENCES_F5E2
+# The templates of F5-E2 that ledger.template_rules does not have until the 0007.
+PENDING_0007 = frozenset({Template.CORRECCION})
 
 
 def templates(libro: Libro) -> set[Template]:

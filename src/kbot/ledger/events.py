@@ -163,6 +163,38 @@ class VentaPolvo(Event):
     fee: Fee | None
 
 
+@dataclass(frozen=True, slots=True)
+class CierrePolvo(Event):
+    """A Spot position with nothing tradeable left: all its open quantity to the residual
+    portfolio at ``bid``, without a sale, which closes it (02 §7.2.5, F5E2-04)."""
+
+    name: ClassVar[str] = "cierre_polvo"
+    position: str
+    asset: str
+    bid: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class Correccion(Event):
+    """A corrective entry of a simulated result (02 §7.2.8, F5E2-10).
+
+    Each amount is the difference, with the sign of the postings, of a result account
+    between the new branch and what is booked: their sum is ``-delta``, never negative,
+    because a correction never improves a result. ``-delta`` comes out of cash_free and the
+    rest goes to the deficit. ``result``, ``revision`` and ``base`` tie it to its result.
+    """
+
+    name: ClassVar[str] = "correccion"
+    position: str
+    result: str
+    revision: int
+    base: int
+    realized_pnl: Decimal
+    fees: Decimal
+    funding: Decimal
+    liquidation_loss: Decimal
+
+
 EVENTS: dict[str, type[Event]] = {
     cls.name: cls
     for cls in (
@@ -176,6 +208,8 @@ EVENTS: dict[str, type[Event]] = {
         CierreFutures,
         Liquidacion,
         VentaPolvo,
+        CierrePolvo,
+        Correccion,
     )
 }
 
@@ -226,7 +260,9 @@ __all__ = [
     "USDT",
     "Apertura",
     "CierreFutures",
+    "CierrePolvo",
     "CompraSpot",
+    "Correccion",
     "Event",
     "Fee",
     "Funding",

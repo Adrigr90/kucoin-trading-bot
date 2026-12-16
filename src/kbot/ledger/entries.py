@@ -38,6 +38,7 @@ class Template(StrEnum):
     LIQUIDACION = "liquidacion"
     TRASPASO_POLVO = "traspaso_polvo"
     VENTA_POLVO = "venta_polvo"
+    CORRECCION = "correccion"
 
 
 class LabelKind(StrEnum):
@@ -146,6 +147,18 @@ RULES: dict[Template, tuple[Rule, ...]] = {
         (K.DUST, _H, True),
         (K.MERCADO, _D, True),
         (K.FEES_ESPECIE, _D, False),
+    ),
+    # The difference of each result account between two branches with the same residual
+    # state, and what it costs from cash_free, the rest to the deficit (02 §7.2.8). It
+    # never touches an account of the position, which may be closed.
+    Template.CORRECCION: _rules(
+        _P,
+        (K.REALIZED_PNL, _X, False),
+        (K.FEES, _X, False),
+        (K.FUNDING, _X, False),
+        (K.LIQUIDATION_LOSS, _X, False),
+        (K.CASH_FREE, _H, False),
+        (K.DEFICIT_SIMULADO, _H, False),
     ),
 }
 

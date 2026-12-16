@@ -157,7 +157,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "83c3f7d85b991c6256f9c26acd7ebb9ecf3a032b966636277e00841e3359811e"
+    "body_sha256": "36b2f2c56dd1cd9d1ec360a61a883f9c0db36e0acfa004d9cb96ebdce8339a24"
   },
   {
     "signature": "trading.apply_correction(bigint,uuid,integer,integer,jsonb,jsonb)",
@@ -167,7 +167,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "a0c5979ee4f24441b36e8440957567fb2b5981f40acb17873c8d106f669157ca"
+    "body_sha256": "b31e2aa95458f44acaaa17f0ecb1a11325eb141aa4874cb8e854b394274183d7"
   },
   {
     "signature": "trading.check_result_event()",
@@ -187,7 +187,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "6f47d74ce91ea9ee9eb68a0b30d6a6677a4a5cbaac5ac61915ee54740fcef854"
+    "body_sha256": "794b51d824bb6b1ac84130224d203df17201374bf6b9594f6950f5efc542b85c"
   },
   {
     "signature": "trading.link_events(bigint,uuid,text[])",

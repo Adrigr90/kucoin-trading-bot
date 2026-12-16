@@ -11,11 +11,14 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from kbot.sim.alternativas import alternativas
 from kbot.sim.marca import CanalSucesos, Hueco, MarcaError, admitida, progreso
 from kbot.sim.motor import MotorError, TasaFunding, ValorMark, fuentes, minutos_vela
 from kbot.sim.ordenes import Operacion
+from tests.unit.sim.test_alternativas import discrepant
 from tests.unit.sim.test_motor import (
     TIEMPOS,
+    Q,
     at,
     candles,
     market,
@@ -26,6 +29,7 @@ from tests.unit.sim.test_motor import (
     run,
     vela,
 )
+from tests.unit.sim.test_resultado import minute, series
 from tests.unit.sim.test_vivo import first, step
 
 T0 = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
@@ -549,4 +553,21 @@ def test_candles_without_a_gap_need_the_replay_with_candles_only() -> None:
         raise AssertionError("S30 | candles without a gap, and not said to be the only source")
     assert run(position(), plan(target=None), replace(m, solo_velas=True)).disparo is not None, (
         "S30 | said expressly, every candle is a source"
+    )
+
+
+def test_a_candle_after_24_hours_gives_no_version_to_the_alternatives() -> None:
+    """F5E3A-01 on the revisions: in a minute of a gap whose candle came after the deadline,
+    the versions of a discrepancy are those of a minute without its candle, released at the
+    end of the minute: the target could have sold at 110 there, and the position open at the
+    end would be closed, another residual state without a bound."""
+    came = 120 + DAY + 1
+    h = Hueco(at(90), at(100), at(130), ((at(60), at(came)),))
+    c = CanalSucesos("last", tuple(at(i) for i in range(301)), (h,))
+    m = replace(market([op(1, 3, "100")]), velas=(vela(1, "100", "99", came),), canales=(c,))
+    sim = run(position(), plan(), m, 300)
+    s = series({minute(1): discrepant(maximos=("101", "111"))})
+    found = alternativas(sim, position(), plan(), m, TIEMPOS, Q, at(300), 24, s)
+    assert [(a.motivo, a.acotada) for a in found] == [("objetivo", False)], (
+        "S30 | the version of the minute without its late candle sells at 110: no bound"
     )

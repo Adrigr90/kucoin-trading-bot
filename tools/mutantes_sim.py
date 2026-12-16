@@ -1050,18 +1050,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "F5E2A-17 los cortes del instante sin la liberación en tau + L",
-        "S28",
-        (
-            Edit(
-                ALTERNATIVAS,
-                "    tau |= {e - s - tiempos.L + n for e in cerca"
-                " for s in desde_lib for n in near}\n",
-                "",
-            ),
-        ),
-    ),
-    Mutant(
         "F5E2A-17 sin los cortes de los canales",
         "S28",
         (

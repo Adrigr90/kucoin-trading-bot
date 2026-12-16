@@ -126,8 +126,9 @@ def _umbrales(
     widened by ``delta`` (``orden_directo``) and within its window; and the book of an attempt
     changes only when a book arrives, a proof of life comes or expires, or the channel
     disconnects. The release is the reception itself, ``τ + L``, or an instant fixed in the
-    class of ``τ`` (``_cortes_marca``). Between two consecutive instants of a set nothing of
-    that changes."""
+    class of ``τ`` (``_cortes_marca``); ``τ + L`` meets the cuts of the reception, as the
+    operation of a pair takes its least ``τ``, received ``L`` later (``_representantes``).
+    Between two consecutive instants of a set nothing of that changes."""
     lam, c, V, delta = tiempos.lam, tiempos.c, tiempos.V, tiempos.delta
     direccion = linea.posicion.direccion
     t_x0 = plan.t_d + lam
@@ -159,7 +160,6 @@ def _umbrales(
     cerca = [e for e in known if lo <= e <= hi]
     desde_lib = (ZERO_TIME, q, q + lam, c)
     tau = {e + n for e in cerca for n in near}
-    tau |= {e - s - tiempos.L + n for e in cerca for s in desde_lib for n in near}
     rec = {e - s + n for e in cerca for s in desde_lib for n in near}
     marca_tau, marca_rec = _cortes_marca(minute, mercado, tiempos)
     return tau | marca_tau, rec | marca_rec

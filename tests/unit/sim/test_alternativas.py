@@ -229,12 +229,12 @@ def test_the_range_covers_every_instant_of_the_minute() -> None:
     """The target after its activation, and the stop with another order against the funding:
     both outside the single instant that stood for the minute before (F5E2A-17)."""
     base = run(position(), TARGET_PLAN, TARGET_MARKET, 200)
-    (a,) = alts(base, TARGET_PLAN, TARGET_MARKET, series({minute(0): TARGET_STATE}), 200)
+    a = _one(alts(base, TARGET_PLAN, TARGET_MARKET, series({minute(0): TARGET_STATE}), 200))
     later = _replay(TARGET_PLAN, TARGET_MARKET, 50, 50, "111", 200)
     assert later.posicion.res == D(20), "S28 | a crossing after the activation"
     assert a.acotada and a.mejor is not None and a.mejor >= D(20), "S28 | it is in the range"
     base = run(position(), plan(), FUNDING_MARKET, HASTA)
-    (a,) = alts(base, plan(), FUNDING_MARKET, series({minute(0): STOP_STATE}))
+    a = _one(alts(base, plan(), FUNDING_MARKET, series({minute(0): STOP_STATE})))
     late = _replay(plan(), FUNDING_MARKET, 59.9, 59.9, "94", HASTA)
     assert late.posicion.res == D("-2.2"), "S28 | a stop that meets the funding"
     assert a.acotada and a.peor is not None and a.peor <= D("-2.2"), "S28 | it is in the range"
@@ -248,7 +248,7 @@ def test_any_operation_of_the_minute_is_in_the_range_and_its_signature_says_its_
     line is in the range of the alternative, and two with the same signature are the same."""
     motivo, pl, m, state, until, price = case
     base = run(position(), pl, m, until)
-    (a,) = alts(base, pl, m, series({minute(0): state}), until)
+    a = _one(alts(base, pl, m, series({minute(0): state}), until))
     assert a.acotada and a.mejor is not None and a.peor is not None, "S28 | bounded"
     ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
     rng = random.Random(f"F5E2A-17:{motivo}")
@@ -261,6 +261,11 @@ def test_any_operation_of_the_minute_is_in_the_range_and_its_signature_says_its_
         extra = Operacion(at(tau), D(price), -1, at(released), at(released))
         firma = _tagged("S28", lambda extra=extra: _firma(ctx, extra))
         assert lines.setdefault(firma, res) == res, f"S28 | {tau}/{released}: same signature"
+
+
+def _one(found):
+    assert len(found) == 1, f"S28 | one alternative of the minute, not {len(found)}"
+    return found[0]
 
 
 def _op(tau: float, released: float, price: str) -> Operacion:

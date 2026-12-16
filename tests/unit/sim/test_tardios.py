@@ -73,6 +73,16 @@ def test_a_late_mark_of_the_same_minute_opens_a_revision_instead_of_failing() ->
     assert balances(ledger(p, one, two)) == balances(followed(two)), "S24 | booked = followed"
 
 
+def _paso(compute, *args):
+    """What a step raises is a failure of S25, not a bare crash."""
+    try:
+        return compute(*args)
+    except AssertionError:
+        raise
+    except Exception as error:
+        raise AssertionError(f"S25 | it fails: {type(error).__name__}: {error}") from error
+
+
 def test_what_is_released_after_the_step_is_not_late_yet() -> None:
     later = _op(35, 200)
     assert _late([later], last=40, hasta=100) == set(), "S25 | released after hasta: not known"
@@ -91,9 +101,9 @@ def test_a_step_does_not_exclude_what_it_does_not_know_yet() -> None:
     prefix = replace(whole, marks=())
     lines = []
     for early in (whole, prefix):
-        one = iniciar(p, pl, early, TIEMPOS, Q, at(150), 24)
-        two = avanzar(one.vivo, p, pl, early, TIEMPOS, Q, at(170), 24, "r")
-        three = avanzar(two.vivo, p, pl, whole, TIEMPOS, Q, at(210), 24, "r")
+        one = _paso(iniciar, p, pl, early, TIEMPOS, Q, at(150), 24)
+        two = _paso(avanzar, one.vivo, p, pl, early, TIEMPOS, Q, at(170), 24, "r")
+        three = _paso(avanzar, two.vivo, p, pl, whole, TIEMPOS, Q, at(210), 24, "r")
         assert future not in two.vivo.excluidos, "S25 | not known at 170: not excluded"
         lines.append((three.vivo.linea.posicion.res, str(three.revision), three.vivo.bloqueada))
     assert lines[0] == lines[1], "S25 | the whole history = the history as it comes"

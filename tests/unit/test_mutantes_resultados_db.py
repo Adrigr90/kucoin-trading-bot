@@ -1,0 +1,43 @@
+"""The mutants of the results in PostgreSQL (tools/mutantes_resultados_db.py): each changes
+the 0007 once, and nothing is measured outside the database of the tests."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from tools import mutantes_resultados_db as tool
+
+SQL = tool.MIGRATION.read_text(encoding="utf-8")
+
+
+def _body(signature: str) -> str:
+    name = signature.split("(", 1)[0]
+    start = SQL.index(f"CREATE FUNCTION {name}(")
+    return SQL[start : SQL.index("$$;", SQL.index("$$", start) + 2)]
+
+
+@pytest.mark.parametrize("mutant", tool.MUTANTS, ids=[m.number for m in tool.MUTANTS])
+def test_each_mutant_changes_the_migration_once(mutant: tool.Mutant) -> None:
+    if mutant.function is not None:
+        assert mutant.function in tool.FUNCTIONS
+        assert _body(mutant.function).count(mutant.old) == 1
+        assert mutant.new != mutant.old
+    else:
+        assert mutant.drop and set(mutant.drop) <= set(tool.TRIGGERS)
+        for name in mutant.drop:
+            assert re.search(rf"CREATE TRIGGER {name}\b", SQL)
+
+
+def test_every_function_and_trigger_of_the_0007_is_known() -> None:
+    created = set(re.findall(r"CREATE FUNCTION (trading\.\w+)\(", SQL))
+    assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
+    assert set(re.findall(r"CREATE TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
+
+
+def test_without_the_test_context_nothing_is_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KBOT_TEST_DB", raising=False)
+    assert tool.main(["--destino", "/var/run/postgresql"]) == 2
+    monkeypatch.setenv("KBOT_TEST_DB", "1")
+    assert tool.main([]) == 2

@@ -208,12 +208,8 @@ SEQUENCES: dict[str, Callable[[str], Libro]] = {
     "liquidacion": liquidacion,
 }
 
-# F5-E2: the events that migration 0006 does not admit yet; the 0007 (F5-E2b) adds them,
-# and then they join SEQUENCES.
-SEQUENCES_F5E2: dict[str, Callable[[str], Libro]] = {"correcciones": correcciones}
-ALL_SEQUENCES = SEQUENCES | SEQUENCES_F5E2
-# The templates of F5-E2 that ledger.template_rules does not have until the 0007.
-PENDING_0007 = frozenset({Template.CORRECCION})
+# F5-E2 (migration 0007): the corrections and the dust of a closed position.
+SEQUENCES["correcciones"] = correcciones
 
 
 def templates(libro: Libro) -> set[Template]:

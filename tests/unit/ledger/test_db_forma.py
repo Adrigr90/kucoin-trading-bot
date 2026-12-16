@@ -20,21 +20,23 @@ from kbot.ledger.accounts import QUALIFIERS
 from kbot.ledger.db import as_stored, payload, reconciliar_grupos
 from kbot.ledger.entries import CLOSES, RULES, Template
 from kbot.ledger.reconcile import stored
-from tests.unit.ledger.escenarios import ALL_SEQUENCES, PENDING_0007, SEQUENCES, templates
+from tests.unit.ledger.escenarios import SEQUENCES, templates
 
-MIGRATION = Path(__file__).resolve().parents[3] / "migrations" / "versions" / "0006_ledger.sql"
+VERSIONS = Path(__file__).resolve().parents[3] / "migrations" / "versions"
+# 0006 loads the rules of F5-E1; 0007 adds those of the corrections (F5-E2b).
+MIGRATIONS = (VERSIONS / "0006_ledger.sql", VERSIONS / "0007_resultados.sql")
 
 
 def test_the_sequences_cover_every_template() -> None:
     covered: set[Template] = set()
-    for build in ALL_SEQUENCES.values():
+    for build in SEQUENCES.values():
         covered |= templates(build("x"))
     assert covered == set(Template)
 
 
-@pytest.mark.parametrize("name", sorted(ALL_SEQUENCES))
+@pytest.mark.parametrize("name", sorted(SEQUENCES))
 def test_the_payload_read_back_is_what_the_reconciliation_compares(name: str) -> None:
-    libro = ALL_SEQUENCES[name](name)
+    libro = SEQUENCES[name](name)
     groups = [payload(record) for record in libro.records]
     for record, group in zip(libro.records, groups, strict=True):
         assert as_stored(json.loads(json.dumps(group))) == stored(record, record.request)
@@ -50,17 +52,21 @@ def test_a_changed_amount_is_found_by_the_reconciliation() -> None:
 
 
 def _rows_of_the_migration() -> set[tuple[object, ...]]:
-    for raw in parse_sql(MIGRATION.read_text(encoding="utf-8")):
-        stmt = raw.stmt
-        if isinstance(stmt, pg.InsertStmt) and stmt.relation.relname == "template_rules":
-            return {
-                tuple(
-                    value.val.sval if isinstance(value.val, pg.String) else value.val.boolval
-                    for value in row
-                )
-                for row in stmt.selectStmt.valuesLists
-            }
-    raise AssertionError("migration 0006 loads no rule")
+    rows: set[tuple[object, ...]] = set()
+    for migration in MIGRATIONS:
+        for raw in parse_sql(migration.read_text(encoding="utf-8")):
+            stmt = raw.stmt
+            if isinstance(stmt, pg.InsertStmt) and stmt.relation.relname == "template_rules":
+                rows |= {
+                    tuple(
+                        value.val.sval if isinstance(value.val, pg.String) else value.val.boolval
+                        for value in row
+                    )
+                    for row in stmt.selectStmt.valuesLists
+                }
+    if not rows:
+        raise AssertionError("the migrations load no rule")
+    return rows
 
 
 def library_rules() -> set[tuple[object, ...]]:
@@ -75,7 +81,6 @@ def library_rules() -> set[tuple[object, ...]]:
             ",".join(QUALIFIERS[rule.kind]),
         )
         for template, rules in RULES.items()
-        if template not in PENDING_0007
         for rule in rules
     }
 

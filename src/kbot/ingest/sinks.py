@@ -12,7 +12,7 @@ import json
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -434,11 +434,21 @@ class MemorySink:
 class FileSink(MemorySink):
     """JSON lines in a folder, plus counters, for a run on a PC without PostgreSQL."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, *, feed_all: bool = False) -> None:
         super().__init__()
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
         self.counts: Counter[str] = Counter()
+        # To measure the feed (02 §7.3.8): an alta of every instrument of the universe at the
+        # first read of the interest, so that the whole universe is covered.
+        self._feed_all = feed_all
+
+    def feed_interest(self) -> tuple[list[Alta], list[int]]:
+        if self._feed_all and not self.feed_altas:
+            at = datetime.now(UTC)
+            members = [e for e in self.universe if e.in_universe]
+            self.feed_altas = [Alta(i, e.market, e.symbol, at) for i, e in enumerate(members, 1)]
+        return super().feed_interest()
 
     def _append(self, name: str, rows: Iterable[Any]) -> None:
         with (self.folder / f"{name}.jsonl").open("a", encoding="utf-8", newline="\n") as fh:

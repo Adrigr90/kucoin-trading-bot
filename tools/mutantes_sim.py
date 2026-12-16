@@ -72,8 +72,15 @@ FIXED = [
     "tests/unit/sim/test_ramas_vivas.py",
     "tests/unit/sim/test_tardios.py",
     "tests/unit/sim/test_alternativas.py",
+    "tests/unit/sim/test_huecos.py",
 ]
-SEARCH = ["tests/unit/sim/test_lote_propiedades.py", "tests/unit/sim/test_oraculo_motor.py"]
+HUECOS = "tests/unit/sim/test_huecos.py::"
+SEARCH = [
+    "tests/unit/sim/test_lote_propiedades.py",
+    "tests/unit/sim/test_oraculo_motor.py",
+    HUECOS + "test_the_progress_never_goes_back_and_never_skips_an_unresolved_minute",
+    HUECOS + "test_the_live_engine_goes_through_any_gap_without_undoing_what_is_settled",
+]
 
 MUTANTS = (
     Mutant(
@@ -346,8 +353,8 @@ MUTANTS = (
         (
             Edit(
                 MARCA,
-                "        return min(t, canal.pruebas[n - 1] + V) - L\n",
-                "        return (t if t <= canal.pruebas[n - 1] + V"
+                "        base = min(t, canal.pruebas[n - 1] + V) - L\n",
+                "        base = (t if t <= canal.pruebas[n - 1] + V"
                 " else canal.pruebas[n - 1]) - L\n",
             ),
         ),
@@ -527,8 +534,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "    disparo = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)\n",
-                "    disparo = disparo_stop(\n"
+                "    por_op = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)\n",
+                "    por_op = disparo_stop(\n"
                 "        [Operacion(m.tau, m.valor, 0, m.t_lib, m.t_lib) for m in mercado.marks]"
                 " + ops,\n"
                 "        t_con0, posicion.direccion, plan.stop,\n"
@@ -1147,6 +1154,208 @@ MUTANTS = (
                 "    if reason is not None:\n"
                 '        raise SinClasificar(f"provisional: {reason}")\n',
                 "",
+            ),
+        ),
+    ),
+    # F5-E3: the gaps of the feed (02 §7.3.6).
+    Mutant(
+        "F5-E3 la marca salta el hueco",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "            if hueco.d > t:\n"
+                "                break  # not known yet: nothing changes\n",
+                "            break\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la marca congelada en a + V - L",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "            frozen = min(hueco.d, hueco.a + V) - L\n",
+                "            frozen = hueco.a + V - L\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 un minuto del hueco resuelto saltando otro",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "        while minute in released and (last is None or minute <= last):\n",
+                "        while (minute in released or minute + MINUTO in released) and (\n"
+                "            last is None or minute <= last\n"
+                "        ):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela del relleno sin el plazo de 24 h",
+        "S29",
+        (Edit(MARCA, "disponible <= t and admitida(m, disponible)", "disponible <= t"),),
+    ),
+    Mutant(
+        "F5-E3 el hueco resuelto sin el minuto de r",
+        "S29",
+        (Edit(MARCA, "            and (end > last)\n", "            and (end >= last)\n"),),
+    ),
+    Mutant(
+        "F5-E3 las operaciones de un minuto de vela",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "        [o for o in ops if (d := de_vela.get(_floor_minute(o.tau))) is None"
+                " or o.t_lib <= d],\n",
+                "        ops,\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 las velas fuera de los minutos del hueco",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "        [v for v in velas if v.minuto in de_vela and admitida(v.minuto,"
+                " v.disponible_en)],\n",
+                "        velas,\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 lo procesado antes de d deshecho",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "(d := de_vela.get(_floor_minute(o.tau))) is None or o.t_lib <= d",
+                "_floor_minute(o.tau) not in de_vela",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la operación liberada justo en d descartada",
+        "S30",
+        (Edit(MOTOR, "is None or o.t_lib <= d],", "is None or o.t_lib < d],"),),
+    ),
+    Mutant(
+        "F5-E3 el minuto con la d de su último hueco",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "minutes[minute] = min(minutes.get(minute, hueco.d), hueco.d)",
+                "minutes[minute] = max(minutes.get(minute, hueco.d), hueco.d)",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela del hueco liberada antes de d",
+        "S30",
+        (Edit(MOTOR, "    _velas_de_hueco(velas, de_vela)\n", ""),),
+    ),
+    Mutant(
+        "F5-E3 el hueco antes de conocerlo",
+        "S30",
+        (Edit(MOTOR, "            if hueco.d > hasta:\n                continue\n", ""),),
+    ),
+    Mutant(
+        "F5-E3 el disparo de la vela antes que el de la operación",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "    disparo = min(candidatos, key=lambda d: (d.instante, d.cruce))"
+                " if candidatos else None\n",
+                "    disparo = candidatos[-1] if candidatos else None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 el objetivo de la vela aunque la operación cruce antes",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "    if plan.objetivo is not None and plan.objetivo_id is not None and crossing"
+                " is not None:\n",
+                "    elif plan.objetivo is not None and plan.objetivo_id is not None and crossing"
+                " is not None:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 el objetivo por la primera liberación",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "        crossing = cruce_objetivo(ops, t_act, posicion.direccion,"
+                " plan.objetivo)\n",
+                "        crossing = cruce_objetivo(ops, t_act, posicion.direccion,"
+                " plan.objetivo)\n"
+                "        if vela is not None and crossing is not None:\n"
+                "            if crossing.t_lib <= vela.t_lib:\n"
+                "                vela = None\n"
+                "            else:\n"
+                "                crossing = None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela llegada tras el plazo como fuente",
+        "S30",
+        (Edit(MOTOR, " and admitida(v.minuto, v.disponible_en)],\n", "],\n"),),
+    ),
+    Mutant(
+        "F5-E3 el plazo sin su instante",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "    return disponible_en <= minuto + MINUTO + PLAZO_RELLENO",
+                "    return disponible_en < minuto + MINUTO + PLAZO_RELLENO",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela llegada tras el plazo en las alternativas",
+        "S30",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "if v.minuto == minute and (de_vela is None or admitida(v.minuto,"
+                " v.disponible_en))",
+                "if v.minuto == minute",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 sin operaciones, todas las velas",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "    if mercado.solo_velas:\n        return None\n",
+                "    if mercado.solo_velas or (mercado.velas and not mercado.operaciones):\n"
+                "        return None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 velas sin hueco ni reproducción de velas",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "        not mercado.solo_velas\n        and mercado.velas\n",
+                "        False\n",
             ),
         ),
     ),

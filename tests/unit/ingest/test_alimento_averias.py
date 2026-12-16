@@ -180,12 +180,13 @@ class Run:
         """The last row given again (``same``), or another with its key in the base: the
         same row is taken once, another is refused (F5E3C-02); behind a frontier, both are
         refused, and before the start nothing is kept."""
-        if row.recibido < T0:
-            self.feed.recibir(row)
-            return
         behind = row.market in self.frontier and row.recibido < self.frontier[row.market]
-        if same and not behind:
-            self.feed.recibir(row)  # the checks find it written once
+        if row.recibido < T0 or (same and not behind):
+            try:
+                self.feed.recibir(row)  # nothing kept, or the checks find it written once
+            except AlimentoError as error:
+                rule = "R1" if row.recibido < T0 else "R2"
+                raise AssertionError(f"{rule} | refused again: {row}: {error}") from None
             return
         try:
             self.feed.recibir(row)

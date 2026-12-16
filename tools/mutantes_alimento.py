@@ -375,10 +375,10 @@ MUTANTS = [
         "            if False:",
     ),
     _m(
-        "R2 una desconexión antes de la marca anterior",
+        "R2 olvida la última desconexión escrita",
         "R2",
-        "            if self._previa is not None and fila.started_at < self._previa:",
-        "            if False:",
+        "            self._desconexion[written.market] = written\n",
+        "            pass\n",
     ),
     # F5E3C-03, what the hash names never changes (R6)
     _m(

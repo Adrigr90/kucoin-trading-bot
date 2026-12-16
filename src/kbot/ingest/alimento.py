@@ -367,7 +367,8 @@ class Alimento:
     not recorded, and after a previous run (``marca``, its last batch) the batch says the
     interval between them is lost. ``respondidas`` are the altas already answered, and
     ``abiertas`` those answered abierta without their close: they stay covered from the start,
-    and the lost interval is their gap (§7.3.6).
+    and the lost interval is their gap (§7.3.6). ``desconexiones`` are the last disconnection
+    written of each market: a new one starts after it, whatever the marks (F5E3C-02).
     """
 
     def __init__(
@@ -377,6 +378,7 @@ class Alimento:
         marca: datetime | None = None,
         respondidas: Iterable[int] = (),
         abiertas: Iterable[Alta] = (),
+        desconexiones: Iterable[Desconexion] = (),
         markets: tuple[str, ...] = MARKETS,
     ) -> None:
         arranque = _moment(arranque, "arranque")
@@ -395,7 +397,10 @@ class Alimento:
         self._sin_sellar: list[Fila] = []
         self._claves: dict[tuple[object, ...], Fila] = {}  # those of the rows not sealed
         self._desconexion: dict[str, Desconexion] = {}  # the last one of each market
-        self._previa = marca  # what the run before wrote was received before it
+        for written in desconexiones:
+            _require(isinstance(written, Desconexion), "a disconnection written")
+            _require(written.market not in self._desconexion, "one last disconnection a market")
+            self._desconexion[written.market] = written
         self._sellado = arranque  # every row received before it is selected
         self._anillo: dict[tuple[str, str], deque[DeInstrumento]] = {}
         self._universo: set[tuple[str, str]] = set()
@@ -430,8 +435,8 @@ class Alimento:
 
         Its key in the base is its identity (F5E3C-02): the same row again is taken once,
         and a different one with the key of another is a caller's error, never dropped. A
-        disconnection starts after the last one of its market, and after the last mark of
-        the run before: the start is its key, and what was written ended before that mark."""
+        disconnection starts after the last one of its market, also the last written by a
+        run before (``desconexiones``): its start is its key, and may be before any mark."""
         _require(isinstance(fila, Fila), "a row of the feed")
         if fila.market not in self._markets:
             raise AlimentoError(f"a row of an unknown market: {fila.market}")
@@ -446,8 +451,6 @@ class Alimento:
                 if fila != last:
                     raise AlimentoError("a disconnection starts after the last of its market")
                 return  # the same row again
-            if self._previa is not None and fila.started_at < self._previa:
-                raise AlimentoError("a disconnection starts after the last mark written")
             self._desconexion[fila.market] = fila
         key = _clave(fila)
         if key is not None:

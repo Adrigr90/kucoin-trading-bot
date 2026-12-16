@@ -39,6 +39,8 @@ SETTINGS = settings(
 KEYS = [BTC, ETH, XBT, OUT]
 MARKETS = ["SPOT", "FUTURES"]
 PREVIOUS = at(-40)
+WRITTEN = Desconexion("SPOT", at(-50), at(-45), "desconexion")  # by the run before
+PRIOR = Lote(3, 2, PREVIOUS, None, (), (), (), (), (WRITTEN,), (), "0" * 64)  # its batch
 RING = timedelta(seconds=120)  # §7.3.3, written here again: the model never reads the code
 
 
@@ -122,7 +124,7 @@ step = st.one_of(
     LOTE,
     ALTA,
     st.tuples(st.just("proof"), st.sampled_from(MARKETS)),
-    st.tuples(st.just("disc"), st.sampled_from(MARKETS)),
+    st.tuples(st.just("disc"), st.sampled_from(MARKETS), st.sampled_from([3, 3, 60])),
     st.tuples(st.just("front"), st.sampled_from([*MARKETS, "both", "both"])),
     st.tuples(st.just("wait"), st.integers(1, 1500)),
     st.tuples(st.just("pause"), st.integers(60, 200)),
@@ -150,7 +152,16 @@ class Run:
 
     def __init__(self, restart: bool) -> None:
         self.restart = restart
-        self.feed = Alimento(T0, marca=PREVIOUS if restart else None, ultimo_lote=3 * restart)
+        # the run before wrote a disconnection of Spot: a new one starts after it, also
+        # before that run's mark (residual of F5E3C-02)
+        before = [WRITTEN] if restart else []
+        self.feed = Alimento(
+            T0,
+            marca=PREVIOUS if restart else None,
+            ultimo_lote=3 * restart,
+            desconexiones=before,
+        )
+        self.last_disc: dict[str, datetime] = {d.market: d.started_at for d in before}
         self.feed.universo(UNIVERSO)
         self.now = at(-1.5)
         self.received: list[Fila] = []
@@ -222,12 +233,17 @@ class Run:
                         self.give(_row(key, kind, self.now, seq * 10 + i))
                 case ("proof", market):
                     self.give(Prueba(market, self.now))
-                case ("disc", market):
-                    self.give(
-                        Desconexion(
-                            market, self.now - timedelta(seconds=3), self.now, "desconexion"
-                        )
+                case ("disc", market, back):  # back 60: a stopped process, before the mark
+                    row = Desconexion(
+                        market, self.now - timedelta(seconds=back), self.now, "desconexion"
                     )
+                    last = self.last_disc.get(market)
+                    if row.recibido >= T0 and last is not None and row.started_at <= last:
+                        self.again(row, same=False)  # its start is not after the last one
+                    else:
+                        self.give(row)
+                        if row.recibido >= T0:
+                            self.last_disc[market] = row.started_at
                 case ("front", which):
                     for market in MARKETS if which == "both" else [which]:
                         self.feed.frontera(market, self.now)
@@ -292,7 +308,7 @@ def _check(run: Run) -> None:
             return True
         return any(a <= row.recibido < b for a, b in spans.get((row.market, row.symbol), []))
 
-    repeated = _keys(written)
+    repeated = _keys([*written, *([PRIOR] if run.restart else [])])
     assert not repeated, f"R2 | a key of the base twice: {repeated[:2]}"
     got = Counter(r for b in written for r in b.filas())
     twice = [r for r, n in got.items() if n > 1]

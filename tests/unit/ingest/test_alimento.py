@@ -247,10 +247,24 @@ def test_r2_one_disconnection_by_its_start_across_batches_and_after_the_run_befo
     f.recibir(other)
     both(f, 2)
     assert written(f, "R2").desconexiones == (other,), "R2 | the other market"
-    g = Alimento(T0, marca=at(-9), ultimo_lote=4)
-    with rechaza("R2", AlimentoError, "last mark written"):
-        g.recibir(Desconexion("SPOT", at(-9.5), at(0.2), "proceso_detenido"))
-    g.recibir(Desconexion("SPOT", at(-9), at(0.2), "proceso_detenido"))  # nothing written there
+    # after a run before: a stopped process starts at its last proof, before the mark of that
+    # run (8 < 10); only the last disconnection it wrote bounds it (residual of F5E3C-02)
+    g = Alimento(T0, marca=at(-10), ultimo_lote=4)
+    stopped = Desconexion("SPOT", at(-12), at(0.2), "proceso_detenido")
+    g.recibir(stopped)
+    both(g, 1)
+    assert written(g, "R2").desconexiones == (stopped,), "R2 | the stopped process refused"
+    h = Alimento(T0, marca=at(-10), ultimo_lote=5, desconexiones=[stopped])
+    h.recibir(stopped)  # already written: the same row is taken once
+    for cause, started in (("sin_pong", -12), ("desconexion", -13)):
+        with rechaza("R2", AlimentoError, "after the last"):
+            h.recibir(Desconexion("SPOT", at(started), at(0.3), cause))
+    later = Desconexion("SPOT", at(-11), at(0.4), "desconexion")
+    h.recibir(later)
+    both(h, 1)
+    assert written(h, "R2").desconexiones == (later,), "R2 | after the last one written"
+    with rechaza("R2", AlimentoError, "one last disconnection"):
+        Alimento(T0, desconexiones=[stopped, later])
 
 
 def test_r2_the_last_valid_book_and_proof_of_a_second_and_every_other_row() -> None:

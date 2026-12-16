@@ -51,7 +51,7 @@ from kbot.sim.lote import (
     entrada_futuros,
     entrada_spot,
 )
-from kbot.sim.marca import Canal, marca
+from kbot.sim.marca import Canal, CanalSucesos, marca
 from kbot.sim.orden import Suceso, componentes
 from kbot.sim.ordenes import (
     Disparo,
@@ -239,6 +239,48 @@ def _entrada(
     return lote, libro.book_id if lote.taken > 0 else None
 
 
+def minutos_vela(mercado: Mercado, hasta: datetime, L: timedelta) -> frozenset[datetime] | None:
+    """The minutes whose last is taken from its candle (02 §7.3.6): None if every one is (a
+    replay with candles only), else those of the gaps of the event channels known by
+    ``hasta``, from the minute of ``a - L`` to that of ``r`` (to that of ``hasta`` while it
+    lasts). Each minute has a single source: there, its operations are not taken."""
+    if mercado.velas and not mercado.operaciones:
+        return None
+    minutes: set[datetime] = set()
+    for canal in mercado.canales:
+        if not isinstance(canal, CanalSucesos):
+            continue
+        for hueco in canal.huecos:
+            if hueco.d > hasta:
+                continue
+            first, last = hueco.minutos(L)
+            last = _floor_minute(hasta) if last is None else last
+            minute = first
+            while minute <= last:
+                minutes.add(minute)
+                minute += _MINUTO
+    return frozenset(minutes)
+
+
+def _floor_minute(t: datetime) -> datetime:
+    return t.replace(second=0, microsecond=0)
+
+
+def fuentes(
+    mercado: Mercado, hasta: datetime, L: timedelta
+) -> tuple[list[Operacion], list[VelaLast]]:
+    """The operations and candles released by ``hasta``, each minute from one source."""
+    ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
+    velas = [v for v in mercado.velas if v.t_lib <= hasta]
+    de_vela = minutos_vela(mercado, hasta, L)
+    if de_vela is None:
+        return ops, velas
+    return (
+        [o for o in ops if _floor_minute(o.tau) not in de_vela],
+        [v for v in velas if v.minuto in de_vela],
+    )
+
+
 def _market_items(
     posicion: Posicion,
     plan: Plan,
@@ -246,52 +288,59 @@ def _market_items(
     t_x0: datetime,
     t_act: datetime,
     hasta: datetime,
+    L: timedelta,
 ) -> list[_Item]:
     items: list[_Item] = []
-    ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
-    if plan.objetivo is not None and plan.objetivo_id is not None and mercado.velas:
-        velas = [v for v in mercado.velas if v.t_lib <= hasta]
+    ops, velas = fuentes(mercado, hasta, L)
+    vela = None
+    crossing = None
+    if plan.objetivo is not None and plan.objetivo_id is not None:
         vela = cruce_objetivo_velas(velas, t_act, posicion.direccion, plan.objetivo)
-        if vela is not None:
-            # With a candle its economic hour is its minute, an interval: the minute stands for
-            # it in the order (it competes with all of its minute), and the ledger event takes
-            # the end of the minute, the first instant it surely happened (§7.2.5).
-            stamp = _stamp(vela.minuto)
-            sid = f"objetivo:vela:{stamp}"
-            items.append(
-                _Item(
-                    Limitada(
-                        sid,
-                        vela.minuto + _MEDIO_MINUTO,
-                        plan.objetivo_id,
-                        plan.objetivo,
-                        f"vela:{stamp}",
-                        plan.comision,
-                    ),
-                    vela.t_lib,
-                    Suceso(sid, vela.minuto + _MEDIO_MINUTO, "last"),
-                    _OTRO,
-                )
-            )
-    elif plan.objetivo is not None and plan.objetivo_id is not None:
         crossing = cruce_objetivo(ops, t_act, posicion.direccion, plan.objetivo)
-        if crossing is not None:
-            sid = f"objetivo:op:{crossing.secuencia}"
-            items.append(
-                _Item(
-                    Limitada(
-                        sid,
-                        crossing.tau,
-                        plan.objetivo_id,
-                        plan.objetivo,
-                        f"op:{crossing.secuencia}",
-                        plan.comision,
-                    ),
-                    crossing.t_lib,
-                    Suceso(sid, crossing.tau, "last", crossing.secuencia),
-                    _OTRO,
-                )
+        # One source per minute: the first released crossing executes it (F5-E3).
+        if vela is not None and crossing is not None:
+            if (crossing.t_lib, crossing.tau) <= (vela.t_lib, vela.minuto + _MEDIO_MINUTO):
+                vela = None
+            else:
+                crossing = None
+    if plan.objetivo is not None and plan.objetivo_id is not None and vela is not None:
+        # With a candle its economic hour is its minute, an interval: the minute stands for
+        # it in the order (it competes with all of its minute), and the ledger event takes
+        # the end of the minute, the first instant it surely happened (§7.2.5).
+        stamp = _stamp(vela.minuto)
+        sid = f"objetivo:vela:{stamp}"
+        items.append(
+            _Item(
+                Limitada(
+                    sid,
+                    vela.minuto + _MEDIO_MINUTO,
+                    plan.objetivo_id,
+                    plan.objetivo,
+                    f"vela:{stamp}",
+                    plan.comision,
+                ),
+                vela.t_lib,
+                Suceso(sid, vela.minuto + _MEDIO_MINUTO, "last"),
+                _OTRO,
             )
+        )
+    elif plan.objetivo is not None and plan.objetivo_id is not None and crossing is not None:
+        sid = f"objetivo:op:{crossing.secuencia}"
+        items.append(
+            _Item(
+                Limitada(
+                    sid,
+                    crossing.tau,
+                    plan.objetivo_id,
+                    plan.objetivo,
+                    f"op:{crossing.secuencia}",
+                    plan.comision,
+                ),
+                crossing.t_lib,
+                Suceso(sid, crossing.tau, "last", crossing.secuencia),
+                _OTRO,
+            )
+        )
     if posicion.spot:
         return items
     marks = [m for m in mercado.marks if m.t_lib <= hasta]
@@ -358,7 +407,12 @@ def simular(
     follows there (by default the one booked when the component is resolved). The live mode
     uses it once a bound shows that the worst branch is another one (F5E2A-14). A key that no
     component of the line has is ignored."""
-    if mercado.operaciones and mercado.velas:
+    if (
+        mercado.operaciones
+        and mercado.velas
+        and not any(isinstance(canal, CanalSucesos) and canal.huecos for canal in mercado.canales)
+    ):
+        # Both only with the gaps that say which minutes take their candle (02 §7.3.6).
         raise MotorError("a replay takes the last as operations or as candles, not both")
     lam, c, V = tiempos.lam, tiempos.c, tiempos.V
     t_x0 = plan.t_d + lam
@@ -385,17 +439,17 @@ def simular(
         orders.append(Orden(plan.objetivo_id, "objetivo", "colocado", plan.objetivo, t_con0))
     posicion = replace(posicion, ordenes=tuple(orders))
     entry = replace(entry, posicion=posicion)
-    base = _market_items(posicion, plan, mercado, t_x0, t_act, hasta)
+    base = _market_items(posicion, plan, mercado, t_x0, t_act, hasta, tiempos.L)
     if plan.objetivo_id is not None and t_act <= hasta:
         activo = Memoria(f"activo:{plan.objetivo_id}", t_act, plan.objetivo_id, "activo")
         base.append(_memoria(activo))
     disparo: Disparo | DisparoVela | None
-    if mercado.velas:
-        velas = [v for v in mercado.velas if v.t_lib <= hasta]
-        disparo = disparo_stop_velas(velas, t_con0, posicion.direccion, plan.stop)
-    else:
-        ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
-        disparo = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)
+    ops, velas = fuentes(mercado, hasta, tiempos.L)
+    por_vela = disparo_stop_velas(velas, t_con0, posicion.direccion, plan.stop)
+    por_op = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)
+    # One source per minute: the stop triggers at the release of the first crossing (F5-E3).
+    candidatos = [d for d in (por_op, por_vela) if d is not None]
+    disparo = min(candidatos, key=lambda d: (d.instante, d.cruce)) if candidatos else None
     ctx = _Ctx(plan, mercado, tiempos, q, hasta, b_ramas, eleccion, disparo)
     # The stop only triggers if the system does not know the position closed by then: that
     # is decided on the line without the stop, whose events all come before its trigger. What

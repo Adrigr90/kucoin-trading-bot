@@ -72,6 +72,7 @@ FIXED = [
     "tests/unit/sim/test_ramas_vivas.py",
     "tests/unit/sim/test_tardios.py",
     "tests/unit/sim/test_alternativas.py",
+    "tests/unit/sim/test_huecos.py",
 ]
 SEARCH = ["tests/unit/sim/test_lote_propiedades.py", "tests/unit/sim/test_oraculo_motor.py"]
 
@@ -346,8 +347,8 @@ MUTANTS = (
         (
             Edit(
                 MARCA,
-                "        return min(t, canal.pruebas[n - 1] + V) - L\n",
-                "        return (t if t <= canal.pruebas[n - 1] + V"
+                "        base = min(t, canal.pruebas[n - 1] + V) - L\n",
+                "        base = (t if t <= canal.pruebas[n - 1] + V"
                 " else canal.pruebas[n - 1]) - L\n",
             ),
         ),
@@ -527,8 +528,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "    disparo = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)\n",
-                "    disparo = disparo_stop(\n"
+                "    por_op = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)\n",
+                "    por_op = disparo_stop(\n"
                 "        [Operacion(m.tau, m.valor, 0, m.t_lib, m.t_lib) for m in mercado.marks]"
                 " + ops,\n"
                 "        t_con0, posicion.direccion, plan.stop,\n"
@@ -1147,6 +1148,98 @@ MUTANTS = (
                 "    if reason is not None:\n"
                 '        raise SinClasificar(f"provisional: {reason}")\n',
                 "",
+            ),
+        ),
+    ),
+    # F5-E3: the gaps of the feed (02 §7.3.6).
+    Mutant(
+        "F5-E3 la marca salta el hueco",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "            if hueco.d > t:\n"
+                "                break  # not known yet: nothing changes\n",
+                "            break\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la marca congelada en a + V - L",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "            frozen = min(hueco.d, hueco.a + V) - L\n",
+                "            frozen = hueco.a + V - L\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 un minuto del hueco resuelto saltando otro",
+        "S29",
+        (
+            Edit(
+                MARCA,
+                "        while minute in released and (last is None or minute <= last):\n",
+                "        while (minute in released or minute + MINUTO in released) and (\n"
+                "            last is None or minute <= last\n"
+                "        ):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela del relleno sin el plazo de 24 h",
+        "S29",
+        (Edit(MARCA, "disponible <= min(t, m + MINUTO + PLAZO_RELLENO)", "disponible <= t"),),
+    ),
+    Mutant(
+        "F5-E3 el hueco resuelto sin el minuto de r",
+        "S29",
+        (Edit(MARCA, "            and (end > last)\n", "            and (end >= last)\n"),),
+    ),
+    Mutant(
+        "F5-E3 las operaciones de un minuto de vela",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "        [o for o in ops if _floor_minute(o.tau) not in de_vela],\n",
+                "        ops,\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 las velas fuera de los minutos del hueco",
+        "S30",
+        (Edit(MOTOR, "        [v for v in velas if v.minuto in de_vela],\n", "        velas,\n"),),
+    ),
+    Mutant(
+        "F5-E3 el hueco antes de conocerlo",
+        "S30",
+        (Edit(MOTOR, "            if hueco.d > hasta:\n                continue\n", ""),),
+    ),
+    Mutant(
+        "F5-E3 el disparo de la vela antes que el de la operación",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "    disparo = min(candidatos, key=lambda d: (d.instante, d.cruce))"
+                " if candidatos else None\n",
+                "    disparo = candidatos[-1] if candidatos else None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 el objetivo de la vela aunque la operación cruce antes",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "            if (crossing.t_lib, crossing.tau) <= ("
+                "vela.t_lib, vela.minuto + _MEDIO_MINUTO):\n",
+                "            if False:\n",
             ),
         ),
     ),

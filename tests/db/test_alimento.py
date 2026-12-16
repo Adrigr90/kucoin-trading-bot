@@ -677,11 +677,14 @@ def test_an_open_hold_keeps_its_days(
     with connect("kbot_archive") as conn:
         try:
             refused("A5", "a day an open hold keeps", lambda: drop_day(conn, day), "open hold")
-            dropped = drop_day(conn, day - timedelta(days=1))
+            dropped = accepted(
+                "A5", "the day before its desde", lambda: drop_day(conn, day - timedelta(days=1))
+            )
             check("A5", dropped == 4, "the day before its desde goes, its four partitions")
         finally:
             admin.execute("SELECT market.feed_hold_close(%s)", (hold,))
-        check("A5", drop_day(conn, day) == 4, "closed the hold, its day goes")
+        dropped = accepted("A5", "its day, the hold closed", lambda: drop_day(conn, day))
+        check("A5", dropped == 4, "closed the hold, its day goes")
         check("A5", drop_day(conn, day) == 0, "dropped again, nothing")
 
 
@@ -699,13 +702,14 @@ def test_the_feed_is_insert_only(admin: psycopg.Connection, ingest: psycopg.Conn
         "DELETE FROM market.feed_batches WHERE batch_id = %s",
     ):
         refused("A6", statement, lambda s=statement: admin.execute(s, (batch_id,)), "insert-only")
-    # CASCADE: a table referenced by a foreign key is refused before its triggers otherwise.
+    # CASCADE: a table referenced by a foreign key is refused before its triggers otherwise;
+    # the trigger of the table named fires first, and says its name.
     for table in (*VOLUME, *CONTROL):
         refused(
             "A6",
             f"TRUNCATE {table}",
             lambda t=table: admin.execute(f"TRUNCATE market.{t} CASCADE"),
-            "insert-only",
+            f"market.{table}: insert-only",  # its own trigger, the first to fire
         )
 
 

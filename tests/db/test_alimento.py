@@ -941,7 +941,7 @@ def test_a_snapshot_older_than_a_hold_never_drops_its_day(
         for isolation, because in ((level, "READ COMMITTED"), ("READ COMMITTED", "open hold")):
             with connect("kbot_archive", autocommit=False) as conn:
                 conn.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation}")
-                conn.execute("SELECT count(*) FROM market.feed_holds").fetchone()
+                conn.execute("SELECT 1").fetchone()  # its snapshot, in RR and SERIALIZABLE
                 holds.append(uuid.uuid4())
                 hold_open(admin, holds[-1], alta)  # after the snapshot of the pruning
                 refused("A5", f"a held day, in {isolation}", lambda: drop_day(conn, day), because)

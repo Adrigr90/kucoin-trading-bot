@@ -948,6 +948,18 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        "un rango con un criterio que falla (no_verificable, no acotada)",
+        "S11",
+        (
+            Edit(
+                RESULTADO,
+                "    parcial = Criterio.PARCIAL in criterios.all() and Criterio.FALLA not in "
+                "criterios.all()\n",
+                "    parcial = Criterio.PARCIAL in criterios.all()\n",
+            ),
+        ),
+    ),
+    Mutant(
         "F5E2A-18 un resultado provisional clasificado",
         "S11",
         (

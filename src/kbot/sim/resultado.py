@@ -161,8 +161,9 @@ def ventanas(
     return tuple(out)
 
 
-def _minutos(ventana: Ventana, series: Series) -> list[Minuto]:
-    out = []
+def _minutos(ventana: Ventana, series: Series) -> list[tuple[datetime, Minuto]]:
+    """The state of each minute of the window, with its minute."""
+    out: list[tuple[datetime, Minuto]] = []
     for minute in ventana.minutos():
         if ventana.serie is Serie.LAST:
             last = series.last.get(minute)
@@ -170,12 +171,12 @@ def _minutos(ventana: Ventana, series: Series) -> list[Minuto]:
                 raise SinClasificar(f"no state for the minute {minute:%H:%M} of the last")
             if ventana.dimension is None:
                 raise SinClasificar("a window of the last without its dimension")
-            out.append(minuto_last(last, ventana.dimension))
+            out.append((minute, minuto_last(last, ventana.dimension)))
         else:
             mark = series.mark.get(minute)
             if mark is None:
                 raise SinClasificar(f"no state for the minute {minute:%H:%M} of the mark")
-            out.append(minuto_mark(mark))
+            out.append((minute, minuto_mark(mark)))
     return out
 
 
@@ -198,12 +199,8 @@ def f2_vela(
     pedidas: set[tuple[datetime, str]] = set()
     for v in tabla:
         states = _minutos(v, series)
-        minutos.extend(states)
-        pedidas |= {
-            (m, v.motivo)
-            for m, s in zip(v.minutos(), states, strict=True)
-            if s is Minuto.ALTERNATIVA
-        }
+        minutos.extend(s for _, s in states)
+        pedidas |= {(m, v.motivo) for m, s in states if s is Minuto.ALTERNATIVA}
     hechas = {(a.minuto, a.motivo) for a in alternativas if a.acotada}
     con_rango = pedidas <= hechas and all(a.acotada for a in alternativas)
     if sim.disparo is not None and sim.disparo.precautoria:
@@ -317,7 +314,8 @@ def evaluar(
     tabla = ventanas(sim, plan, lam, futuros, hasta, mercado)
     f2 = f2_vela(sim, tabla, series, alternativas)
     criterios = Criterios(f1(sim), f2, f2m, f3(sim, intervalos))
-    parcial = Criterio.PARCIAL in criterios.all()
+    # a range only for acotada: partial and nothing fails (§7.1); a failure is no_verificable
+    parcial = Criterio.PARCIAL in criterios.all() and Criterio.FALLA not in criterios.all()
     return Evaluacion(criterios, rango(sim, alternativas) if parcial else None, tabla)
 
 

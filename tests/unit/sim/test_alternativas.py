@@ -13,21 +13,42 @@ from kbot.sim.motor import Mercado, Plan, Simulacion
 from kbot.sim.resultado import Series, evaluar
 from kbot.sim.ventanas import MinutoLast
 from kbot.sim.vivo import Paso, avanzar, iniciar
-from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received, run
+from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received
+from tests.unit.sim.test_motor import run as _run
 from tests.unit.sim.test_resultado import VALID, minute, series
 from tests.unit.sim.test_vivo import balances, followed, ledger
 
 HASTA = 300
 
 
+def _tagged(rule: str, compute):
+    """What the code under test raises is a failure of this test's rule, not a bare crash."""
+    try:
+        return compute()
+    except AssertionError:
+        raise
+    except Exception as error:
+        raise AssertionError(f"{rule} | it fails: {type(error).__name__}: {error}") from error
+
+
+def run(*args):
+    return _tagged("S28", lambda: _run(*args))
+
+
 def alts(sim: Simulacion, pl: Plan, m: Mercado, s: Series, until: float = HASTA):
-    return alternativas(sim, position(), pl, m, TIEMPOS, Q, at(until), 24, s)
+    return _tagged(
+        "S28", lambda: alternativas(sim, position(), pl, m, TIEMPOS, Q, at(until), 24, s)
+    )
 
 
 def judge(sim: Simulacion, pl: Plan, m: Mercado, s: Series):
     found = alts(sim, pl, m, s)
     books = {b: "valida" for b in sim.libros} | VALID
-    return evaluar(sim, pl, TIEMPOS.lam, True, at(HASTA), s, books, m, alternativas=found), found
+    ev = _tagged(
+        "S28",
+        lambda: evaluar(sim, pl, TIEMPOS.lam, True, at(HASTA), s, books, m, alternativas=found),
+    )
+    return ev, found
 
 
 def discrepant(minimos=("95", "95"), maximos=("100", "100")) -> MinutoLast:
@@ -60,6 +81,7 @@ def test_another_result_with_the_same_residual_state_is_partial_with_its_range()
     # The other version reaches 111: the target could have sold both at 110 in that minute.
     s = series({minute(0): discrepant(maximos=("101", "111"))})
     ev, found = judge(sim, plan(), m, s)
+    assert len(found) == 1, "S28 | one alternative"
     (a,) = found
     assert a.acotada and (a.mejor, a.peor) == (D(20), D(-11)) and a.linea is None, (
         "S28 | bounded, not worse"
@@ -75,7 +97,9 @@ def test_another_residual_state_has_no_bound_and_fails() -> None:
     sim = run(position(), plan(), m)
     assert sim.posicion.res == D(20), "S28 | the target sells both"
     s = series({minute(1): PROBABLE})
-    stop = next(a for a in alts(sim, plan(), m, s) if a.motivo == "stop")
+    stops = [a for a in alts(sim, plan(), m, s) if a.motivo == "stop"]
+    assert stops, "S28 | the stop has an alternative"
+    stop = stops[0]
     assert not stop.acotada, "S28 | the stop's alternative leaves another residual state"
     ev, _ = judge(sim, plan(), m, s)
     assert ev.criterios.f2v is Criterio.FALLA and ev.rango is None, "S28 | no range"
@@ -86,7 +110,9 @@ def test_an_alternative_without_its_book_has_no_result_and_no_bound() -> None:
     m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)], proofs=[at(0)])
     sim = run(position(), plan(), m)
     s = series({minute(1): PROBABLE})
-    stop = next(a for a in alts(sim, plan(), m, s) if a.motivo == "stop")
+    stops = [a for a in alts(sim, plan(), m, s) if a.motivo == "stop"]
+    assert stops, "S28 | the stop has an alternative"
+    stop = stops[0]
     assert not stop.acotada, "S28 | the stop waits for a book that does not come"
 
 
@@ -94,7 +120,8 @@ def test_an_alternative_not_simulated_fails() -> None:
     m = market(STOP_OPS, STOP_BOOKS)
     sim = run(position(), plan(), m)
     s = series({minute(0): discrepant(maximos=("101", "111"))})
-    ev = evaluar(sim, plan(), TIEMPOS.lam, True, at(HASTA), s, VALID | {"C2": "valida"}, m)
+    books = VALID | {"C2": "valida"}
+    ev = _tagged("S28", lambda: evaluar(sim, plan(), TIEMPOS.lam, True, at(HASTA), s, books, m))
     assert ev.criterios.f2v is Criterio.FALLA, "S28 | never partial without simulating it"
 
 
@@ -108,11 +135,14 @@ WORSE_BOOKS = [
 
 
 def _first(m: Mercado, s: Series, until: float) -> Paso:
-    return iniciar(position(), plan(), m, TIEMPOS, Q, at(until), 24, s)
+    return _tagged("S28", lambda: iniciar(position(), plan(), m, TIEMPOS, Q, at(until), 24, s))
 
 
 def _step(paso: Paso, m: Mercado, s: Series, until: float) -> Paso:
-    return avanzar(paso.vivo, position(), plan(), m, TIEMPOS, Q, at(until), 24, "r-p", s)
+    return _tagged(
+        "S28",
+        lambda: avanzar(paso.vivo, position(), plan(), m, TIEMPOS, Q, at(until), 24, "r-p", s),
+    )
 
 
 def test_a_worse_bounded_alternative_is_booked_with_one_correction() -> None:

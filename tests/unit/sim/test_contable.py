@@ -166,13 +166,21 @@ def test_a_t_k_still_without_its_mark_after_24_h_opens_an_incident() -> None:
 # F5E2A-16: the exact funding and its rounding, in the evidence -----------------------------
 
 
+def _aplicar(posicion, suceso):
+    """A funding event the code under test cannot apply fails S21, not as a bare crash."""
+    try:
+        return aplicar_suceso(posicion, suceso)
+    except (ValueError, ArithmeticError) as error:
+        raise AssertionError(f"S21 | the funding is not applied: {error!r}") from error
+
+
 def _opened(direction: int = 1):
     return run(position(direction=direction), plan(target=None), _funding_market(), 5).posicion
 
 
 def test_the_rounding_of_a_funding_payment_is_in_the_trace() -> None:
     opened = _opened()
-    applied = aplicar_suceso(opened, FundingTk("f", at(10), D("1.1E-20"), D("100")))
+    applied = _aplicar(opened, FundingTk("f", at(10), D("1.1E-20"), D("100")))
     assert len(applied.redondeos) == 1, "S7 | the rounding of the payment is in the trace"
     (trace,) = applied.redondeos
     assert (trace.reason, trace.original, trace.result) == ("funding", D("2.2E-18"), D("3E-18")), (
@@ -184,20 +192,20 @@ def test_the_rounding_of_a_funding_payment_is_in_the_trace() -> None:
 
 def test_a_receipt_rounds_toward_zero_and_one_to_zero_keeps_its_trace_without_event() -> None:
     short = _opened(direction=-1)
-    applied = aplicar_suceso(short, FundingTk("f", at(10), D("1.1E-20"), D("100")))
+    applied = _aplicar(short, FundingTk("f", at(10), D("1.1E-20"), D("100")))
     assert len(applied.redondeos) == 1, "S7 | the rounding of the receipt is in the trace"
     (trace,) = applied.redondeos
     assert (trace.original, trace.result) == (D("-2.2E-18"), D("-2E-18")), (
         "S7 | a receipt of -2.2e-18 is -2e-18"
     )
-    zero = aplicar_suceso(short, FundingTk("f", at(10), D("1E-21"), D("100")))
+    zero = _aplicar(short, FundingTk("f", at(10), D("1E-21"), D("100")))
     assert zero.eventos == () and zero.funding_cero == at(10), "S21 | 0: no event"
     assert len(zero.redondeos) == 1, "S7 | a rounding to 0 is in the trace too"
     (trace0,) = zero.redondeos
     assert (trace0.original, trace0.result) == (D("-2E-19"), D("0")), (
         "S7 | its rounding to 0 stays in the evidence"
     )
-    negative = aplicar_suceso(_opened(), FundingTk("f", at(10), D("-1.1E-20"), D("100")))
+    negative = _aplicar(_opened(), FundingTk("f", at(10), D("-1.1E-20"), D("100")))
     assert negative.redondeos[0].result == D("-2E-18"), "S7 | a negative rate pays the short"
 
 

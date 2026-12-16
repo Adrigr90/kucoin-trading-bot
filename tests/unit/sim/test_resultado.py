@@ -51,7 +51,18 @@ def series(last=None, mark=None, minutes: int = 6) -> Series:
 
 
 def judge(sim: Simulacion, pl: Plan, m: Mercado, s: Series, books=None) -> Evaluacion:
-    return evaluar(sim, pl, TIEMPOS.lam, True, at(300), s, books or VALID, m)
+    return _evaluar(sim, pl, TIEMPOS.lam, True, at(300), s, books or VALID, m)
+
+
+def _evaluar(*args, **kwargs) -> Evaluacion:
+    """What the code under test raises fails S11, not as a bare crash; the refusal some tests
+    expect (``SinClasificar``) goes through."""
+    try:
+        return evaluar(*args, **kwargs)
+    except (ValueError, StopIteration, ArithmeticError) as error:
+        if isinstance(error, SinClasificar):
+            raise
+        raise AssertionError(f"S11 | the evaluation fails: {error!r}") from error
 
 
 def stop_exit() -> tuple[Simulacion, Mercado]:
@@ -110,6 +121,11 @@ def test_a_bounded_component_is_partial_with_its_range() -> None:
     assert estado(ev.criterios) is Estado.ACOTADA, "S11 | acotada, with its range"
     funding_windows = [v for v in ev.ventanas if v.motivo == "funding"]
     assert [v.desde for v in funding_windows] == [minute(1)], "S11 | the mark of T_k"
+    failed = judge(sim, plan(), m, series(), {"C1": "invalida"})
+    assert failed.criterios.f1 is Criterio.PARCIAL, "S11 | still partial"
+    assert failed.criterios.f3 is Criterio.FALLA, "S11 | its book is not valid"
+    assert failed.rango is None, "S11 | a failure has no range: no_verificable, not acotada"
+    assert estado(failed.criterios) is Estado.NO_VERIFICABLE, "S11 | no_verificable"
 
 
 def test_f3_fails_with_a_book_not_valid_and_waits_for_its_terminal_state() -> None:
@@ -195,7 +211,7 @@ def test_an_open_position_is_provisional_and_never_final() -> None:
     sim = run(position(), plan(target=None), m, 20)
     assert provisional(sim, at(20)) == "the position is still open", "S11 | provisional"
     with rechaza("S11", SinClasificar, "provisional"):
-        evaluar(sim, plan(target=None), TIEMPOS.lam, True, at(20), series(), VALID, m)
+        _evaluar(sim, plan(target=None), TIEMPOS.lam, True, at(20), series(), VALID, m)
 
 
 def test_a_closing_is_classified_only_once_it_is_known() -> None:
@@ -203,8 +219,8 @@ def test_a_closing_is_classified_only_once_it_is_known() -> None:
     assert provisional(sim, at(22.7)) == "its closing is not known yet", "S11 | not yet"
     assert provisional(sim, at(22.8)) is None, "S11 | known: it can be classified"
     with rechaza("S11", SinClasificar, "provisional"):
-        evaluar(sim, plan(), TIEMPOS.lam, True, at(22.7), series(), VALID, m)
-    ev = evaluar(sim, plan(), TIEMPOS.lam, True, at(300), series(), VALID, m)
+        _evaluar(sim, plan(), TIEMPOS.lam, True, at(22.7), series(), VALID, m)
+    ev = _evaluar(sim, plan(), TIEMPOS.lam, True, at(300), series(), VALID, m)
     assert estado(ev.criterios) is Estado.FINAL_MODELO, "S11 | then final_modelo"
 
 

@@ -766,3 +766,57 @@ def test_a_stall_is_an_outage_never_a_healthy_connection(
         if START + timedelta(seconds=10) <= s.slot_start < START + timedelta(minutes=1, seconds=50)
     ]
     assert frozen and {s.state for s in frozen} == {SlotState.DESCONECTADO}
+
+
+# -- the feed of the simulator (F5-E3c c2, 02 §7.3.13): rule R10 -----------------------------
+
+
+def test_r10_the_feed_writes_its_batches_from_the_streams_and_retries_one_not_written(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    import psycopg
+
+    from kbot.ingest.alimento import Alta
+
+    recorder, sink, _ = setup
+    written: list[int] = []
+    failing = [True]
+    write = sink.write_feed
+
+    def flaky(lote: object) -> bool:
+        if failing[0]:
+            failing[0] = False
+            raise psycopg.OperationalError("the base is down")
+        written.append(lote.batch_id)  # type: ignore[attr-defined]
+        return write(lote)  # type: ignore[arg-type]
+
+    sink.write_feed = flaky  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t + timedelta(seconds=0.1))
+        sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
+        await beat(recorder, t + timedelta(seconds=1))  # its batch fails
+        assert sink.feed_batches == [], "R10 | a batch written while the base is down"
+        await beat(recorder, t + timedelta(seconds=2))  # the same batch, written
+        recorder.report_stall(t + timedelta(seconds=2.5), t + timedelta(seconds=9))
+        await beat(recorder, t + timedelta(seconds=10))
+
+    run(scenario())
+    assert written[0] == 1, f"R10 | the first batch {written}"
+    first = sink.feed_batches[0]
+    assert [(o.symbol, o.price) for o in first.operaciones] == [("BTC-USDT", "100.1")], (
+        f"R10 | {first.operaciones}"
+    )
+    assert [(r.interest_id, r.kind) for r in first.cobertura] == [(1, "abierta")], (
+        f"R10 | {first.cobertura}"
+    )
+    downs = [(d.market, d.cause) for b in sink.feed_batches for d in b.desconexiones]
+    assert downs == [("SPOT", "proceso_detenido"), ("FUTURES", "proceso_detenido")], (
+        f"R10 | {downs}"
+    )
+    ids = [b.batch_id for b in sink.feed_batches]
+    assert ids == list(range(1, len(ids) + 1)), f"R10 | the chain {ids}"

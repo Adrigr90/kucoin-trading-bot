@@ -39,9 +39,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
+import psycopg
 import structlog
 
 from kbot.core.clock import Clock, SystemClock
+from kbot.ingest.alimentador import Alimentador
+from kbot.ingest.alimento import Alimento
+from kbot.ingest.alimento_db import LoteAjeno
 from kbot.ingest.core import (
     MARKETS,
     RECOVERY_HORIZON,
@@ -87,6 +91,10 @@ STALL_LIMIT = timedelta(seconds=5)
 SUPERVISION_SECONDS = 1.0
 # How long a stop waits for a database call that the step it cancelled had started.
 DB_SETTLE_SECONDS = 30.0
+SECOND = timedelta(seconds=1)
+# The steps in a row whose batch of the feed is not written before the recorder stops: the
+# library holds that batch, and what arrives meanwhile, in memory (02 §7.3.8).
+FEED_RETRY_LIMIT = 60
 
 
 @dataclass
@@ -118,6 +126,9 @@ class Recorder:
         # When the stop began, if it had to cancel a running step (``_supervised_step``).
         self._stop_began: datetime | None = None
         self._db_call: asyncio.Future[Any] | None = None  # the last database call (``_db``)
+        self.alimentador: Alimentador | None = None  # the feed of the simulator (F5-E3c)
+        self._feed_failures = 0  # steps in a row whose batch was not written
+        self._clock: Clock | None = None  # set by run(); None in step-driven tests
 
     # --- start ------------------------------------------------------------------------------
 
@@ -140,6 +151,18 @@ class Recorder:
         gap_starts = await self._db(self.sink.stop_gap_starts, resume)
         core = RecorderCore(specs, started_at=now, resume=resume, gap_starts=gap_starts)
         self.core = core
+        # The feed starts at the next whole second, after what the runs before wrote (§7.3.13).
+        start = await self._db(self.sink.feed_start)
+        self.alimentador = Alimentador(
+            Alimento(
+                floor_to(now, SECOND) + SECOND,
+                ultimo_lote=start.ultimo_lote,
+                marca=start.marca,
+                abiertas=start.abiertas,
+                desconexiones=start.desconexiones,
+            )
+        )
+        self._feed_universe()
         # The two days before, and any earlier day the database shows recorded but not closed
         # (for example kept open by a candle that could no longer be recovered).
         unclosed = await self._db(self.sink.unclosed_days, day - CLOSE_LOOKBACK, day)
@@ -182,6 +205,7 @@ class Recorder:
         # leave stop exactly at midnight and the ones that enter start there (audit E2-04).
         while self._next_midnight is not None and now >= self._next_midnight:
             self._switch_day(self._next_midnight)
+        await self._feed_step(now)
         output = core.tick(now)
         if output.is_empty():
             core.written()
@@ -212,6 +236,7 @@ class Recorder:
         if tomorrow is not None and tomorrow[0] <= midnight:
             if tomorrow[0] == midnight:
                 changed = core.apply_universe(tomorrow[1], midnight)
+                self._feed_universe()
                 self.restart_streams = self.restart_streams or changed
                 log.info("universe_switched", at=midnight.isoformat(), changed=changed)
             self._tomorrow = None
@@ -533,10 +558,64 @@ class Recorder:
         await self._db(self.sink.write_universe, entries)
         specs = await self._reference(entries, listings, now)
         changed = self._require_core().apply_universe(specs, now)
+        self._feed_universe()
         self.restart_streams = self.restart_streams or changed
         log.info("universe_switched", at=now.isoformat(), changed=changed)
 
     # --- helpers ---------------------------------------------------------------------------
+
+    async def _feed_step(self, now: datetime) -> None:
+        """One batch of the feed (§7.3.4): the frontiers at ``now``, the interest of this
+        second, and the batch written in one transaction. One not written is given again
+        the next step, the same, up to ``FEED_RETRY_LIMIT`` steps in a row; then the
+        recorder stops, and the next run writes the interval lost. A batch_id of the base
+        with another hash stops it at once (``LoteAjeno``)."""
+        feeder = self.alimentador
+        if feeder is None:
+            return
+        feeder.frontera(now)
+        try:
+            altas, bajas = await self._db(self.sink.feed_interest)
+            feeder.feed.interes(altas, bajas)
+            lote = feeder.feed.lote()
+            if lote is not None:
+                await self._db(
+                    self.sink.write_feed, lote, on_success=lambda: feeder.feed.escrito(lote)
+                )
+        except LoteAjeno:
+            raise
+        except psycopg.Error as exc:
+            self._feed_failures += 1
+            log.warning(
+                "feed_batch_not_written",
+                failures=self._feed_failures,
+                error=f"{type(exc).__name__}: {exc}"[:300],
+            )
+            if self._feed_failures >= FEED_RETRY_LIMIT:
+                raise
+            return
+        self._feed_failures = 0
+
+    def _feed_universe(self) -> None:
+        if self.alimentador is not None:
+            specs = self._require_core().specs
+            self.alimentador.feed.universo((s.market, s.symbol) for s in specs)
+
+    def _on_message(self, market: str, message: dict[str, Any], at: datetime) -> None:
+        self._require_core().on_message(market, message, at)
+        if self.alimentador is not None:
+            self.alimentador.mensaje(market, message, at)
+
+    def _on_state(self, market: str, state: str, at: datetime, detail: str) -> None:
+        self._require_core().on_state(market, state, at, detail)
+        if self.alimentador is not None:
+            told = self._clock.now() if self._clock is not None else at
+            self.alimentador.estado(market, state, at, detail, max(told, at))
+
+    def _on_control(self, market: str, at: datetime) -> None:
+        self._require_core().on_alive(market, at)
+        if self.alimentador is not None:
+            self.alimentador.control(market, at)
 
     def _require_core(self) -> RecorderCore:
         if self.core is None:
@@ -591,6 +670,8 @@ class Recorder:
         seconds = (end - start).total_seconds()
         log.warning("recorder_stalled", start=start.isoformat(), seconds=round(seconds, 1))
         core.on_stall(start, end, f"Stall: did not run for {seconds:.0f} s")
+        if self.alimentador is not None:
+            self.alimentador.parada(start, end)
 
     def _check_stall(self, now: datetime) -> None:
         """Called by the watchdog every second and by every step before it closes anything,
@@ -618,6 +699,7 @@ class Recorder:
         the Spot stream ended in silence at 17:45 and nothing noticed until midnight).
         However it stops, it first records what it leaves open (``_record_stop``)."""
         clock = clock or SystemClock()
+        self._clock = clock
         self._stop_began = None
         await self.startup(clock.now())
         self._last_beat = clock.now()
@@ -633,7 +715,7 @@ class Recorder:
                     await _close_streams(streams)
                     moment = clock.now()
                     for market in MARKETS:
-                        self._require_core().on_state(
+                        self._on_state(
                             market, "disconnected", moment, "SessionRotation: universe change"
                         )
                     streams = self._open_streams(pacer)
@@ -738,10 +820,10 @@ class Recorder:
             stream = _open_stream(
                 market,
                 subscriptions,
-                on_message=lambda message, at, m=market: core.on_message(m, message, at),
-                on_state=lambda state, at, detail, m=market: core.on_state(m, state, at, detail),
+                on_message=lambda message, at, m=market: self._on_message(m, message, at),
+                on_state=lambda state, at, detail, m=market: self._on_state(m, state, at, detail),
                 # Pongs and acknowledgements are proofs of life too (RecorderCore._proven).
-                on_control=lambda _message, at, m=market: core.on_alive(m, at),
+                on_control=lambda _message, at, m=market: self._on_control(m, at),
                 pacer=pacer,
             )
             streams.append(_Stream(market, stop, asyncio.create_task(stream.run(stop))))

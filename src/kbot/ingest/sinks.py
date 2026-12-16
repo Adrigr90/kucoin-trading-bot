@@ -18,6 +18,9 @@ from typing import Any, Protocol
 
 import psycopg
 
+from kbot.ingest import alimento_db
+from kbot.ingest.alimento import Alta, Lote
+from kbot.ingest.alimento_db import Inicio
 from kbot.ingest.core import InstrumentSpec, ResumePoints, TickOutput
 from kbot.market import store
 from kbot.market.gaps import covered_until
@@ -61,6 +64,9 @@ class Sink(Protocol):
     def write_exhausted_index(self, minutes: list[tuple[IndexMinute, int]]) -> None: ...
     def day_is_closed(self, market: str, symbol: str, day: datetime) -> bool: ...
     def close_day(self, market: str, symbol: str, day: datetime) -> int: ...
+    def feed_start(self) -> Inicio: ...
+    def feed_interest(self) -> tuple[list[Alta], list[int]]: ...
+    def write_feed(self, lote: Lote) -> bool: ...
 
 
 def write_tick_to(conn: psycopg.Connection, output: TickOutput) -> list[KeptEvidence]:
@@ -152,6 +158,15 @@ class DatabaseSink:
     def close_day(self, market: str, symbol: str, day: datetime) -> int:
         return store.close_day(self.conn, market, symbol, day)
 
+    def feed_start(self) -> Inicio:
+        return alimento_db.leer_inicio(self.conn)
+
+    def feed_interest(self) -> tuple[list[Alta], list[int]]:
+        return alimento_db.leer_interes(self.conn)
+
+    def write_feed(self, lote: Lote) -> bool:
+        return alimento_db.escribir_lote(self.conn, lote)
+
 
 class MemorySink:
     """Everything in lists, for the tests. It answers like an empty database unless the
@@ -174,6 +189,10 @@ class MemorySink:
         self.late_ws_candles: list[LateWsCandle] = []
         self.late_ws_trading: list[LateWsCandle] = []
         self.late_ws_repeats: list[LateWsRepeat] = []
+        # the feed (F5-E3c): its batches, and the interest a test sets
+        self.feed_batches: list[Lote] = []
+        self.feed_altas: list[Alta] = []
+        self.feed_bajas: list[int] = []
 
     def resume_points(self, specs: Iterable[InstrumentSpec]) -> ResumePoints:
         return dict(self.resume)
@@ -376,6 +395,41 @@ class MemorySink:
         self.closed_days.append((market, symbol, day))
         return 24 * 60
 
+    def feed_start(self) -> Inicio:
+        last = self.feed_batches[-1] if self.feed_batches else None
+        answers = {(r.interest_id, r.kind) for b in self.feed_batches for r in b.cobertura}
+        abiertas = tuple(
+            a
+            for a in self.feed_altas
+            if (a.interest_id, "abierta") in answers and (a.interest_id, "cerrada") not in answers
+        )
+        last_down = {d.market: d for b in self.feed_batches for d in b.desconexiones}
+        return Inicio(
+            ultimo_lote=last.batch_id if last else 0,
+            marca=last.hasta if last else None,
+            abiertas=abiertas,
+            desconexiones=tuple(last_down.values()),
+        )
+
+    def feed_interest(self) -> tuple[list[Alta], list[int]]:
+        answers = {(r.interest_id, r.kind) for b in self.feed_batches for r in b.cobertura}
+        altas = [
+            a
+            for a in self.feed_altas
+            if (a.interest_id, "abierta") not in answers
+            and (a.interest_id, "imposible") not in answers
+        ]
+        bajas = [
+            i
+            for i in self.feed_bajas
+            if (i, "abierta") in answers and (i, "cerrada") not in answers
+        ]
+        return altas, bajas
+
+    def write_feed(self, lote: Lote) -> bool:
+        self.feed_batches.append(lote)
+        return True
+
 
 class FileSink(MemorySink):
     """JSON lines in a folder, plus counters, for a run on a PC without PostgreSQL."""
@@ -390,6 +444,15 @@ class FileSink(MemorySink):
         with (self.folder / f"{name}.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
             for row in rows:
                 fh.write(json.dumps(_plain(row), default=str, separators=(",", ":")) + "\n")
+
+    def write_feed(self, lote: Lote) -> bool:
+        super().write_feed(lote)
+        for name in ("operaciones", "marks", "libros", "pruebas", "desconexiones", "cobertura"):
+            rows = getattr(lote, name)
+            self._append(f"feed_{name}", rows)
+            self.counts[f"feed_{name}"] += len(rows)
+        self.counts["feed_lotes"] += 1
+        return True
 
     def write_universe(self, entries: list[UniverseEntry]) -> None:
         super().write_universe(entries)

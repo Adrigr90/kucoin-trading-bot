@@ -3154,8 +3154,8 @@ Desarrolla F5-E2 del alcance (`10` §4) con P-F5-1, P-F5-4, P-F5-6, P-F5-7, P-F5
 
 **Cada observación** llega con su canal, la hora que le da KuCoin ($\tau$: `P`, `M` o $T_k$), su secuencia si la tiene y **`disponible_en`**, el instante en que el sistema la tuvo (su recepción grabada). **Nunca se usa antes de `disponible_en`** (F5-A10):
 - **el libro** de 50 niveles (§3.3): `P`, `C` y los niveles [precio, cantidad] en texto exacto, con las comprobaciones de consistencia de §3.3 hechas al recibirlo;
-- **el last:** en vivo, cada operación con su `M`, su precio y su secuencia; en reproducción, la vela de 1 minuto con su estado y su evidencia (§3.4 y §3.5), que da un intervalo y no un instante;
-- **el mark:** en vivo, el valor de cada segundo del canal `mark-price`; en reproducción, la vela propia de 1 minuto, solo de minutos S1 (§3.7);
+- **el last:** en vivo, cada operación con su `M`, su precio y su secuencia; en reproducción, las mismas operaciones grabadas (§7.3), y solo donde no las hay (antes de F5-E3, fuera de la cobertura o en un hueco, §7.3.6) la vela de 1 minuto con su estado y su evidencia (§3.4 y §3.5), que da un intervalo y no un instante;
+- **el mark:** en vivo, el valor de cada segundo del canal `mark-price`; en reproducción, los mismos valores grabados (§7.3), y sin ellos la vela propia de 1 minuto, solo de minutos S1 (§3.7);
 - **el funding:** la tasa de cada $T_k$ (§6.9.6);
 - **las pruebas de vida de cada conexión** (mensajes y pongs) y sus desconexiones, con su `disponible_en`;
 - **el instrumento y las comisiones:** los metadatos verificados (§6.8) y el conjunto de parámetros aprobado, con su huella (§6.11.8).
@@ -3589,7 +3589,7 @@ Cinco tablas nuevas en `market`, de solo inserción, particionadas por día de `
 
 Y dos tablas de control: `feed_batches` (§7.3.4) y `feed_coverage` (§7.3.3).
 
-**La selección es determinista y no depende de nada que el simulador haga.** Aclarar los libros y las pruebas a uno por segundo es un supuesto del modelo, declarado: el libro admisible en $t_x$ puede ser hasta 1 s más viejo que el último que llegó, y la marca usa la última prueba del segundo. En vivo y en la reproducción se aplica a las mismas filas, así que no separa los dos.
+**La selección es determinista y no depende de nada que el simulador haga.** Aclarar los libros y las pruebas a uno por segundo es un supuesto del modelo, declarado: el libro admisible en $t_x$ es el último grabado con `recibido` $\le t_x$, que puede tener casi 2 s más que el último que llegó (uno de $S + 0{,}1$ s no se graba si llega otro en el mismo segundo, y en $t_x = S + 0{,}3$ s se usa el último del segundo anterior); y la marca usa la última prueba del segundo. **Cada fila guarda su `recibido` exacto, nunca truncado al segundo**, así que nada se usa antes de llegar. En vivo y en la reproducción se aplica a las mismas filas, así que no separa los dos.
 
 **Funding, instrumento y comisiones** ya están en la base: `funding_rates`, `instruments`, `risk_tiers` y el conjunto de parámetros (§6.11.8). F5-E3 no los cambia.
 
@@ -3602,6 +3602,7 @@ El universo vigente son 40 instrumentos (20 por mercado, §3.8): con un libro po
 - **El interés** (`market.feed_interest`, solo inserción): altas y bajas por instrumento, con su hora y su motivo (`senal`, `intencion`, `posicion`, `orden`, `reserva`). Las escribe la función `market.feed_interest_set` (SECURITY DEFINER, de `kbot_fn_owner`), que nadie puede ejecutar en F5-E3: F5-E4 la llamará al leer una señal y F5-E5 mientras haya una vida abierta. Un instrumento interesa mientras tenga un alta sin su baja.
 - **El grabador lee el interés cada segundo.** Un instrumento interesado y fuera del universo **sigue suscrito** (con sus mismos canales) aunque haya salido del universo a medianoche, y se graba entero, también en las tablas de §3.8.
 - **La cobertura** (`market.feed_coverage`, solo inserción): desde cuándo y hasta cuándo se grabó cada instrumento. **El grabador guarda en memoria los últimos 120 s** de lo que grabaría de cada instrumento del universo (la misma selección de §7.3.2). Al dar de alta uno, escribe esos 120 s y abre su cobertura en el más antiguo que tenga, nunca antes de su propio arranque o de la última reconexión de su mercado. Así, una entrada que se decide al leer la señal encuentra grabado su libro de $t_x$, aunque el grabador vea el alta hasta un segundo después.
+- **Cada alta tiene su respuesta en la cobertura:** abierta desde tal hora, o imposible con su causa (el grabador parado, el instrumento sin datos válidos). **El simulador no decide nada de un instrumento hasta ver la respuesta a su última alta**, en vivo y en la reproducción, que lee la respuesta en el lote en que se escribió. Sin eso, el vivo vería el instrumento sin cubrir y la reproducción, cubierto desde 120 s antes. La espera es parte de $q$.
 - **Al bajar el interés**, la cobertura se cierra en esa marca de lo escrito. Fuera de su cobertura un instrumento no tiene observaciones, y el simulador lo trata como un hueco (§7.3.6).
 
 #### 7.3.4 La marca de lo escrito: el vivo igual que la reproducción
@@ -3627,12 +3628,13 @@ Los lotes se escriben en orden y sin saltos: el lote siguiente nombra al anterio
 - **La marca no salta un hueco** (precisión de §7.2.3 para el vivo). Con una desconexión cuya última prueba es $a$ y su reconexión en $r$:
   - el progreso del canal de operaciones **no pasa de $a + V - L$ por las pruebas nuevas**;
   - los minutos que tocan $(a - L,\ r]$ se procesan con su vela de last terminal (§3.8), en cuanto se libera: dan un intervalo y no un instante;
-  - lo que ya se procesó de forma provisional en $(a - L,\ a + V - L]$ y la vela contradice es una observación tardía (§7.2.3), con su corrección;
+  - **la desconexión cuenta desde su `disponible_en`, como toda observación**, también en la reproducción: lo que se procesó antes con las operaciones en $(a - L,\ a + V - L]$ queda como estaba, y si la vela lo contradice, es una observación tardía (§7.2.3), con su corrección. La reproducción no usa la desconexión antes de conocerla, así que asienta lo mismo que el vivo;
   - la marca sigue con las pruebas nuevas desde el primer minuto entero después de $r$. **El motor pasa a admitir las dos fuentes en una misma posición, cada minuto con una sola** (hoy «nunca las dos», `MotorError`): las operaciones donde el minuto está entero cubierto y sin desconexión; la vela, si no. Es el único cambio de F5-E3 en el motor de F5-E2, con su prueba y sus mutantes. El mark no se recupera (§3.7): un hueco del mark con una posición de Futures abierta deja la marca congelada y la posición en suspenso (§7.2.8).
-- **La base caída:** el grabador guarda los lotes en memoria, como mucho 10 minutos. Si se pasa, descarta los lotes pendientes más antiguos y, al volver la base, escribe antes que nada un hueco `lotes_perdidos` con su intervalo. Ningún lote posterior se escribe como completo sobre lo perdido.
+- **La base caída:** el grabador guarda los lotes en memoria, como mucho 10 minutos. Si se pasa, descarta los lotes pendientes más antiguos y, al volver la base, **el primer lote que escribe nombra al último escrito y lleva el hueco `lotes_perdidos`** con el intervalo perdido: la cadena sigue sin saltos y ningún lote se escribe como completo sobre lo perdido.
 - **El bróker caído:** el alimento sigue. Al volver, procesa en orden desde su `procesado_hasta` (C25), mientras lo que necesita siga en la base (§7.3.7). Entre tanto la F4 lo ve: `stops_sin_supervisar` (§7.2.3).
 - **El grabador caído:** no hay lotes, la marca de lo escrito se para y el bróker no avanza: también `stops_sin_supervisar`. Al volver, la parada es un hueco, con su relleno por REST (§7.2.8).
 - **Un silencio** sin desconexión: el progreso avanza hasta $p + V - L$ y se queda ahí (§7.2.3); el mark congela la marca.
+- **Un canal muerto con la conexión viva** (KuCoin deja de mandar las operaciones de un instrumento y sigue con los pongs): las pruebas son de la conexión, así que la marca avanza como si no hubiera operaciones. Es el límite que ya tiene §3.8 («la prueba de vida no demuestra que haya llegado todo»), declarado. Lo destapa la vela REST del minuto: si su volumen o sus precios muestran operaciones que el alimento no tiene, la vela es una observación tardía para el simulador, con su corrección y su incidente. La comparación es nueva y la hace F5-E3 al cerrar cada minuto cubierto.
 - **Un mensaje tardío** se graba con su `recibido` y nunca antes: si su lote ya se escribió, va en el siguiente, y el simulador lo trata como observación tardía (§7.2.3).
 
 #### 7.3.7 La retención, las copias y lo que usa cada decisión

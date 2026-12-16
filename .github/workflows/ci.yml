@@ -16,7 +16,9 @@ jobs:
   phase1:
     name: Fase 1 - comprobaciones
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # 60: the three campaigns of mutants in PostgreSQL run the tests of their file once per
+    # mutant, and the feed's has two sessions at once (F5E3B-01..05)
+    timeout-minutes: 60
     env:
       KBOT_CI: "1"
     steps:

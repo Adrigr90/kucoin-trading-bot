@@ -518,7 +518,10 @@ def _versiones(
             alto = vela.alto if vela is not None else value
             bajo = vela.bajo if vela is not None else value
             alto, bajo = (value, bajo) if maximo else (alto, value)
-            released = (vela.disponible_en, vela.t_lib) if vela is not None else (end, end)
+            # Without its candle, the version is released at the end of the minute, and in a
+            # gap not before the gap is known (02 §7.3.6).
+            late = end if de_vela is None else max(end, de_vela[minute])
+            released = (vela.disponible_en, vela.t_lib) if vela is not None else (end, late)
             nueva = VelaLast(minute, alto, bajo, *released)
             if nueva != vela:
                 out.append((frozenset({nueva}), frozenset({vela}) if vela else frozenset()))

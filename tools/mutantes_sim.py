@@ -74,7 +74,13 @@ FIXED = [
     "tests/unit/sim/test_alternativas.py",
     "tests/unit/sim/test_huecos.py",
 ]
-SEARCH = ["tests/unit/sim/test_lote_propiedades.py", "tests/unit/sim/test_oraculo_motor.py"]
+HUECOS = "tests/unit/sim/test_huecos.py::"
+SEARCH = [
+    "tests/unit/sim/test_lote_propiedades.py",
+    "tests/unit/sim/test_oraculo_motor.py",
+    HUECOS + "test_the_progress_never_goes_back_and_never_skips_an_unresolved_minute",
+    HUECOS + "test_the_live_engine_goes_through_any_gap_without_undoing_what_is_settled",
+]
 
 MUTANTS = (
     Mutant(
@@ -1204,7 +1210,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "        [o for o in ops if _floor_minute(o.tau) not in de_vela],\n",
+                "        [o for o in ops if (d := de_vela.get(_floor_minute(o.tau))) is None"
+                " or o.t_lib <= d],\n",
                 "        ops,\n",
             ),
         ),
@@ -1213,6 +1220,38 @@ MUTANTS = (
         "F5-E3 las velas fuera de los minutos del hueco",
         "S30",
         (Edit(MOTOR, "        [v for v in velas if v.minuto in de_vela],\n", "        velas,\n"),),
+    ),
+    Mutant(
+        "F5-E3 lo procesado antes de d deshecho",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "(d := de_vela.get(_floor_minute(o.tau))) is None or o.t_lib <= d",
+                "_floor_minute(o.tau) not in de_vela",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la operación liberada justo en d descartada",
+        "S30",
+        (Edit(MOTOR, "is None or o.t_lib <= d],", "is None or o.t_lib < d],"),),
+    ),
+    Mutant(
+        "F5-E3 el minuto con la d de su último hueco",
+        "S30",
+        (
+            Edit(
+                MOTOR,
+                "minutes[minute] = min(minutes.get(minute, hueco.d), hueco.d)",
+                "minutes[minute] = max(minutes.get(minute, hueco.d), hueco.d)",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5-E3 la vela del hueco liberada antes de d",
+        "S30",
+        (Edit(MOTOR, "    _velas_de_hueco(mercado, L)\n", ""),),
     ),
     Mutant(
         "F5-E3 el hueco antes de conocerlo",

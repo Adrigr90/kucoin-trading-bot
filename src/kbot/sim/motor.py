@@ -239,14 +239,17 @@ def _entrada(
     return lote, libro.book_id if lote.taken > 0 else None
 
 
-def minutos_vela(mercado: Mercado, hasta: datetime, L: timedelta) -> frozenset[datetime] | None:
-    """The minutes whose last is taken from its candle (02 §7.3.6): None if every one is (a
-    replay with candles only), else those of the gaps of the event channels known by
-    ``hasta``, from the minute of ``a - L`` to that of ``r`` (to that of ``hasta`` while it
-    lasts). Each minute has a single source: there, its operations are not taken."""
+def minutos_vela(
+    mercado: Mercado, hasta: datetime, L: timedelta
+) -> dict[datetime, datetime] | None:
+    """The minutes whose last is taken from its candle (02 §7.3.6), each with the instant ``d``
+    its first gap became known: None if every one is (a replay with candles only), else those
+    of the gaps of the event channels known by ``hasta``, from the minute of ``a - L`` to that
+    of ``r`` (to that of ``hasta`` while it lasts). There, the operations released after ``d``
+    are not taken; those released by ``d`` were processed then and stay (C1)."""
     if mercado.velas and not mercado.operaciones:
         return None
-    minutes: set[datetime] = set()
+    minutes: dict[datetime, datetime] = {}
     for canal in mercado.canales:
         if not isinstance(canal, CanalSucesos):
             continue
@@ -257,26 +260,44 @@ def minutos_vela(mercado: Mercado, hasta: datetime, L: timedelta) -> frozenset[d
             last = _floor_minute(hasta) if last is None else last
             minute = first
             while minute <= last:
-                minutes.add(minute)
+                minutes[minute] = min(minutes.get(minute, hueco.d), hueco.d)
                 minute += _MINUTO
-    return frozenset(minutes)
+    return minutes
 
 
 def _floor_minute(t: datetime) -> datetime:
     return t.replace(second=0, microsecond=0)
 
 
+def _velas_de_hueco(mercado: Mercado, L: timedelta) -> None:
+    """A candle of a minute of a gap is a source only once the gap is known: the feed releases
+    it at its ``disponible_en`` or at ``d``, the later (02 §7.3.6). Released before, the live
+    engine would take at ``d`` a datum of an earlier step, which no step can receive."""
+    for canal in mercado.canales:
+        if not isinstance(canal, CanalSucesos):
+            continue
+        for hueco in canal.huecos:
+            first, last = hueco.minutos(L)
+            for v in mercado.velas:
+                inside = v.minuto >= first and (last is None or v.minuto <= last)
+                if inside and v.t_lib < hueco.d:
+                    raise MotorError("a candle of a gap is released once the gap is known")
+
+
 def fuentes(
     mercado: Mercado, hasta: datetime, L: timedelta
 ) -> tuple[list[Operacion], list[VelaLast]]:
-    """The operations and candles released by ``hasta``, each minute from one source."""
+    """The operations and candles released by ``hasta``. A minute of a gap takes its candle,
+    and its operations only if released by the instant the gap was known: what was processed
+    before is settled, and the candle comes to it as a revision (02 §7.3.6)."""
     ops = [o for o in mercado.operaciones if o.t_lib <= hasta]
     velas = [v for v in mercado.velas if v.t_lib <= hasta]
     de_vela = minutos_vela(mercado, hasta, L)
     if de_vela is None:
         return ops, velas
+    _velas_de_hueco(mercado, L)
     return (
-        [o for o in ops if _floor_minute(o.tau) not in de_vela],
+        [o for o in ops if (d := de_vela.get(_floor_minute(o.tau))) is None or o.t_lib <= d],
         [v for v in velas if v.minuto in de_vela],
     )
 

@@ -3429,6 +3429,13 @@ Así, cada transacción con sus enlaces, y cada corrección con su enlace y su c
 
 **La restauración:** `CURRENT = "0007"` y `HISTORICAL = ("0006", "0005", "0004")`, como en §5.8.6. La copia `0007` de la prueba lleva resultados, revisiones, clasificaciones y una corrección, y tras restaurar se reconcilian el ledger, el dueño de cada evento y la cadena de revisiones y de correcciones (§7.2.8).
 
+**Cómo queda en la `0007`** (código de F5-E2b, primera entrega):
+- `trading.record_result(cuenta, solicitud)` recibe `{"request": {...}, "request_sha256": ...}`, con `result_id`, `class`, `position` o `asset` y `market` en la solicitud canónica (JCS), como `ledger.post_event`; la revisión 1 de la evidencia llega después con `trading.add_evidence`, la primera que admite.
+- La evidencia se guarda como texto canónico (JCS, UTF-8): `trading.add_evidence(cuenta, resultado, revisión, texto, huella, disponible_en)` comprueba la huella de sus bytes UTF-8 y que su última `disponible_en` no es anterior a la de la revisión anterior (una igual sí se admite). Cada revisión apunta a la anterior con una clave ajena.
+- Un enlace con revisión (una `correccion`) apunta a esa revisión de la evidencia con una clave ajena: no se corrige una revisión que no existe. `trading.link_events` rechaza una `correccion` antes de mirar su dueño, así que enlazarla otra vez, también al mismo resultado, se rechaza.
+- `trading.classify_result` recalcula lo retenido exactamente como `kbot.sim.clasificador.clasificar` (el estado más grave, el mínimo de los peores extremos y la rama asentada que solo cambia a un resultado igual o peor) y exige que la clasificación recibida lo traiga igual; la misma revisión con la misma clasificación devuelve su `seq`. Cada revisión se clasifica una vez, y una revisión anterior a la última clasificada se rechaza.
+- La guarda (`tools/sql_guard.py`) admite en la `0007`, y solo en ella, quitar y volver a poner con el mismo nombre las dos `CHECK` de las listas cerradas (`events_kind_check` y `journal_template_check`); las cuatro tablas en su lista de solo inserción, de disparadores y de inserciones de las funciones; y `trading` en los ajustes de las funciones `SECURITY DEFINER`. `kbot_fn_owner` recibe `SELECT` e `INSERT` en las cuatro tablas, y nada más. `sql/historico/0006/` guarda las expectativas de una copia caliente de la cabeza 0006 (base `72eed8f`).
+
 #### 7.2.10 Pruebas, modelo de averías y mutantes (F5-A3 y F5-A4)
 
 **Casos de referencia, con su resultado exacto** (F5-A3). En cada uno se comprueban las ejecuciones, los lotes contables, la exposición económica y la conocida, y el riesgo pendiente:

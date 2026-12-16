@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -465,11 +465,14 @@ class FileSink(MemorySink):
                 fh.write(json.dumps(_plain(row), default=str, separators=(",", ":")) + "\n")
 
     def write_feed(self, lote: Lote) -> bool:
-        super().write_feed(lote)
         for name in ("operaciones", "marks", "libros", "pruebas", "desconexiones", "cobertura"):
             rows = getattr(lote, name)
             self._append(f"feed_{name}", rows)
             self.counts[f"feed_{name}"] += len(rows)
+        # Only its head, its answers and its disconnections stay in memory: the rows are in
+        # the files, and a run of hours would keep them all (the measure of 02 §7.3.8 is the
+        # recorder's, not this sink's).
+        super().write_feed(replace(lote, operaciones=(), marks=(), libros=(), pruebas=()))
         self.counts["feed_lotes"] += 1
         return True
 

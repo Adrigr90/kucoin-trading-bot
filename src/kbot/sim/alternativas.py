@@ -7,9 +7,11 @@ simulated, not assumed:
 
 * **a version that crosses the level of the order** in a discard window: an operation at that
   extreme (at the level itself, for a minute without operations), at any instant of the
-  minute, released at it or up to ``L`` later. One operation stands for all those with the
-  same signature (``_firma``), and there is one for each signature that a valid operation
-  reaches (``_representantes``, F5E2A-17);
+  minute, received at it or up to ``L`` later and released as the channels release it: the
+  first instant from its reception with ``W >= τ``, with the channels as recorded and with its
+  own reception as a proof of life of the last (``_liberaciones``). One operation stands for
+  all those with the same signature (``_firma``), and there is one for each signature that a
+  valid operation reaches (``_representantes``, F5E2A-17);
 * **a version that does not cross it** in a crossing window: the operations of that minute
   that cross it are not confirmed, and the replay goes without them;
 * **with candles,** the candle of the minute with the extreme of the other version (a candle
@@ -32,6 +34,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from kbot.sim.lote import Futuros
+from kbot.sim.marca import Canal, CanalSucesos
+from kbot.sim.marca import t_lib as _t_lib
 from kbot.sim.motor import _VENTANA, Mercado, Plan, Simulacion, simular
 from kbot.sim.orden import Suceso, orden_directo
 from kbot.sim.ordenes import (
@@ -114,13 +118,16 @@ def _umbrales(
     hasta: datetime,
 ) -> tuple[set[datetime], set[datetime]]:
     """The instants at which what the engine does with the operation of an alternative can
-    change (F5E2A-17), for its instant and for its release. The engine compares what it
+    change (F5E2A-17), for its instant and for its reception. The engine compares what it
     schedules from that operation (at its instant; from its release, the trigger, the
-    decision ``+ q`` and the attempt ``+ q + lambda``) with each instant it knows: exactly
-    (its queue, which stop and which crossing), by the minutes of each one widened by
-    ``delta`` (``orden_directo``) and within its window; and the book of an attempt changes
-    only when a book arrives, a proof of life comes or expires, or the channel disconnects.
-    Between two consecutive instants of a set nothing of that changes."""
+    decision ``+ q``, the attempt ``+ q + lambda`` and, for the target, the confirmation
+    ``+ c``) with each instant it knows: exactly (its queue, which stop and which crossing,
+    whether the line knew the position closed before the trigger), by the minutes of each one
+    widened by ``delta`` (``orden_directo``) and within its window; and the book of an attempt
+    changes only when a book arrives, a proof of life comes or expires, or the channel
+    disconnects. The release is the reception itself, ``τ + L``, or an instant fixed in the
+    class of ``τ`` (``_cortes_marca``). Between two consecutive instants of a set nothing of
+    that changes."""
     lam, c, V, delta = tiempos.lam, tiempos.c, tiempos.V, tiempos.delta
     direccion = linea.posicion.direccion
     t_x0 = plan.t_d + lam
@@ -150,16 +157,114 @@ def _umbrales(
     lo, hi = _alcance(minute, tiempos, q)
     near = (ZERO_TIME, delta, -delta, _VENTANA, -_VENTANA)
     cerca = [e for e in known if lo <= e <= hi]
+    desde_lib = (ZERO_TIME, q, q + lam, c)
     tau = {e + n for e in cerca for n in near}
-    lib = {e - s + n for e in cerca for s in (ZERO_TIME, q, q + lam) for n in near}
-    return tau, lib
+    tau |= {e - s - tiempos.L + n for e in cerca for s in desde_lib for n in near}
+    rec = {e - s + n for e in cerca for s in desde_lib for n in near}
+    marca_tau, marca_rec = _cortes_marca(minute, mercado, tiempos)
+    return tau | marca_tau, rec | marca_rec
+
+
+def _tope(tau: datetime, canales: Sequence[Canal], tiempos: Tiempos, propia: bool):
+    """The first instant with ``W >= τ`` (``kbot.sim.marca``), or None: each channel reaches
+    τ at its own instant and W at the last of them. The last, an event channel, from
+    ``τ + L`` once a proof of life ``p >= τ + L - V`` has come (with ``propia``, the reception
+    of the version is one); a periodic channel, with the first value whose ``τ`` reaches it."""
+    L, V = tiempos.L, tiempos.V
+    out: list[datetime] = []
+    for canal in canales:
+        if isinstance(canal, CanalSucesos):
+            if propia:
+                out.append(tau + L)
+                continue
+            i = bisect.bisect_left(canal.pruebas, tau + L - V)
+            if i == len(canal.pruebas):
+                return None
+            out.append(max(tau + L, canal.pruebas[i]))
+        else:
+            reach = [d for t, d in canal.valores if t >= tau]
+            if not reach:
+                return None
+            out.append(min(reach))
+    return max(out)
+
+
+def _forma(tau: datetime, canales: Sequence[Canal], tiempos: Tiempos) -> tuple:
+    """How the release depends on τ: ``τ + L``, a fixed instant, or none."""
+
+    def one(propia: bool) -> tuple:
+        t = _tope(tau, canales, tiempos, propia)
+        return ("nunca",) if t is None else ("L",) if t == tau + tiempos.L else ("fijo", t)
+
+    return (one(False), one(True))
+
+
+def _cortes_marca(
+    minute: datetime, mercado: Mercado, tiempos: Tiempos
+) -> tuple[set[datetime], set[datetime]]:
+    """Where the release by the channels changes how it depends on the instant of the
+    version and on its reception (F5E2A-17): for τ, an arrival against ``τ + L``, the first
+    proof of life of the last within V, the first periodic value that reaches τ (only where
+    the release changes, ``_forma``); for the reception, without the last, each arrival of a
+    periodic channel."""
+    canales = mercado.canales
+    if not canales:
+        return set(), set()
+    L, V = tiempos.L, tiempos.V
+    candidatos: set[datetime] = set()
+    rec: set[datetime] = set()
+    sucesos = any(isinstance(canal, CanalSucesos) for canal in canales)
+    for canal in canales:
+        llegadas = canal.llegadas()
+        candidatos |= {a - L for a in llegadas}
+        if isinstance(canal, CanalSucesos):
+            candidatos |= {a - L + V for a in llegadas}
+        else:
+            candidatos |= {t for t, _ in canal.valores}
+            if not sucesos:
+                rec |= set(llegadas)
+    tau: set[datetime] = set()
+    for x in sorted(x for x in candidatos if minute <= x < minute + MINUTE):
+        here = _forma(x, canales, tiempos)
+        if here != _forma(x - _US, canales, tiempos) or here != _forma(x + _US, canales, tiempos):
+            tau.add(x)
+    return tau, rec
+
+
+def _con_prueba(canales: Sequence[Canal], recibida: datetime) -> tuple[Canal, ...]:
+    """The channels with the reception of the version as a proof of life of the last."""
+    return tuple(
+        replace(canal, pruebas=tuple(sorted({*canal.pruebas, recibida})))
+        if isinstance(canal, CanalSucesos)
+        else canal
+        for canal in canales
+    )
+
+
+def _liberaciones(
+    tau: datetime, recibida: datetime, mercado: Mercado, tiempos: Tiempos
+) -> tuple[datetime, ...]:
+    """The releases of a version received at ``recibida`` (F5E2A-17): without channels (a
+    market of the tests), the reception itself; with them, the first instant from it with
+    ``W >= τ`` (``kbot.sim.marca.t_lib``), with the channels as recorded and with its own
+    reception as a proof of life of the last, both. One the channels never reach is not
+    released."""
+    canales = mercado.canales
+    if not canales:
+        return (recibida,)
+    L, V = tiempos.L, tiempos.V
+    out = {
+        _t_lib(tau, recibida, canales, L, V),
+        _t_lib(tau, recibida, _con_prueba(canales, recibida), L, V),
+    }
+    return tuple(sorted(r for r in out if r is not None))
 
 
 def _alcance(minute: datetime, tiempos: Tiempos, q: timedelta) -> tuple[datetime, datetime]:
     """Beyond these instants nothing compares differently with the operation of the minute:
-    what it schedules is within ``L + q + lambda`` of the minute, and the engine compares
+    what it schedules is within ``L + q + lambda + c`` of the minute, and the engine compares
     within its window, ``delta`` and a minute (``orden_directo``)."""
-    margen = _VENTANA + tiempos.delta + MINUTE + tiempos.L + q + tiempos.lam
+    margen = _VENTANA + tiempos.delta + MINUTE + tiempos.L + q + tiempos.lam + tiempos.c
     return minute - margen, minute + MINUTE + margen
 
 
@@ -226,6 +331,9 @@ def _contexto(
     sucesos |= {m.tau for m in mercado.marks}
     sucesos |= {f.t_k for f in mercado.funding} | set(mercado.tks)
     lo, hi = _alcance(minute, tiempos, q)
+    if mercado.canales:
+        # The channels can release the version at any instant up to ``hasta``.
+        hi = max(hi, hasta + (hi - minute - MINUTE))
     sucesos = {e for e in sucesos if lo <= e <= hi}
     cola = {e for e in cola if lo <= e <= hi} | sucesos | {hasta}
     inicios = {r.disponible_en for r in mercado.libros} | set(mercado.pruebas_libro)
@@ -278,9 +386,11 @@ def _como_suceso(ctx: _Contexto, x: datetime) -> tuple[object, ...]:
 def _firma(ctx: _Contexto, op: Operacion) -> tuple:
     """Everything the line does with ``op`` depends on (F5E2A-17): which stop it triggers
     and when (``disparo_stop``), which crossing of the target it is (``cruce_objetivo``),
-    the books of the first attempt and of the next one, and how the engine orders the
-    events it schedules from it with the rest. Two operations with the same signature give
-    the same line, so one of them stands for all."""
+    the books of the first attempt and of the next one, how the engine orders the events it
+    schedules from it with the rest, and, for the target, its release and its confirmation
+    against them (the stop triggers only if the line did not know the position closed by
+    then). Two operations with the same signature give the same line, so one of them stands
+    for all."""
     plan, m, tiempos, q, hasta = ctx.plan, ctx.mercado, ctx.tiempos, ctx.q, ctx.hasta
     lam, c, V = tiempos.lam, tiempos.c, tiempos.V
     direccion = ctx.linea.posicion.direccion
@@ -309,7 +419,12 @@ def _firma(ctx: _Contexto, op: Operacion) -> tuple:
         cruce_objetivo(ops, t_act, direccion, plan.objetivo) if plan.objetivo is not None else None
     )
     if cruce is op:
-        firma += ["ejecuta", _como_suceso(ctx, op.tau)]
+        firma += [
+            "ejecuta",
+            _como_suceso(ctx, op.tau),
+            _en_cola(ctx, op.t_lib),  # the release of the target
+            _en_cola(ctx, op.t_lib + c),  # its confirmation: the closing known (_disparada)
+        ]
     else:
         firma.append(cruce)
     return tuple(firma)
@@ -326,30 +441,38 @@ def _representantes(
     hasta: datetime,
 ) -> list[Operacion] | None:
     """The operations that stand for every operation of the alternative: at an instant of
-    the minute, released at it or up to ``L`` later, and known by ``hasta`` (F5E2A-17). The
-    instant and the release are cut at every instant of ``_umbrales``: in each pair of
-    classes that a valid operation reaches, its signature (``_firma``) is the same, and one
-    operation stands for each signature. None if there are more than ``_MAX_VERSIONES``: the
-    alternative is then not bounded."""
-    cortes_tau, cortes_lib = _umbrales(minute, linea, plan, mercado, tiempos, q, hasta)
+    the minute, received at it or up to ``L`` later, released as the channels release it
+    (``_liberaciones``) and known by ``hasta`` (F5E2A-17). The instant and the reception are
+    cut at every instant of ``_umbrales``: in each pair of classes that a valid operation
+    reaches, the signature (``_firma``) of each of its releases is the same. The operation of
+    a pair is received as late as the pair allows, so that its own proof of life covers
+    ``τ + L`` whenever one of the pair does (``τ + L - V`` or later; that release depends
+    then only on ``τ``). One operation stands for each signature. None if there are more than
+    ``_MAX_VERSIONES``: the alternative is then not bounded."""
+    cortes_tau, cortes_rec = _umbrales(minute, linea, plan, mercado, tiempos, q, hasta)
     last = min(minute + MINUTE - _US, hasta)
     if last < minute:
         return []
+    L = tiempos.L
     taus = _clases(minute, last, cortes_tau)
-    libs = _clases(minute, min(last + tiempos.L, hasta), cortes_lib)
+    recs = _clases(minute, min(last + L, hasta), cortes_rec)
     ctx = _contexto(minute, linea, plan, mercado, tiempos, q, hasta)
     seen: dict[tuple, Operacion] = {}
     for t_lo, t_hi in taus:
-        for r_lo, r_hi in libs:
-            # A tau in [t_lo, t_hi] whose [tau, tau + L] meets [r_lo, r_hi]
-            tau = max(t_lo, r_lo - tiempos.L)
-            if tau > min(t_hi, r_hi):
+        for d_lo, d_hi in recs:
+            # The least tau in [t_lo, t_hi] received in [d_lo, d_hi] at most L later, and its
+            # latest reception there.
+            tau = max(t_lo, d_lo - L)
+            if tau > min(t_hi, d_hi):
                 continue
-            r = max(tau, r_lo)
-            op = Operacion(tau, price, _SECUENCIA, r, r)
-            seen.setdefault(_firma(ctx, op), op)
-            if len(seen) > _MAX_VERSIONES:
-                return None
+            recibida = min(d_hi, tau + L)
+            for r in _liberaciones(tau, recibida, mercado, tiempos):
+                if r > hasta:
+                    continue  # not known yet: the line itself
+                op = Operacion(tau, price, _SECUENCIA, recibida, r)
+                seen.setdefault(_firma(ctx, op), op)
+                if len(seen) > _MAX_VERSIONES:
+                    return None
     return list(seen.values())
 
 

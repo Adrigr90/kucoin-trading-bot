@@ -12,11 +12,21 @@ from decimal import Decimal as D
 import pytest
 
 from kbot.ledger.events import Correccion
-from kbot.sim.alternativas import _contexto, _firma, _representantes, alternativas
+from kbot.sim.alternativas import (
+    _contexto,
+    _firma,
+    _liberaciones,
+    _representantes,
+    _vigentes,
+    alternativas,
+)
 from kbot.sim.clasificador import Criterio
-from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark
+from kbot.sim.marca import CanalPeriodico, CanalSucesos
+from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark, simular
 from kbot.sim.ordenes import Operacion
-from kbot.sim.resultado import Series, evaluar
+from kbot.sim.posicion import estado_residual
+from kbot.sim.resultado import Series, evaluar, rango
+from kbot.sim.tiempos import Tiempos
 from kbot.sim.ventanas import MinutoLast
 from kbot.sim.vivo import Paso, avanzar, iniciar
 from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received
@@ -210,19 +220,116 @@ SPARSE_MARKET = replace(
     pruebas_libro=(at(0), *(at(2.5 + 5 * k) for k in range(60))),
     marks=(ValorMark(at(30), D(100), at(32)), *FUNDING_MARKET.marks),
 )
+# The third review (F5E2A-17): a stop crossed at 54 s is triggered at 56. The target at 55 s
+# released at 55 is known closed before it (+20); released at 57, the stop triggers (-2).
+CONFIRM_MARKET = market([op(1, 54, "95")], [received("C1", 0), received("FRESH", 100)])
+# A mark every 70 s holds W back: a version at 10 s received at 11 is released at 70, and
+# its exit meets the book of 70 (bid 80).
+MARK_MARKET = replace(
+    market(
+        [op(1, 140, "111")],
+        [received("C1", 0), received("BAD", 70, bid="80"), received("FRESH", 200)],
+        marks=[ValorMark(at(70), D(100), at(72)), ValorMark(at(140), D(100), at(142))],
+    ),
+    canales=(
+        CanalSucesos("last", tuple(at(k) for k in range(301))),
+        CanalPeriodico("mark", ((at(0), at(0)), (at(70), at(70)), (at(140), at(140)))),
+    ),
+)
+# The last without proofs of life from 30.25 s to 90 s: received, the version is one
+# (released at tau + L, or with the mark every 5 s); without it, the proof of 30.25 s or of
+# 90 s releases it. A book at 31 s (bid 85) splits the exits released around it.
+LAST_GAP_MARKET = replace(
+    MARK_MARKET,
+    libros=(
+        received("C1", 0),
+        received("LOW", 31, bid="85"),
+        received("BAD", 70, bid="80"),
+        received("FRESH", 200),
+    ),
+    canales=(
+        CanalSucesos("last", (at(0), at(30.25), *(at(k) for k in range(90, 301)))),
+        CanalPeriodico("mark", tuple((at(k), at(k)) for k in range(0, 301, 5))),
+    ),
+)
+# The same with proofs of the books only at 0-2 s, 70 s and 200 s, and a mark at 50 s: with V
+# under L, the receptions of most versions fall in one class.
+SPARSE_LAST_MARKET = replace(
+    LAST_GAP_MARKET,
+    libros=(received("C1", 0), received("BAD", 70, bid="80"), received("FRESH", 200)),
+    pruebas_libro=(at(0), at(1), at(2), at(70), at(200)),
+    marks=(ValorMark(at(50), D(100), at(52)), *MARK_MARKET.marks),
+)
+# A mark that reaches the minute only at 250 s (its first half) and at 500 s, beyond the
+# minute and its margin: the exits of the versions come before the funding of 400 s or after
+# it. The line, without a stop, stays open: no bound.
+LATE_MARK_MARKET = replace(
+    market(
+        [],
+        [received("C1", 0), received("FRESH", 200)],
+        proofs=[at(k) for k in range(601)],
+        marks=[ValorMark(at(400), D(100), at(402))],
+        funding=[TasaFunding(at(400), D(".001"))],
+    ),
+    canales=(
+        CanalSucesos("last", tuple(at(k) for k in range(601))),
+        CanalPeriodico("mark", ((at(0), at(0)), (at(30), at(250)), (at(60), at(500)))),
+    ),
+)
 TARGET_STATE = discrepant(("96", "96"), ("100", "111"))
 STOP_STATE = discrepant(("96", "94"), ("100", "100"))
 CASES = [
-    ("objetivo", TARGET_PLAN, TARGET_MARKET, TARGET_STATE, 200, "111"),
-    ("objetivo_funding", TARGET_PLAN, TARGET_FUNDING, TARGET_STATE, 200, "111"),
-    ("stop", plan(), FUNDING_MARKET, STOP_STATE, HASTA, "94"),
-    ("stop_pruebas", plan(), SPARSE_MARKET, STOP_STATE, HASTA, "94"),
+    ("objetivo", TARGET_PLAN, TARGET_MARKET, TARGET_STATE, 200, "111", True),
+    ("objetivo_funding", TARGET_PLAN, TARGET_FUNDING, TARGET_STATE, 200, "111", True),
+    ("objetivo_confirmacion", plan(), CONFIRM_MARKET, TARGET_STATE, 200, "111", True),
+    ("stop", plan(), FUNDING_MARKET, STOP_STATE, HASTA, "94", True),
+    ("stop_pruebas", plan(), SPARSE_MARKET, STOP_STATE, HASTA, "94", True),
+    ("stop_marca", plan(), MARK_MARKET, STOP_STATE, HASTA, "94", True),
+    ("stop_last_sin_pruebas", plan(), LAST_GAP_MARKET, STOP_STATE, HASTA, "94", True),
+    ("stop_marca_tardia", plan(), LATE_MARK_MARKET, STOP_STATE, 600, "94", False),
 ]
 
 
-def _replay(pl: Plan, m: Mercado, tau: float, released: float, price: str, until: float):
-    extra = Operacion(at(tau), D(price), -1, at(released), at(released))
+def _replay(
+    pl: Plan,
+    m: Mercado,
+    tau: float,
+    released: float,
+    price: str,
+    until: float,
+    received: float | None = None,
+):
+    extra = _op(tau, released, price, received)
     return run(position(), pl, replace(m, operaciones=(*m.operaciones, extra)), until)
+
+
+def _key(sim: Simulacion, m: Mercado, until: float) -> tuple:
+    """What judging an alternative takes from a version: its result and its range, its
+    residual state, its orders, and whether it has a result and a bound."""
+    vigentes = _vigentes(m, at(until))
+    return (
+        sim.posicion.res,
+        rango(sim),
+        estado_residual(sim.posicion, vigentes),
+        tuple(sorted(sim.posicion.ordenes, key=lambda o: o.id)),
+        sim.sin_cota,
+        sim.suspenso,
+    )
+
+
+def _sample(
+    rng: random.Random, m: Mercado, until: float, tiempos: Tiempos = TIEMPOS
+) -> tuple[float, float, float] | None:
+    """A version at a random instant of the minute, received at it or up to L later, with
+    one of its releases (``_liberaciones``); None if it is not known by ``until``."""
+    tau = rng.randrange(60_000_000) / 1_000_000
+    span = tiempos.L // timedelta(microseconds=1)
+    received = tau + rng.randrange(span + 1) / 1_000_000
+    releases = _tagged("S28", lambda: _liberaciones(at(tau), at(received), m, tiempos))
+    if not releases:
+        return None
+    released = (rng.choice(releases) - at(0)).total_seconds()
+    return (tau, released, received) if released <= until else None
 
 
 def test_the_range_covers_every_instant_of_the_minute() -> None:
@@ -244,23 +351,30 @@ def test_the_range_covers_every_instant_of_the_minute() -> None:
 def test_any_operation_of_the_minute_is_in_the_range_and_its_signature_says_its_line(
     case,
 ) -> None:
-    """Operations at random instants of the minute, released at them or up to L later: each
-    line is in the range of the alternative, and two with the same signature are the same."""
-    motivo, pl, m, state, until, price = case
+    """Operations at random instants of the minute, received at them or up to L later and
+    released as the channels release them: each line is in the range of the alternative, and
+    two with the same signature give the same line, its residual state and its orders."""
+    motivo, pl, m, state, until, price, acotada = case
     base = run(position(), pl, m, until)
     a = _one(alts(base, pl, m, series({minute(0): state}), until))
-    assert a.acotada and a.mejor is not None and a.peor is not None, "S28 | bounded"
+    assert a.acotada == acotada, f"S28 | bounded: {acotada}"
+    assert not acotada or (a.mejor is not None and a.peor is not None), "S28 | its range"
     ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
     rng = random.Random(f"F5E2A-17:{motivo}")
-    lines: dict[tuple, D] = {}
+    lines: dict[tuple, tuple] = {}
     for _ in range(30):
-        tau = rng.randrange(60_000_000) / 1_000_000
-        released = tau + rng.randrange(TIEMPOS.L // timedelta(microseconds=1) + 1) / 1_000_000
-        res = _replay(pl, m, tau, released, price, until).posicion.res
-        assert a.peor <= res <= a.mejor, f"S28 | {tau}/{released}: {res} out of the range"
-        extra = Operacion(at(tau), D(price), -1, at(released), at(released))
+        sample = _sample(rng, m, until)
+        if sample is None:
+            continue
+        tau, released, received = sample
+        sim = _replay(pl, m, tau, released, price, until, received)
+        res = sim.posicion.res
+        if a.peor is not None and a.mejor is not None:
+            assert a.peor <= res <= a.mejor, f"S28 | {sample}: {res} out of the range"
+        extra = _op(tau, released, price, received)
         firma = _tagged("S28", lambda extra=extra: _firma(ctx, extra))
-        assert lines.setdefault(firma, res) == res, f"S28 | {tau}/{released}: same signature"
+        key = _key(sim, m, until)
+        assert lines.setdefault(firma, key) == key, f"S28 | {sample}: same signature"
 
 
 def _one(found):
@@ -268,16 +382,17 @@ def _one(found):
     return found[0]
 
 
-def _op(tau: float, released: float, price: str) -> Operacion:
-    return Operacion(at(tau), D(price), -1, at(released), at(released))
+def _op(tau: float, released: float, price: str, received: float | None = None) -> Operacion:
+    got = at(received if received is not None else released)
+    return Operacion(at(tau), D(price), -1, got, at(released))
 
 
 def _ctx(base: Simulacion, pl: Plan, m: Mercado, until: float):
     return _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
 
 
-def _sig(ctx, tau: float, released: float, price: str) -> tuple:
-    return _tagged("S28", lambda: _firma(ctx, _op(tau, released, price)))
+def _sig(ctx, tau: float, released: float, price: str, received: float | None = None) -> tuple:
+    return _tagged("S28", lambda: _firma(ctx, _op(tau, released, price, received)))
 
 
 def test_another_line_has_another_signature() -> None:
@@ -299,9 +414,9 @@ def test_another_line_has_another_signature() -> None:
 
 @pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
 def test_every_operation_of_the_minute_has_a_representative_with_its_signature(case) -> None:
-    """Whatever instant of the minute and release up to L later: its signature is that of
-    one of the operations simulated (F5E2A-17)."""
-    motivo, pl, m, _, until, price = case
+    """Whatever instant of the minute, reception up to L later and release by the channels:
+    its signature is that of one of the operations simulated (F5E2A-17)."""
+    motivo, pl, m, _, until, price, _ = case
     base = run(position(), pl, m, until)
     ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
     reps = _tagged(
@@ -311,10 +426,76 @@ def test_every_operation_of_the_minute_has_a_representative_with_its_signature(c
     assert reps is not None, "S28 | bounded"
     firmas = {_firma(ctx, r) for r in reps}
     rng = random.Random(f"F5E2A-17:firmas:{motivo}")
-    span = TIEMPOS.L // timedelta(microseconds=1)
     for _ in range(2000):
-        tau = rng.randrange(60_000_000) / 1_000_000
-        released = tau + rng.randrange(span + 1) / 1_000_000
-        assert _sig(ctx, tau, released, price) in firmas, (
-            f"S28 | {tau}/{released}: a signature without its representative"
+        sample = _sample(rng, m, until)
+        if sample is None:
+            continue
+        tau, released, received = sample
+        assert _sig(ctx, tau, released, price, received) in firmas, (
+            f"S28 | {sample}: a signature without its representative"
+        )
+
+
+def test_the_confirmation_of_the_target_against_the_trigger_is_in_its_signature() -> None:
+    """The third review (F5E2A-17): the target at 55 s released at 55 or at 57, against a
+    stop triggered at 56. Two lines, two signatures, and both in the range."""
+    base = run(position(), plan(), CONFIRM_MARKET, 200)
+    ctx = _ctx(base, plan(), CONFIRM_MARKET, 200)
+    known = _replay(plan(), CONFIRM_MARKET, 55, 55, "111", 200)
+    late = _replay(plan(), CONFIRM_MARKET, 55, 57, "111", 200)
+    assert known.posicion.res != late.posicion.res, "S28 | two lines"
+    assert _sig(ctx, 55, 55, "111") != _sig(ctx, 55, 57, "111"), "S28 | two signatures"
+    a = _one(alts(base, plan(), CONFIRM_MARKET, series({minute(0): TARGET_STATE}), 200))
+    both = (known.posicion.res, late.posicion.res)
+    assert a.acotada and a.peor is not None and a.mejor is not None, "S28 | bounded"
+    assert a.peor <= min(both) and max(both) <= a.mejor, f"S28 | {both} in the range"
+
+
+def test_a_version_is_released_when_the_channels_release_it() -> None:
+    """The third review (F5E2A-17): a version at 10 s received at 11 is released when the
+    mark reaches it, at 70 s, not by 12; its exit meets the book of 70, and the alternative
+    reaches it."""
+    releases = _tagged("S28", lambda: _liberaciones(at(10), at(11), MARK_MARKET, TIEMPOS))
+    assert releases == (at(70),), f"S28 | released by the mark: {releases}"
+    base = run(position(), plan(), MARK_MARKET, HASTA)
+    late = _replay(plan(), MARK_MARKET, 10, 70, "94", HASTA, received=11)
+    a = _one(alts(base, plan(), MARK_MARKET, series({minute(0): STOP_STATE})))
+    assert a.acotada and a.peor is not None, "S28 | bounded"
+    assert a.peor <= late.posicion.res, f"S28 | {late.posicion.res} in the range"
+
+
+def test_its_own_reception_is_a_proof_of_life_of_the_last() -> None:
+    """Without proofs of the last from 30 s to 90 s, a version at 40 s received at 41 is
+    released at 42 if its reception is the proof, at 90 with the channel as recorded: both
+    are covered (F5E2A-17)."""
+    releases = _tagged("S28", lambda: _liberaciones(at(40), at(41), LAST_GAP_MARKET, TIEMPOS))
+    assert releases == (at(42), at(90)), f"S28 | both releases: {releases}"
+
+
+def test_with_v_under_l_the_latest_reception_of_a_class_stands_for_it() -> None:
+    """With V under L, the reception of a version keeps the last alive at tau + L only from
+    tau + L - V: the operation of each class is received as late as the class allows, and
+    every version still has its signature among them (F5E2A-17)."""
+    tiempos = replace(TIEMPOS, V=timedelta(seconds=1))
+    m = SPARSE_LAST_MARKET
+    early = _tagged("S28", lambda: _liberaciones(at(40), at(40.5), m, tiempos))
+    late = _tagged("S28", lambda: _liberaciones(at(40), at(41.5), m, tiempos))
+    assert (early, late) == ((at(90),), (at(42), at(90))), f"S28 | {early}, {late}"
+    pl, price = plan(), D("94")
+    base = _tagged("S28", lambda: simular(position(), pl, m, tiempos, Q, at(HASTA), 24))
+    ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, tiempos, Q, at(HASTA)))
+    reps = _tagged(
+        "S28", lambda: _representantes(minute(0), price, base, pl, m, tiempos, Q, at(HASTA))
+    )
+    assert reps is not None, "S28 | bounded"
+    firmas = {_firma(ctx, r) for r in reps}
+    rng = random.Random("F5E2A-17:V<L")
+    for _ in range(2000):
+        sample = _sample(rng, m, HASTA, tiempos)
+        if sample is None:
+            continue
+        tau, released, received = sample
+        extra = _op(tau, released, "94", received)
+        assert _tagged("S28", lambda extra=extra: _firma(ctx, extra)) in firmas, (
+            f"S28 | {sample}: a signature without its representative"
         )

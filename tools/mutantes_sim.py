@@ -998,8 +998,9 @@ MUTANTS = (
         (
             Edit(
                 ALTERNATIVAS,
-                '        firma += ["ejecuta", _como_suceso(ctx, op.tau)]',
-                '        firma += ["ejecuta"]',
+                "            _como_suceso(ctx, op.tau),\n"
+                "            _en_cola(ctx, op.t_lib),  # the release of the target\n",
+                "            _en_cola(ctx, op.t_lib),  # the release of the target\n",
             ),
         ),
     ),
@@ -1009,8 +1010,98 @@ MUTANTS = (
         (
             Edit(
                 ALTERNATIVAS,
-                "for s in (ZERO_TIME, q, q + lam) for n in near}",
-                "for s in (ZERO_TIME,) for n in near}",
+                "    desde_lib = (ZERO_TIME, q, q + lam, c)\n",
+                "    desde_lib = (ZERO_TIME, c)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la versión liberada al recibirla, sin los canales",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    if not canales:\n        return (recibida,)\n",
+                "    if True:\n        return (recibida,)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 sin la recepción como prueba de vida del last",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        _t_lib(tau, recibida, _con_prueba(canales, recibida), L, V),\n",
+                "        _t_lib(tau, recibida, canales, L, V),\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la firma del objetivo sin su confirmación",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            _en_cola(ctx, op.t_lib + c),  # its confirmation: the closing known"
+                " (_disparada)\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 los cortes del instante sin la liberación en tau + L",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    tau |= {e - s - tiempos.L + n for e in cerca"
+                " for s in desde_lib for n in near}\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 sin los cortes de los canales",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    return tau | marca_tau, rec | marca_rec\n",
+                "    return tau, rec\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la liberación del last sin su prueba de vida",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            out.append(max(tau + L, canal.pruebas[i]))\n",
+                "            out.append(tau + L)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la recepción más temprana de cada clase",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            recibida = min(d_hi, tau + L)\n",
+                "            recibida = max(d_lo, tau)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 el contexto sin las liberaciones hasta el paso",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        hi = max(hi, hasta + (hi - minute - MINUTE))\n",
+                "        hi = hi\n",
             ),
         ),
     ),

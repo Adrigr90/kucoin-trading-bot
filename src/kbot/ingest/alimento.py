@@ -497,7 +497,7 @@ class Alimento:
         for row in now:  # a row behind a frontier never comes again
             key = _clave(row)
             if key is not None:
-                del self._claves[key]
+                self._claves.pop(key, None)
         self._sin_sellar = later
         self._sellado = sealed
         for row in seleccion(now):

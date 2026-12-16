@@ -219,7 +219,10 @@ def test_r2_the_same_row_again_is_taken_once_and_another_with_its_key_is_refused
     for row in clashes:
         with rechaza("R2", AlimentoError, "same key"):
             f.recibir(row)
-    f.recibir(book(BTC, 0.2, depth=50))  # another depth: another key
+    try:
+        f.recibir(book(BTC, 0.2, depth=50))
+    except AlimentoError as error:
+        raise AssertionError(f"R2 | another depth is another key: {error}") from None
     both(f, 1)
     f.interes([alta(1, BTC, 0.5), alta(2, XBT, 0.5)], [])
     lote = written(f, "R2")

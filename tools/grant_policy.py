@@ -195,11 +195,13 @@ CHECK_RESULT_EVENT = "trading.check_result_event()"
 SIM_OWNED = (RECORD_RESULT, LINK_EVENTS, ADD_EVIDENCE, CLASSIFY_RESULT, APPLY_CORRECTION)
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, CHECK_RESULT_EVENT, *SIM_OWNED)
 FUNCTION_OWNED |= {name: "migrations/versions/0007_resultados.sql" for name in SIM_OWNED}
-# What the five functions need besides what ledger.post_event needs: their four tables.
+# What the five functions need besides what ledger.post_event needs: their four tables;
+# and, as for it, the EXECUTE of their owner.
 FUNCTION_OWNER_GRANTS |= frozenset(
     {
         *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in SIM_TABLES),
         *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in SIM_TABLES),
+        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in SIM_OWNED),
     }
 )
 # Dropped by a later migration: they stay in the list above for the migration that created

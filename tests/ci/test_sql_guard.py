@@ -364,3 +364,23 @@ def test_the_rebuild_statements_are_accepted_in_the_rebuild_migration() -> None:
         " DROP TABLE market.candles;"
     )
     assert check_migration_sql(sql, REBUILD) == []
+
+
+@pytest.mark.parametrize(
+    ("where", "accepted"),
+    [
+        ("kind IN ('abierta', 'imposible')", True),
+        ("kind IN ('abierta')", False),
+        ("kind IN ('abierta', 'imposible', 'cerrada')", False),
+        ("kind = 'abierta'", False),
+        (None, False),
+    ],
+)
+def test_the_one_answer_index_of_the_feed_is_exactly_its_condition(
+    where: str | None, accepted: bool
+) -> None:
+    from tools.sql_guard import _create_feed_index
+
+    sql = "CREATE UNIQUE INDEX feed_coverage_una_respuesta ON market.feed_coverage (interest_id)"
+    stmt = pglast.parse_sql(sql + (f" WHERE {where}" if where else ""))[0].stmt
+    assert (_create_feed_index(stmt) == []) is accepted

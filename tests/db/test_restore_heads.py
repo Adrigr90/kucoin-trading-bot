@@ -9,9 +9,10 @@ copy of the current head restores with the latter. An extra privilege in the hot
 later role with other attributes or a membership, and global objects older than the hot copy
 stop the restore: no check becomes a warning.
 
-The same for head 0005 (base 2694da6, before the ledger) and head 0006 (base 72eed8f, before
-the results), and the copy of the current head carries a booked ledger: once restored, its
-reconciliation is consistent, a request sent again gives its group without a duplicate, and
+The same for head 0005 (base 2694da6, before the ledger), head 0006 (base 72eed8f, before
+the results) and head 0007 (base 30b68df, before the feed), and the copy of the current head
+carries a booked ledger: once restored, its reconciliation is consistent, a request sent
+again gives its group without a duplicate, and
 nothing is appended to a committed event (F5E1-14). It also carries results with their
 evidence, classifications and a correction: once restored, each event keeps one owner, the
 chains of revisions, of classifications and of corrections hold, and the retry of the
@@ -27,6 +28,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -43,6 +45,7 @@ from kbot.ledger.db import payload, reconciliar_cuenta, stored_events
 from kbot.restore import executor, politica, steps
 from kbot.restore.cluster import BINDIR, Cluster
 from kbot.sim.clasificador import Rama, clasificar
+from tests.db import test_alimento as alimento
 from tests.db.test_ledger import POSTINGS, book, counts
 from tests.db.test_restore import _identity, _tool
 from tests.db.test_resultados import (
@@ -63,7 +66,10 @@ REPO = Path(__file__).resolve().parents[2]
 BASE = "16ba003"
 BASE_0005 = "2694da6"
 BASE_0006 = "72eed8f"
+BASE_0007 = "30b68df"
 NOW = datetime(2026, 12, 1, 10, 40, tzinfo=UTC)
+# The hold of the feed open in the copy of the current head, closed once the copy is made.
+FEED_HOLD = uuid.UUID("5a1e0000-0000-4000-8000-000000000008")
 THEN_PORT = 5481
 
 # The hot copy of the code of then, in a process whose ``kbot`` is that code.
@@ -259,6 +265,11 @@ def then_0006(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
 
 
 @pytest.fixture(scope="module")
+def then_0007(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
+    yield from _then(tmp_path_factory, BASE_0007, "0007", 5493)
+
+
+@pytest.fixture(scope="module")
 def installed_globals(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Path:
     """The global objects that the installation leaves: those of a cluster with the roles of
     the installed code (09_elegibilidad.sh takes a copy of them right after roles.sql)."""
@@ -293,6 +304,20 @@ def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
         second = clasificar(2, FINAL, None, Rama("b2", D("-16")), first)
         fixed = correction(libro, result, 2, 1, "5")
         correct(conn, paper, result, 2, 1, payload(fixed), as_json(second, 2))
+        # 02 §7.3.7: the feed, whose control the copy carries and whose volume it leaves out.
+        conn.execute("SELECT market.feed_prepare_partitions()")
+        symbol = f"R{os.getpid()}USDTM"
+        batch = alimento.now_batch(conn)
+        when = alimento.just_before(batch)
+        batch.trades = [alimento.trade(when, 1, symbol=symbol)]
+        batch.marks = [alimento.mark(when, symbol=symbol)]
+        batch.books = [alimento.book(when, symbol=symbol)]
+        alimento.write(conn, batch)
+        alta = alimento.interest(conn, f"copia-{os.getpid()}", True, symbol)
+        batch = alimento.now_batch(conn)
+        batch.coverage = [("FUTURES", symbol, "abierta", alta, when, None, None)]
+        alimento.write(conn, batch)
+        alimento.hold_open(conn, FEED_HOLD, alta)
     copies = root / "copias"
     copies.mkdir()
     copy = local.hot_copy(
@@ -303,6 +328,8 @@ def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
         omit={},
         listing="L1",
     )
+    with psycopg.connect(f"host={pghost} dbname=kbot user=postgres", autocommit=True) as conn:
+        conn.execute("SELECT market.feed_hold_close(%s)", (FEED_HOLD,))
     made = _decrypted(identity, copy.path)
     assert _head(made) == [politica.CURRENT]
     return made
@@ -358,6 +385,28 @@ def test_a_hot_copy_of_0004_restores_with_the_global_objects_of_after_the_update
     then: Then, installed_globals: Path, tmp_path: Path
 ) -> None:
     _complete(_restore(tmp_path, 5483, then.hot, installed_globals))
+
+
+def _the_feed_control_survives(conn: psycopg.Connection) -> None:
+    """02 §7.3.7: the copy carries the control of the feed and none of its volume, a declared
+    loss; the open hold stays open, and the recorder goes on with the chain."""
+    for table in alimento.VOLUME:
+        row = conn.execute(f"SELECT count(*) FROM market.{table}").fetchone()
+        assert row is not None and row[0] == 0, f"{table} is volume, never copied"
+    for table in ("feed_batches", "feed_interest", "feed_coverage"):
+        row = conn.execute(f"SELECT count(*) FROM market.{table}").fetchone()
+        assert row is not None and row[0] > 0, f"{table} is control, always copied"
+    kinds = conn.execute(
+        "SELECT kind FROM market.feed_holds WHERE hold_id = %s", (FEED_HOLD,)
+    ).fetchall()
+    assert [k[0] for k in kinds] == ["abierta"], kinds
+    last, _ = alimento.last_batch(conn)
+    assert alimento.write(conn, alimento.now_batch(conn)) == last + 1
+
+
+def _the_head_survives(conn: psycopg.Connection) -> None:
+    _the_ledger_survives(conn)
+    _the_feed_control_survives(conn)
 
 
 def _the_ledger_survives(conn: psycopg.Connection) -> None:
@@ -443,7 +492,7 @@ def _the_results_survive(conn: psycopg.Connection) -> None:
 def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_installed(
     current_hot: Copy, installed_globals: Path, tmp_path: Path
 ) -> None:
-    _complete(_restore(tmp_path, 5484, current_hot, installed_globals, _the_ledger_survives))
+    _complete(_restore(tmp_path, 5484, current_hot, installed_globals, _the_head_survives))
 
 
 def test_a_hot_copy_of_0005_restores_with_its_own_global_objects(
@@ -468,6 +517,18 @@ def test_a_hot_copy_of_0006_restores_with_the_global_objects_installed(
     then_0006: Then, installed_globals: Path, tmp_path: Path
 ) -> None:
     _complete(_restore(tmp_path, 5498, then_0006.hot, installed_globals))
+
+
+def test_a_hot_copy_of_0007_restores_with_its_own_global_objects(
+    then_0007: Then, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5494, then_0007.hot, then_0007.globals_sql))
+
+
+def test_a_hot_copy_of_0007_restores_with_the_global_objects_installed(
+    then_0007: Then, installed_globals: Path, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5495, then_0007.hot, installed_globals))
 
 
 def test_global_objects_older_than_the_hot_copy_are_said_as_such(

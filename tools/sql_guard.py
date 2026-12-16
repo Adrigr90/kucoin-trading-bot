@@ -35,6 +35,7 @@ from pglast.enums import (
     VariableSetKind,
 )
 from pglast.parser import ParseError, parse_plpgsql_json
+from pglast.stream import RawStream
 
 from kbot.db import roles
 from tools import grant_policy
@@ -92,7 +93,10 @@ INDEX_OPTIONS = ("options", "indexspace", "indexname", "including", "without_ove
 
 # Phase 2, stage E3 (02 §3.9): the twelve market tables partitioned by UTC day, the one
 # migration that rebuilds them from 0002 and the three SECURITY DEFINER functions.
-PARTITIONED_TABLES = frozenset(name.split(".", 1)[1] for name in grant_policy.PARTITIONED_TABLES)
+PARTITIONED_TABLES = frozenset(
+    name.split(".", 1)[1]
+    for name in (*grant_policy.PARTITIONED_TABLES, *grant_policy.FEED_PARTITIONED)
+)
 REBUILD_MIGRATION = "migrations/versions/0003_particiones.sql"
 # F5-E2b (02 §7.2.9): the one migration that widens the closed lists of the ledger, the kinds
 # of event and the templates, by replacing their CHECK with the same name.
@@ -101,10 +105,36 @@ WIDENED_CHECKS = frozenset(
     {("ledger", "events", "events_kind_check"), ("ledger", "journal", "journal_template_check")}
 )
 ACCESS_EXCLUSIVE = 8  # LockStmt.mode of IN ACCESS EXCLUSIVE MODE
+# F5-E3b (02 §7.3): the one migration that creates indexes, those of the feed: the batch of
+# each row (its counts and the reader of a replay), one valid book a second (F5E3-01) and one
+# answer to each alta (F5E3B-04). The WHERE is one boolean column or, written out, the one
+# condition of the answers.
+FEED_MIGRATION = "migrations/versions/0008_alimento.sql"
+FEED_INDEXES: Mapping[tuple[str, str], tuple[tuple[str, ...], bool, str | None]] = {
+    ("feed_trades", "feed_trades_lote"): (("batch_id",), False, None),
+    ("feed_marks", "feed_marks_lote"): (("batch_id",), False, None),
+    ("feed_books", "feed_books_lote"): (("batch_id",), False, None),
+    ("feed_proofs", "feed_proofs_lote"): (("batch_id",), False, None),
+    ("feed_disconnections", "feed_disconnections_lote"): (("batch_id",), False, None),
+    ("feed_coverage", "feed_coverage_lote"): (("batch_id",), False, None),
+    ("feed_books", "feed_books_un_valido_por_segundo"): (
+        ("market", "symbol", "depth", "segundo"),
+        True,
+        "valid",
+    ),
+    ("feed_coverage", "feed_coverage_una_respuesta"): (
+        ("interest_id",),
+        True,
+        "kind IN ('abierta', 'imposible')",
+    ),
+}
+# F5-E3b (02 §7.3.4): the rows of a batch enter before the row of their batch, in the same
+# transaction, so their foreign key to it is checked at the commit.
+DEFERRED_REFERENCE = ("market", "feed_batches")
 # Functions a CHECK may call, each with a constant first argument from its set: enough to
 # align a timestamp to the UTC minute, and all immutable.
 CHECK_CALLS: Mapping[tuple[str, ...], frozenset[str]] = {
-    ("date_trunc",): frozenset({"minute", "day"}),
+    ("date_trunc",): frozenset({"second", "minute", "day"}),
     ("pg_catalog", "timezone"): frozenset({"UTC"}),
 }
 # F5-E1b: functions a CHECK may call with one plain column, immutable: the scale of an
@@ -161,6 +191,9 @@ DEFINER_INSERTS = frozenset(
         ("ledger", "closures"),
         # F5-E2b (02 §7.2.9): the results, their evidence, their events and classifications.
         *(tuple(name.split(".", 1)) for name in grant_policy.SIM_TABLES),
+        # F5-E3b (02 §7.3.3 and §7.3.7): the interest and the holds.
+        ("market", "feed_interest"),
+        ("market", "feed_holds"),
     }
 )
 # The advisory locks a SECURITY DEFINER function may take, always of transaction: exclusive,
@@ -221,6 +254,32 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
     },
     ("trading", "sim_result_events", "sim_result_events_dueno"): TriggerSpec(
         grant_policy.CHECK_RESULT_EVENT, BEFORE, INSERT, row=True
+    ),
+    # F5-E3b (02 §7.3.4): the feed is insert-only, and each batch is whole: its rows enter
+    # before its row, which counts and bounds them.
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_solo_insercion"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, UPDATE | DELETE, row=True
+        )
+        for name in grant_policy.FEED_TABLES
+    },
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_sin_vaciado"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, TRUNCATE, row=False
+        )
+        for name in grant_policy.FEED_TABLES
+    },
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_lote_abierto"): TriggerSpec(
+            grant_policy.CHECK_FEED_ROW, BEFORE, INSERT, row=True
+        )
+        for name in grant_policy.FEED_BATCH_ROWS
+    },
+    ("market", "feed_batches", "feed_batches_cierre"): TriggerSpec(
+        grant_policy.CHECK_FEED_BATCH, BEFORE, INSERT, row=True
+    ),
+    ("market", "feed_coverage", "feed_coverage_respuesta"): TriggerSpec(
+        grant_policy.CHECK_FEED_COVERAGE, BEFORE, INSERT, row=True
     ),
     ("ledger", "postings", "postings_cuenta_cerrada"): TriggerSpec(
         grant_policy.REJECT_CLOSED, BEFORE, INSERT, row=True
@@ -319,6 +378,8 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
         allowed["DropStmt"] = lambda stmt: _drop_functions(stmt, dropped)
     if source == WIDEN_MIGRATION:
         allowed["AlterTableStmt"] = _widen_check
+    if source == FEED_MIGRATION:
+        allowed["IndexStmt"] = _create_feed_index
     if source == REBUILD_MIGRATION:
         allowed |= {
             "LockStmt": _lock,
@@ -550,7 +611,10 @@ def _partition_spec(stmt: pg.CreateStmt) -> list[str]:
     """PARTITION BY RANGE of one timestamptz column, only on the tables of 02 §3.9."""
     relation, spec = stmt.relation, stmt.partspec
     if relation.schemaname != "market" or relation.relname not in PARTITIONED_TABLES:
-        return [f"only the twelve market tables of 02 §3.9 are partitioned: {relation.relname}"]
+        return [
+            "only the twelve market tables of 02 §3.9 and the four of the feed (02 §7.3.7)"
+            f" are partitioned: {relation.relname}"
+        ]
     params = spec.partParams or ()
     if (
         spec.strategy != PartitionStrategy.PARTITION_STRATEGY_RANGE
@@ -575,8 +639,64 @@ def _column(column: pg.ColumnDef) -> list[str]:
         if getattr(column, option, None)
     ]
     problems += [f"column {column.colname}: {problem}" for problem in _type(column.typeName)]
-    for constraint in column.constraints or ():
+    constraints = list(column.constraints or ())
+    deferrable = any(
+        c.contype == ConstrType.CONSTR_FOREIGN
+        and (c.pktable.schemaname, c.pktable.relname) == DEFERRED_REFERENCE
+        for c in constraints
+    )
+    for constraint in constraints:
+        if deferrable and constraint.contype in (
+            ConstrType.CONSTR_ATTR_DEFERRABLE,
+            ConstrType.CONSTR_ATTR_DEFERRED,
+        ):
+            continue  # the reference of a row of the feed to its batch (DEFERRED_REFERENCE)
         problems += [f"column {column.colname}: {problem}" for problem in _constraint(constraint)]
+    return problems
+
+
+def _create_feed_index(stmt: pg.IndexStmt) -> list[str]:
+    """One of FEED_INDEXES, exactly: its table, name, plain columns, uniqueness and WHERE (one
+    boolean column, or the condition written in FEED_INDEXES); a B-tree with no other option."""
+    relation = stmt.relation
+    expected = FEED_INDEXES.get((relation.relname, stmt.idxname or ""))
+    if relation.schemaname != "market" or expected is None:
+        return [f"index not allowed: {relation.relname}.{stmt.idxname}"]
+    columns, unique, where = expected
+    names = tuple(
+        element.name
+        for element in stmt.indexParams or ()
+        if isinstance(element, pg.IndexElem)
+        and element.name
+        and not (element.expr or element.collation or element.opclass or element.opclassopts)
+        and element.ordering == 0
+        and element.nulls_ordering == 0
+    )
+    problems = []
+    if names != columns or len(stmt.indexParams or ()) != len(columns):
+        problems.append(f"index {stmt.idxname}: columns {names} instead of {columns}")
+    if bool(stmt.unique) != unique:
+        problems.append(f"index {stmt.idxname}: unique must be {unique}")
+    clause = stmt.whereClause
+    if isinstance(clause, pg.ColumnRef) and len(clause.fields) == 1:
+        got = _string_value(clause.fields[0])
+    else:
+        got = None if clause is None else RawStream()(clause)
+    if (clause is not None or where is not None) and got != where:
+        problems.append(f"index {stmt.idxname}: WHERE must be {where}")
+    for option in (
+        "indexIncludingParams",
+        "options",
+        "tableSpace",
+        "excludeOpNames",
+        "concurrent",
+        "if_not_exists",
+        "nulls_not_distinct",
+    ):
+        if getattr(stmt, option, None):
+            problems.append(f"index {stmt.idxname}: option not allowed: {option}")
+    if stmt.accessMethod not in (None, "btree"):
+        problems.append(f"index {stmt.idxname}: only B-tree")
     return problems
 
 

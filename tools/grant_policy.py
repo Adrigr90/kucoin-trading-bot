@@ -204,6 +204,66 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in SIM_OWNED),
     }
 )
+# Phase 5, stage F5-E3b (02 §7.3): the feed of the simulator. The recorder writes it and reads
+# the interest; the archive prepares and prunes its four volume tables, partitioned by UTC day,
+# through their two functions; two trigger functions keep each batch whole; and the interest
+# and the holds have three functions of kbot_fn_owner, which nobody executes in F5-E3 (F5-E4
+# and F5-E5 grant them).
+FEED_PARTITIONED = (
+    "market.feed_trades",
+    "market.feed_marks",
+    "market.feed_books",
+    "market.feed_proofs",
+)
+FEED_WRITTEN = (
+    "market.feed_batches",
+    *FEED_PARTITIONED,
+    "market.feed_disconnections",
+    "market.feed_coverage",
+)
+FEED_INTEREST = "market.feed_interest"
+FEED_HOLDS = "market.feed_holds"
+FEED_TABLES = (*FEED_WRITTEN, FEED_INTEREST, FEED_HOLDS)
+# The rows of a batch, each checked to enter before the row of its batch.
+FEED_BATCH_ROWS = (*FEED_PARTITIONED, "market.feed_disconnections", "market.feed_coverage")
+CHECK_FEED_ROW = "market.check_feed_row()"
+CHECK_FEED_BATCH = "market.check_feed_batch()"
+CHECK_FEED_COVERAGE = "market.check_feed_coverage()"
+FEED_PREPARE = "market.feed_prepare_partitions()"
+FEED_DROP_DAY = "market.feed_drop_day(date)"
+FEED_INTEREST_SET = "market.feed_interest_set(text,text,text,text,boolean)"
+FEED_HOLD_OPEN = "market.feed_hold_open(uuid,bigint)"
+FEED_HOLD_CLOSE = "market.feed_hold_close(uuid)"
+FEED_OWNED = (FEED_INTEREST_SET, FEED_HOLD_OPEN, FEED_HOLD_CLOSE)
+DEFINER_FUNCTIONS = (
+    *DEFINER_FUNCTIONS,
+    CHECK_FEED_ROW,
+    CHECK_FEED_BATCH,
+    CHECK_FEED_COVERAGE,
+    FEED_PREPARE,
+    FEED_DROP_DAY,
+    *FEED_OWNED,
+)
+FUNCTION_OWNED |= {name: "migrations/versions/0008_alimento.sql" for name in FEED_OWNED}
+# What the three functions need: the interest and the holds, and to read the coverage and the
+# last book, proof and mark for the desde of a hold (F5E3-04); and the EXECUTE of their owner.
+FUNCTION_OWNER_GRANTS |= frozenset(
+    {
+        Grant(roles.FUNCTION_OWNER, "usage", SCHEMA, "market"),
+        *(Grant(roles.FUNCTION_OWNER, "select", TABLE, t) for t in (FEED_INTEREST, FEED_HOLDS)),
+        *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, t) for t in (FEED_INTEREST, FEED_HOLDS)),
+        *(
+            Grant(roles.FUNCTION_OWNER, "select", TABLE, table)
+            for table in (
+                "market.feed_coverage",
+                "market.feed_books",
+                "market.feed_proofs",
+                "market.feed_marks",
+            )
+        ),
+        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in FEED_OWNED),
+    }
+)
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
 DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
@@ -211,7 +271,13 @@ DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegib
 # kbot_upload only the four functions of the deletions of the bucket; kbot_backup those and
 # its two of the copies. Nobody executes the trigger function.
 ARCHIVE_EXECUTABLE = frozenset(
-    {"market.prepare_partitions()", "market.seal_day(date)", MAKE_ELIGIBLE}
+    {
+        "market.prepare_partitions()",
+        "market.seal_day(date)",
+        MAKE_ELIGIBLE,
+        FEED_PREPARE,
+        FEED_DROP_DAY,
+    }
 )
 RETIRE_EXECUTABLE = frozenset({RETIRE_DAY})
 UPLOAD_EXECUTABLE = frozenset({AUTHORIZE_DELETION, END_DELETION, PENDING_DELETIONS, HAS_INTENT})
@@ -246,6 +312,10 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_ingest", "insert", TABLE, table) for table in MARKET_TABLES),
         # It reads the seals so as not to write late evidence of a sealed day (02 §3.9).
         Grant("kbot_ingest", "select", TABLE, "market.archive_seals"),
+        # The feed of the simulator (02 §7.3, F5-E3b): it writes it and reads the interest.
+        *(Grant("kbot_ingest", "select", TABLE, table) for table in FEED_WRITTEN),
+        *(Grant("kbot_ingest", "insert", TABLE, table) for table in FEED_WRITTEN),
+        Grant("kbot_ingest", "select", TABLE, FEED_INTEREST),
         # svc-archive (02 §3.9): reads what it archives, publishes its generations, and
         # prepares and seals partitions only through its two functions.
         Grant("kbot_archive", "usage", SCHEMA, "market"),

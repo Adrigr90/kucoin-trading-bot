@@ -3,6 +3,8 @@
 It runs as kbot_archive. Each step can be repeated safely:
 
 * **prepare:** ``market.prepare_partitions()`` keeps the partitions of [today - 30, today + 14];
+  and those of the feed of the simulator, whose days older than 14 are dropped unless an open
+  hold keeps them (02 §7.3.7, F5-E3b);
 * **seal:** ``market.seal_day(day)`` for each day of [today - 30, today - 3] not sealed yet. A
   day that is not closed, or not 72 h old, is left for a later run;
 * **verify:** the daily check: archived days keep their seals and the fingerprint of
@@ -104,6 +106,48 @@ class ArchivedFile:
 def prepare(conn: psycopg.Connection) -> int:
     row = conn.execute("SELECT market.prepare_partitions()").fetchone()
     return int(row[0]) if row else 0
+
+
+# The four volume tables of the feed of the simulator (02 §7.3.7, F5-E3b): partitioned by UTC
+# day, never archived nor copied, and pruned after 14 days unless an open hold keeps them.
+FEED_VOLUME = ("feed_trades", "feed_marks", "feed_books", "feed_proofs")
+FEED_DAYS = 14
+
+
+def prepare_feed(conn: psycopg.Connection) -> int:
+    """``market.feed_prepare_partitions()``: the partitions of [today - 1, today + 14]."""
+    row = conn.execute("SELECT market.feed_prepare_partitions()").fetchone()
+    return int(row[0]) if row else 0
+
+
+def prune_feed(conn: psycopg.Connection, today: date) -> tuple[list[date], date | None]:
+    """Drops each day of the volume of the feed older than 14 days, oldest first, each in its
+    own transaction (``conn`` in autocommit). The first day an open hold keeps stops it: the
+    later ones are newer than its desde too. Returns the days dropped and the one kept."""
+    names = conn.execute(
+        "SELECT c.relname FROM pg_catalog.pg_inherits i"
+        " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
+        " JOIN pg_catalog.pg_class p ON p.oid = i.inhparent"
+        " JOIN pg_catalog.pg_namespace n ON n.oid = p.relnamespace"
+        " WHERE n.nspname = 'market' AND p.relname = ANY(%s)",
+        (list(FEED_VOLUME),),
+    ).fetchall()
+    days: set[date] = set()
+    for (name,) in names:
+        try:
+            days.add(datetime.strptime(name.rsplit("_p", 1)[1], "%Y%m%d").date())
+        except (IndexError, ValueError):
+            continue  # not a daily partition: feed_drop_day never touches it
+    dropped: list[date] = []
+    for day in sorted(d for d in days if d < today - timedelta(days=FEED_DAYS)):
+        try:
+            conn.execute("SELECT market.feed_drop_day(%s)", (day,))
+        except errors.RaiseException as error:
+            if "open hold" in str(error):
+                return dropped, day
+            raise
+        dropped.append(day)
+    return dropped, None
 
 
 def seal(conn: psycopg.Connection, today: date) -> list[date]:

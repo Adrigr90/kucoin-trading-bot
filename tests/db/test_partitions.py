@@ -134,7 +134,16 @@ def retire(connect: Connect, day: date, generation: uuid.UUID) -> tuple[int, ...
         return retirer.execute("SELECT market.retire_day(%s, %s)", (day, generation)).fetchone()
 
 
-def test_the_twelve_tables_are_partitioned_by_range_of_their_time(
+# The volume of the feed (0008, 02 §7.3.7): partitioned by day too, pruned on its own.
+FEED_KEYS = {
+    "feed_trades": "recibido",
+    "feed_marks": "recibido",
+    "feed_books": "segundo",
+    "feed_proofs": "segundo",
+}
+
+
+def test_the_twelve_tables_and_the_feed_are_partitioned_by_range_of_their_time(
     admin: psycopg.Connection,
 ) -> None:
     rows = admin.execute(
@@ -142,7 +151,8 @@ def test_the_twelve_tables_are_partitioned_by_range_of_their_time(
         " JOIN pg_class c ON c.oid = p.partrelid"
         " JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'market'"
     ).fetchall()
-    assert dict(rows) == {table: f"RANGE ({key})" for table, key in KEYS.items()}
+    expected = {**KEYS, **FEED_KEYS}
+    assert dict(rows) == {table: f"RANGE ({key})" for table, key in expected.items()}
 
 
 def test_prepare_keeps_the_recovery_range_in_utc_from_any_session(

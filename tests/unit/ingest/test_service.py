@@ -26,6 +26,7 @@ from kbot.market.last_candles import CandleState
 from kbot.market.mark_candles import Evidence, FlowState
 from tests.unit.ingest.fake_kucoin import FakeKucoin
 from tests.unit.ingest.messages import beat, book, kline, mark, rest_row, seconds, trade
+from tests.unit.sim.reglas import rechaza
 
 DAY = datetime(2026, 11, 7, tzinfo=UTC)
 MIDNIGHT = DAY + timedelta(days=1)
@@ -799,7 +800,10 @@ def test_r10_the_feed_writes_its_batches_from_the_streams_and_retries_one_not_wr
             recorder._on_state(market, "connected", t, "wss://...")
         recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t + timedelta(seconds=0.1))
         sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
-        await beat(recorder, t + timedelta(seconds=1))  # its batch fails
+        try:
+            await beat(recorder, t + timedelta(seconds=1))  # its batch fails
+        except psycopg.Error as exc:
+            raise AssertionError(f"R10 | the recorder stopped at one failure: {exc}") from exc
         assert sink.feed_batches == [], "R10 | a batch written while the base is down"
         await beat(recorder, t + timedelta(seconds=2))  # the same batch, written
         recorder.report_stall(t + timedelta(seconds=2.5), t + timedelta(seconds=9))
@@ -820,3 +824,40 @@ def test_r10_the_feed_writes_its_batches_from_the_streams_and_retries_one_not_wr
     )
     ids = [b.batch_id for b in sink.feed_batches]
     assert ids == list(range(1, len(ids) + 1)), f"R10 | the chain {ids}"
+
+
+def test_r10_the_recorder_stops_only_after_its_limit_of_batches_not_written_in_a_row(
+    setup: tuple[Recorder, MemorySink, FakeKucoin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    from kbot.ingest import service
+
+    monkeypatch.setattr(service, "FEED_RETRY_LIMIT", 3)
+    recorder, sink, _ = setup
+    down = [True]
+    write = sink.write_feed
+
+    def flaky(lote: object) -> bool:
+        if down[0]:
+            raise psycopg.OperationalError("the base is down")
+        return write(lote)  # type: ignore[arg-type]
+
+    sink.write_feed = flaky  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        for n, up in enumerate([False, False, True, False, False], 1):
+            down[0] = not up
+            try:
+                await beat(recorder, t + timedelta(seconds=n))
+            except psycopg.Error as exc:
+                raise AssertionError(f"R10 | stopped at step {n}: {exc}") from exc
+        down[0] = True
+        with rechaza("R10", psycopg.OperationalError):  # the third failure in a row
+            await beat(recorder, t + timedelta(seconds=6))
+
+    run(scenario())

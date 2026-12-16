@@ -1,0 +1,229 @@
+"""Mutation testing of the recorder's adapter to its feed (F5-E3c c2, 02 §7.3.13): it puts
+back, one at a time, the bugs of rules R7 to R10 in ``kbot.ingest.alimentador`` and in the
+feed step of ``kbot.ingest.service``, and checks that the tests catch each one by its rule.
+
+The classification and the two measures are those of ``tools/mutantes_alimento.py``:
+
+* ``fijas``: the fixed cases (``tests/unit/ingest/test_alimentador.py`` and the R10 cases of
+  ``tests/unit/ingest/test_service.py``);
+* ``azar``: the fault model (``tests/unit/ingest/test_alimentador_averias.py``),
+  ``--repeat`` times, without shrinking.
+
+Usage, from the repository root (it restores every file it touches; never while another test
+runs on the same checkout)::
+
+    python -m tools.mutantes_alimentador [--examples N] [--repeat N] [--only TEXT ...]
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from tools import mutantes_alimento as feed_tool
+from tools.mutantes_riesgo import Edit, Mutant
+
+REPO = Path(__file__).resolve().parents[1]
+ADAPTER = REPO / "src" / "kbot" / "ingest" / "alimentador.py"
+SERVICE = REPO / "src" / "kbot" / "ingest" / "service.py"
+FIXED = [
+    "tests/unit/ingest/test_alimentador.py",
+    "tests/unit/ingest/test_service.py",
+    "-k",
+    "r7 or r8 or r9 or r10",
+]
+SEARCH = ["tests/unit/ingest/test_alimentador_averias.py"]
+
+
+def _a(label: str, rule: str, old: str, new: str) -> Mutant:
+    return Mutant(label, rule, (Edit(ADAPTER, old, new),))
+
+
+def _s(label: str, rule: str, old: str, new: str) -> Mutant:
+    return Mutant(label, rule, (Edit(SERVICE, old, new),))
+
+
+MUTANTS = [
+    # R7, what each message gives
+    _a(
+        "R7 un mensaje no es prueba de vida",
+        "R7",
+        "        self._give(Prueba(market, received_at))\n        try:",
+        "        try:",
+    ),
+    _a(
+        "R7 un control no es prueba de vida",
+        "R7",
+        '        self._give(Prueba(market, as_utc(at, "at")))',
+        '        as_utc(at, "at")',
+    ),
+    _a(
+        "R7 lo que no da fila no es una anomalía",
+        "R7",
+        "            self.anomalias += 1\n            return",
+        "            return",
+    ),
+    _a(
+        "R7 una vela no da fila pero tampoco anomalía",
+        "R7",
+        "        raise _SinFila  # a candle",
+        "        return None  # a candle",
+    ),
+    _a(
+        "R7 un libro sin suscripción vale",
+        "R7",
+        "            return Libro(market, symbol, depth, received_at, False, "
+        'reason="not subscribed")',
+        "            pass",
+    ),
+    _a(
+        "R7 el mismo libro otra vez da otra fila",
+        "R7",
+        "        if last is not None and sequence == last:",
+        "        if False:",
+    ),
+    _a(
+        "R7 la secuencia mayor no avanza",
+        "R7",
+        "                greatest = snapshot.sequence",
+        "                pass",
+    ),
+    _a(
+        "R7 un libro incoherente avanza la secuencia",
+        "R7",
+        "        if snapshot.consistent:\n            if greatest",
+        "        if True:\n            if greatest",
+    ),
+    _a(
+        "R7 un libro mal formado no recuerda su secuencia",
+        "R7",
+        "            self._books[key] = (greatest, latest, sequence)\n",
+        "            pass\n",
+    ),
+    # R8, disconnections and reconnections
+    _a(
+        "R8 una caída se escribe aunque ya estuviera caída",
+        "R8",
+        "        if up is None:\n            return  # already down",
+        "        if up is None:\n            up = at  # already down",
+    ),
+    _a(
+        "R8 la caída empieza antes de conectar",
+        "R8",
+        "        began = max(at, up)",
+        "        began = at",
+    ),
+    _a(
+        "R8 la parada empieza en su inicio y no en la última prueba",
+        "R8",
+        "            began = min(start, alive) if alive is not None else start",
+        "            began = start",
+    ),
+    _a(
+        "R8 la parada no vuelve a conectar",
+        "R8",
+        "            self._open(market, end)",
+        "            self._up[market] = None",
+    ),
+    _a(
+        "R8 la parada olvida las conexiones",
+        "R8",
+        "            if self._up[market] is None:\n                continue",
+        "            if True:\n                continue",
+    ),
+    _a(
+        "R8 una reconexión no llega al alimento",
+        "R8",
+        "        self.feed.reconexion(market, at)",
+        "        pass",
+    ),
+    _a(
+        "R8 una reconexión no borra sus libros",
+        "R8",
+        "            del self._books[key]",
+        "            pass",
+    ),
+    _a(
+        "R8 conectar no cuenta como última prueba",
+        "R8",
+        "        self._alive[market] = at\n        self.feed",
+        "        self.feed",
+    ),
+    # R9, the frontier and the clock
+    _a(
+        "R9 el reloj puede volver atrás",
+        "R9",
+        "        if self._frontera is not None and now < self._frontera:",
+        "        if False:",
+    ),
+    _a(
+        "R9 una fila anterior a la frontera entra",
+        "R9",
+        "        if self._frontera is not None and row.recibido < self._frontera:",
+        "        if False:",
+    ),
+    _a(
+        "R9 la frontera de un solo mercado",
+        "R9",
+        "        for market in MARKETS:\n            self.feed.frontera(market, now)",
+        '        self.feed.frontera("SPOT", now)',
+    ),
+    # R10, the feed step of the service
+    _s(
+        "R10 da el lote por escrito antes de escribirlo",
+        "R10",
+        "                await self._db(\n"
+        "                    self.sink.write_feed, lote, "
+        "on_success=lambda: feeder.feed.escrito(lote)\n"
+        "                )",
+        "                feeder.feed.escrito(lote)\n"
+        "                await self._db(self.sink.write_feed, lote)",
+    ),
+    _s(
+        "R10 el interés no llega al alimento",
+        "R10",
+        "            feeder.feed.interes(altas, bajas)",
+        "            pass",
+    ),
+    _s(
+        "R10 se para al primer lote no escrito",
+        "R10",
+        "            if self._feed_failures >= FEED_RETRY_LIMIT:",
+        "            if True:",
+    ),
+    _s(
+        "R10 nunca se para",
+        "R10",
+        "            if self._feed_failures >= FEED_RETRY_LIMIT:",
+        "            if False:",
+    ),
+    _s(
+        "R10 la cuenta de fallos no vuelve a cero",
+        "R10",
+        "        self._feed_failures = 0\n\n    def _feed_universe",
+        "        pass\n\n    def _feed_universe",
+    ),
+    _s(
+        "R10 la parada no llega al alimento",
+        "R10",
+        "            self.alimentador.parada(start, end)",
+        "            pass",
+    ),
+    _s(
+        "R10 un control no llega al alimento",
+        "R10",
+        "            self.alimentador.control(market, at)",
+        "            pass",
+    ),
+]
+
+
+def main(argv: list[str] | None = None) -> int:
+    feed_tool.MUTANTS = MUTANTS
+    feed_tool.FIXED = FIXED
+    feed_tool.SEARCH = SEARCH
+    feed_tool.__doc__ = __doc__
+    return feed_tool.main(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

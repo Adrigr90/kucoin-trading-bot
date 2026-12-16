@@ -431,6 +431,9 @@ class MemorySink:
         return True
 
 
+FEED_ALL_AFTER = timedelta(seconds=30)
+
+
 class FileSink(MemorySink):
     """JSON lines in a folder, plus counters, for a run on a PC without PostgreSQL."""
 
@@ -439,13 +442,19 @@ class FileSink(MemorySink):
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
         self.counts: Counter[str] = Counter()
-        # To measure the feed (02 §7.3.8): an alta of every instrument of the universe at the
-        # first read of the interest, so that the whole universe is covered.
+        # To measure the feed (02 §7.3.8): an alta of every instrument of the universe once
+        # its streams have run FEED_ALL_AFTER, so that the whole universe is covered. One at
+        # the first read finds an empty ring and is answered imposible (§7.3.3).
         self._feed_all = feed_all
+        self._feed_all_at: datetime | None = None
 
     def feed_interest(self) -> tuple[list[Alta], list[int]]:
         if self._feed_all and not self.feed_altas:
             at = datetime.now(UTC)
+            if self._feed_all_at is None:
+                self._feed_all_at = at + FEED_ALL_AFTER
+            if at < self._feed_all_at:
+                return super().feed_interest()
             members = [e for e in self.universe if e.in_universe]
             self.feed_altas = [Alta(i, e.market, e.symbol, at) for i, e in enumerate(members, 1)]
         return super().feed_interest()

@@ -13,10 +13,13 @@ import pytest
 
 from kbot.ledger.events import Correccion
 from kbot.sim.alternativas import (
+    MINUTE,
+    _clases,
     _contexto,
     _firma,
     _liberaciones,
     _representantes,
+    _umbrales,
     _vigentes,
     alternativas,
 )
@@ -238,9 +241,11 @@ MARK_MARKET = replace(
 )
 # The last without proofs of life from 30.25 s to 90 s: received, the version is one
 # (released at tau + L, or with the mark every 5 s); without it, the proof of 30.25 s or of
-# 90 s releases it. A book at 31 s (bid 85) splits the exits released around it.
+# 90 s releases it. A book at 31 s (bid 85) splits the exits released around it, and a mark
+# at 31 s the releases.
 LAST_GAP_MARKET = replace(
     MARK_MARKET,
+    marks=(ValorMark(at(31), D(100), at(33)), *MARK_MARKET.marks),
     libros=(
         received("C1", 0),
         received("LOW", 31, bid="85"),
@@ -445,6 +450,13 @@ def test_the_confirmation_of_the_target_against_the_trigger_is_in_its_signature(
     late = _replay(plan(), CONFIRM_MARKET, 55, 57, "111", 200)
     assert known.posicion.res != late.posicion.res, "S28 | two lines"
     assert _sig(ctx, 55, 55, "111") != _sig(ctx, 55, 57, "111"), "S28 | two signatures"
+    # Released before the trigger both, confirmed before it (55.4 + c) or after it (55.8 + c).
+    before = _replay(plan(), CONFIRM_MARKET, 55, 55.4, "111", 200)
+    after = _replay(plan(), CONFIRM_MARKET, 55, 55.8, "111", 200)
+    assert before.posicion.res != after.posicion.res, "S28 | the confirmation, two lines"
+    assert _sig(ctx, 55, 55.4, "111") != _sig(ctx, 55, 55.8, "111"), (
+        "S28 | the confirmation, two signatures"
+    )
     a = _one(alts(base, plan(), CONFIRM_MARKET, series({minute(0): TARGET_STATE}), 200))
     both = (known.posicion.res, late.posicion.res)
     assert a.acotada and a.peor is not None and a.mejor is not None, "S28 | bounded"
@@ -499,3 +511,52 @@ def test_with_v_under_l_the_latest_reception_of_a_class_stands_for_it() -> None:
         assert _tagged("S28", lambda extra=extra: _firma(ctx, extra)) in firmas, (
             f"S28 | {sample}: a signature without its representative"
         )
+
+
+V_UNDER_L = replace(TIEMPOS, V=timedelta(seconds=1))
+CHANNELS = [
+    ("marca", MARK_MARKET, TIEMPOS, HASTA),
+    ("last_sin_pruebas", LAST_GAP_MARKET, TIEMPOS, HASTA),
+    ("marca_tardia", LATE_MARK_MARKET, TIEMPOS, 600),
+    ("v_bajo_l", SPARSE_LAST_MARKET, V_UNDER_L, HASTA),
+]
+
+
+@pytest.mark.parametrize("case", CHANNELS, ids=[c[0] for c in CHANNELS])
+def test_in_each_class_of_the_instant_the_release_keeps_its_form(case) -> None:
+    """Received L after its instant, a version is released at that instant plus L or at a
+    fixed instant, the same in each class of the instant (``_umbrales``, F5E2A-17)."""
+    _, m, tiempos, until = case
+    pl = plan()
+    base = _tagged("S28", lambda: simular(position(), pl, m, tiempos, Q, at(until), 24))
+    cortes, _ = _tagged("S28", lambda: _umbrales(minute(0), base, pl, m, tiempos, Q, at(until)))
+    taus = _clases(minute(0), minute(0) + MINUTE - timedelta(microseconds=1), cortes)
+
+    def form(tau):
+        got = _tagged("S28", lambda: _liberaciones(tau, tau + tiempos.L, m, tiempos))
+        return tuple("L" if r == tau + tiempos.L else r for r in got)
+
+    rng = random.Random(f"F5E2A-17:forma:{case[0]}")
+    for _ in range(2000):
+        tau = minute(0) + timedelta(microseconds=rng.randrange(60_000_000))
+        lo, _ = next(c for c in taus if c[0] <= tau <= c[1])
+        assert form(tau) == form(lo), f"S28 | {tau}: {form(tau)}, its class {form(lo)}"
+
+
+def test_the_operation_of_each_pair_is_received_as_late_as_the_pair_allows() -> None:
+    """With V under L, its own proof of life covers tau + L only from tau + L - V: each
+    operation simulated is received L after its instant or at the end of its class of
+    reception (F5E2A-17)."""
+    m, tiempos, pl = SPARSE_LAST_MARKET, V_UNDER_L, plan()
+    base = _tagged("S28", lambda: simular(position(), pl, m, tiempos, Q, at(HASTA), 24))
+    _, cortes = _tagged("S28", lambda: _umbrales(minute(0), base, pl, m, tiempos, Q, at(HASTA)))
+    last = minute(0) + MINUTE - timedelta(microseconds=1)
+    recs = _clases(minute(0), last + tiempos.L, cortes)
+    reps = _tagged(
+        "S28", lambda: _representantes(minute(0), D("94"), base, pl, m, tiempos, Q, at(HASTA))
+    )
+    assert reps, "S28 | bounded"
+    for op_ in reps:
+        got = op_.disponible_en
+        end = next(hi for lo, hi in recs if lo <= got <= hi)
+        assert got in (op_.tau + tiempos.L, end), f"S28 | {op_}: received before the end"

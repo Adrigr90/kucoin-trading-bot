@@ -3408,6 +3408,8 @@ Así, un objetivo largo necesita el máximo para su cruce y el mínimo para desc
 
 #### 7.2.9 En PostgreSQL (F5-E2b, migración `0007`; F5E2-10, F5E2-11, F5E2-12 y F5E2-15)
 
+**El código de F5-E2b, APROBADO en `f8777ea`** (tercera revisión del código; F5E2B-01 a F5E2B-05 resueltos).
+
 **Tablas,** todas solo de inserción (un disparador rechaza `UPDATE`, `DELETE` y `TRUNCATE`, también para su dueño):
 - **`trading.sim_results`:** `result_id` (UUID, lo da quien llama), `paper_account_id`, la clase (`posicion` o `residual`, F5E2-17), `position_id` (solo en una de posición) o `asset` (solo en una residual), el mercado (Spot o Futures; Spot en una residual), la solicitud canónica y su SHA-256. Únicos: `result_id`; (`result_id`, `paper_account_id`), para las claves compuestas; (`paper_account_id`, `position_id`): **una posición, un resultado**; y (`paper_account_id`, `asset`) entre las residuales: una por activo. Un alta repetida con otro UUID da `conflicto_idempotencia`.
 - **`trading.sim_result_events`:** de qué resultado es cada evento contable, correcciones incluidas: (`result_id`, `event_id`), la revisión que aplica cada corrección, y claves ajenas compuestas (`result_id`, `paper_account_id`) a `trading.sim_results` y (`event_id`, `paper_account_id`) a `ledger.events`. **Único: `event_id`**: cada evento tiene un solo dueño, así que ningún efecto se cuenta ni se corrige dos veces (F5E2-15). Un disparador exige que la posición del evento (`position_id`) sea la del resultado (en una residual, que el evento sea una `venta_polvo` de su activo, sin posición), y que una `correccion` lleve en su solicitud ese resultado y esa revisión. Único también (`result_id`, revisión) para las correcciones, así que ninguna revisión se corrige dos veces.

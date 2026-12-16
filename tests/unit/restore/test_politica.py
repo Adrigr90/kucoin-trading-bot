@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parents[3]
 SNAPSHOT = REPO / "sql" / "historico" / "0004"
 BASE = "16ba003"
 # Each older head with the commit where it was the last one.
-BASES = {"0004": "16ba003", "0005": "2694da6", "0006": "72eed8f"}
+BASES = {"0004": "16ba003", "0005": "2694da6", "0006": "72eed8f", "0007": "30b68df"}
 
 
 def _git(*args: str) -> bytes:
@@ -138,7 +138,7 @@ def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
         {"versiones": {"alembic": []}},
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
-        {"versiones": {"alembic": ["0008"]}},
+        {"versiones": {"alembic": ["0009"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )

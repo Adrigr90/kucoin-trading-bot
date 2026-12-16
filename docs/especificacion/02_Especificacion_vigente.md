@@ -3685,6 +3685,35 @@ Un lote con la frontera parada (el núcleo retrasado) repite `hasta` sin filas o
 - Medir $q$, $\lambda$, $c$ y calibrar $V$: F5-E6.
 - Ningún canal nuevo de KuCoin ni ninguna conexión privada.
 
+#### 7.3.12 Cómo queda en la base (F5-E3b, migración `0008`) [código en revisión; la 7.3.11 es la del motor, F5-E3a]
+
+- **Las tablas.** El volumen son 4 tablas con particiones diarias: `market.feed_trades` y `market.feed_marks` por `recibido`, y `market.feed_books` y `market.feed_proofs` por `segundo`. El control son 5 tablas pequeñas: `feed_batches`, `feed_disconnections`, `feed_interest`, `feed_coverage` y `feed_holds`. Las 9 son solo de inserción y no se pueden vaciar (`ledger.forbid_change`).
+- **El lote (§7.3.4).** Se escribe en una sola transacción: primero las filas, con su `batch_id` (una clave foránea diferida a `feed_batches`), y al final la fila del lote. Dos disparadores lo hacen cumplir:
+  - `market.check_feed_row` rechaza una fila de un lote ya escrito;
+  - `market.check_feed_batch` comprueba la cadena (el anterior es `batch_id − 1`, por `CHECK`; la marca no retrocede; lo perdido empieza en la marca anterior o después), que cada recuento sea el de su tabla, y que ninguna fila sea de la marca o posterior (en la cobertura: `desde` antes de la marca y `hasta` no después).
+
+  Sin la fila del lote, la transacción falla al confirmar por la clave diferida y no queda nada. La marca va en segundos enteros (`CHECK`).
+- **La selección (F5E3-01).** Un índice único parcial deja un solo libro válido por segundo, instrumento y profundidad. Un libro no válido va sin niveles, y uno válido con todos (`CHECK`). Cada conexión tiene una sola prueba de vida por segundo (clave primaria).
+- **El interés y la cobertura (§7.3.3).**
+  - `market.feed_interest_set(mercado, símbolo, motivo, dueño, alta)` es idempotente (cerrojo 9312): la misma alta dos veces da la primera, y la misma baja también; una baja sin alta se rechaza.
+  - `market.check_feed_coverage` exige que la respuesta sea de un alta de su instrumento y que haya una sola (abierta o imposible). El cierre solo se acepta para una abierta ya dada de baja.
+- **La retención (§7.3.7, F5E3-04).** `market.feed_hold_open(retención, alta)` exige la respuesta abierta. Su `desde` es el más antiguo de cuatro instantes:
+  - el `desde` de esa respuesta;
+  - el último libro de cada profundidad del instrumento (el menor de ellos);
+  - la última prueba de vida de su conexión;
+  - en Futures, el último mark.
+
+  Es idempotente con el mismo interés y rechaza otro. `market.feed_hold_close` la cierra una vez.
+- **Las particiones y la poda (§7.3.7).** `market.feed_prepare_partitions()` crea los días de hoy − 1 a hoy + 14. `market.feed_drop_day(día)` rechaza un día de los 14 últimos o un día que retiene una retención abierta, comprueba que cada tabla sea la partición esperada de ese día, y la separa y la borra. El archivador (`kbot.archive`) prepara y poda en su paso diario: del día más antiguo al más nuevo, y para en el primero retenido.
+- **Las copias.** El volumen nunca va a la copia caliente (`modo: fuera`, origen `alimento`). Tras restaurar, el control está y el volumen, vacío: es una pérdida declarada. Una retención abierta sigue abierta, y el grabador sigue la cadena. La restauración acepta la cabeza `0008` y las anteriores, de la `0004` a la `0007`.
+- **Los permisos.**
+  - `kbot_ingest` puede leer y escribir en las 7 tablas que escribe, y leer el interés.
+  - `kbot_archive` ejecuta la preparación y la poda.
+  - En F5-E3 nadie ejecuta las tres funciones del interés y la retención, cuyo dueño es `kbot_fn_owner`. Las darán F5-E4 y F5-E5.
+- **Pruebas y mutantes.**
+  - `tests/db/test_alimento.py` (reglas A1 a A6) y la cabeza actual en `tests/db/test_restore_heads.py`, con el alimento dentro de la copia.
+  - `tools/mutantes_alimento_db.py`: 26 mutantes (A01 a A26) de las funciones y los disparadores, medidos en la CI después de las pruebas.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.

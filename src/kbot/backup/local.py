@@ -343,6 +343,7 @@ def table_fingerprints(
     of an excluded day (E4c-2) are ``excluido``: their data stay out of the dump, and
     their rows and fingerprint are those of the copy of the day, which must exist."""
     excluded = excluded or set()
+    feed = set(archiver.FEED_VOLUME)
     relations = conn.execute(
         _over_user_schemas(
             "SELECT n.nspname, c.relname, p.relname"
@@ -357,6 +358,11 @@ def table_fingerprints(
     described: dict[str, archiver.Table] = {}
     for schema, name, parent in relations:
         qualified = f"{schema}.{name}"
+        if schema == "market" and parent in feed:
+            # The volume of the feed never enters the copy (02 §7.3.7): its data stay out of
+            # the dump, and after a restore there is no volume, a declared loss.
+            tables[qualified] = {"modo": "fuera", "origen": "alimento"}
+            continue
         day = None
         if schema == "market" and parent in archiver.TABLES and name.startswith(f"{parent}_p"):
             try:
@@ -857,7 +863,7 @@ def _database_copy_in_run(
                     *(
                         f"--exclude-table-data={qualified}"
                         for qualified, table in sorted(tables.items())
-                        if table["modo"] == "excluido"
+                        if table["modo"] in ("excluido", "fuera")
                     ),
                     f"--file={plain}",
                     f"--dbname={dsn}",

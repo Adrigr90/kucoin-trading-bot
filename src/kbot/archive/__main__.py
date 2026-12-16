@@ -159,6 +159,11 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.step == "prepare":
         with connect() as conn:
             print(f"partitions created: {archiver.prepare(conn)}")
+            print(f"partitions of the feed created: {archiver.prepare_feed(conn)}")
+            dropped, kept = archiver.prune_feed(conn, datetime.now(UTC).date())
+        print("days of the feed dropped:", ", ".join(d.isoformat() for d in dropped) or "none")
+        if kept is not None:
+            print("day of the feed kept by an open hold:", kept.isoformat())
     elif arguments.step == "seal":
         with connect() as conn:
             sealed = archiver.seal(conn, datetime.now(UTC).date())

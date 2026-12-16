@@ -14,16 +14,21 @@ import pytest
 from kbot.ledger.events import Correccion
 from kbot.sim.alternativas import (
     MINUTE,
+    _actua,
     _clases,
     _contexto,
     _firma,
+    _juzgar,
     _liberaciones,
     _representantes,
     _umbrales,
     _vigentes,
     alternativas,
+    con_supuestos,
 )
 from kbot.sim.clasificador import Criterio
+from kbot.sim.libros import LibroRecibido
+from kbot.sim.lote import Libro, Nivel
 from kbot.sim.marca import CanalPeriodico, CanalSucesos
 from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark, simular
 from kbot.sim.ordenes import Operacion
@@ -308,17 +313,23 @@ def _replay(
     return run(position(), pl, replace(m, operaciones=(*m.operaciones, extra)), until)
 
 
-def _key(sim: Simulacion, m: Mercado, until: float) -> tuple:
-    """What judging an alternative takes from a version: its result and its range, its
-    residual state, its orders, and whether it has a result and a bound."""
+def _key(sim: Simulacion, m: Mercado, until: float, extra: Operacion) -> tuple:
+    """What two operations with the same signature share (F5E2A-20): the result, the range,
+    the bound and the result pending, whether the position closes and whether the operation
+    acts itself; and the residual state (with the memories and the live orders while open),
+    unless the operation acts itself and the position stays open: then it keeps the
+    instants of the operation, and the version has no bound."""
     vigentes = _vigentes(m, at(until))
+    own = _tagged("S28", lambda: _actua(sim, frozenset({extra})))
+    open_own = own and not sim.posicion.cerrada
     return (
         sim.posicion.res,
         rango(sim),
-        estado_residual(sim.posicion, vigentes),
-        tuple(sorted(sim.posicion.ordenes, key=lambda o: o.id)),
         sim.sin_cota,
         sim.suspenso,
+        sim.posicion.cerrada,
+        own,
+        None if open_own else estado_residual(sim.posicion, vigentes),
     )
 
 
@@ -378,7 +389,7 @@ def test_any_operation_of_the_minute_is_in_the_range_and_its_signature_says_its_
             assert a.peor <= res <= a.mejor, f"S28 | {sample}: {res} out of the range"
         extra = _op(tau, released, price, received)
         firma = _tagged("S28", lambda extra=extra: _firma(ctx, extra))
-        key = _key(sim, m, until)
+        key = _key(sim, m, until, extra)
         assert lines.setdefault(firma, key) == key, f"S28 | {sample}: same signature"
 
 
@@ -449,6 +460,8 @@ def test_the_confirmation_of_the_target_against_the_trigger_is_in_its_signature(
     known = _replay(plan(), CONFIRM_MARKET, 55, 55, "111", 200)
     late = _replay(plan(), CONFIRM_MARKET, 55, 57, "111", 200)
     assert known.posicion.res != late.posicion.res, "S28 | two lines"
+    own = frozenset({_op(55, 55, "111")})
+    assert _tagged("S28", lambda: _actua(known, own)), "S28 | the target of its own executes"
     assert _sig(ctx, 55, 55, "111") != _sig(ctx, 55, 57, "111"), "S28 | two signatures"
     # Released before the trigger both, confirmed before it (55.4 + c) or after it (55.8 + c).
     before = _replay(plan(), CONFIRM_MARKET, 55, 55.4, "111", 200)
@@ -560,3 +573,62 @@ def test_the_operation_of_each_pair_is_received_as_late_as_the_pair_allows() -> 
         got = op_.disponible_en
         end = next(hi for lo, hi in recs if lo <= got <= hi)
         assert got in (op_.tau + tiempos.L, end), f"S28 | {op_}: received before the end"
+
+
+# The fourth review (F5E2A-20): two contracts, a book with one at the bid and none after it.
+PARTIAL_MARKET = market(
+    [],
+    [LibroRecibido(Libro("PART", (Nivel(D(99), D(1)),), (Nivel(D(100), D(50)),)), at(0), True)],
+)
+NO_TARGET = plan(target=None)
+
+
+def test_a_partial_exit_of_its_own_keeps_its_instants_and_has_no_bound() -> None:
+    """The stop crossed at 20 s and released at 22, or at 21 and released at 23: one
+    signature, one contract still open, each with its own trigger and its own order since
+    its attempt; the same result, and no bound (F5E2A-20)."""
+    m, until = PARTIAL_MARKET, 100
+    base = run(position(), NO_TARGET, m, until)
+    ctx = _ctx(base, NO_TARGET, m, until)
+    one = _replay(NO_TARGET, m, 20, 22, "94", until)
+    two = _replay(NO_TARGET, m, 21, 23, "94", until)
+    assert _sig(ctx, 20, 22, "94") == _sig(ctx, 21, 23, "94"), "S28 | one signature"
+    assert not one.posicion.cerrada and not two.posicion.cerrada, "S28 | a contract open"
+    vigentes = _vigentes(m, at(until))
+    assert estado_residual(one.posicion, vigentes) != estado_residual(two.posicion, vigentes), (
+        "S28 | each keeps its own instants"
+    )
+    assert _key(one, m, until, _op(20, 22, "94")) == _key(two, m, until, _op(21, 23, "94")), (
+        "S28 | what the signature keeps"
+    )
+    a = _one(alts(base, NO_TARGET, m, series({minute(0): STOP_STATE}), until))
+    assert not a.acotada, "S28 | no bound"
+
+
+def test_a_version_of_its_own_left_open_has_no_bound_even_with_the_residual_of_the_line() -> None:
+    """The line exits half with the stop crossed at 20 s and released at 22; a version at
+    the same instants triggers it first (its sequence) and leaves the same residual state.
+    Its operation acts itself and the position stays open: no bound (F5E2A-20)."""
+    m, until = replace(PARTIAL_MARKET, operaciones=(op(1, 20, "94"),)), 100
+    base = run(position(), NO_TARGET, m, until)
+    version = frozenset({_op(20, 22, "94")})
+    alt = run(position(), NO_TARGET, con_supuestos(m, version, frozenset()), until)
+    vigentes = _vigentes(m, at(until))
+    assert _tagged("S28", lambda: _actua(alt, version)), "S28 | its operation triggers"
+    assert not alt.posicion.cerrada, "S28 | a contract open"
+    assert estado_residual(alt.posicion, vigentes) == estado_residual(base.posicion, vigentes), (
+        "S28 | the residual state of the line"
+    )
+    found = _tagged(
+        "S28",
+        lambda: _juzgar(
+            minute(0),
+            "stop",
+            base,
+            [(version, frozenset())],
+            vigentes,
+            lambda mk: _run(position(), NO_TARGET, mk, until),
+            m,
+        ),
+    )
+    assert not found.acotada, "S28 | no bound"

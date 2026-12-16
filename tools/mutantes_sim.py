@@ -1094,6 +1094,40 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        "F5E2A-20 una versión propia abierta, acotada",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        if not alt.posicion.cerrada and _actua(alt, supuestos):\n",
+                "        if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-20 el disparo propio sin actuar",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    if isinstance(sim.disparo, Disparo) and sim.disparo.operacion in ops:\n"
+                "        return True\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-20 el objetivo propio sin actuar",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                '    return any(ids & set(a.suceso.split("+")) for a in sim.asentados)\n',
+                "    return False\n",
+            ),
+        ),
+    ),
+    Mutant(
         "F5E2A-19 el libro de la entrada, el primero del consumo",
         "S11",
         (

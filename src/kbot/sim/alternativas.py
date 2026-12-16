@@ -19,8 +19,9 @@ simulated, not assumed:
 
 An alternative whose versions change nothing is bounded with a degenerate range. Otherwise it
 is bounded if the line and every version have a result and the same complete residual state
-(§7.2.6): its best and its worst are those of its versions, and the range of the result takes
-the best of the line and of each alternative (``kbot.sim.resultado.rango``). Without a bound:
+(§7.2.6), and no version whose operation acts itself leaves the position open (F5E2A-20):
+its best and its worst are those of its versions, and the range of the result takes the best
+of the line and of each alternative (``kbot.sim.resultado.rango``). Without a bound:
 ``falla`` and the account blocked (``kbot.sim.vivo``). If a version is worse than the line,
 it is the one booked: the live mode moves the line to it with one correction.
 """
@@ -39,6 +40,7 @@ from kbot.sim.marca import t_lib as _t_lib
 from kbot.sim.motor import _VENTANA, Mercado, Plan, Simulacion, simular
 from kbot.sim.orden import Suceso, orden_directo
 from kbot.sim.ordenes import (
+    Disparo,
     Operacion,
     VelaLast,
     cruce_objetivo,
@@ -389,8 +391,13 @@ def _firma(ctx: _Contexto, op: Operacion) -> tuple:
     the books of the first attempt and of the next one, how the engine orders the events it
     schedules from it with the rest, and, for the target, its release and its confirmation
     against them (the stop triggers only if the line did not know the position closed by
-    then). Two operations with the same signature give the same line, so one of them stands
-    for all."""
+    then). Two operations with the same signature give the same result, the same range and
+    the same bound, and the same residual state while the position closes or the operation
+    does not act itself. The instants of an operation that triggers the stop or executes the
+    target (the memory of the trigger, the orders since its attempt) are not in its
+    signature: while the position stays open they stay in its residual state, and they
+    differ from one operation to another (F5E2A-20). Such a version has no bound
+    (``_juzgar``), so one operation stands for all."""
     plan, m, tiempos, q, hasta = ctx.plan, ctx.mercado, ctx.tiempos, ctx.q, ctx.hasta
     lam, c, V = tiempos.lam, tiempos.c, tiempos.V
     direccion = ctx.linea.posicion.direccion
@@ -599,6 +606,18 @@ def alternativas(
     return tuple(out)
 
 
+def _actua(sim: Simulacion, supuestos: frozenset[Supuesto]) -> bool:
+    """Whether an operation of the version acts itself in its line: it triggers the stop, or
+    it is the crossing of the target that executes."""
+    ops = {s for s in supuestos if isinstance(s, Operacion)}
+    if not ops:
+        return False
+    if isinstance(sim.disparo, Disparo) and sim.disparo.operacion in ops:
+        return True
+    ids = {f"objetivo:op:{o.secuencia}" for o in ops}
+    return any(ids & set(a.suceso.split("+")) for a in sim.asentados)
+
+
 def _juzgar(
     minute: datetime,
     motivo: str,
@@ -620,6 +639,10 @@ def _juzgar(
         alt = replay(con_supuestos(mercado, supuestos, descartados))
         if alt.suspenso is not None or alt.sin_cota:
             return Alternativa(minute, motivo, False)  # a version without a result
+        if not alt.posicion.cerrada and _actua(alt, supuestos):
+            # Its residual state keeps the instants of its own operation, which the other
+            # operations of its signature do not share (F5E2A-20).
+            return Alternativa(minute, motivo, False)
         if estado_residual(alt.posicion, vigentes) != base:
             return Alternativa(minute, motivo, False)
         lines.append((alt, supuestos, descartados))

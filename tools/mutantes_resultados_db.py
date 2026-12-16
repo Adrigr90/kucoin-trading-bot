@@ -166,7 +166,7 @@ MUTANTS = (
         "el reintento de una corrección con otra petición",
         "R1",
         APPLY_CORRECTION,
-        "        IF v_existing_sha256 IS DISTINCT FROM p_event ->> 'request_sha256' THEN",
+        "        IF v_existing_sha256 IS DISTINCT FROM v_request THEN",
         "        IF false THEN",
     ),
     Mutant(

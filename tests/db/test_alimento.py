@@ -442,7 +442,7 @@ def test_each_alta_has_one_answer(admin: psycopg.Connection, ingest: psycopg.Con
     accepted("A3", "the answer of an alta", lambda: write(ingest, b))
     b = now_batch(ingest)
     b.coverage = [("FUTURES", "XBTUSDTM", "abierta", alta, just_before(b), None, None)]
-    refused("A3", "a second answer to the alta", lambda: write(ingest, b), "duplicate key")
+    refused("A3", "a second answer to the alta", lambda: write(ingest, b), "its answer")
     b = now_batch(ingest)
     b.coverage = [("FUTURES", "XBTUSDTM", "imposible", alta, None, None, "grabador_parado")]
     refused("A3", "an impossible one after the open one", lambda: write(ingest, b), "its answer")
@@ -699,11 +699,14 @@ def test_the_feed_is_insert_only(admin: psycopg.Connection, ingest: psycopg.Conn
         "DELETE FROM market.feed_batches WHERE batch_id = %s",
     ):
         refused("A6", statement, lambda s=statement: admin.execute(s, (batch_id,)), "insert-only")
+    # CASCADE: a table referenced by a foreign key is refused before its triggers otherwise.
     for table in (*VOLUME, *CONTROL):
         refused(
-            "A6", f"TRUNCATE {table}", lambda t=table: admin.execute(f"TRUNCATE market.{t}"),
+            "A6",
+            f"TRUNCATE {table}",
+            lambda t=table: admin.execute(f"TRUNCATE market.{t} CASCADE"),
             "insert-only",
-        )  # fmt: skip
+        )
 
 
 def test_who_writes_and_executes(connect: Connect) -> None:

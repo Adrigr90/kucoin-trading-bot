@@ -121,7 +121,7 @@
   },
   {
     "signature": "market.feed_hold_close(uuid)",
-    "owner": "kbot_owner",
+    "owner": "kbot_fn_owner",
     "config": [
       "search_path=market, pg_temp",
       "TimeZone=UTC",
@@ -131,7 +131,7 @@
   },
   {
     "signature": "market.feed_hold_open(uuid,bigint)",
-    "owner": "kbot_owner",
+    "owner": "kbot_fn_owner",
     "config": [
       "search_path=market, pg_temp",
       "TimeZone=UTC",
@@ -141,7 +141,7 @@
   },
   {
     "signature": "market.feed_interest_set(text,text,text,text,boolean)",
-    "owner": "kbot_owner",
+    "owner": "kbot_fn_owner",
     "config": [
       "search_path=market, pg_temp",
       "TimeZone=UTC",

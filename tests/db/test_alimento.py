@@ -646,6 +646,7 @@ def test_a_hold_takes_the_oldest_dependency(
     b.marks = [mark(just_before(b, 20_000), symbol=symbol)]
     b.proofs = [proof(just_before(b))]
     write(ingest, b)
+    after(b.hasta)  # every row of b before the cut of the alta
     alta = interest(admin, f"senal-{uuid.uuid4()}", True, symbol)
     hold = uuid.uuid4()
     refused("A4", "a hold before the answer", lambda: hold_open(admin, hold, alta), "coverage")

@@ -128,7 +128,13 @@ CREATE TABLE trading.sim_classifications (
     CHECK ((range_best IS NULL) = (range_worst IS NULL)),
     CHECK (range_worst IS NULL OR range_worst <= range_best),
     CHECK (range_worst IS NULL OR branch_res = range_worst),
-    CHECK (state <> 'acotada' OR range_best IS NOT NULL)
+    CHECK (state <> 'acotada' OR range_best IS NOT NULL),
+    -- F5E2B-05: only finite amounts (numeric admits NaN and the infinities; a NULL passes).
+    CONSTRAINT sim_classifications_finitas CHECK (
+        range_best NOT IN ('NaN', 'Infinity', '-Infinity') AND range_worst NOT IN ('NaN', 'Infinity', '-Infinity')
+        AND branch_res NOT IN ('NaN', 'Infinity', '-Infinity') AND retained_worst NOT IN ('NaN', 'Infinity', '-Infinity')
+        AND retained_branch_res NOT IN ('NaN', 'Infinity', '-Infinity')
+    )
 );
 
 -- Insert-only (§7.2.9): UPDATE, DELETE and TRUNCATE fail, also for the owner of the tables.
@@ -556,6 +562,10 @@ BEGIN
         RAISE EXCEPTION 'trading.classify_result: a malformed range';
     END IF;
     v_branch_res := (c -> 'branch' ->> 'res')::numeric;
+    -- F5E2B-05: every amount is finite; what is retained comes from them and the last row.
+    IF v_branch_res IN ('NaN', 'Infinity', '-Infinity') OR v_best IN ('NaN', 'Infinity', '-Infinity') OR v_worst IN ('NaN', 'Infinity', '-Infinity') THEN
+        RAISE EXCEPTION 'trading.classify_result: an amount that is not finite';
+    END IF;
 
     -- What is retained (§7.2.7): the worst state, the worst extreme, and the settled branch
     -- changes only to a result equal or worse (F5E2A-05).

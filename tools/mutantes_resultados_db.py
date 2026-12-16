@@ -226,6 +226,14 @@ MUTANTS = (
         "        IF jsonb_array_length(c -> 'range') <> 2\n",
         "        IF jsonb_array_length(c -> 'range') < 2\n",
     ),
+    Mutant(
+        "R20",
+        "un importe no finito en la clasificación",
+        "R4",
+        CLASSIFY_RESULT,
+        "    IF v_branch_res IN ('NaN', 'Infinity', '-Infinity') OR v_best IN",
+        "    IF false AND v_branch_res IN ('NaN', 'Infinity', '-Infinity') OR false AND v_best IN",
+    ),
 )
 
 

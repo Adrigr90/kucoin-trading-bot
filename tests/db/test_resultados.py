@@ -695,3 +695,48 @@ def test_a_range_is_null_or_a_whole_pair(admin: psycopg.Connection) -> None:
             because="a malformed range",
         )
     accepted("R4", "the whole pair", lambda: classify(admin, paper, result, 2, bounded))
+
+
+def test_every_amount_is_finite(admin: psycopg.Connection) -> None:
+    """F5E2B-05: numeric admits NaN and the infinities, and NaN compares as the greatest."""
+    _, paper, result = booked_position(admin)
+    add_evidence(admin, paper, result, 2)
+    first = clasificar(1, FINAL, None, Rama("b1", D("-11")), None)
+    bounded = as_json(clasificar(2, PARTIAL, (D("1"), D("-1")), Rama("b2", D("-1")), first), 2)
+    final = as_json(clasificar(2, FINAL, None, Rama("b2", D("-12")), first), 2)
+    before = rows(admin, "sim_classifications", result)
+    for bad in ("NaN", "Infinity", "-Infinity"):
+        for what, shape, because in (
+            ("the best end", dict(bounded, range=[bad, "-1"]), "not finite"),
+            ("the worst end", dict(bounded, range=["1", bad]), "not finite"),
+            ("the branch", dict(final, branch={"id": "b2", "res": bad}), "not finite"),
+            ("the retained branch", dict(final, retained_branch={"id": "b2", "res": bad}), ""),
+            ("the retained worst", dict(bounded, retained_worst=bad), ""),
+        ):
+            refused(
+                "R4",
+                f"{bad} in {what}",
+                lambda s=shape: classify(admin, paper, result, 2, s),
+                because=because,
+            )
+    check("R4", rows(admin, "sim_classifications", result) == before, "a row was left")
+    # The table refuses them by itself, whoever inserts.
+    first_row = admin.execute(
+        "SELECT * FROM trading.sim_classifications WHERE result_id = %s AND seq = 1", (result,)
+    )
+    names = [d.name for d in first_row.description or ()]
+    row = dict(zip(names, first_row.fetchone() or (), strict=True))
+    del row["recorded_at"]
+    row.update(seq=2, previous_seq=1, revision=2, branch_res=D("NaN"))
+    columns = ", ".join(row)
+    marks = ", ".join(["%s"] * len(row))
+    refused(
+        "R4",
+        "a NaN inserted directly",
+        lambda: admin.execute(
+            f"INSERT INTO trading.sim_classifications ({columns}) VALUES ({marks})",
+            [Jsonb(v) if isinstance(v, dict) else v for v in row.values()],
+        ),
+        because='violates check constraint "sim_classifications_finitas"',
+    )
+    accepted("R4", "the finite pair", lambda: classify(admin, paper, result, 2, bounded))

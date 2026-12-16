@@ -4,12 +4,18 @@ account blocked until evidence bounds them, and the worse one booked with one co
 
 from __future__ import annotations
 
+import random
+from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal as D
 
+import pytest
+
 from kbot.ledger.events import Correccion
-from kbot.sim.alternativas import alternativas
+from kbot.sim.alternativas import _contexto, _firma, _representantes, alternativas
 from kbot.sim.clasificador import Criterio
-from kbot.sim.motor import Mercado, Plan, Simulacion
+from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark
+from kbot.sim.ordenes import Operacion
 from kbot.sim.resultado import Series, evaluar
 from kbot.sim.ventanas import MinutoLast
 from kbot.sim.vivo import Paso, avanzar, iniciar
@@ -177,3 +183,133 @@ def test_the_block_ends_when_the_evidence_removes_the_alternative() -> None:
     assert two.vivo.bloqueada, "S28 | still without its evidence"
     three = _step(two, m, series(), 220)
     assert not three.vivo.bloqueada and three.revision is None, "S28 | the evidence arrives"
+
+
+# F5E2A-17: an entry decided at 40 leaves the target active at 40.9; a crossing at 50 gives
+# +20. A stop crossed late in the minute meets the funding of 01:15 in its component.
+TARGET_PLAN = replace(plan(), t_d=at(40))
+TARGET_MARKET = market(
+    [op(1, 80, "95")], [received("C1", 0), received("C2", 81, bid="94.5"), received("FRESH", 100)]
+)
+FUNDING_MARKET = market(
+    [op(1, 140, "111")],
+    [received("C1", 0), received("FRESH", 200)],
+    marks=[ValorMark(at(75), D(100), at(77))],
+    funding=[TasaFunding(at(75), D(".001"))],
+)
+# The same with the funding of a T_k just after the minute (the order of the target with it
+# changes at 59 s), and with proofs of life every 5 s from 2.5 s and a mark at 30 s (no other
+# cut near the change of minute of the attempt, nor near the mark).
+TARGET_FUNDING = replace(
+    TARGET_MARKET,
+    marks=(ValorMark(at(62), D(100), at(64)),),
+    funding=(TasaFunding(at(62), D(".001")),),
+)
+SPARSE_MARKET = replace(
+    FUNDING_MARKET,
+    pruebas_libro=(at(0), *(at(2.5 + 5 * k) for k in range(60))),
+    marks=(ValorMark(at(30), D(100), at(32)), *FUNDING_MARKET.marks),
+)
+TARGET_STATE = discrepant(("96", "96"), ("100", "111"))
+STOP_STATE = discrepant(("96", "94"), ("100", "100"))
+CASES = [
+    ("objetivo", TARGET_PLAN, TARGET_MARKET, TARGET_STATE, 200, "111"),
+    ("objetivo_funding", TARGET_PLAN, TARGET_FUNDING, TARGET_STATE, 200, "111"),
+    ("stop", plan(), FUNDING_MARKET, STOP_STATE, HASTA, "94"),
+    ("stop_pruebas", plan(), SPARSE_MARKET, STOP_STATE, HASTA, "94"),
+]
+
+
+def _replay(pl: Plan, m: Mercado, tau: float, released: float, price: str, until: float):
+    extra = Operacion(at(tau), D(price), -1, at(released), at(released))
+    return run(position(), pl, replace(m, operaciones=(*m.operaciones, extra)), until)
+
+
+def test_the_range_covers_every_instant_of_the_minute() -> None:
+    """The target after its activation, and the stop with another order against the funding:
+    both outside the single instant that stood for the minute before (F5E2A-17)."""
+    base = run(position(), TARGET_PLAN, TARGET_MARKET, 200)
+    (a,) = alts(base, TARGET_PLAN, TARGET_MARKET, series({minute(0): TARGET_STATE}), 200)
+    later = _replay(TARGET_PLAN, TARGET_MARKET, 50, 50, "111", 200)
+    assert later.posicion.res == D(20), "S28 | a crossing after the activation"
+    assert a.acotada and a.mejor is not None and a.mejor >= D(20), "S28 | it is in the range"
+    base = run(position(), plan(), FUNDING_MARKET, HASTA)
+    (a,) = alts(base, plan(), FUNDING_MARKET, series({minute(0): STOP_STATE}))
+    late = _replay(plan(), FUNDING_MARKET, 59.9, 59.9, "94", HASTA)
+    assert late.posicion.res == D("-2.2"), "S28 | a stop that meets the funding"
+    assert a.acotada and a.peor is not None and a.peor <= D("-2.2"), "S28 | it is in the range"
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
+def test_any_operation_of_the_minute_is_in_the_range_and_its_signature_says_its_line(
+    case,
+) -> None:
+    """Operations at random instants of the minute, released at them or up to L later: each
+    line is in the range of the alternative, and two with the same signature are the same."""
+    motivo, pl, m, state, until, price = case
+    base = run(position(), pl, m, until)
+    (a,) = alts(base, pl, m, series({minute(0): state}), until)
+    assert a.acotada and a.mejor is not None and a.peor is not None, "S28 | bounded"
+    ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
+    rng = random.Random(f"F5E2A-17:{motivo}")
+    lines: dict[tuple, D] = {}
+    for _ in range(30):
+        tau = rng.randrange(60_000_000) / 1_000_000
+        released = tau + rng.randrange(TIEMPOS.L // timedelta(microseconds=1) + 1) / 1_000_000
+        res = _replay(pl, m, tau, released, price, until).posicion.res
+        assert a.peor <= res <= a.mejor, f"S28 | {tau}/{released}: {res} out of the range"
+        extra = Operacion(at(tau), D(price), -1, at(released), at(released))
+        firma = _tagged("S28", lambda extra=extra: _firma(ctx, extra))
+        assert lines.setdefault(firma, res) == res, f"S28 | {tau}/{released}: same signature"
+
+
+def _op(tau: float, released: float, price: str) -> Operacion:
+    return Operacion(at(tau), D(price), -1, at(released), at(released))
+
+
+def _ctx(base: Simulacion, pl: Plan, m: Mercado, until: float):
+    return _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
+
+
+def _sig(ctx, tau: float, released: float, price: str) -> tuple:
+    return _tagged("S28", lambda: _firma(ctx, _op(tau, released, price)))
+
+
+def test_another_line_has_another_signature() -> None:
+    """The target before or after the change of minute against the funding of 01:02, and the
+    attempt of the stop before or after 59 s against the funding of 01:15 (F5E2A-17)."""
+    for pl, m, until, price, one, two in (
+        (TARGET_PLAN, TARGET_FUNDING, 200, "111", 45, 59.5),
+        (plan(), SPARSE_MARKET, HASTA, "94", 58.6, 58.8),
+    ):
+        base = run(position(), pl, m, until)
+        ctx = _ctx(base, pl, m, until)
+        a = _replay(pl, m, one, one, price, until).posicion.res
+        b = _replay(pl, m, two, two, price, until).posicion.res
+        assert a != b, f"S28 | {one} and {two} give two lines"
+        assert _sig(ctx, one, one, price) != _sig(ctx, two, two, price), (
+            f"S28 | {one} and {two}: two signatures"
+        )
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
+def test_every_operation_of_the_minute_has_a_representative_with_its_signature(case) -> None:
+    """Whatever instant of the minute and release up to L later: its signature is that of
+    one of the operations simulated (F5E2A-17)."""
+    motivo, pl, m, _, until, price = case
+    base = run(position(), pl, m, until)
+    ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
+    reps = _tagged(
+        "S28",
+        lambda: _representantes(minute(0), D(price), base, pl, m, TIEMPOS, Q, at(until)),
+    )
+    assert reps is not None, "S28 | bounded"
+    firmas = {_firma(ctx, r) for r in reps}
+    rng = random.Random(f"F5E2A-17:firmas:{motivo}")
+    span = TIEMPOS.L // timedelta(microseconds=1)
+    for _ in range(2000):
+        tau = rng.randrange(60_000_000) / 1_000_000
+        released = tau + rng.randrange(span + 1) / 1_000_000
+        assert _sig(ctx, tau, released, price) in firmas, (
+            f"S28 | {tau}/{released}: a signature without its representative"
+        )

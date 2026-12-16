@@ -3,12 +3,15 @@ position, F1, F2-V, F2-M, F3 and the range."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_UP, localcontext
 from decimal import Decimal as D
 from types import SimpleNamespace
 
 from kbot.sim.clasificador import Criterio, Estado, estado
+from kbot.sim.libros import LibroRecibido
+from kbot.sim.lote import Libro, Nivel
 from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark
 from kbot.sim.resultado import (
     Evaluacion,
@@ -135,6 +138,23 @@ def test_f3_fails_with_a_book_not_valid_and_waits_for_its_terminal_state() -> No
     assert bad.criterios.f3 is Criterio.FALLA, "S11 | a book not valid fails F3"
     with rechaza("S11", SinClasificar, "terminal"):
         judge(sim, plan(), m, series(), {"C1": "valida", "C2": None})
+
+
+def test_f3_judges_the_book_of_the_entry_not_what_was_consumed_before() -> None:
+    """F5E2A-19: the consumption of the position carries what came before its entry, so the
+    book of the entry is the one it executed against, with one level or several."""
+    before = {("OLD", "ask", D("99")): D("1")}
+    levels = Libro(
+        "C1", (Nivel(D("99"), D("50")),), (Nivel(D("100"), D("3")), Nivel(D("101"), D("50")))
+    )
+    for books in (None, [LibroRecibido(levels, at(0), True)]):
+        sim = run(replace(position(), consumo=before), plan(), market([op(1, 140, "111")], books))
+        assert sim.entrada is not None and sim.entrada.taken > 0
+        assert sim.libros[0] == "C1" and "OLD" not in sim.libros, "S11 | the book of the entry"
+        valid = {book: "valida" for book in sim.libros} | {"OLD": "valida"}
+        assert f3(sim, valid | {"C1": "invalida"}) is Criterio.FALLA, "S11 | its book fails F3"
+        with rechaza("S11", SinClasificar, "terminal"):
+            f3(sim, valid | {"C1": None})
 
 
 def test_a_cancelled_entry_has_no_windows() -> None:

@@ -202,12 +202,17 @@ def _stamp(moment: datetime) -> str:
     return moment.strftime("%Y%m%dT%H%M%S%fZ")
 
 
-def _entrada(posicion: Posicion, plan: Plan, mercado: Mercado, t_x: datetime, V: timedelta):
+def _entrada(
+    posicion: Posicion, plan: Plan, mercado: Mercado, t_x: datetime, V: timedelta
+) -> tuple[Lote, str | None]:
+    """The entry lot and the book it executed against, or None if nothing executed: the
+    consumption carries what came before the entry too, so it does not say it (F5E2A-19)."""
     libro = libro_admisible(mercado.libros, mercado.desconexiones, mercado.pruebas_libro, t_x, V)
     if libro is None:
-        return cancelar_entrada(plan.entrada, posicion.id, t_x, plan.reservada, posicion.consumo)
+        lote = cancelar_entrada(plan.entrada, posicion.id, t_x, plan.reservada, posicion.consumo)
+        return lote, None
     if isinstance(posicion.instrumento, Spot):
-        return entrada_spot(
+        lote = entrada_spot(
             plan.entrada,
             posicion.id,
             t_x,
@@ -218,18 +223,20 @@ def _entrada(posicion: Posicion, plan: Plan, mercado: Mercado, t_x: datetime, V:
             plan.reservada,
             plan.comision,
         )
-    return entrada_futuros(
-        plan.entrada,
-        posicion.id,
-        t_x,
-        libro,
-        posicion.consumo,
-        posicion.instrumento,
-        posicion.direccion,
-        int(plan.aprobada),
-        plan.reservada,
-        plan.comision,
-    )
+    else:
+        lote = entrada_futuros(
+            plan.entrada,
+            posicion.id,
+            t_x,
+            libro,
+            posicion.consumo,
+            posicion.instrumento,
+            posicion.direccion,
+            int(plan.aprobada),
+            plan.reservada,
+            plan.comision,
+        )
+    return lote, libro.book_id if lote.taken > 0 else None
 
 
 def _market_items(
@@ -358,7 +365,7 @@ def simular(
     w = marca(mercado.canales, hasta, tiempos.L, V) if mercado.canales else None
     if t_x0 > hasta:
         return Simulacion(posicion, None, (), (), None, None, None, False, w)
-    lote = _entrada(posicion, plan, mercado, t_x0, V)
+    lote, entry_book = _entrada(posicion, plan, mercado, t_x0, V)
     book = posicion.book
     # The ledger books the entry at its t_con (F5E2A-10).
     events = tuple(contable(event, t_x0 + c) for event in lote.events)
@@ -415,7 +422,6 @@ def simular(
             if sin_stop.posicion.res < run.posicion.res:
                 run = sin_stop  # the same residual state: the worst is booked
     recorrido = _recorrido(disparo, run, q, lam, c) if disparo is not None else None
-    entry_book = next(iter(lote.consumo), (None,))[0]  # the book of the entry
     if w is not None and run.pendiente is not None:
         w = min(w, run.pendiente - _US)
     return Simulacion(

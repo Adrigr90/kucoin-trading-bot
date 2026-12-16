@@ -153,21 +153,23 @@ def _datos(mercado: Mercado) -> Iterable[Dato]:
 
 
 def _tardios(
-    mercado: Mercado, desde: datetime, ultimo: datetime, delta: timedelta
+    mercado: Mercado, desde: datetime, hasta: datetime, ultimo: datetime, delta: timedelta
 ) -> frozenset[Dato]:
-    """Released after ``desde`` and not known to come after the last booked event (its t_eco
-    ``ultimo``) by the order rules of C2 (§7.2.6), the same that form the components: they
-    may come before it or compete with it (F5E2A-12)."""
+    """Released in (``desde``, ``hasta``] and not known to come after the last booked event
+    (its t_eco ``ultimo``) by the order rules of C2 (§7.2.6), the same that form the
+    components: they may come before it or compete with it (F5E2A-12). What is released
+    after ``hasta`` is not known yet: it is left for the step that receives it."""
     booked = Suceso("asentado", ultimo)
     return frozenset(
         d
         for d in _datos(mercado)
-        if _liberado(d) > desde and orden_directo(booked, Suceso("dato", _instante(d)), delta) != -1
+        if desde < _liberado(d) <= hasta
+        and orden_directo(booked, Suceso("dato", _instante(d)), delta) != -1
     )
 
 
-def _nuevos(mercado: Mercado, desde: datetime) -> frozenset[Dato]:
-    return frozenset(d for d in _datos(mercado) if _liberado(d) > desde)
+def _nuevos(mercado: Mercado, desde: datetime, hasta: datetime) -> frozenset[Dato]:
+    return frozenset(d for d in _datos(mercado) if desde < _liberado(d) <= hasta)
 
 
 def _conocidos(linea: Simulacion, desde: int, hasta: datetime) -> int:
@@ -346,12 +348,12 @@ def avanzar(
     if seguida.asentados[: len(booked)] != booked:
         ultimo = max(a.t_eco for a in booked)
         sin = _sin(mercado, vivo.excluidos | pendientes)
-        pendientes = pendientes | _tardios(sin, vivo.hasta, ultimo, tiempos.delta)
+        pendientes = pendientes | _tardios(sin, vivo.hasta, hasta, ultimo, tiempos.delta)
         abre = True
         seguida = replay(vivo.excluidos | pendientes)
         if seguida.asentados[: len(booked)] != booked:
             # Never a failure for legitimate evidence: then all that came since the last step.
-            pendientes = pendientes | _nuevos(sin, vivo.hasta)
+            pendientes = pendientes | _nuevos(sin, vivo.hasta, hasta)
             seguida = replay(vivo.excluidos | pendientes)
         if seguida.asentados[: len(booked)] != booked:
             raise MotorError("what is booked does not come back without what came since")

@@ -960,6 +960,72 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        "F5E2A-12 los datos tardíos con lo que se libera después del paso",
+        "S25",
+        (
+            Edit(
+                VIVO,
+                "        if desde < _liberado(d) <= hasta\n",
+                "        if desde < _liberado(d)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 sin los cambios de minuto de orden_directo",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    known += [minute + k * MINUTE for k in range(-3, 5)]",
+                "    known += []",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la firma del intento sin su orden con los sucesos",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            _como_suceso(ctx, t_x),  # its attempt and the cancellation",
+                "            _en_cola(ctx, t_x),  # its attempt and the cancellation",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 la firma del objetivo sin su orden con los sucesos",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                '        firma += ["ejecuta", _como_suceso(ctx, op.tau)]',
+                '        firma += ["ejecuta"]',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-17 los cortes de la liberación sin la decisión ni el intento",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "for s in (ZERO_TIME, q, q + lam) for n in near}",
+                "for s in (ZERO_TIME,) for n in near}",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2A-19 el libro de la entrada, el primero del consumo",
+        "S11",
+        (
+            Edit(
+                MOTOR,
+                "    return lote, libro.book_id if lote.taken > 0 else None",
+                "    return lote, next(iter(lote.consumo), (None,))[0]",
+            ),
+        ),
+    ),
+    Mutant(
         "F5E2A-18 un resultado provisional clasificado",
         "S11",
         (

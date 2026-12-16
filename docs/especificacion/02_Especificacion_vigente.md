@@ -3567,7 +3567,7 @@ Así, cada transacción con sus enlaces, y cada corrección con su enlace y su c
 - **La resolución de una incertidumbre sin cota** por el propietario (aceptar una rama o una cota, con su evidencia), y el funding de un $T_k$ sin mark pasadas 24 h: cada una, con su diseño. Hace falta antes de F5-E7, porque hasta entonces cada una deja la cuenta sin entradas, y un hueco del mark con una posición de Futures abierta es una de ellas: el mark no se recupera (§3.7).
 - Ninguna fuente que descarte el cruce en un minuto sin operaciones probable (§7.2.7).
 
-### 7.3 La alimentación (F5-E3) [diseño de detalle del 16 dic 2026, rama `fase-5-e3`; primera y segunda revisión: APROBABLE CON CORRECCIONES (F5E3-01 a F5E3-06), corregidas; tercera pendiente]
+### 7.3 La alimentación (F5-E3) [diseño de detalle del 16 dic 2026, rama `fase-5-e3`; primera y segunda revisión: APROBABLE CON CORRECCIONES (F5E3-01 a F5E3-06), corregidas; **APROBADO en `5371b0d`**, tercera revisión, sin hallazgos. El código, las mediciones y la instalación tienen sus propias revisiones]
 
 #### 7.3.1 Qué es
 
@@ -3603,6 +3603,7 @@ El universo vigente son 40 instrumentos (20 por mercado, §3.8): con un libro po
 - **El grabador lee el interés cada segundo.** Un instrumento interesado y fuera del universo **sigue suscrito** (con sus mismos canales) aunque haya salido del universo a medianoche, y se graba entero, también en las tablas de §3.8.
 - **La cobertura** (`market.feed_coverage`, solo inserción): desde cuándo y hasta cuándo se grabó cada instrumento. **El grabador guarda en memoria los últimos 120 s** de lo que grabaría de cada instrumento del universo (la misma selección de §7.3.2). Al dar de alta uno, escribe esos 120 s y abre su cobertura en el más antiguo que tenga, nunca antes de su propio arranque o de la última reconexión de su mercado. Así, una entrada que se decide al leer la señal encuentra grabado su libro de $t_x$, aunque el grabador vea el alta hasta un segundo después.
 - **Cada alta tiene su respuesta en la cobertura:** abierta desde tal hora, o imposible con su causa (el grabador parado, el instrumento sin datos válidos). **El simulador no decide nada de un instrumento hasta ver la respuesta a su última alta**, en vivo y en la reproducción, que lee la respuesta en el lote en que se escribió. Sin eso, el vivo vería el instrumento sin cubrir y la reproducción, cubierto desde 120 s antes. La espera es parte de $q$.
+- **El orden** (precisión de la tercera revisión): alta del interés → respuesta de la cobertura publicada → decisión y apertura de la vida con su retención (§7.3.7). La retención se calcula en el corte del alta, con esa respuesta ya visible.
 - **Al bajar el interés**, la cobertura se cierra en esa marca de lo escrito. Fuera de su cobertura un instrumento no tiene observaciones, y el simulador lo trata como un hueco (§7.3.6).
 
 #### 7.3.4 La marca de lo escrito: el vivo igual que la reproducción (F5E3-02)

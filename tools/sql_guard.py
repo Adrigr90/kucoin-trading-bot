@@ -94,6 +94,12 @@ INDEX_OPTIONS = ("options", "indexspace", "indexname", "including", "without_ove
 # migration that rebuilds them from 0002 and the three SECURITY DEFINER functions.
 PARTITIONED_TABLES = frozenset(name.split(".", 1)[1] for name in grant_policy.PARTITIONED_TABLES)
 REBUILD_MIGRATION = "migrations/versions/0003_particiones.sql"
+# F5-E2b (02 §7.2.9): the one migration that widens the closed lists of the ledger, the kinds
+# of event and the templates, by replacing their CHECK with the same name.
+WIDEN_MIGRATION = "migrations/versions/0007_resultados.sql"
+WIDENED_CHECKS = frozenset(
+    {("ledger", "events", "events_kind_check"), ("ledger", "journal", "journal_template_check")}
+)
 ACCESS_EXCLUSIVE = 8  # LockStmt.mode of IN ACCESS EXCLUSIVE MODE
 # Functions a CHECK may call, each with a constant first argument from its set: enough to
 # align a timestamp to the UTC minute, and all immutable.
@@ -114,6 +120,12 @@ DEFINER_SETTINGS = {
     },
     "ledger": {
         "search_path": ("ledger", "trading", "pg_temp"),
+        "timezone": ("UTC",),
+        "lock_timeout": ("5s",),
+    },
+    # F5-E2b: the results of the simulator, which read the ledger (02 §7.2.9).
+    "trading": {
+        "search_path": ("trading", "ledger", "pg_temp"),
         "timezone": ("UTC",),
         "lock_timeout": ("5s",),
     },
@@ -147,6 +159,8 @@ DEFINER_INSERTS = frozenset(
         ("ledger", "postings"),
         ("ledger", "accounts"),
         ("ledger", "closures"),
+        # F5-E2b (02 §7.2.9): the results, their evidence, their events and classifications.
+        *(tuple(name.split(".", 1)) for name in grant_policy.SIM_TABLES),
     }
 )
 # The advisory locks a SECURITY DEFINER function may take, always of transaction: exclusive,
@@ -191,6 +205,23 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
         )
         for name in grant_policy.LEDGER_INSERT_ONLY
     },
+    # F5-E2b (02 §7.2.9): the results are insert-only, and each event has one result of its
+    # position.
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_solo_insercion"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, UPDATE | DELETE, row=True
+        )
+        for name in grant_policy.SIM_TABLES
+    },
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_sin_vaciado"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, TRUNCATE, row=False
+        )
+        for name in grant_policy.SIM_TABLES
+    },
+    ("trading", "sim_result_events", "sim_result_events_dueno"): TriggerSpec(
+        grant_policy.CHECK_RESULT_EVENT, BEFORE, INSERT, row=True
+    ),
     ("ledger", "postings", "postings_cuenta_cerrada"): TriggerSpec(
         grant_policy.REJECT_CLOSED, BEFORE, INSERT, row=True
     ),
@@ -202,7 +233,13 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
     },
 }
 # Column types of the regprocedure signature, as PostgreSQL writes them.
-SIGNATURE_TYPES = {"int8": "bigint", "int4": "integer", "int2": "smallint", "bool": "boolean"}
+SIGNATURE_TYPES = {
+    "int8": "bigint",
+    "int4": "integer",
+    "int2": "smallint",
+    "bool": "boolean",
+    "timestamptz": "timestamp with time zone",
+}
 # Closed validation (review of E3a, E3a-01): a SECURITY DEFINER function is accepted only
 # with one of the bodies approved in this file, which the CI also compares with the live
 # catalog (tests/db/test_security_definer.py). A new body is a reviewed change of it.
@@ -280,6 +317,8 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
     dropped = {name for name, where in grant_policy.DROPPED_FUNCTIONS.items() if where == source}
     if dropped:
         allowed["DropStmt"] = lambda stmt: _drop_functions(stmt, dropped)
+    if source == WIDEN_MIGRATION:
+        allowed["AlterTableStmt"] = _widen_check
     if source == REBUILD_MIGRATION:
         allowed |= {
             "LockStmt": _lock,
@@ -809,6 +848,33 @@ def _check_empty(stmt: pg.AlterTableStmt) -> list[str]:
     ):
         return ["ALTER TABLE may only add a validated CHECK (false), to prove the table empty"]
     return []
+
+
+def _widen_check(stmt: pg.AlterTableStmt) -> list[str]:
+    """ALTER TABLE only to drop one of WIDENED_CHECKS, or to add it again as a CHECK that
+    passes the rules of every CHECK: a closed list replaced by a wider one (02 §7.2.9)."""
+    commands = stmt.cmds or ()
+    command = commands[0] if len(commands) == 1 else None
+    relation = (stmt.relation.schemaname, stmt.relation.relname)
+    if command is None or stmt.objtype != ObjectType.OBJECT_TABLE:
+        return ["ALTER TABLE: one command on a table"]
+    constraint = getattr(command, "def_", None)
+    if command.subtype == AlterTableType.AT_DropConstraint:
+        name = command.name
+        problems = [] if not command.missing_ok else ["DROP CONSTRAINT without IF EXISTS"]
+    elif command.subtype == AlterTableType.AT_AddConstraint and isinstance(
+        constraint, pg.Constraint
+    ):
+        name = constraint.conname
+        problems = [] if constraint.contype == ConstrType.CONSTR_CHECK else ["only a CHECK"]
+        if constraint.skip_validation:
+            problems.append("the CHECK must be validated")
+        problems += _constraint(constraint)
+    else:
+        return ["ALTER TABLE may only drop and add one of the widened CHECKs"]
+    if (*relation, name) not in WIDENED_CHECKS:
+        problems.append(f"not a widened CHECK: {'.'.join(str(x) for x in (*relation, name))}")
+    return problems
 
 
 def _is_false(node: object) -> bool:

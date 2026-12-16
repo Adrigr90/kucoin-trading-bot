@@ -148,5 +148,65 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "73afd6f22e757123330c08f85732933e96ffae85ebb67afd94727c378f5d6f27"
+  },
+  {
+    "signature": "trading.add_evidence(bigint,uuid,integer,text,text,timestamp with time zone)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "36b2f2c56dd1cd9d1ec360a61a883f9c0db36e0acfa004d9cb96ebdce8339a24"
+  },
+  {
+    "signature": "trading.apply_correction(bigint,uuid,integer,integer,jsonb,jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "b31e2aa95458f44acaaa17f0ecb1a11325eb141aa4874cb8e854b394274183d7"
+  },
+  {
+    "signature": "trading.check_result_event()",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "bb4920bde108ac965d1cc6815de02ad06fd71340c91e8ffa814a75df8f681774"
+  },
+  {
+    "signature": "trading.classify_result(bigint,uuid,integer,jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "1e6fd762e36dfb0a16d8cf9c26d4cc559f78720bce9f5f08c1ae9807e0b69853"
+  },
+  {
+    "signature": "trading.link_events(bigint,uuid,text[])",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "f5a9b39ae05332b0f8b0f5adc2d8e9cf4a2a70df0ab8166bdc66c269e3286e1a"
+  },
+  {
+    "signature": "trading.record_result(bigint,jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "ba03984caef4338b8cc1df8a780452f8cede74f23e8a7dfa7b2ace6bf00f02f8"
   }
 ]

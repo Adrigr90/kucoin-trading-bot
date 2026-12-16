@@ -9,9 +9,13 @@ copy of the current head restores with the latter. An extra privilege in the hot
 later role with other attributes or a membership, and global objects older than the hot copy
 stop the restore: no check becomes a warning.
 
-The same for head 0005 (base 2694da6, before the ledger), and the copy of the current head
-carries a booked ledger: once restored, its reconciliation is consistent, a request sent again
-gives its group without a duplicate, and nothing is appended to a committed event (F5E1-14).
+The same for head 0005 (base 2694da6, before the ledger) and head 0006 (base 72eed8f, before
+the results), and the copy of the current head carries a booked ledger: once restored, its
+reconciliation is consistent, a request sent again gives its group without a duplicate, and
+nothing is appended to a committed event (F5E1-14). It also carries results with their
+evidence, classifications and a correction: once restored, each event keeps one owner, the
+chains of revisions, of classifications and of corrections hold, and the retry of the
+correction gives the booked one (02 §7.2.9).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import tarfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal as D
 from pathlib import Path
 from typing import Any
 
@@ -34,11 +39,20 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.backup import local
-from kbot.ledger.db import reconciliar_cuenta, stored_events
+from kbot.ledger.db import payload, reconciliar_cuenta, stored_events
 from kbot.restore import executor, politica, steps
 from kbot.restore.cluster import BINDIR, Cluster
+from kbot.sim.clasificador import Rama, clasificar
 from tests.db.test_ledger import POSTINGS, book, counts
 from tests.db.test_restore import _identity, _tool
+from tests.db.test_resultados import (
+    FINAL,
+    add_evidence,
+    as_json,
+    booked_position,
+    correct,
+    correction,
+)
 from tests.unit.ledger.escenarios import SEQUENCES
 
 pytestmark = pytest.mark.skipif(
@@ -48,6 +62,7 @@ pytestmark = pytest.mark.skipif(
 REPO = Path(__file__).resolve().parents[2]
 BASE = "16ba003"
 BASE_0005 = "2694da6"
+BASE_0006 = "72eed8f"
 NOW = datetime(2026, 12, 1, 10, 40, tzinfo=UTC)
 THEN_PORT = 5481
 
@@ -239,6 +254,11 @@ def then_0005(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
 
 
 @pytest.fixture(scope="module")
+def then_0006(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
+    yield from _then(tmp_path_factory, BASE_0006, "0006", 5491)
+
+
+@pytest.fixture(scope="module")
 def installed_globals(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Path:
     """The global objects that the installation leaves: those of a cluster with the roles of
     the installed code (09_elegibilidad.sh takes a copy of them right after roles.sql)."""
@@ -266,6 +286,13 @@ def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
     with psycopg.connect(f"host={pghost} dbname=kbot user=postgres", autocommit=True) as conn:
         for name, build in SEQUENCES.items():
             book(conn, build(f"copia-{name}-{os.getpid()}"))
+        # 02 §7.2.9: a result with two revisions, two classifications and a correction.
+        libro, paper, result = booked_position(conn)
+        add_evidence(conn, paper, result, 2)
+        first = clasificar(1, FINAL, None, Rama("b1", D("-11")), None)
+        second = clasificar(2, FINAL, None, Rama("b2", D("-16")), first)
+        fixed = correction(libro, result, 2, 1, "5")
+        correct(conn, paper, result, 2, 1, payload(fixed), as_json(second, 2))
     copies = root / "copias"
     copies.mkdir()
     copy = local.hot_copy(
@@ -373,6 +400,44 @@ def _the_ledger_survives(conn: psycopg.Connection) -> None:
         0,
     ), changed
     assert reconciliar_cuenta(conn, paper).consistente
+    _the_results_survive(conn)
+
+
+def _the_results_survive(conn: psycopg.Connection) -> None:
+    """02 §7.2.9 on the restored cluster: one owner per event, the chains, and the retry."""
+    corrections = conn.execute(
+        "SELECT l.paper_account_id, l.result_id, l.revision, e.request, e.event_id"
+        " FROM trading.sim_result_events l JOIN ledger.events e USING (event_id)"
+        " WHERE e.kind = 'correccion'"
+    ).fetchall()
+    assert corrections, "the copy carries no correction"
+    for _, result, revision, request, _ in corrections:
+        assert (request["result"], request["revision"]) == (str(result), revision)
+    broken = conn.execute(
+        "SELECT"
+        " (SELECT count(*) FROM trading.sim_evidence"
+        "  WHERE ((revision = 1 AND previous IS NULL)"
+        " OR (previous IS NOT NULL AND previous = revision - 1)) IS NOT TRUE),"
+        " (SELECT count(*) FROM trading.sim_classifications"
+        "  WHERE ((seq = 1 AND previous_seq IS NULL)"
+        " OR (previous_seq IS NOT NULL AND previous_seq = seq - 1)) IS NOT TRUE),"
+        " (SELECT count(*) FROM (SELECT event_id FROM trading.sim_result_events"
+        "  GROUP BY event_id HAVING count(*) > 1) AS twice)"
+    ).fetchone()
+    assert broken == (0, 0, 0), broken
+    paper, result, revision, request, event_id = corrections[0]
+    for paper_id in {row[0] for row in corrections}:
+        assert reconciliar_cuenta(conn, paper_id).consistente
+    group = next(g for g in stored_events(conn, paper) if g["event_id"] == event_id)
+    classified = conn.execute(
+        "SELECT classification, seq FROM trading.sim_classifications"
+        " WHERE result_id = %s AND revision = %s",
+        (result, revision),
+    ).fetchone()
+    assert classified is not None, "the correction of the copy was classified"
+    # F5E2B-01: the same whole request (its classification included) gives the original answer.
+    again = correct(conn, paper, result, revision, request["base"], group, classified[0])
+    assert (again["event_id"], again["seq"]) == (event_id, classified[1])
 
 
 def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_installed(
@@ -391,6 +456,18 @@ def test_a_hot_copy_of_0005_restores_with_the_global_objects_installed(
     then_0005: Then, installed_globals: Path, tmp_path: Path
 ) -> None:
     _complete(_restore(tmp_path, 5490, then_0005.hot, installed_globals))
+
+
+def test_a_hot_copy_of_0006_restores_with_its_own_global_objects(
+    then_0006: Then, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5492, then_0006.hot, then_0006.globals_sql))
+
+
+def test_a_hot_copy_of_0006_restores_with_the_global_objects_installed(
+    then_0006: Then, installed_globals: Path, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5498, then_0006.hot, installed_globals))
 
 
 def test_global_objects_older_than_the_hot_copy_are_said_as_such(

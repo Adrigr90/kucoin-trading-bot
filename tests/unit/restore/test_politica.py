@@ -1,5 +1,5 @@
 """The expectations of a restore by the head of its hot copy (E4C4-31): the current head is
-checked against the installed code, 0005 and 0004 against their snapshots, which are what Git
+checked against the installed code, 0006, 0005 and 0004 against their snapshots, which are what Git
 had at their base commits (F5E1-11), and any other head is refused. The later roles are
 tolerated only with their own attributes. The restores themselves, with PostgreSQL, are in
 tests/db/test_restore_heads.py.
@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parents[3]
 SNAPSHOT = REPO / "sql" / "historico" / "0004"
 BASE = "16ba003"
 # Each older head with the commit where it was the last one.
-BASES = {"0004": "16ba003", "0005": "2694da6"}
+BASES = {"0004": "16ba003", "0005": "2694da6", "0006": "72eed8f"}
 
 
 def _git(*args: str) -> bytes:
@@ -138,7 +138,7 @@ def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
         {"versiones": {"alembic": []}},
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
-        {"versiones": {"alembic": ["0007"]}},
+        {"versiones": {"alembic": ["0008"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )

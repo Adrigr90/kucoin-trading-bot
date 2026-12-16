@@ -177,6 +177,33 @@ FUNCTION_OWNER_GRANTS: frozenset[Grant] = frozenset(
         Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, POST_EVENT),
     }
 )
+# Phase 5, stage F5-E2b (02 §7.2.9): the results of the simulator. Insert-only; their five
+# functions are of kbot_fn_owner, which nobody executes in F5-E2 (F5-E5 and F5-E6 grant them
+# to svc-broker), and a trigger keeps each event of one result of its position.
+SIM_TABLES = (
+    "trading.sim_results",
+    "trading.sim_evidence",
+    "trading.sim_result_events",
+    "trading.sim_classifications",
+)
+RECORD_RESULT = "trading.record_result(bigint,jsonb)"
+LINK_EVENTS = "trading.link_events(bigint,uuid,text[])"
+ADD_EVIDENCE = "trading.add_evidence(bigint,uuid,integer,text,text,timestamp with time zone)"
+CLASSIFY_RESULT = "trading.classify_result(bigint,uuid,integer,jsonb)"
+APPLY_CORRECTION = "trading.apply_correction(bigint,uuid,integer,integer,jsonb,jsonb)"
+CHECK_RESULT_EVENT = "trading.check_result_event()"
+SIM_OWNED = (RECORD_RESULT, LINK_EVENTS, ADD_EVIDENCE, CLASSIFY_RESULT, APPLY_CORRECTION)
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, CHECK_RESULT_EVENT, *SIM_OWNED)
+FUNCTION_OWNED |= {name: "migrations/versions/0007_resultados.sql" for name in SIM_OWNED}
+# What the five functions need besides what ledger.post_event needs: their four tables;
+# and, as for it, the EXECUTE of their owner.
+FUNCTION_OWNER_GRANTS |= frozenset(
+    {
+        *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in SIM_TABLES),
+        *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in SIM_TABLES),
+        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in SIM_OWNED),
+    }
+)
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
 DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
@@ -274,7 +301,7 @@ def section_9_conflict(grant: Grant) -> str | None:
     if grant.role == roles.FUNCTION_OWNER:
         if grant in FUNCTION_OWNER_GRANTS:
             return None
-        return "kbot_fn_owner has only what ledger.post_event needs (02 §5.8.6, F5E1-07)"
+        return "kbot_fn_owner has only what its functions need (02 §5.8.6 and §7.2.9)"
     if grant.role not in roles.LOGIN_ROLES:
         return f"{grant.role} is not a login role and receives no grants"
     if grant.kind == COLUMN:

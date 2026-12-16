@@ -79,6 +79,12 @@ jobs:
           KBOT_PGHOST: /var/run/postgresql
         run: bash ci/step.sh "mutantes del ledger" uv run python -m tools.mutantes_ledger_db --destino /var/run/postgresql
 
+      - name: Mutantes de los resultados en PostgreSQL (02 §7.2.9, F5-E2b)
+        env:
+          KBOT_TEST_DB: "1"
+          KBOT_PGHOST: /var/run/postgresql
+        run: bash ci/step.sh "mutantes de los resultados" uv run python -m tools.mutantes_resultados_db --destino /var/run/postgresql
+
   indicators-aarch64:
     name: F3-A3 - indicadores contra TA-Lib en aarch64
     runs-on: ubuntu-24.04-arm

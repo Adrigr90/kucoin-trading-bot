@@ -35,6 +35,7 @@ from pglast.enums import (
     VariableSetKind,
 )
 from pglast.parser import ParseError, parse_plpgsql_json
+from pglast.stream import RawStream
 
 from kbot.db import roles
 from tools import grant_policy
@@ -105,7 +106,9 @@ WIDENED_CHECKS = frozenset(
 )
 ACCESS_EXCLUSIVE = 8  # LockStmt.mode of IN ACCESS EXCLUSIVE MODE
 # F5-E3b (02 §7.3): the one migration that creates indexes, those of the feed: the batch of
-# each row (its counts and the reader of a replay) and one valid book a second (F5E3-01).
+# each row (its counts and the reader of a replay), one valid book a second (F5E3-01) and one
+# answer to each alta (F5E3B-04). The WHERE is one boolean column or, written out, the one
+# condition of the answers.
 FEED_MIGRATION = "migrations/versions/0008_alimento.sql"
 FEED_INDEXES: Mapping[tuple[str, str], tuple[tuple[str, ...], bool, str | None]] = {
     ("feed_trades", "feed_trades_lote"): (("batch_id",), False, None),
@@ -118,6 +121,11 @@ FEED_INDEXES: Mapping[tuple[str, str], tuple[tuple[str, ...], bool, str | None]]
         ("market", "symbol", "depth", "segundo"),
         True,
         "valid",
+    ),
+    ("feed_coverage", "feed_coverage_una_respuesta"): (
+        ("interest_id",),
+        True,
+        "kind IN ('abierta', 'imposible')",
     ),
 }
 # F5-E3b (02 §7.3.4): the rows of a batch enter before the row of their batch, in the same
@@ -648,8 +656,8 @@ def _column(column: pg.ColumnDef) -> list[str]:
 
 
 def _create_feed_index(stmt: pg.IndexStmt) -> list[str]:
-    """One of FEED_INDEXES, exactly: its table, name, plain columns, uniqueness and WHERE of
-    one boolean column; a B-tree with no other option."""
+    """One of FEED_INDEXES, exactly: its table, name, plain columns, uniqueness and WHERE (one
+    boolean column, or the condition written in FEED_INDEXES); a B-tree with no other option."""
     relation = stmt.relation
     expected = FEED_INDEXES.get((relation.relname, stmt.idxname or ""))
     if relation.schemaname != "market" or expected is None:
@@ -670,11 +678,10 @@ def _create_feed_index(stmt: pg.IndexStmt) -> list[str]:
     if bool(stmt.unique) != unique:
         problems.append(f"index {stmt.idxname}: unique must be {unique}")
     clause = stmt.whereClause
-    got = (
-        _string_value(clause.fields[0])
-        if isinstance(clause, pg.ColumnRef) and len(clause.fields) == 1
-        else None
-    )
+    if isinstance(clause, pg.ColumnRef) and len(clause.fields) == 1:
+        got = _string_value(clause.fields[0])
+    else:
+        got = None if clause is None else RawStream()(clause)
     if (clause is not None or where is not None) and got != where:
         problems.append(f"index {stmt.idxname}: WHERE must be {where}")
     for option in (

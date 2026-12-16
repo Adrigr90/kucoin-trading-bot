@@ -50,7 +50,7 @@ from tests.unit.ingest.messages import (
 )
 from tools.measure_archive import MIGRATION, table_specs
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.usefixtures("feed_off")]
 
 Connect = Callable[..., psycopg.Connection]
 FreeDay = Callable[[], datetime]

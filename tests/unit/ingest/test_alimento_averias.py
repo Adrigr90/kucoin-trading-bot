@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import os
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from hypothesis import HealthCheck, Phase, given, settings
@@ -16,6 +17,7 @@ from hypothesis import strategies as st
 
 from kbot.ingest.alimento import (
     Alimento,
+    AlimentoError,
     Alta,
     Desconexion,
     Fila,
@@ -61,6 +63,43 @@ def _selection(rows: list[Fila]) -> list[Fila]:
     ]
 
 
+def _clash(row: Fila) -> Fila | None:
+    """Another row with the key of ``row`` in its table of 0008: a different observation."""
+    if isinstance(row, Operacion):
+        return replace(row, price=row.price + "1")
+    if isinstance(row, Mark):
+        return replace(row, value=row.value + "1")
+    if isinstance(row, Libro) and row.valido:
+        return Libro(row.market, row.symbol, row.depth, row.recibido, False, reason="secuencia")
+    if isinstance(row, Libro):
+        return Libro(row.market, row.symbol, row.depth, row.recibido, True, 1, row.recibido, (), ())
+    if isinstance(row, Desconexion):
+        return replace(row, cause="sin_pong" if row.cause != "sin_pong" else "desconexion")
+    return None
+
+
+def _keys(written: list[Lote]) -> list[str]:
+    """The keys of the six tables of 0008 over every batch written: what repeats."""
+    keys: Counter[tuple[object, ...]] = Counter()
+    for b in written:
+        for r in b.operaciones:
+            keys[("feed_trades", r.market, r.symbol, r.sequence, r.recibido)] += 1
+        for r in b.marks:
+            keys[("feed_marks", r.symbol, r.kucoin_time, r.recibido)] += 1
+        for r in b.libros:
+            s = _second(r.recibido)
+            keys[("feed_books", r.market, r.symbol, r.depth, s, r.recibido)] += 1
+            if r.valido:
+                keys[("feed_books valid", r.market, r.symbol, r.depth, s)] += 1
+        for r in b.pruebas:
+            keys[("feed_proofs", r.market, _second(r.recibido))] += 1
+        for r in b.desconexiones:
+            keys[("feed_disconnections", r.market, r.started_at)] += 1
+        for r in b.cobertura:
+            keys[("feed_coverage", r.interest_id, r.kind)] += 1
+    return [str(k) for k, n in keys.items() if n > 1]
+
+
 ROW = st.tuples(st.just("row"), st.sampled_from([BTC, BTC, XBT, XBT, ETH, OUT]), st.integers(0, 5))
 LOTE = st.tuples(st.just("lote"), st.booleans())
 ALTA = st.tuples(
@@ -91,6 +130,8 @@ step = st.one_of(
     st.tuples(st.just("reread")),
     st.tuples(st.just("baja"), st.integers(0, 8)),
     st.tuples(st.just("recon"), st.sampled_from(MARKETS)),
+    st.tuples(st.just("again")),
+    st.tuples(st.just("clash")),
 )
 
 
@@ -119,6 +160,7 @@ class Run:
         self.built: dict[int, dict[str, datetime]] = {}  # the reconnections when built
         self.altas: list[Alta] = []
         self.lowered: set[int] = set()
+        self.last: Fila | None = None  # the last row given, to give again or to clash with
 
     def reread(self) -> None:
         """What the service reads of the base each second: the altas without a written
@@ -132,6 +174,24 @@ class Run:
     def give(self, row: Fila) -> None:
         self.feed.recibir(row)
         self.received.append(row)
+        self.last = row
+
+    def again(self, row: Fila, same: bool) -> None:
+        """The last row given again (``same``), or another with its key in the base: the
+        same row is taken once, another is refused (F5E3C-02); behind a frontier, both are
+        refused, and before the start nothing is kept."""
+        if row.recibido < T0:
+            self.feed.recibir(row)
+            return
+        behind = row.market in self.frontier and row.recibido < self.frontier[row.market]
+        if same and not behind:
+            self.feed.recibir(row)  # the checks find it written once
+            return
+        try:
+            self.feed.recibir(row)
+        except AlimentoError:
+            return
+        raise AssertionError(f"R2 | taken: {row}, with the key of {self.last}")
 
     def batch(self, ok: bool) -> None:
         lote = self.feed.lote()
@@ -187,6 +247,10 @@ class Run:
                 case ("baja", i) if i < len(self.altas):
                     self.lowered.add(self.altas[i].interest_id)
                     self.feed.interes([], [self.altas[i].interest_id])
+                case ("again",) if self.last is not None:
+                    self.again(self.last, same=True)
+                case ("clash",) if self.last is not None and _clash(self.last) is not None:
+                    self.again(_clash(self.last), same=False)  # type: ignore[arg-type]
                 case ("recon", market):
                     self.feed.reconexion(market, self.now)
                     self.reconnected[market] = self.now
@@ -227,6 +291,8 @@ def _check(run: Run) -> None:
             return True
         return any(a <= row.recibido < b for a, b in spans.get((row.market, row.symbol), []))
 
+    repeated = _keys(written)
+    assert not repeated, f"R2 | a key of the base twice: {repeated[:2]}"
     got = Counter(r for b in written for r in b.filas())
     twice = [r for r, n in got.items() if n > 1]
     assert not twice, f"R5 | written twice: {twice[:2]}"

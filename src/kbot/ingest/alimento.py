@@ -49,8 +49,10 @@ CAUSAS = frozenset(
         "mensaje_invalido",
     }
 )
-_DIGITS = re.compile(r"^[0-9]+$")
-_NUMBER = re.compile(r"^[0-9]")
+_DIGITS = re.compile(r"[0-9]+")  # whole: PostgreSQL's ``$`` is the end, Python's is not
+_NUMBER = re.compile(r"[0-9]")  # its start
+INT8_MAX = 2**63 - 1  # int8: the sequence of a book, an alta, a batch
+INT4_MAX = 2**31 - 1  # int4: the counts of a batch
 
 Nivel = tuple[str, str]  # [price, size] in KuCoin's text
 
@@ -60,10 +62,67 @@ class AlimentoError(ValueError):
 
 
 def _require(ok: bool, what: str) -> None:
-    """The checks of migration 0008: a row the base would refuse never enters a batch, since
-    a refused batch is retried with the same content and the feed would stop (§7.3.4)."""
+    """The checks of migration 0008 and what PostgreSQL can hold: a row the base would refuse
+    never enters a batch, since a refused batch is retried with the same content and the feed
+    would stop (§7.3.4; F5E3C-01)."""
     if not ok:
         raise AlimentoError(what)
+
+
+def _text(value: object, what: str) -> str:
+    """Text a column can hold: a ``str`` in UTF-8 and without NUL."""
+    if not isinstance(value, str):
+        raise AlimentoError(f"{what} is text")
+    _require("\x00" not in value, f"{what} has no NUL")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise AlimentoError(f"{what} is UTF-8") from None
+    return value
+
+
+def _digits(value: object, what: str) -> str:
+    _require(_DIGITS.fullmatch(_text(value, what)) is not None, f"{what} in digits")
+    return value  # type: ignore[return-value]
+
+
+def _amount(value: object, what: str) -> str:
+    _require(_NUMBER.match(_text(value, what)) is not None, f"{what} starts with a digit")
+    return value  # type: ignore[return-value]
+
+
+def _one_of(value: object, allowed: Iterable[str], what: str) -> None:
+    _require(isinstance(value, str) and value in allowed, f"{what}: {value!r}")
+
+
+def _integer(value: object, low: int, high: int, what: str) -> None:
+    ok = isinstance(value, int) and not isinstance(value, bool)
+    _require(ok and low <= value <= high, f"{what}: {value!r}")  # type: ignore[operator]
+
+
+def _moment(value: object, what: str) -> datetime:
+    """An aware instant, in UTC: the same instant is the same row (F5E3C-02)."""
+    try:
+        return as_utc(value, what)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as error:
+        raise AlimentoError(str(error)) from None
+
+
+def _niveles(value: object, what: str) -> tuple[Nivel, ...] | None:
+    """The levels of a book, copied into tuples: what a hash names never changes after it
+    (F5E3C-03)."""
+    if value is None:
+        return None
+    _require(isinstance(value, tuple | list), f"{what} are a list of levels")
+    levels: list[Nivel] = []
+    for level in value:  # type: ignore[attr-defined]
+        _require(isinstance(level, tuple | list) and len(level) == 2, f"{what}: [price, size]")
+        levels.append((_amount(level[0], f"{what}: a price"), _amount(level[1], f"{what}: a size")))
+    return tuple(levels)
+
+
+def _fija(row: object, name: str, value: object) -> None:
+    object.__setattr__(row, name, value)  # a frozen row, normalized once when built
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,11 +139,14 @@ class Operacion:
     recibido: datetime
 
     def __post_init__(self) -> None:
-        _require(self.market in MARKETS, f"a trade of an unknown market: {self.market}")
-        _require(bool(_DIGITS.match(self.kucoin_time)), "a trade without its time in digits")
-        _require(bool(_DIGITS.match(self.sequence)), "a trade without its sequence in digits")
-        _require(bool(_NUMBER.match(self.price) and _NUMBER.match(self.size)), "a trade amount")
-        _require(self.side in ("buy", "sell"), f"a trade of side {self.side}")
+        _one_of(self.market, MARKETS, "a trade of an unknown market")
+        _text(self.symbol, "the symbol of a trade")
+        _digits(self.kucoin_time, "the time of a trade")
+        _digits(self.sequence, "the sequence of a trade")
+        _amount(self.price, "the price of a trade")
+        _amount(self.size, "the size of a trade")
+        _one_of(self.side, ("buy", "sell"), "a trade of side")
+        _fija(self, "recibido", _moment(self.recibido, "recibido"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +159,10 @@ class Mark:
     recibido: datetime
 
     def __post_init__(self) -> None:
-        _require(bool(_DIGITS.match(self.kucoin_time)), "a mark without its time in digits")
-        _require(bool(_NUMBER.match(self.value)), "a mark value")
+        _text(self.symbol, "the symbol of a mark")
+        _digits(self.kucoin_time, "the time of a mark")
+        _amount(self.value, "the value of a mark")
+        _fija(self, "recibido", _moment(self.recibido, "recibido"))
 
     @property
     def market(self) -> str:
@@ -108,7 +172,7 @@ class Mark:
 @dataclass(frozen=True, slots=True)
 class Libro:
     """A row of ``market.feed_books``: a valid book with its levels, an invalid one with its
-    reason and without levels (F5E3-01)."""
+    reason and without levels (F5E3-01). The levels are kept as tuples of text."""
 
     market: str
     symbol: str
@@ -122,9 +186,20 @@ class Libro:
     reason: str | None = None
 
     def __post_init__(self) -> None:
-        _require(self.market in MARKETS, f"a book of an unknown market: {self.market}")
-        _require(self.depth in DEPTHS, f"a book of depth {self.depth}")
-        _require(self.sequence is None or self.sequence >= 0, "a book of negative sequence")
+        _one_of(self.market, MARKETS, "a book of an unknown market")
+        _text(self.symbol, "the symbol of a book")
+        ok = isinstance(self.depth, int) and not isinstance(self.depth, bool)
+        _require(ok and self.depth in DEPTHS, f"a book of depth {self.depth!r}")
+        _fija(self, "recibido", _moment(self.recibido, "recibido"))
+        _require(isinstance(self.valido, bool), "a book is valid or not")
+        if self.sequence is not None:
+            _integer(self.sequence, 0, INT8_MAX, "the sequence of a book")
+        if self.published_at is not None:
+            _fija(self, "published_at", _moment(self.published_at, "published_at"))
+        _fija(self, "bids", _niveles(self.bids, "the bids"))
+        _fija(self, "asks", _niveles(self.asks, "the asks"))
+        if self.reason is not None:
+            _text(self.reason, "the reason of a book")
         complete = None not in (self.sequence, self.published_at, self.bids, self.asks)
         if self.valido and not (complete and self.reason is None):
             raise AlimentoError("a valid book has its sequence, its time and its levels")
@@ -140,12 +215,14 @@ class Prueba:
     recibido: datetime
 
     def __post_init__(self) -> None:
-        _require(self.market in MARKETS, f"a proof of an unknown market: {self.market}")
+        _one_of(self.market, MARKETS, "a proof of an unknown market")
+        _fija(self, "recibido", _moment(self.recibido, "recibido"))
 
 
 @dataclass(frozen=True, slots=True)
 class Desconexion:
-    """A disconnection, written once detected (§7.3.5)."""
+    """A disconnection, written once detected (§7.3.5). Its key in the base is its market
+    and its start, the last proof of life before it: one start, one disconnection."""
 
     market: str
     started_at: datetime
@@ -153,8 +230,10 @@ class Desconexion:
     cause: str
 
     def __post_init__(self) -> None:
-        _require(self.market in MARKETS, f"a disconnection of an unknown market: {self.market}")
-        _require(self.cause in CAUSAS, f"a disconnection of cause {self.cause}")
+        _one_of(self.market, MARKETS, "a disconnection of an unknown market")
+        _fija(self, "started_at", _moment(self.started_at, "started_at"))
+        _fija(self, "recibido", _moment(self.recibido, "recibido"))
+        _one_of(self.cause, CAUSAS, "a disconnection of cause")
         _require(self.started_at <= self.recibido, "a disconnection detected before it began")
 
 
@@ -170,6 +249,12 @@ class Alta:
     market: str
     symbol: str
     recorded_at: datetime
+
+    def __post_init__(self) -> None:
+        _integer(self.interest_id, -INT8_MAX - 1, INT8_MAX, "the interest_id of an alta")
+        _one_of(self.market, MARKETS, "an alta of an unknown market")
+        _text(self.symbol, "the symbol of an alta")
+        _fija(self, "recorded_at", _moment(self.recorded_at, "recorded_at"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +292,19 @@ class Lote:
 
 def _second(moment: datetime) -> datetime:
     return floor_to(moment, SEGUNDO)
+
+
+def _clave(fila: Fila) -> tuple[object, ...] | None:
+    """The key of a row in its table of 0008, while it is not sealed: a trade, a mark, a book
+    (its ``segundo`` comes from ``recibido``). A proof is one per second by the selection, and
+    a disconnection is keyed by its start (``Alimento.recibir``)."""
+    if isinstance(fila, Operacion):
+        return ("operacion", fila.market, fila.symbol, fila.sequence, fila.recibido)
+    if isinstance(fila, Mark):
+        return ("mark", fila.symbol, fila.kucoin_time, fila.recibido)
+    if isinstance(fila, Libro):
+        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido)
+    return None
 
 
 def _instrumento(fila: DeInstrumento) -> tuple[str, str]:
@@ -281,16 +379,23 @@ class Alimento:
         abiertas: Iterable[Alta] = (),
         markets: tuple[str, ...] = MARKETS,
     ) -> None:
-        arranque = as_utc(arranque, "arranque")
+        arranque = _moment(arranque, "arranque")
         if arranque != _second(arranque):
             raise AlimentoError("the start of the feed is a whole second")
-        if marca is not None and as_utc(marca, "marca") > arranque:
-            raise AlimentoError("the last mark written is not after the start")
+        if marca is not None:
+            marca = _moment(marca, "marca")
+            _require(marca == _second(marca), "the last mark written is a whole second")
+            _require(marca <= arranque, "the last mark written is not after the start")
+        _integer(ultimo_lote, 0, INT8_MAX, "the last batch written")
+        _require(all(m in MARKETS for m in markets), f"the markets {markets!r}")
         self.arranque = arranque
         self._markets = markets
         self._frontera: dict[str, datetime] = {}
         self._reconexion: dict[str, datetime] = dict.fromkeys(markets, arranque)
         self._sin_sellar: list[Fila] = []
+        self._claves: dict[tuple[object, ...], Fila] = {}  # those of the rows not sealed
+        self._desconexion: dict[str, Desconexion] = {}  # the last one of each market
+        self._previa = marca  # what the run before wrote was received before it
         self._sellado = arranque  # every row received before it is selected
         self._anillo: dict[tuple[str, str], deque[DeInstrumento]] = {}
         self._universo: set[tuple[str, str]] = set()
@@ -321,15 +426,37 @@ class Alimento:
 
     def recibir(self, fila: Fila) -> None:
         """A row, in the order of the queue. One received before the start is not recorded;
-        one received before a frontier its market already passed is a caller's error."""
-        recibido = as_utc(fila.recibido, "recibido")
+        one received before a frontier its market already passed is a caller's error.
+
+        Its key in the base is its identity (F5E3C-02): the same row again is taken once,
+        and a different one with the key of another is a caller's error, never dropped. A
+        disconnection starts after the last one of its market, and after the last mark of
+        the run before: the start is its key, and what was written ended before that mark."""
+        _require(isinstance(fila, Fila), "a row of the feed")
         if fila.market not in self._markets:
             raise AlimentoError(f"a row of an unknown market: {fila.market}")
-        if recibido < self.arranque:
+        if fila.recibido < self.arranque:
             return
         frontier = self._frontera.get(fila.market)
-        if frontier is not None and recibido < frontier:
+        if frontier is not None and fila.recibido < frontier:
             raise AlimentoError("a row received before a frontier of its market came after it")
+        if isinstance(fila, Desconexion):
+            last = self._desconexion.get(fila.market)
+            if last is not None and fila.started_at <= last.started_at:
+                if fila != last:
+                    raise AlimentoError("a disconnection starts after the last of its market")
+                return  # the same row again
+            if self._previa is not None and fila.started_at < self._previa:
+                raise AlimentoError("a disconnection starts after the last mark written")
+            self._desconexion[fila.market] = fila
+        key = _clave(fila)
+        if key is not None:
+            seen = self._claves.get(key)
+            if seen is not None:
+                if seen != fila:
+                    raise AlimentoError("two different rows with the same key of its table")
+                return  # the same row again
+            self._claves[key] = fila
         self._sin_sellar.append(fila)
 
     def frontera(self, market: str, at: datetime) -> None:
@@ -367,6 +494,10 @@ class Alimento:
         now, later = [], []
         for row in self._sin_sellar:
             (now if row.recibido < sealed else later).append(row)
+        for row in now:  # a row behind a frontier never comes again
+            key = _clave(row)
+            if key is not None:
+                del self._claves[key]
         self._sin_sellar = later
         self._sellado = sealed
         for row in seleccion(now):
@@ -389,7 +520,7 @@ class Alimento:
         for alta in self._nuevas:
             key = (alta.market, alta.symbol)
             covered = self._cubiertos.get(key)
-            if as_utc(alta.recorded_at, "recorded_at") < self.arranque:
+            if alta.recorded_at < self.arranque:
                 answers.append(
                     Respuesta(alta.interest_id, *key, "imposible", cause="grabador_parado")
                 )
@@ -429,11 +560,14 @@ class Alimento:
         nothing would change: no row, no answer and the mark where it was."""
         if self._pendiente is not None:
             return self._pendiente
+        _require(self._ultimo < INT8_MAX, "no batch_id is left in int8")
         self._sellar()
         hasta = self._sellado  # never before the last mark: it starts at the start
         closing = any(a in self._altas for a in self._bajas)
         if not (self._listas or self._nuevas or closing) and hasta == self._marca:
             return None
+        most = len(self._listas) + self.tamano_anillo() + len(self._nuevas) + len(self._bajas)
+        _require(most <= INT4_MAX, "the counts of a batch are int4")  # a bound, before answers
         answers, ring_rows = self._responder(hasta)
         rows = ring_rows + self._listas
         parts = {

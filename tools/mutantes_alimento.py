@@ -75,14 +75,14 @@ MUTANTS = [
     _m(
         "R1 graba lo recibido antes del arranque",
         "R1",
-        "        if recibido < self.arranque:\n            return\n",
+        "        if fila.recibido < self.arranque:\n            return\n",
         "",
     ),
     _m(
         "R1 acepta una fila por detrás de su frontera",
         "R1",
-        "        if frontier is not None and recibido < frontier:",
-        "        if frontier is not None and recibido < frontier - timedelta(days=1):",
+        "        if frontier is not None and fila.recibido < frontier:",
+        "        if frontier is not None and fila.recibido < frontier - timedelta(days=1):",
     ),
     _m(
         "R1 un arranque a mitad de segundo",
@@ -106,8 +106,7 @@ MUTANTS = [
     _m(
         "R1 acepta un importe que la base rechaza",
         "R1",
-        "        _require(bool(_NUMBER.match(self.price) and _NUMBER.match(self.size)), "
-        '"a trade amount")\n',
+        '        _amount(self.price, "the price of a trade")\n',
         "",
     ),
     # R2, the selection
@@ -184,8 +183,8 @@ MUTANTS = [
     _m(
         "R4 el alta con el grabador parado se abre",
         "R4",
-        '            if as_utc(alta.recorded_at, "recorded_at") < self.arranque:',
-        '            if as_utc(alta.recorded_at, "recorded_at") < self.arranque - ANILLO:',
+        "            if alta.recorded_at < self.arranque:",
+        "            if alta.recorded_at < self.arranque - ANILLO:",
     ),
     _m(
         "R4 una segunda respuesta a la misma alta",
@@ -287,6 +286,106 @@ MUTANTS = [
         "R6",
         "self._perdido = (marca, arranque) if marca is not None and marca < arranque else None",
         "self._perdido = None",
+    ),
+    # F5E3C-01, what PostgreSQL can hold (R1); the head of a batch (R6)
+    _m(
+        "R1 los dígitos con el $ de Python",
+        "R1",
+        "    _require(_DIGITS.fullmatch(_text(value, what)) is not None",
+        '    _require(re.match(r"^[0-9]+$", _text(value, what)) is not None',
+    ),
+    _m(
+        "R1 el NUL entra en un texto",
+        "R1",
+        '    _require("\\x00" not in value, f"{what} has no NUL")',
+        '    _require(True, f"{what} has no NUL")',
+    ),
+    _m(
+        "R1 un texto que no es UTF-8",
+        "R1",
+        '        value.encode("utf-8")\n    except',
+        '        value.encode("utf-8", "surrogatepass")\n    except',
+    ),
+    _m(
+        "R1 la secuencia de un libro pasa de int8",
+        "R1",
+        '            _integer(self.sequence, 0, INT8_MAX, "the sequence of a book")',
+        '            _integer(self.sequence, 0, 2**64, "the sequence of a book")',
+    ),
+    _m(
+        "R1 una hora sin zona",
+        "R1",
+        "        return as_utc(value, what)  # type: ignore[arg-type]",
+        "        return value if getattr(value, 'tzinfo', 0) is None else as_utc(value, what)",
+    ),
+    _m(
+        "R1 los niveles sin comprobar",
+        "R1",
+        '        levels.append((_amount(level[0], f"{what}: a price"), '
+        '_amount(level[1], f"{what}: a size")))',
+        "        levels.append(tuple(level))  # type: ignore[arg-type]",
+    ),
+    _m(
+        "R6 el último lote fuera de int8",
+        "R6",
+        '        _integer(ultimo_lote, 0, INT8_MAX, "the last batch written")',
+        '        _integer(ultimo_lote, -1, INT8_MAX + 1, "the last batch written")',
+    ),
+    _m(
+        "R6 la marca anterior sin segundo entero",
+        "R6",
+        '            _require(marca == _second(marca), "the last mark written is a whole second")',
+        '            _require(True, "the last mark written is a whole second")',
+    ),
+    _m(
+        "R6 un batch_id después de int8",
+        "R6",
+        '        _require(self._ultimo < INT8_MAX, "no batch_id is left in int8")',
+        '        _require(True, "no batch_id is left in int8")',
+    ),
+    _m(
+        "R6 los recuentos pasan de int4",
+        "R6",
+        '        _require(most <= INT4_MAX, "the counts of a batch are int4")',
+        '        _require(True, "the counts of a batch are int4")',
+    ),
+    # F5E3C-02, the key of a row is its identity (R2)
+    _m(
+        "R2 otra fila con la clave de una se descarta",
+        "R2",
+        "                if seen != fila:\n",
+        "                if False:\n",
+    ),
+    _m(
+        "R2 la misma fila se toma dos veces",
+        "R2",
+        "                return  # the same row again\n            self._claves[key] = fila",
+        "                pass\n            self._claves[key] = fila",
+    ),
+    _m(
+        "R2 la clave de un libro sin su profundidad",
+        "R2",
+        '        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido)',
+        '        return ("libro", fila.market, fila.symbol, fila.recibido)',
+    ),
+    _m(
+        "R2 una desconexión con el inicio de otra",
+        "R2",
+        "            if last is not None and fila.started_at <= last.started_at:",
+        "            if False:",
+    ),
+    _m(
+        "R2 una desconexión antes de la marca anterior",
+        "R2",
+        "            if self._previa is not None and fila.started_at < self._previa:",
+        "            if False:",
+    ),
+    # F5E3C-03, what the hash names never changes (R6)
+    _m(
+        "R6 los niveles se guardan sin copiar",
+        "R6",
+        "    return tuple(levels)\n",
+        "    return value  # type: ignore[return-value]\n",
     ),
 ]
 

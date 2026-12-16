@@ -22,7 +22,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
+from kbot.ingest import alimento
 from kbot.ingest.alimento import (
+    INT8_MAX,
     Alimento,
     AlimentoError,
     Desconexion,
@@ -160,7 +164,90 @@ def test_r1_the_start_is_a_whole_second_after_the_last_mark() -> None:
         Alimento(T0, marca=at(1))
 
 
+def test_r1_what_postgresql_cannot_hold_never_enters_and_its_limits_do() -> None:
+    def refused(build: object) -> None:
+        with rechaza("R1", AlimentoError):
+            build()  # type: ignore[operator]
+
+    def valid(**change: object) -> Libro:
+        return replace(book(BTC, 0.2), **change)  # type: ignore[arg-type]
+
+    refused(lambda: valid(sequence=INT8_MAX + 1))  # int8
+    refused(lambda: Operacion(*BTC, "1", "1", "1\x00", "1", "buy", at(0)))  # NUL in text
+    refused(lambda: Operacion(*BTC, "1\n", "1", "1", "1", "buy", at(0)))  # Python's $, not 0008's
+    refused(lambda: Operacion(*BTC, "1", 1, "1", "1", "buy", at(0)))  # not text
+    refused(lambda: Operacion("SPOT", "BTC\ud800", "1", "1", "1", "1", "buy", at(0)))  # no UTF-8
+    refused(lambda: Operacion(*BTC, "1", "1", "1", "1", "buy", at(0).replace(tzinfo=None)))
+    refused(lambda: Mark("XBT\x00", "1", "1", at(0)))
+    refused(lambda: Mark(XBT[1], "1", "1\x00", at(0)))
+    refused(lambda: Libro(*BTC, 5.0, at(0), False, reason="secuencia"))  # type: ignore[arg-type]
+    refused(lambda: Libro(*BTC, 5, at(0), 1, reason="secuencia"))  # type: ignore[arg-type]
+    refused(lambda: valid(sequence=True))
+    refused(lambda: valid(bids=(("100", "1", "1"),)))
+    refused(lambda: valid(bids=((100, "1"),)))
+    refused(lambda: valid(asks=(("101", "1\x00"),)))
+    refused(lambda: valid(asks="101"))
+    refused(lambda: valid(published_at=at(0).replace(tzinfo=None)))
+    refused(lambda: Libro(*BTC, 5, at(0), False, reason="secuencia\x00"))
+    refused(lambda: Desconexion("SPOT", at(0).replace(tzinfo=None), at(1), "sin_pong"))
+    refused(lambda: alta(INT8_MAX + 1, BTC, 0))
+    refused(lambda: alta(1, ("SPOT", "BTC\x00"), 0))
+    f = feed()
+    f.recibir(valid(sequence=INT8_MAX))  # the limits do enter
+    f.recibir(trade(BTC, 0.3, seq=INT8_MAX + 1))  # a trade's sequence is text in digits
+    both(f, 1)
+    f.interes([alta(INT8_MAX, BTC, 0.5)], [])
+    lote = written(f, "R1")
+    assert [r.sequence for r in lote.filas()] == [str(INT8_MAX + 1), INT8_MAX], "R1 | the limits"
+
+
 # -- R2 ----------------------------------------------------------------------------------------
+
+
+def test_r2_the_same_row_again_is_taken_once_and_another_with_its_key_is_refused() -> None:
+    f = feed()
+    rows = [trade(BTC, 0.2), mark(0.2), book(BTC, 0.2), bad_book(BTC, 0.3), proof("SPOT", 0.4)]
+    for row in rows:
+        f.recibir(row)
+        f.recibir(row)  # the same row again
+    clashes = [
+        trade(BTC, 0.2, price="101"),
+        mark(0.2, value="101"),
+        bad_book(BTC, 0.2),  # never dropped so that the valid one passes, nor the other way
+        book(BTC, 0.3),
+    ]
+    for row in clashes:
+        with rechaza("R2", AlimentoError, "same key"):
+            f.recibir(row)
+    f.recibir(book(BTC, 0.2, depth=50))  # another depth: another key
+    both(f, 1)
+    f.interes([alta(1, BTC, 0.5), alta(2, XBT, 0.5)], [])
+    lote = written(f, "R2")
+    assert lote.operaciones == (trade(BTC, 0.2),), f"R2 | {lote.operaciones}"
+    assert lote.marks == (mark(0.2),), f"R2 | {lote.marks}"
+    libros = (book(BTC, 0.2), bad_book(BTC, 0.3), book(BTC, 0.2, depth=50))
+    assert lote.libros == libros, f"R2 | {lote.libros}"
+    assert lote.pruebas == (proof("SPOT", 0.4),), f"R2 | {lote.pruebas}"
+
+
+def test_r2_one_disconnection_by_its_start_across_batches_and_after_the_run_before() -> None:
+    f = Alimento(T0, marca=at(-9), ultimo_lote=4)
+    first = Desconexion("SPOT", at(0.1), at(0.2), "sin_pong")
+    f.recibir(first)
+    f.recibir(first)  # the same row again
+    both(f, 1)
+    assert written(f, "R2").desconexiones == (first,), "R2 | the disconnection once"
+    for started in (0.1, 0.05):  # its start again, detected later: the base has it
+        with rechaza("R2", AlimentoError, "after the last"):
+            f.recibir(Desconexion("SPOT", at(started), at(1.2), "desconexion"))
+    other = Desconexion("FUTURES", at(0.1), at(1.2), "desconexion")  # its own key
+    f.recibir(other)
+    both(f, 2)
+    assert written(f, "R2").desconexiones == (other,), "R2 | the other market"
+    g = Alimento(T0, marca=at(-9), ultimo_lote=4)
+    with rechaza("R2", AlimentoError, "last mark written"):
+        g.recibir(Desconexion("SPOT", at(-9.5), at(0.2), "proceso_detenido"))
+    g.recibir(Desconexion("SPOT", at(-9), at(0.2), "proceso_detenido"))  # nothing written there
 
 
 def test_r2_the_last_valid_book_and_proof_of_a_second_and_every_other_row() -> None:
@@ -447,3 +534,50 @@ def test_r6_no_batch_when_nothing_changes() -> None:
     assert write(f) is None, "R6 | a batch that changes nothing"
     f.recibir(Operacion(*XBT, "1", "1", "1", "1", "buy", at(1.5)))
     assert write(f) is None, "R6 | a batch before the seal"
+
+
+def test_r6_what_the_hash_names_never_changes_after() -> None:
+    bids, asks = [["100", "1"]], [["101", "1"]]
+    row = Libro(*BTC, 5, at(0.2), True, 1, at(0.2), bids, asks)  # type: ignore[arg-type]
+    assert row == book(BTC, 0.2), "R6 | the levels are not copied into tuples"
+    f = feed()
+    f.recibir(row)
+    bids[0][0] = "900"  # after it is received
+    both(f, 1)
+    f.interes([alta(1, BTC, 0.5)], [])
+    lote = f.lote()
+    assert lote is not None, "R6 | no batch"
+    sha = lote.sha256
+    bids.append(["1", "1"])  # with the batch given and not written, and rows after it
+    asks[0] = ["5", "5"]
+    f.recibir(book(BTC, 1.2))
+    both(f, 2)
+    assert f.lote() is lote, "R6 | another batch before the first is written"
+    assert lote.libros == (book(BTC, 0.2),), f"R6 | the content changed: {lote.libros}"
+    same = feed()
+    same.recibir(book(BTC, 0.2))
+    both(same, 1)
+    same.interes([alta(1, BTC, 0.5)], [])
+    again = same.lote()
+    assert again is not None and again.sha256 == sha, "R6 | the hash of the same content"
+
+
+def test_r6_the_head_of_a_batch_fits_its_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+    for last in (-1, INT8_MAX + 1, True):
+        with rechaza("R6", AlimentoError, "last batch"):
+            Alimento(T0, ultimo_lote=last)  # type: ignore[arg-type]
+    with rechaza("R6", AlimentoError, "whole second"):
+        Alimento(T0, marca=at(-0.5))
+    f = Alimento(T0, ultimo_lote=INT8_MAX - 1)
+    both(f, 1)
+    assert written(f, "R6").batch_id == INT8_MAX, "R6 | the last batch_id of int8"
+    both(f, 2)
+    with rechaza("R6", AlimentoError, "batch_id"):
+        f.lote()
+    monkeypatch.setattr(alimento, "INT4_MAX", 1)
+    g = feed()
+    g.recibir(proof("SPOT", 0.2))
+    g.recibir(proof("FUTURES", 0.3))
+    both(g, 1)
+    with rechaza("R6", AlimentoError, "int4"):
+        g.lote()

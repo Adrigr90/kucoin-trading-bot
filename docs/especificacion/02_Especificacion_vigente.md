@@ -3706,17 +3706,21 @@ Un lote con la frontera parada (el núcleo retrasado) repite `hasta` sin filas o
   - `market.check_feed_batch` comprueba la cadena (el anterior es `batch_id − 1`, por `CHECK`; la marca no retrocede; lo perdido empieza en la marca anterior o después), que cada recuento sea el de su tabla, y que ninguna fila sea de la marca o posterior (en la cobertura: `desde` antes de la marca y `hasta` no después).
 
   Sin la fila del lote, la transacción falla al confirmar por la clave diferida y no queda nada. La marca va en segundos enteros (`CHECK`).
+
+  **Un solo escritor a la vez (F5E3B-01).** Los dos disparadores toman el cerrojo 9313 (de transacción) en la primera fila o en la fila del lote, y lo guardan hasta el final. Una transacción con filas de un lote aún sin confirmar excluye a la que lo publicaría: esta espera y, cuando sigue, lee lo que la primera dejó. Así, una fila de otra transacción nunca entra en un lote ya publicado, ni antes ni después de su marca: o el lote se confirma entero y con sus recuentos, o la transacción incompleta se rechaza.
 - **La selección (F5E3-01).** Un índice único parcial deja un solo libro válido por segundo, instrumento y profundidad. Un libro no válido va sin niveles, y uno válido con todos (`CHECK`). Cada conexión tiene una sola prueba de vida por segundo (clave primaria).
 - **El interés y la cobertura (§7.3.3).**
   - `market.feed_interest_set(mercado, símbolo, motivo, dueño, alta)` es idempotente (cerrojo 9312): la misma alta dos veces da la primera, y la misma baja también; una baja sin alta se rechaza.
   - `market.check_feed_coverage` exige que la respuesta sea de un alta de su instrumento y que haya una sola (abierta o imposible). El cierre solo se acepta para una abierta ya dada de baja.
-- **La retención (§7.3.7, F5E3-04).** `market.feed_hold_open(retención, alta)` exige la respuesta abierta. Su `desde` es el más antiguo de cuatro instantes:
+  - **Una sola respuesta también a la vez (F5E3B-04):** además del cerrojo 9313, un índice único parcial (`feed_coverage_una_respuesta`, sobre el alta, `WHERE kind IN ('abierta', 'imposible')`) excluye la segunda. La que pierde se rechaza entera, sin dejar su lote.
+- **La retención (§7.3.7, F5E3-04).** `market.feed_hold_open(retención, alta)` exige la respuesta abierta. Su `desde` es el más antiguo de cuatro instantes, todos **en el corte del alta**, su `recorded_at` (F5E3B-03): lo que llegue después nunca los sustituye, por tarde que se abra o se reintente la retención:
   - el `desde` de esa respuesta;
   - el último libro de cada profundidad del instrumento (el menor de ellos);
   - la última prueba de vida de su conexión;
   - en Futures, el último mark.
 
-  Es idempotente con el mismo interés y rechaza otro. `market.feed_hold_close` la cierra una vez.
+  Es idempotente con el mismo interés y rechaza otro. `market.feed_hold_close` la cierra una vez, también con dos llamadas a la vez: toma el cerrojo 9311, como la apertura y la poda (F5E3B-05).
+- **Solo en READ COMMITTED (F5E3B-02).** Las cuatro funciones y los tres disparadores leen después de su cerrojo, así que se niegan en REPEATABLE READ y SERIALIZABLE: con una instantánea anterior al cerrojo, la poda podría no ver una retención recién abierta, o un alta la de otro. En READ COMMITTED cada lectura ve lo confirmado por quien soltó el cerrojo.
 - **Las particiones y la poda (§7.3.7).** `market.feed_prepare_partitions()` crea los días de hoy − 1 a hoy + 14. `market.feed_drop_day(día)` rechaza un día de los 14 últimos o un día que retiene una retención abierta, comprueba que cada tabla sea la partición esperada de ese día, y la separa y la borra. El archivador (`kbot.archive`) prepara y poda en su paso diario: del día más antiguo al más nuevo, y para en el primero retenido.
 - **Las copias.** El volumen nunca va a la copia caliente (`modo: fuera`, origen `alimento`). Tras restaurar, el control está y el volumen, vacío: es una pérdida declarada. Una retención abierta sigue abierta, y el grabador sigue la cadena. La restauración acepta la cabeza `0008` y las anteriores, de la `0004` a la `0007`.
 - **Los permisos.**
@@ -3725,7 +3729,8 @@ Un lote con la frontera parada (el núcleo retrasado) repite `hasta` sin filas o
   - En F5-E3 nadie ejecuta las tres funciones del interés y la retención, cuyo dueño es `kbot_fn_owner`. Las darán F5-E4 y F5-E5.
 - **Pruebas y mutantes.**
   - `tests/db/test_alimento.py` (reglas A1 a A6) y la cabeza actual en `tests/db/test_restore_heads.py`, con el alimento dentro de la copia.
-  - `tools/mutantes_alimento_db.py`: 26 mutantes (A01 a A26) de las funciones y los disparadores, medidos en la CI después de las pruebas.
+  - `tools/mutantes_alimento_db.py`: 33 mutantes (A01 a A33) de las funciones y los disparadores, medidos en la CI después de las pruebas. Los de la primera revisión del código: las filas y el lote sin el cerrojo del escritor (A27, A28) o con una instantánea antigua (A33), la poda y el alta con una instantánea antigua (A29, A31), la retención en el instante de la llamada (A30) y el cierre sin serializar (A32).
+  - **Los intercalados de la primera revisión**, con dos sesiones: una fila de cada una de las seis tablas, antes y después de la marca, que otra transacción no confirma mientras se publica su lote; dos respuestas contrarias a la vez, en los dos órdenes; la retención con un libro del día anterior a medianoche, una prueba y un mark que llegan después del alta; la poda con la instantánea fijada antes de abrir una retención, en REPEATABLE READ, SERIALIZABLE y READ COMMITTED; y dos cierres a la vez.
 
 ## 8. Concurrencia
 

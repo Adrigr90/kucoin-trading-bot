@@ -237,6 +237,10 @@ CREATE TRIGGER feed_holds_sin_vaciado
 
 -- A row of a batch is written in the transaction of its batch, before its row: once the row of
 -- the batch exists, nothing more enters it (§7.3.4, a batch never covers what is missing).
+-- Every writer of the feed takes the lock 9313 at its first row or at the row of its batch,
+-- and keeps it to its end, in READ COMMITTED: a transaction with rows of a batch not yet
+-- committed excludes the one that would publish it, which then reads what the first left
+-- (F5E3B-01). Rows of a batch that never commits are refused by its deferred key.
 CREATE FUNCTION market.check_feed_row() RETURNS trigger
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -245,6 +249,10 @@ CREATE FUNCTION market.check_feed_row() RETURNS trigger
     SET lock_timeout = '5s'
 AS $$
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: the feed runs only in READ COMMITTED';
+    END IF;
+    PERFORM pg_advisory_xact_lock(9313);
     IF EXISTS (SELECT 1 FROM market.feed_batches b WHERE b.batch_id = NEW.batch_id) THEN
         RAISE EXCEPTION 'market: the batch % is already written', NEW.batch_id;
     END IF;
@@ -272,8 +280,9 @@ CREATE TRIGGER feed_coverage_lote_abierto
     FOR EACH ROW EXECUTE FUNCTION market.check_feed_row();
 
 -- Each alta has one answer (§7.3.3): open or impossible, never both, of its own instrument; the
--- coverage closes only an open answer of an alta already lowered. The chain of the batches
--- serializes the writers: two batches never commit with the same previous one.
+-- coverage closes only an open answer of an alta already lowered. The lock 9313 serializes
+-- the writers, and a unique index over the answers excludes a second one in any case
+-- (F5E3B-04).
 CREATE FUNCTION market.check_feed_coverage() RETURNS trigger
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -282,6 +291,10 @@ CREATE FUNCTION market.check_feed_coverage() RETURNS trigger
     SET lock_timeout = '5s'
 AS $$
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: the feed runs only in READ COMMITTED';
+    END IF;
+    PERFORM pg_advisory_xact_lock(9313);
     IF NOT EXISTS (
         SELECT 1 FROM market.feed_interest a
         WHERE a.interest_id = NEW.interest_id AND a.kind = 'alta'
@@ -313,6 +326,9 @@ CREATE TRIGGER feed_coverage_respuesta
     BEFORE INSERT ON market.feed_coverage
     FOR EACH ROW EXECUTE FUNCTION market.check_feed_coverage();
 
+CREATE UNIQUE INDEX feed_coverage_una_respuesta ON market.feed_coverage (interest_id)
+    WHERE kind IN ('abierta', 'imposible');
+
 -- The row of a batch closes it: it follows the previous one without going back, its lost
 -- interval comes after the previous mark, it counts exactly the rows written for it, and
 -- none of them was received at or after its mark (§7.3.4).
@@ -326,6 +342,10 @@ AS $$
 DECLARE
     v_previous timestamptz;
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: the feed runs only in READ COMMITTED';
+    END IF;
+    PERFORM pg_advisory_xact_lock(9313);
     IF NEW.previous IS NOT NULL THEN
         SELECT b.hasta INTO v_previous
         FROM market.feed_batches b WHERE b.batch_id = NEW.previous;
@@ -459,6 +479,9 @@ DECLARE
     v_bounds text;
     v_dropped int4 := 0;
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: feed_drop_day runs only in READ COMMITTED';
+    END IF;
     PERFORM pg_advisory_xact_lock(9311);
     IF p_day IS NULL OR p_day >= current_date - 14 THEN
         RAISE EXCEPTION 'market: the feed of % is not older than 14 days', p_day;
@@ -518,6 +541,9 @@ DECLARE
     v_open int8;
     v_id int8;
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: feed_interest_set runs only in READ COMMITTED';
+    END IF;
     PERFORM pg_advisory_xact_lock(9312);
     SELECT a.interest_id INTO v_open
     FROM market.feed_interest a
@@ -561,8 +587,9 @@ $$;
 -- A hold of an open life (§7.3.7, F5E3-04): opened at the alta of its interest, once its
 -- answer is written, with desde the oldest dependency: the least recibido among the start of
 -- the coverage that answers the alta, the last book of each depth of the instrument, the
--- last proof of its market and its last mark, all received by now. Refused without an open
--- answer. The same hold twice gives what exists.
+-- last proof of its market and its last mark, all received by the cut of the alta, its
+-- recorded_at (F5E3B-03): what arrives later never replaces them, however late the hold is
+-- opened or retried. Refused without an open answer. The same hold twice gives what exists.
 CREATE FUNCTION market.feed_hold_open(p_hold uuid, p_interest int8) RETURNS timestamptz
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -574,8 +601,10 @@ DECLARE
     v_alta market.feed_interest%ROWTYPE;
     v_desde timestamptz;
     v_existing market.feed_holds%ROWTYPE;
-    v_now timestamptz := clock_timestamp();
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: feed_hold_open runs only in READ COMMITTED';
+    END IF;
     PERFORM pg_advisory_xact_lock(9311);
     SELECT * INTO v_existing FROM market.feed_holds h
     WHERE h.hold_id = p_hold AND h.kind = 'abierta';
@@ -602,18 +631,18 @@ BEGIN
                 SELECT max(b.recibido) AS recibido
                 FROM market.feed_books b
                 WHERE b.market = v_alta.market AND b.symbol = v_alta.symbol
-                  AND b.recibido <= v_now
+                  AND b.recibido <= v_alta.recorded_at
                 GROUP BY b.depth
             ) x
         ),
         (
             SELECT max(p.recibido) FROM market.feed_proofs p
-            WHERE p.market = v_alta.market AND p.recibido <= v_now
+            WHERE p.market = v_alta.market AND p.recibido <= v_alta.recorded_at
         ),
         (
             SELECT max(m.recibido) FROM market.feed_marks m
             WHERE v_alta.market = 'FUTURES' AND m.symbol = v_alta.symbol
-              AND m.recibido <= v_now
+              AND m.recibido <= v_alta.recorded_at
         )
     );
     INSERT INTO market.feed_holds (hold_id, kind, interest_id, desde)
@@ -623,7 +652,8 @@ END
 $$;
 
 -- The close of a hold: once its life ends (§7.3.7). Refused without its opening; the same
--- close twice changes nothing.
+-- close twice changes nothing, also two at once: it takes 9311, as the opening and the
+-- pruning, and reads after it in READ COMMITTED, so the second sees the first (F5E3B-05).
 CREATE FUNCTION market.feed_hold_close(p_hold uuid) RETURNS void
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -632,6 +662,10 @@ CREATE FUNCTION market.feed_hold_close(p_hold uuid) RETURNS void
     SET lock_timeout = '5s'
 AS $$
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: feed_hold_close runs only in READ COMMITTED';
+    END IF;
+    PERFORM pg_advisory_xact_lock(9311);
     IF NOT EXISTS (
         SELECT 1 FROM market.feed_holds h WHERE h.hold_id = p_hold AND h.kind = 'abierta'
     ) THEN

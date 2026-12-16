@@ -13,6 +13,14 @@
   ``disponible_en <= t``: its ``t_lib``. W only changes at an arrival (a proof, a value) or
   when an event channel catches up with τ (``t = τ + L``), so ``t_lib`` is the first of those
   instants, from ``disponible_en`` on, that meets both conditions.
+* **A gap of an event channel** (F5-E3, 02 §7.3.6): a disconnection whose last proof is ``a``,
+  known at ``d`` and reconnected at ``r``. Its minutes are those touching ``(a - L, r]``. Before
+  ``d`` nothing changes; from ``d`` the progress is ``max(P_d, f)``: ``P_d = min(d, a + V) - L``
+  is what it had reached at ``d``, frozen, and ``f`` the end of the last gap minute resolved
+  without a jump from the first. A minute is resolved when its terminal candle is released,
+  at the candle's ``disponible_en`` and without waiting for W, and only within 24 h of the
+  end of the minute (§7.2.8: after that only the owner resolves it). Once the minute of ``r``
+  is resolved, the proofs rule again, never below the end of that minute.
 """
 
 from __future__ import annotations
@@ -22,6 +30,9 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+
+MINUTO = timedelta(minutes=1)
+PLAZO_RELLENO = timedelta(hours=24)  # §7.2.8: the candles of a gap, within 24 h
 
 
 class MarcaError(ValueError):
@@ -33,18 +44,81 @@ def _sorted(values: Sequence[datetime], what: str) -> None:
         raise MarcaError(f"{what} in the order of their disponible_en")
 
 
+def _minuto(t: datetime) -> datetime:
+    return t.replace(second=0, microsecond=0)
+
+
+@dataclass(frozen=True, slots=True)
+class Hueco:
+    """A disconnection of an event channel (02 §7.3.6): its last proof ``a``, when it was
+    known ``d``, its reconnection ``r`` (None while it lasts) and the terminal candles of its
+    minutes as (minute, disponible_en)."""
+
+    a: datetime
+    d: datetime
+    r: datetime | None = None
+    velas: tuple[tuple[datetime, datetime], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.d < self.a or (self.r is not None and self.r < self.d):
+            raise MarcaError("a gap is known after its last proof and reconnected after that")
+        if any(m != _minuto(m) for m, _ in self.velas):
+            raise MarcaError("a candle of a gap is a whole minute")
+
+    def minutos(self, L: timedelta) -> tuple[datetime, datetime | None]:
+        """The first minute of the gap and the last (None while it lasts)."""
+        return _minuto(self.a - L), None if self.r is None else _minuto(self.r)
+
+    def resuelto_hasta(self, t: datetime, L: timedelta) -> datetime | None:
+        """The end of the last minute resolved at ``t`` without a jump from the first."""
+        first, last = self.minutos(L)
+        released = {
+            m for m, disponible in self.velas if disponible <= t and admitida(m, disponible)
+        }
+        minute, end = first, None
+        while minute in released and (last is None or minute <= last):
+            end = minute + MINUTO
+            minute = end
+        return end
+
+    def resuelto(self, t: datetime, L: timedelta) -> bool:
+        _, last = self.minutos(L)
+        end = self.resuelto_hasta(t, L)
+        return (
+            last is not None
+            and self.r is not None
+            and self.r <= t
+            and end is not None
+            and (end > last)
+        )
+
+
+def admitida(minuto: datetime, disponible_en: datetime) -> bool:
+    """A candle of a gap counts by itself, for the cursor and for the engine, only if it came
+    within 24 h of the end of its minute, that instant included (§7.2.8, F5E3-06); later, it is
+    evidence for the owner and nothing else (F5E3A-01)."""
+    return disponible_en <= minuto + MINUTO + PLAZO_RELLENO
+
+
 @dataclass(frozen=True, slots=True)
 class CanalSucesos:
-    """An event channel: the ``disponible_en`` of its proofs of life, in order."""
+    """An event channel: the ``disponible_en`` of its proofs of life, in order, and its gaps
+    (F5-E3), in the order of their last proof."""
 
     nombre: str
     pruebas: tuple[datetime, ...]
+    huecos: tuple[Hueco, ...] = ()
 
     def __post_init__(self) -> None:
         _sorted(self.pruebas, "the proofs of a channel")
+        if any(
+            b.a < a.a or (a.r is not None and b.a < a.r) for a, b in itertools.pairwise(self.huecos)
+        ):
+            raise MarcaError("the gaps of a channel in order, one after the other")
 
     def llegadas(self) -> tuple[datetime, ...]:
-        return self.pruebas
+        extra = [h.d for h in self.huecos] + [d for h in self.huecos for _, d in h.velas]
+        return tuple(sorted({*self.pruebas, *extra}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +144,17 @@ def progreso(canal: Canal, t: datetime, L: timedelta, V: timedelta) -> datetime 
         n = bisect_right(canal.pruebas, t)
         if n == 0:
             return None
-        return min(t, canal.pruebas[n - 1] + V) - L
+        base = min(t, canal.pruebas[n - 1] + V) - L
+        for hueco in canal.huecos:
+            if hueco.d > t:
+                break  # not known yet: nothing changes
+            frozen = min(hueco.d, hueco.a + V) - L
+            end = hueco.resuelto_hasta(t, L)
+            if not hueco.resuelto(t, L):
+                return frozen if end is None else max(frozen, end)
+            # resolved: the proofs rule again, never below the end of the minute of r
+            base = max(base, frozen, end if end is not None else frozen)
+        return base
     seen = [tau for tau, disponible in canal.valores if disponible <= t]
     return max(seen) if seen else None
 
@@ -108,6 +192,7 @@ __all__ = [
     "Canal",
     "CanalPeriodico",
     "CanalSucesos",
+    "Hueco",
     "MarcaError",
     "marca",
     "progreso",

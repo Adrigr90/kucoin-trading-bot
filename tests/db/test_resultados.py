@@ -512,7 +512,23 @@ def test_a_correction_is_one_transition(admin: psycopg.Connection) -> None:
     done = correct(admin, paper, result, 2, 1, payload(fixed), as_json(second, 2))
     check("R5", done["event_id"] == fixed.event_id and done["seq"] == 2, f"the transition {done}")
     again = correct(admin, paper, result, 2, 1, payload(fixed), as_json(second, 2))
-    check("R1", again["event_id"] == fixed.event_id, "the retry gives the booked correction")
+    check("R1", again == done, f"the retry gives the original answer, its seq too: {again}")
+    # F5E2B-01: the whole request identifies the transition, the classification and the base
+    # included.
+    changed = as_json(second, 2)
+    changed["branch"] = {"id": "b9", "res": "-16"}
+    for what, run in (
+        (
+            "another classification",
+            lambda: correct(admin, paper, result, 2, 1, payload(fixed), changed),
+        ),
+        ("no classification", lambda: correct(admin, paper, result, 2, 1, payload(fixed))),
+        (
+            "another base",
+            lambda: correct(admin, paper, result, 2, 2, payload(fixed), as_json(second, 2)),
+        ),
+    ):
+        refused("R1", f"the retry with {what}", run, True)
     linked = call(
         admin,
         "SELECT revision FROM trading.sim_result_events WHERE event_id = %s",
@@ -548,7 +564,7 @@ def test_a_correction_with_another_request_or_an_old_base_books_nothing(
     )
     check("R5", counts(admin, paper) == before, "a refused correction booked something")
     two = correction(libro, result, 2, 1, "5")
-    correct(admin, paper, result, 2, 1, payload(two))
+    first_two = correct(admin, paper, result, 2, 1, payload(two))
     other_amount = correction(libro, result, 2, 1, "7")
     refused(
         "R1",
@@ -563,6 +579,8 @@ def test_a_correction_with_another_request_or_an_old_base_books_nothing(
     three = correction(libro, result, 3, 2, "2")
     done = correct(admin, paper, result, 3, 2, payload(three))
     check("R5", done["event_id"] == three.event_id and done["seq"] is None, "no classification")
+    again_two = correct(admin, paper, result, 2, 1, payload(two))
+    check("R1", again_two == first_two, f"a retry after a later correction: {again_two}")
 
 
 # Insert-only, and nobody executes --------------------------------------------------------
@@ -606,3 +624,74 @@ def test_nobody_executes_the_functions_in_f5e2(admin: psycopg.Connection) -> Non
                     privilege,
                 )
                 check("R7", not can, f"{role} has {privilege} on {table}")
+
+
+# F5E2B-02 to F5E2B-04 ---------------------------------------------------------------------
+
+
+def test_the_retry_of_an_evidence_keeps_its_horizon(admin: psycopg.Connection) -> None:
+    _, paper, result = booked_position(admin)
+    add_evidence(admin, paper, result, 2)
+    accepted("R1", "the same evidence again", lambda: add_evidence(admin, paper, result, 2))
+    refused(
+        "R1",
+        "the same bytes with another horizon",
+        lambda: add_evidence(admin, paper, result, 2, until=UNTIL + timedelta(hours=9)),
+        True,
+    )
+
+
+def test_a_chain_never_takes_a_missing_predecessor(admin: psycopg.Connection) -> None:
+    _, paper, result = booked_position(admin)
+    text = "una revisión suelta"
+    refused(
+        "R3",
+        "a revision 2 without its predecessor",
+        lambda: admin.execute(
+            "INSERT INTO trading.sim_evidence"
+            " (result_id, revision, previous, evidence, evidence_sha256, available_until)"
+            " VALUES (%s, 2, NULL, %s, %s, %s)",
+            (result, text, hashlib.sha256(text.encode("utf-8")).hexdigest(), UNTIL),
+        ),
+        because='violates check constraint "sim_evidence_check"',
+    )
+    first = admin.execute(
+        "SELECT * FROM trading.sim_classifications WHERE result_id = %s AND seq = 1", (result,)
+    )
+    names = [d.name for d in first.description or ()]
+    row = dict(zip(names, first.fetchone() or (), strict=True))
+    add_evidence(admin, paper, result, 2)
+    row.update(seq=2, previous_seq=None, revision=2)
+    del row["recorded_at"]
+    columns = ", ".join(row)
+    marks = ", ".join(["%s"] * len(row))
+    refused(
+        "R4",
+        "a classification 2 without its predecessor",
+        lambda: admin.execute(
+            f"INSERT INTO trading.sim_classifications ({columns}) VALUES ({marks})",
+            [Jsonb(v) if isinstance(v, dict) else v for v in row.values()],
+        ),
+        because='violates check constraint "sim_classifications_check"',
+    )
+
+
+def test_a_range_is_null_or_a_whole_pair(admin: psycopg.Connection) -> None:
+    _, paper, result = booked_position(admin)
+    add_evidence(admin, paper, result, 2)
+    first = clasificar(1, FINAL, None, Rama("b1", D("-11")), None)
+    bounded = as_json(clasificar(2, PARTIAL, (D("1"), D("-1")), Rama("b2", D("-1")), first), 2)
+    for what, shape in (
+        ("three ends", ["1", "-1", "x"]),
+        ("no ends", []),
+        ("null ends", [None, None]),
+        ("numbers, not text", [1, -1]),
+    ):
+        malformed = dict(bounded, range=shape)
+        refused(
+            "R4",
+            f"a range with {what}",
+            lambda m=malformed: classify(admin, paper, result, 2, m),
+            because="a malformed range",
+        )
+    accepted("R4", "the whole pair", lambda: classify(admin, paper, result, 2, bounded))

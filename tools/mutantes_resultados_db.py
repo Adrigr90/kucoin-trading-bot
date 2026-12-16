@@ -185,6 +185,47 @@ MUTANTS = (
         "R7",
         drop=("sim_classifications_solo_insercion",),
     ),
+    # F5E2B-01, F5E2B-02 and F5E2B-04 (the first round of the code).
+    Mutant(
+        "R15",
+        "el reintento de la corrección sin la clasificación en su petición",
+        "R1",
+        APPLY_CORRECTION,
+        "        'classification', p_classification\n    )::text",
+        "        'classification', NULL::jsonb\n    )::text",
+    ),
+    Mutant(
+        "R16",
+        "el reintento de la corrección sin su base",
+        "R1",
+        APPLY_CORRECTION,
+        "'event', p_event ->> 'request_sha256', 'base', p_base,",
+        "'event', p_event ->> 'request_sha256', 'base', 0,",
+    ),
+    Mutant(
+        "R17",
+        "el reintento de la corrección sin su seq",
+        "R1",
+        APPLY_CORRECTION,
+        "            'event_id', v_existing, 'seq', v_seq);",
+        "            'event_id', v_existing);",
+    ),
+    Mutant(
+        "R18",
+        "el reintento de la evidencia sin su horizonte",
+        "R1",
+        ADD_EVIDENCE,
+        "IF v_existing <> p_evidence_sha256 OR v_existing_until <> p_available_until THEN",
+        "IF v_existing <> p_evidence_sha256 THEN",
+    ),
+    Mutant(
+        "R19",
+        "un rango con más de dos extremos",
+        "R4",
+        CLASSIFY_RESULT,
+        "        IF jsonb_array_length(c -> 'range') <> 2\n",
+        "        IF jsonb_array_length(c -> 'range') < 2\n",
+    ),
 )
 
 

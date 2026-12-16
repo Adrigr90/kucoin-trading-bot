@@ -416,9 +416,11 @@ def _the_results_survive(conn: psycopg.Connection) -> None:
     broken = conn.execute(
         "SELECT"
         " (SELECT count(*) FROM trading.sim_evidence"
-        "  WHERE NOT ((revision = 1 AND previous IS NULL) OR previous = revision - 1)),"
+        "  WHERE ((revision = 1 AND previous IS NULL)"
+        " OR (previous IS NOT NULL AND previous = revision - 1)) IS NOT TRUE),"
         " (SELECT count(*) FROM trading.sim_classifications"
-        "  WHERE NOT ((seq = 1 AND previous_seq IS NULL) OR previous_seq = seq - 1)),"
+        "  WHERE ((seq = 1 AND previous_seq IS NULL)"
+        " OR (previous_seq IS NOT NULL AND previous_seq = seq - 1)) IS NOT TRUE),"
         " (SELECT count(*) FROM (SELECT event_id FROM trading.sim_result_events"
         "  GROUP BY event_id HAVING count(*) > 1) AS twice)"
     ).fetchone()
@@ -427,8 +429,15 @@ def _the_results_survive(conn: psycopg.Connection) -> None:
     for paper_id in {row[0] for row in corrections}:
         assert reconciliar_cuenta(conn, paper_id).consistente
     group = next(g for g in stored_events(conn, paper) if g["event_id"] == event_id)
-    again = correct(conn, paper, result, revision, request["base"], group)
-    assert again["event_id"] == event_id
+    classified = conn.execute(
+        "SELECT classification, seq FROM trading.sim_classifications"
+        " WHERE result_id = %s AND revision = %s",
+        (result, revision),
+    ).fetchone()
+    assert classified is not None, "the correction of the copy was classified"
+    # F5E2B-01: the same whole request (its classification included) gives the original answer.
+    again = correct(conn, paper, result, revision, request["base"], group, classified[0])
+    assert (again["event_id"], again["seq"]) == (event_id, classified[1])
 
 
 def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_installed(

@@ -71,7 +71,8 @@ CREATE TABLE trading.sim_evidence (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (result_id, revision),
     FOREIGN KEY (result_id, previous) REFERENCES trading.sim_evidence (result_id, revision),
-    CHECK ((revision = 1 AND previous IS NULL) OR previous = revision - 1)
+    -- F5E2B-03: the predecessor is demanded, so a NULL never passes as true.
+    CHECK ((revision = 1 AND previous IS NULL) OR (previous IS NOT NULL AND previous = revision - 1))
 );
 
 -- The owner of each event (F5E2-15): one result, so no effect is counted or corrected twice.
@@ -81,7 +82,10 @@ CREATE TABLE trading.sim_result_events (
     paper_account_id int8 NOT NULL,
     event_id text NOT NULL UNIQUE,
     revision int4 CHECK (revision >= 2),
+    -- F5E2B-01: the whole request of the correction (event, base and classification).
+    correction_sha256 text CHECK (correction_sha256 ~ '^[0-9a-f]{64}$'),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((revision IS NULL) = (correction_sha256 IS NULL)),
     PRIMARY KEY (result_id, event_id),
     UNIQUE (result_id, revision),
     FOREIGN KEY (result_id, paper_account_id)
@@ -120,7 +124,7 @@ CREATE TABLE trading.sim_classifications (
     UNIQUE (result_id, revision),
     FOREIGN KEY (result_id, previous_seq) REFERENCES trading.sim_classifications (result_id, seq),
     FOREIGN KEY (result_id, revision) REFERENCES trading.sim_evidence (result_id, revision),
-    CHECK ((seq = 1 AND previous_seq IS NULL) OR previous_seq = seq - 1),
+    CHECK ((seq = 1 AND previous_seq IS NULL) OR (previous_seq IS NOT NULL AND previous_seq = seq - 1)),
     CHECK ((range_best IS NULL) = (range_worst IS NULL)),
     CHECK (range_worst IS NULL OR range_worst <= range_best),
     CHECK (range_worst IS NULL OR branch_res = range_worst),
@@ -370,6 +374,7 @@ DECLARE
     v_locked int8;
     v_found uuid;
     v_existing text;
+    v_existing_until timestamptz;
     v_last int4;
     v_last_available timestamptz;
 BEGIN
@@ -400,11 +405,12 @@ BEGIN
     THEN
         RAISE EXCEPTION 'trading.add_evidence: the hash is not that of the bytes';
     END IF;
-    SELECT v.evidence_sha256 INTO v_existing
+    SELECT v.evidence_sha256, v.available_until INTO v_existing, v_existing_until
     FROM trading.sim_evidence v
     WHERE v.result_id = p_result AND v.revision = p_revision;
     IF FOUND THEN
-        IF v_existing <> p_evidence_sha256 THEN
+        -- F5E2B-02: the same bytes and the same horizon, or it is another request.
+        IF v_existing <> p_evidence_sha256 OR v_existing_until <> p_available_until THEN
             RAISE EXCEPTION 'conflicto_idempotencia'
                 USING DETAIL = format('the revision %s of %s has other evidence',
                     p_revision, p_result);
@@ -537,6 +543,13 @@ BEGIN
         RAISE EXCEPTION 'trading.classify_result: the state is %, not %', v_state, c ->> 'state';
     END IF;
     IF jsonb_typeof(c -> 'range') = 'array' THEN
+        -- F5E2B-04: NULL or a whole pair, each end an exact decimal as text.
+        IF jsonb_array_length(c -> 'range') <> 2
+            OR jsonb_typeof(c -> 'range' -> 0) IS DISTINCT FROM 'string'
+            OR jsonb_typeof(c -> 'range' -> 1) IS DISTINCT FROM 'string'
+        THEN
+            RAISE EXCEPTION 'trading.classify_result: a malformed range';
+        END IF;
         v_best := (c -> 'range' ->> 0)::numeric;
         v_worst := (c -> 'range' ->> 1)::numeric;
     ELSIF c -> 'range' IS DISTINCT FROM 'null'::jsonb THEN
@@ -625,6 +638,8 @@ DECLARE
     v_base int4;
     v_booked jsonb;
     v_event_id text;
+    v_request text;
+    v_seq int4;
 BEGIN
     IF p_paper_account IS NULL OR p_result IS NULL OR p_revision IS NULL OR p_base IS NULL
         OR jsonb_typeof(p_event) IS DISTINCT FROM 'object'
@@ -650,19 +665,32 @@ BEGIN
             p_result, p_paper_account;
     END IF;
 
-    -- The retry: the same revision corrected with the same request gives what exists.
-    SELECT l.event_id, e.request_sha256 INTO v_existing, v_existing_sha256
+    -- The retry (F5E2B-01): the whole request (the event by its request_sha256, as the ledger
+    -- identifies it, the base and the classification, NULL included) identifies the
+    -- transition; the same one gives the original answer, also after later corrections; any
+    -- other, conflicto_idempotencia.
+    v_request := encode(sha256(convert_to(jsonb_build_object(
+        'event', p_event ->> 'request_sha256', 'base', p_base,
+        'classification', p_classification
+    )::text, 'UTF8')), 'hex');
+    SELECT l.event_id, l.correction_sha256 INTO v_existing, v_existing_sha256
     FROM trading.sim_result_events l
-    JOIN ledger.events e ON e.event_id = l.event_id
     WHERE l.result_id = p_result AND l.revision = p_revision;
     IF FOUND THEN
-        IF v_existing_sha256 IS DISTINCT FROM p_event ->> 'request_sha256' THEN
+        IF v_existing_sha256 IS DISTINCT FROM v_request THEN
             RAISE EXCEPTION 'conflicto_idempotencia'
                 USING DETAIL = format('the revision %s of %s is corrected otherwise',
                     p_revision, p_result);
         END IF;
+        -- Each revision is classified once: with a classification in the request, it is
+        -- the one this correction made.
+        IF p_classification IS NOT NULL THEN
+            SELECT k.seq INTO v_seq
+            FROM trading.sim_classifications k
+            WHERE k.result_id = p_result AND k.revision = p_revision;
+        END IF;
         RETURN jsonb_build_object('result_id', p_result, 'revision', p_revision,
-            'event_id', v_existing);
+            'event_id', v_existing, 'seq', v_seq);
     END IF;
 
     -- The base: the revision of the last correction applied, or that of the record (1).
@@ -685,8 +713,10 @@ BEGIN
 
     v_booked := ledger.post_event(p_paper_account, p_event);
     v_event_id := v_booked ->> 'event_id';
-    INSERT INTO trading.sim_result_events (result_id, paper_account_id, event_id, revision)
-    VALUES (p_result, p_paper_account, v_event_id, p_revision);
+    INSERT INTO trading.sim_result_events (
+        result_id, paper_account_id, event_id, revision, correction_sha256
+    )
+    VALUES (p_result, p_paper_account, v_event_id, p_revision, v_request);
     IF p_classification IS NOT NULL THEN
         v_classified := trading.classify_result(
             p_paper_account, p_result, p_revision, p_classification

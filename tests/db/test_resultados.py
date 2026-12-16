@@ -66,15 +66,27 @@ def call(conn: psycopg.Connection, sql: str, *args: Any) -> Any:
     return row[0]
 
 
-def refused(rule: str, what: str, run: Callable[[], Any], conflict: bool = False) -> None:
-    """``run`` fails; with ``conflict``, with conflicto_idempotencia."""
+def refused(
+    rule: str, what: str, run: Callable[[], Any], conflict: bool = False, because: str = ""
+) -> None:
+    """``run`` fails; with ``conflict``, with conflicto_idempotencia; with ``because``, by
+    the check of the function that says it, not by another one of the database."""
     try:
         run()
     except psycopg.Error as error:
         primary = error.diag.message_primary or ""
         check(rule, not conflict or primary == CONFLICT, f"{what}: {primary}")
+        check(rule, because in primary, f"{what}: refused otherwise: {primary}")
         return
     raise AssertionError(f"{rule} | {what}: accepted")
+
+
+def accepted(rule: str, what: str, run: Callable[[], Any]) -> Any:
+    """``run`` succeeds: a refusal of the database is a failure of ``rule``."""
+    try:
+        return run()
+    except psycopg.Error as error:
+        raise AssertionError(f"{rule} | {what}: refused: {error.diag.message_primary}") from error
 
 
 def request(
@@ -364,7 +376,12 @@ def test_a_residual_result_owns_only_the_dust_sales_of_its_asset(admin: psycopg.
 def test_the_evidence_is_a_chain_of_revisions(admin: psycopg.Connection) -> None:
     paper = new_paper(admin)
     result = new_result(admin, paper)
-    refused("R3", "the revision 2 before the 1", lambda: add_evidence(admin, paper, result, 2))
+    refused(
+        "R3",
+        "the revision 2 before the 1",
+        lambda: add_evidence(admin, paper, result, 2),
+        because="is not the next one",
+    )
     add_evidence(admin, paper, result, 1)
     add_evidence(admin, paper, result, 1)
     check("R1", rows(admin, "sim_evidence", result) == 1, "the retry added it twice")
@@ -379,7 +396,12 @@ def test_the_evidence_is_a_chain_of_revisions(admin: psycopg.Connection) -> None
         "a hash that is not that of the bytes",
         lambda: add_evidence(admin, paper, result, 2, sha256="0" * 64),
     )
-    refused("R3", "the revision 3 after the 1", lambda: add_evidence(admin, paper, result, 3))
+    refused(
+        "R3",
+        "the revision 3 after the 1",
+        lambda: add_evidence(admin, paper, result, 3),
+        because="is not the next one",
+    )
     refused(
         "R3",
         "a revision that ends before the previous one",
@@ -405,12 +427,18 @@ def test_the_classifications_are_ordered_by_seq_and_never_improve(
     for revision in (1, 2, 3, 4):
         add_evidence(admin, paper, result, revision)
     first = clasificar(1, PARTIAL, (D("20"), D("-11")), Rama("b2", D("-11")), None)
-    check("R4", classify(admin, paper, result, 1, as_json(first, 1))["seq"] == 1, "seq 1")
-    again = classify(admin, paper, result, 1, as_json(first, 1))
+    done = accepted("R4", "the first", lambda: classify(admin, paper, result, 1, as_json(first, 1)))
+    check("R4", done["seq"] == 1, "seq 1")
+    again = accepted(
+        "R1", "the retry", lambda: classify(admin, paper, result, 1, as_json(first, 1))
+    )
     check("R1", again["seq"] == 1 and rows(admin, "sim_classifications", result) == 1, "retry")
     # A better branch is admitted as evidence; what is retained keeps the worst.
     second = clasificar(2, FINAL, None, Rama("b1", D("20")), first)
-    check("R4", classify(admin, paper, result, 2, as_json(second, 2))["seq"] == 2, "seq 2")
+    done = accepted(
+        "R4", "the second", lambda: classify(admin, paper, result, 2, as_json(second, 2))
+    )
+    check("R4", done["seq"] == 2, "seq 2")
     retained = admin.execute(
         "SELECT retained_state, retained_worst, retained_branch_id FROM trading.sim_classifications"
         " WHERE result_id = %s AND seq = 2",
@@ -455,7 +483,7 @@ def test_the_classifications_are_ordered_by_seq_and_never_improve(
     refused("R4", "the hash of another revision", lambda: classify(admin, paper, result, 3, wrong))
 
     fourth = clasificar(4, FINAL, None, Rama("b1", D("20")), second)
-    classify(admin, paper, result, 4, as_json(fourth, 4))
+    accepted("R4", "the fourth", lambda: classify(admin, paper, result, 4, as_json(fourth, 4)))
     late = as_json(third, 3)
     refused(
         "R4",

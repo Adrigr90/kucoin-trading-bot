@@ -3567,6 +3567,100 @@ Así, cada transacción con sus enlaces, y cada corrección con su enlace y su c
 - **La resolución de una incertidumbre sin cota** por el propietario (aceptar una rama o una cota, con su evidencia), y el funding de un $T_k$ sin mark pasadas 24 h: cada una, con su diseño. Hace falta antes de F5-E7, porque hasta entonces cada una deja la cuenta sin entradas, y un hueco del mark con una posición de Futures abierta es una de ellas: el mark no se recupera (§3.7).
 - Ninguna fuente que descarte el cruce en un minuto sin operaciones probable (§7.2.7).
 
+### 7.3 La alimentación (F5-E3) [diseño de detalle del 16 dic 2026, rama `fase-5-e3`; primera revisión de diseño pendiente]
+
+#### 7.3.1 Qué es
+
+La pasarela entre el grabador (`svc-ingest`, §3.8) y el simulador (§7.2). Deja en PostgreSQL, de forma durable, **cada observación que el simulador puede usar, con su `disponible_en`** (§7.2.3), y **la marca de lo escrito**, que dice hasta qué recepción está todo. `svc-risk` y `svc-broker` siguen sin red: solo leen esto. El simulado en vivo y su reproducción leen las mismas filas con la misma regla, así que dan lo mismo (F5-A10).
+
+Hoy el grabador guarda agregados (velas terminales, estados y métricas por intervalos de 10 s y un libro por minuto). No guarda las operaciones una a una, ni los valores del mark de cada segundo, ni los libros entre minutos, ni las pruebas de vida. Con eso un stop intraminuto solo se supervisa con la vela REST, después de cerrar el minuto (F5-AL-01).
+
+#### 7.3.2 Qué se graba
+
+Cinco tablas nuevas en `market`, de solo inserción, particionadas por día de `recibido` (la migración de F5-E3):
+
+| Tabla | Una fila por | Columnas principales | Regla de selección |
+|---|---|---|---|
+| `feed_trades` | operación del canal `trade` de un instrumento cubierto (§7.3.3) | `M`, precio, cantidad y lado en el texto de KuCoin, secuencia, `recibido` | todas, sin aclarar |
+| `feed_marks` | valor del canal `mark-price` (Futures) de un instrumento cubierto | su hora, el valor en texto, `recibido` | todos |
+| `feed_books` | libro de un instrumento cubierto, con las comprobaciones de §3.3 hechas al recibirlo | nivel (5 o 50, el que el grabador ya tiene para el instrumento), `C`, `P`, compras y ventas como [precio, cantidad] en texto, `recibido` | **el último libro válido recibido en cada segundo** de `recibido`, por instrumento y nivel |
+| `feed_proofs` | prueba de vida de una conexión | mercado (cada mercado es una conexión), `recibido` | **la última recepción de cada segundo** (cualquier mensaje o pong) |
+| `feed_disconnections` | desconexión conocida de una conexión | su inicio (la última prueba de vida, como en §3.8), su detección (`disponible_en`), su causa | todas |
+
+Y dos tablas de control: `feed_batches` (§7.3.4) y `feed_coverage` (§7.3.3).
+
+**La selección es determinista y no depende de nada que el simulador haga.** Aclarar los libros y las pruebas a uno por segundo es un supuesto del modelo, declarado: el libro admisible en $t_x$ puede ser hasta 1 s más viejo que el último que llegó, y la marca usa la última prueba del segundo. En vivo y en la reproducción se aplica a las mismas filas, así que no separa los dos.
+
+**Funding, instrumento y comisiones** ya están en la base: `funding_rates`, `instruments`, `risk_tiers` y el conjunto de parámetros (§6.11.8). F5-E3 no los cambia.
+
+**Lo medido el 16 dic 2026** en el servidor, de `data_quality_minute` del 9 al 15 dic, con 36 instrumentos de Futures y 28 de Spot distintos en la semana: el canal `trade` dio 992.498 mensajes al día en Futures y 1.055.885 en Spot (de media por instrumento y minuto, 34,5 y 36,7; el percentil 99, 342 y 353; el máximo, 3.984 y 4.999); `mark-price`, 1.725.313 al día. La base ocupaba 13 GB y el disco de datos tenía 79 GB libres. **El tamaño de los libros no está medido:** lo mide la ronda de código, con el grabador real, antes de instalar (§7.3.8).
+
+#### 7.3.3 Qué instrumentos se alimentan: el interés y la cobertura
+
+El universo vigente son 40 instrumentos (20 por mercado, §3.8): con un libro por segundo, 3.456.000 libros al día por nivel, de un tamaño aún sin medir (§7.3.8). Por eso se graba **solo lo que alguien necesita**:
+
+- **El interés** (`market.feed_interest`, solo inserción): altas y bajas por instrumento, con su hora y su motivo (`senal`, `intencion`, `posicion`, `orden`, `reserva`). Las escribe la función `market.feed_interest_set` (SECURITY DEFINER, de `kbot_fn_owner`), que nadie puede ejecutar en F5-E3: F5-E4 la llamará al leer una señal y F5-E5 mientras haya una vida abierta. Un instrumento interesa mientras tenga un alta sin su baja.
+- **El grabador lee el interés cada segundo.** Un instrumento interesado y fuera del universo **sigue suscrito** (con sus mismos canales) aunque haya salido del universo a medianoche, y se graba entero, también en las tablas de §3.8.
+- **La cobertura** (`market.feed_coverage`, solo inserción): desde cuándo y hasta cuándo se grabó cada instrumento. **El grabador guarda en memoria los últimos 120 s** de lo que grabaría de cada instrumento del universo (la misma selección de §7.3.2). Al dar de alta uno, escribe esos 120 s y abre su cobertura en el más antiguo que tenga, nunca antes de su propio arranque o de la última reconexión de su mercado. Así, una entrada que se decide al leer la señal encuentra grabado su libro de $t_x$, aunque el grabador vea el alta hasta un segundo después.
+- **Al bajar el interés**, la cobertura se cierra en esa marca de lo escrito. Fuera de su cobertura un instrumento no tiene observaciones, y el simulador lo trata como un hueco (§7.3.6).
+
+#### 7.3.4 La marca de lo escrito: el vivo igual que la reproducción
+
+El grabador escribe una vez por segundo, en el hilo aparte que ya tiene (§3.8). **Cada lote es una sola transacción** con:
+- todas las filas de §7.3.2 de lo recibido hasta su `hasta` (la hora del grabador al cerrar el lote) que aún no estaban escritas;
+- las altas y los cierres de cobertura de ese lote;
+- su fila en `feed_batches` (`hasta`, el lote anterior, cuántas filas de cada tabla).
+
+**Garantía:** si `feed_batches` tiene un lote con `hasta` $= h$, todo lo recibido hasta $h$ de los instrumentos cubiertos ya está en la base. Por eso **el simulador procesa solo hasta la última $h$ escrita**: la marca $W(t)$ se evalúa solo con $t \le h$, y una observación con `disponible_en` $> h$ no existe para él. En vivo, el bróker ve en cada momento un prefijo de lo que verá la reproducción, y nunca decide con un prefijo incompleto. La espera hasta que el lote se escribe forma parte de $q$, que F5-E6 mide y la reproducción usa tal como se registró (§7.2.4).
+
+Los lotes se escriben en orden y sin saltos: el lote siguiente nombra al anterior. Un lote que falla se reintenta entero; nunca se escribe uno posterior antes.
+
+#### 7.3.5 Las pruebas de vida, las desconexiones y $V$
+
+- **El progreso de cada canal** (§7.2.3) sale de `feed_proofs` de la conexión de su mercado: todos los canales de un mercado comparten conexión y pruebas. Un pong es una prueba: dice que la conexión vive, aunque no demuestra que haya llegado todo (§3.8).
+- **Una desconexión** se escribe en cuanto se detecta, con su inicio en la última prueba de vida (como en §3.8, que la escribe en `data_gaps` solo al cerrarse). El libro admisible la usa (§7.2.5).
+- **$V$** (§7.2.4) lo propone F5-E3: **20 s**, el intervalo de ping que da KuCoin (`pingInterval`, 18.000 ms el día que se anotó en `kbot.kucoin.ws`) más 2 s de margen. Con un mercado que tiene operaciones o mark cada segundo, la prueba suele ser de menos de 1 s; los 20 s solo cuentan en una conexión callada, donde la única prueba es el pong. Es un parámetro versionado: F5-E6 mide el tiempo entre pruebas y su percentil, y F4-E4 lo calibra. **Un $V$ grande alarga la ventana provisional** (la marca sigue avanzando hasta $p + V - L$ después de la última prueba, §7.2.3); lo que llegue después contradiciéndola es una observación tardía (§7.2.3), con su corrección.
+
+#### 7.3.6 Huecos, caídas, silencios y mensajes tardíos
+
+- **Un hueco del alimento** es cualquier tiempo cubierto sin todas sus observaciones: una desconexión, una parada del grabador (su cobertura se cierra con la última marca de lo escrito y se reabre al volver, tras los 120 s que tenga) o lotes perdidos (abajo).
+- **La marca no salta un hueco** (precisión de §7.2.3 para el vivo). Con una desconexión cuya última prueba es $a$ y su reconexión en $r$:
+  - el progreso del canal de operaciones **no pasa de $a + V - L$ por las pruebas nuevas**;
+  - los minutos que tocan $(a - L,\ r]$ se procesan con su vela de last terminal (§3.8), en cuanto se libera: dan un intervalo y no un instante;
+  - lo que ya se procesó de forma provisional en $(a - L,\ a + V - L]$ y la vela contradice es una observación tardía (§7.2.3), con su corrección;
+  - la marca sigue con las pruebas nuevas desde el primer minuto entero después de $r$. **El motor pasa a admitir las dos fuentes en una misma posición, cada minuto con una sola** (hoy «nunca las dos», `MotorError`): las operaciones donde el minuto está entero cubierto y sin desconexión; la vela, si no. Es el único cambio de F5-E3 en el motor de F5-E2, con su prueba y sus mutantes. El mark no se recupera (§3.7): un hueco del mark con una posición de Futures abierta deja la marca congelada y la posición en suspenso (§7.2.8).
+- **La base caída:** el grabador guarda los lotes en memoria, como mucho 10 minutos. Si se pasa, descarta los lotes pendientes más antiguos y, al volver la base, escribe antes que nada un hueco `lotes_perdidos` con su intervalo. Ningún lote posterior se escribe como completo sobre lo perdido.
+- **El bróker caído:** el alimento sigue. Al volver, procesa en orden desde su `procesado_hasta` (C25), mientras lo que necesita siga en la base (§7.3.7). Entre tanto la F4 lo ve: `stops_sin_supervisar` (§7.2.3).
+- **El grabador caído:** no hay lotes, la marca de lo escrito se para y el bróker no avanza: también `stops_sin_supervisar`. Al volver, la parada es un hueco, con su relleno por REST (§7.2.8).
+- **Un silencio** sin desconexión: el progreso avanza hasta $p + V - L$ y se queda ahí (§7.2.3); el mark congela la marca.
+- **Un mensaje tardío** se graba con su `recibido` y nunca antes: si su lote ya se escribió, va en el siguiente, y el simulador lo trata como observación tardía (§7.2.3).
+
+#### 7.3.7 La retención, las copias y lo que usa cada decisión
+
+- **Las particiones del alimento se borran a los 14 días** con `market.feed_drop_day(día)` (SECURITY DEFINER), desde el temporizador diario de mantenimiento. No se archivan en Parquet ni entran en la copia en caliente (§13): son el volumen mayor y su contenido no se puede rehacer, como los mensajes del WebSocket (§3.7). **Tras una restauración no hay alimento:** las posiciones abiertas quedan en suspenso como en un hueco (§7.2.8). Es una pérdida declarada.
+- **Lo que usa cada decisión se queda para siempre:** el libro de cada intento, la observación que dispara o atraviesa (operación, vela o mark) y las pruebas de vida que hicieron admisible el libro. Lo copia F5-E5 a la evidencia del resultado (§7.2.9), en la misma transacción que los efectos de la decisión. Pasados los 14 días, un resultado ya no se puede reproducir entero (sus ramas necesitan otros libros), pero sí comprobar su decisión.
+- **Un bróker parado más de 14 días** con una posición abierta pierde su alimento: la posición queda en suspenso, con incidente.
+
+#### 7.3.8 El coste y sus límites
+
+- **Por instrumento cubierto, con lo medido en §7.3.2:** unas 50.000 operaciones al día de media (34,5 a 36,7 por minuto) y 86.400 valores del mark en Futures; los libros, como mucho 86.400 al día por la regla de §7.3.2, cuyo tamaño no está medido. **La ronda de código mide**, con el grabador real en el PC (`--sink file`) y en el servidor antes de la instalación: los bytes por fila de cada tabla, la CPU y la memoria del grabador con el anillo de 120 s del universo, y el tamaño de un lote.
+- **Límites:** cada lote, y la memoria del anillo y de los lotes pendientes, tienen un máximo; si se pasa, salta una alerta y se aplica §7.3.6, nunca se descarta en silencio. El espacio de las particiones del alimento entra en el aviso de disco existente.
+- Nada nuevo que pagar: el alimento vive en el disco de datos del servidor y no va al cubo.
+
+#### 7.3.9 Pruebas, averías y mutantes (F5-A13)
+
+- **El modelo de averías** de la pasarela, con Hypothesis: caídas del grabador, de la base y del bróker, desconexiones, silencios, mensajes tardíos, altas y bajas del interés en cualquier momento y lotes perdidos, combinados. **Invariantes:** el bróker nunca usa una fila con `disponible_en` posterior a la marca de lo escrito; un lote nunca cubre algo que falta; la marca de un canal nunca salta un hueco; el vivo, con cualquier reparto en lotes y cualquier momento de lectura, da lo mismo que la reproducción con todo escrito.
+- **Las trazas fijas de F5-A13:** un stop intraminuto supervisado sin esperar a REST ni al cierre; el mismo caso con el bróker caído y de vuelta; un instrumento que sale del universo con una posición viva y sigue alimentado; un silencio, una pérdida de la fuente y un mensaje tardío. Se comprueban la marca de supervisión, la evidencia usada y los bloqueos, no solo el resultado.
+- **En PostgreSQL:** solo inserción, los permisos (`kbot_ingest` inserta en el alimento y lee el interés; nadie más escribe; la lectura de `svc-broker` y `svc-risk` la dan F5-E5 y F5-E6), la atomicidad del lote y el borrado de particiones, con `grant_policy`, `sql_guard` y el catálogo de copias al día.
+- **Mutantes** de cada regla: el lote sin su marca, la marca que salta un hueco, el alta sin los 120 s, el libro del segundo equivocado, la retención que borra antes de tiempo, entre otros.
+
+#### 7.3.10 Qué no hace F5-E3
+
+- Quién da de alta y de baja el interés: F5-E4 (las señales) y F5-E5 (las vidas abiertas).
+- Copiar a la evidencia lo que usa cada decisión: F5-E5, con las tablas de F5-E2b.
+- Medir $q$, $\lambda$, $c$ y calibrar $V$: F5-E6.
+- Ningún canal nuevo de KuCoin ni ninguna conexión privada.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.

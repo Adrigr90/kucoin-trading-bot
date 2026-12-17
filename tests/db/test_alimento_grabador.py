@@ -241,10 +241,15 @@ def test_b4_the_recorder_writes_its_feed_and_a_new_run_follows_it(
             recorder._on_state("FUTURES", "disconnected", down, "ConnectionClosedError: x")
             recorder._on_state("FUTURES", "connected", now(), "wss://...")
             moment = now()
-            recorder._on_message("FUTURES", trade("FUTURES", futures, moment), moment)
+            for _ in range(2):  # one trade twice at one reading: both kept, in their order
+                recorder._on_message("FUTURES", trade("FUTURES", futures, moment), moment)
             read = now()
-            for sequence in (1, 2):  # two books of one reading: the last
+            for sequence in (1, 2):  # two books of one reading: the last valid one
                 recorder._on_message("FUTURES", book("FUTURES", futures, sequence, read), read)
+            for sequence in (3, 4):  # and every invalid one
+                crossed = book("FUTURES", futures, sequence, read)
+                crossed["d"]["b"] = [["101", "1"]]
+                recorder._on_message("FUTURES", crossed, read)
             interest = alta(admin, owner, True, futures)
             await beat(recorder, next_second())  # answered, and its answer lost
             await beat(recorder, next_second())  # the same batch again: already written
@@ -263,13 +268,14 @@ def test_b4_the_recorder_writes_its_feed_and_a_new_run_follows_it(
         ).fetchall()
         assert [k for (k,) in coverage] == ["abierta", "cerrada"], f"B4 | {coverage}"
         trades = conn.execute(
-            "SELECT count(*) FROM market.feed_trades WHERE symbol = %s", (futures,)
-        ).fetchone()
-        assert trades == (1,), f"B4 | the trade, once: {trades}"
-        books = conn.execute(
-            "SELECT sequence, valid FROM market.feed_books WHERE symbol = %s", (futures,)
+            "SELECT orden FROM market.feed_trades WHERE symbol = %s ORDER BY orden", (futures,)
         ).fetchall()
-        assert books == [(2, True)], f"B4 | the last book of the reading: {books}"
+        assert trades == [(0,), (1,)], f"B4 | the trade, twice: {trades}"
+        books = conn.execute(
+            "SELECT sequence, valid, orden FROM market.feed_books WHERE symbol = %s ORDER BY orden",
+            (futures,),
+        ).fetchall()
+        assert books == [(2, True, 1), (3, False, 2), (4, False, 3)], f"B4 | books: {books}"
         falls = conn.execute(
             "SELECT count(*) FROM market.feed_disconnections"
             " WHERE market = 'FUTURES' AND started_at >= %s AND recibido >= %s",

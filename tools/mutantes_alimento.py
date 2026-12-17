@@ -365,8 +365,8 @@ MUTANTS = [
     _m(
         "R2 la clave de un libro sin su profundidad",
         "R2",
-        '        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido)',
-        '        return ("libro", fila.market, fila.symbol, fila.recibido)',
+        '        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido, fila.orden)',
+        '        return ("libro", fila.market, fila.symbol, fila.recibido, fila.orden)',
     ),
     _m(
         "R2 una desconexión con el inicio de otra",

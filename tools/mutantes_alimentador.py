@@ -94,18 +94,16 @@ MUTANTS = [
         "        if True:\n            if greatest",
     ),
     _a(
-        "R7 una fila de la misma lectura no sustituye a la anterior",
+        "R7 dos filas de una clave en una lectura llevan el mismo orden",
         "R7",
-        "        if self._pendientes.pop(key, None) is not None:\n"
-        "            self.sustituidas += 1\n"
-        "        self._pendientes[key] = row",
-        "        self._give(row)",
+        "        orden = self._ordenes.get(key, 0)",
+        "        orden = 0",
     ),
     _a(
-        "R7 no cuenta las filas sustituidas",
+        "R7 la segunda fila de una clave en una lectura sustituye a la primera",
         "R7",
-        "            self.sustituidas += 1",
-        "            pass",
+        "        self._give(replace(row, orden=orden) if orden else row)",
+        "        if not orden:\n            self._give(row)",
     ),
     _a(
         "R7 un libro mal formado recuerda su secuencia",
@@ -156,12 +154,6 @@ MUTANTS = [
         "R9",
         'self._paso(as_utc(end, "end"))',
         'self._leer(as_utc(end, "end"))',
-    ),
-    _a(
-        "R9 la frontera da también lo leído en su mismo instante",
-        "R9",
-        ".recibido < now:",
-        ".recibido <= now:",
     ),
     # R8, disconnections and reconnections
     _a(
@@ -295,12 +287,6 @@ MUTANTS = [
         "R10",
         "marks[max(latest - 1, 0)][1]",
         "marks[max(latest, 0)][1]",
-    ),
-    _s(
-        "R10 las filas de la última lectura no cuentan",
-        "R10",
-        "        held = feeder.retenidas\n",
-        "        held = feeder.feed.retenidas\n",
     ),
     _s(
         "R10 las marcas se recortan hasta la fila más antigua",

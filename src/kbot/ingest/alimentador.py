@@ -27,6 +27,7 @@ next run writes the interval lost.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -78,10 +79,8 @@ class Alimentador:
         self._books: dict[tuple[str, str, int], tuple[int | None, datetime | None, Any]] = {}
         self._frontera: datetime | None = None
         self._lectura: datetime | None = None  # the last reading of the streams' clock
-        # The rows of the last reading, by their key: one of a key that comes again at the
-        # same reading takes the place of the one before (R7).
-        self._pendientes: dict[tuple[object, ...], Fila] = {}
-        self.sustituidas = 0
+        # How many rows of each key the last reading gave: the next one goes after them (R7).
+        self._ordenes: dict[tuple[object, ...], int] = {}
 
     # -- the streams -------------------------------------------------------------------------
 
@@ -129,17 +128,13 @@ class Alimentador:
 
     @property
     def retenidas(self) -> int:
-        """The rows held to write: the feed's and those of the last reading (R7, §7.3.8)."""
-        return self.feed.retenidas + len(self._pendientes)
+        """The rows held to write (§7.3.8): the adapter gives each one at once."""
+        return self.feed.retenidas
 
     @property
     def mas_antigua(self) -> datetime | None:
-        """The reading of the oldest row held to write, here or in the feed."""
-        held = [r.recibido for r in self._pendientes.values()]
-        oldest = self.feed.mas_antigua
-        if oldest is not None:
-            held.append(oldest)
-        return min(held, default=None)
+        """The reading of the oldest row held to write."""
+        return self.feed.mas_antigua
 
     def frontera(self, now: datetime) -> None:
         """Everything received before ``now`` is in: the streams deliver what they read
@@ -147,8 +142,6 @@ class Alimentador:
         gave what came meanwhile, so it may be before the streams' last reading; never before
         the last frontier (R9)."""
         now = self._paso(as_utc(now, "now"))
-        if self._pendientes and next(iter(self._pendientes.values())).recibido < now:
-            self._vaciar()  # rows read at ``now`` itself may still be taken over: they wait
         self._frontera = now
         for market in MARKETS:
             self.feed.frontera(market, now)
@@ -173,23 +166,17 @@ class Alimentador:
         return reading
 
     def _dar(self, row: Fila) -> None:
-        """A row at its reading (R7). Rows of one reading cannot be told apart in time: of a
-        key that comes again at the same reading, the feed keeps the last, the state after
-        that reading, and the one before is counted in ``sustituidas``. Never moved to
-        another instant."""
-        if self._pendientes and next(iter(self._pendientes.values())).recibido != row.recibido:
-            self._vaciar()
+        """A row at its reading, given at once (R7). The clock can give two rows of a key the
+        same reading: each one is kept, never moved to another instant, with its place among
+        them (``orden``, 0 for the first), so the key of its table tells them apart."""
         key = _clave(row)
         if key is None:  # never: a trade, a mark or a book
             raise AlimentoError("a row with no key of its table")
-        if self._pendientes.pop(key, None) is not None:
-            self.sustituidas += 1
-        self._pendientes[key] = row
-
-    def _vaciar(self) -> None:
-        rows, self._pendientes = list(self._pendientes.values()), {}
-        for row in rows:
-            self._give(row)
+        if any(k[-2] != row.recibido for k in self._ordenes):
+            self._ordenes = {}  # a new reading: its rows start again at 0
+        orden = self._ordenes.get(key, 0)
+        self._ordenes[key] = orden + 1
+        self._give(replace(row, orden=orden) if orden else row)
 
     def _give(self, row: Fila) -> None:
         if isinstance(row, Prueba):

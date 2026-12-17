@@ -123,7 +123,8 @@ def _rows(conn: psycopg.Connection, lote: Lote) -> None:
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO market.feed_trades (recibido, batch_id, market, symbol, kucoin_time,"
-            " sequence, price, size, side) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " sequence, price, size, side, orden)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (
                     r.recibido,
@@ -135,19 +136,20 @@ def _rows(conn: psycopg.Connection, lote: Lote) -> None:
                     r.price,
                     r.size,
                     r.side,
+                    r.orden,
                 )
                 for r in lote.operaciones
             ],
         )
         cur.executemany(
-            "INSERT INTO market.feed_marks (recibido, batch_id, symbol, kucoin_time, value)"
-            " VALUES (%s, %s, %s, %s, %s)",
-            [(r.recibido, b, r.symbol, r.kucoin_time, r.value) for r in lote.marks],
+            "INSERT INTO market.feed_marks (recibido, batch_id, symbol, kucoin_time, value, orden)"
+            " VALUES (%s, %s, %s, %s, %s, %s)",
+            [(r.recibido, b, r.symbol, r.kucoin_time, r.value, r.orden) for r in lote.marks],
         )
         cur.executemany(
             "INSERT INTO market.feed_books (segundo, recibido, batch_id, market, symbol, depth,"
-            " valid, sequence, published_at, bids, asks, reason)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " valid, sequence, published_at, bids, asks, reason, orden)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (
                     floor_to(r.recibido, SEGUNDO),
@@ -162,6 +164,7 @@ def _rows(conn: psycopg.Connection, lote: Lote) -> None:
                     None if r.bids is None else Jsonb([list(level) for level in r.bids]),
                     None if r.asks is None else Jsonb([list(level) for level in r.asks]),
                     r.reason,
+                    r.orden,
                 )
                 for r in lote.libros
             ],

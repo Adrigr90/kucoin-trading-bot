@@ -14,7 +14,6 @@ rules R7 to R9. Every assertion names its rule, for the mutants.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
 from typing import Any
 
 from kbot.ingest.alimentador import Alimentador, RelojAtrasado
@@ -172,28 +171,38 @@ def test_r7_a_book_the_base_cannot_hold_is_its_invalid_row() -> None:
     assert a.anomalias == 0, f"R7 | anomalies {a.anomalias}"
 
 
-def test_r7_rows_of_one_reading_of_the_clock_keep_the_last_of_each_key() -> None:
+def test_r7_rows_of_one_reading_of_the_clock_are_all_kept_in_their_order() -> None:
     a = fed()
     a.mensaje("SPOT", book("SPOT", BTC[1], 1, at(0.5)), at(0.5))
     batch(a, 1, BTC, rule="R7")
-    mu = timedelta(microseconds=1)
+    other = trade("SPOT", BTC[1], at(1.4))
+    other["d"]["p"] = "100.2"  # another observation of the same trade
     try:
-        for sequence in (7, 8, 9):  # three books read at the same 2 ms of the clock
-            a.mensaje("SPOT", book("SPOT", BTC[1], sequence, at(1.1)), at(1.1))
-        a.mensaje("SPOT", book("SPOT", BTC[1], 10, at(1.1)), at(1.1) + mu)
-        for sequence in (11, 12):
-            a.mensaje("SPOT", book("SPOT", BTC[1], sequence, at(1.2)), at(1.2))
-        a.mensaje("SPOT", _bad(13, 1.2), at(1.2))  # the state after this reading: invalid
-        a.mensaje("SPOT", trade("SPOT", BTC[1], at(1.2)), at(1.2))  # another key, the same
+        a.mensaje("SPOT", _bad(7, 1.1), at(1.1))  # invalid, then valid: the same reading
+        a.mensaje("SPOT", book("SPOT", BTC[1], 8, at(1.1)), at(1.1))
+        a.mensaje("SPOT", book("SPOT", BTC[1], 9, at(1.2)), at(1.2))  # valid, then invalid
+        a.mensaje("SPOT", _bad(10, 1.2), at(1.2))
+        a.mensaje("SPOT", _bad(11, 1.3), at(1.3))  # two invalid
+        a.mensaje("SPOT", _bad(12, 1.3), at(1.3))
+        for message in (trade("SPOT", BTC[1], at(1.4)), other, trade("SPOT", BTC[1], at(1.4))):
+            a.mensaje("SPOT", message, at(1.4))  # one sequence three times, one of them changed
         lote = batch(a, 2, rule="R7")
     except AlimentoError as exc:
         raise AssertionError(f"R7 | two rows of one reading stop the feed: {exc}") from exc
-    got = [(b.recibido, b.valido, b.sequence) for b in lote.libros]
-    assert got == [(at(1.1) + mu, True, 10), (at(1.2), False, 13)], f"R7 | {got}"
-    assert [o.recibido for o in lote.operaciones] == [at(1.2)], f"R7 | {lote.operaciones}"
-    assert a.sustituidas == 4, f"R7 | rows taken over {a.sustituidas}"
-    proofs = [p.recibido for p in lote.pruebas if p.market == "SPOT"]
-    assert proofs == [at(1.2)], f"R7 | {proofs}"
+    got = [(b.recibido, b.orden, b.valido, b.sequence) for b in lote.libros]
+    assert got == [
+        (at(1.1), 0, False, 7),
+        (at(1.2), 0, True, 9),  # the last valid one of its second, as §7.3.2
+        (at(1.2), 1, False, 10),
+        (at(1.3), 0, False, 11),
+        (at(1.3), 1, False, 12),
+    ], f"R7 | every invalid book of a reading is kept: {got}"
+    trades = [(o.recibido, o.orden, o.price) for o in lote.operaciones]
+    assert trades == [
+        (at(1.4), 0, "100.1"),
+        (at(1.4), 1, "100.2"),
+        (at(1.4), 2, "100.1"),
+    ], f"R7 | every observation of a trade is kept: {trades}"
 
 
 def test_r7_r9_books_read_at_the_end_of_a_second_stay_in_it() -> None:
@@ -242,15 +251,14 @@ def test_r9_any_reading_before_the_last_is_a_clock_that_went_back() -> None:
         a.control("SPOT", at(1.9))  # after the streams' last reading, before the frontier
     a = fed()
     a.mensaje("SPOT", book("SPOT", BTC[1], 1, at(0.5)), at(0.5))
-    a.frontera(at(0.5))  # a row read at the frontier itself may still be taken over
+    a.frontera(at(0.5))  # a row read at the frontier itself still enters its second
     try:
         a.mensaje("SPOT", book("SPOT", BTC[1], 2, at(0.5)), at(0.5))
         lote = batch(a, 1, BTC, rule="R9")
     except AlimentoError as exc:
-        raise AssertionError(
-            f"R9 | a row at the frontier was given before its reading ended: {exc}"
-        ) from exc
-    assert [b.sequence for b in lote.libros] == [2], f"R9 | {lote.libros}"
+        raise AssertionError(f"R9 | a row read at the frontier: {exc}") from exc
+    got = [(b.sequence, b.orden) for b in lote.libros]
+    assert got == [(2, 1)], f"R9 | {got}"
 
 
 # -- R8 ----------------------------------------------------------------------------------------

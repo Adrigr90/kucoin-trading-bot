@@ -36,6 +36,7 @@ from kbot.market.timeutil import as_utc, floor_to
 
 MARKETS = ("SPOT", "FUTURES")
 SEGUNDO = timedelta(seconds=1)
+ORDEN_MAX = 32_767  # int2 in 0008
 ANILLO = timedelta(seconds=120)  # §7.3.3: what an alta finds already recorded
 
 DEPTHS = (5, 50)
@@ -137,6 +138,7 @@ class Operacion:
     size: str
     side: str
     recibido: datetime
+    orden: int = 0  # its place among the rows of its key read at the same reading (R7)
 
     def __post_init__(self) -> None:
         _one_of(self.market, MARKETS, "a trade of an unknown market")
@@ -147,6 +149,7 @@ class Operacion:
         _amount(self.size, "the size of a trade")
         _one_of(self.side, ("buy", "sell"), "a trade of side")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
+        _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,12 +160,14 @@ class Mark:
     kucoin_time: str
     value: str
     recibido: datetime
+    orden: int = 0  # its place among the rows of its key read at the same reading (R7)
 
     def __post_init__(self) -> None:
         _text(self.symbol, "the symbol of a mark")
         _digits(self.kucoin_time, "the time of a mark")
         _amount(self.value, "the value of a mark")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
+        _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
 
     @property
     def market(self) -> str:
@@ -184,6 +189,7 @@ class Libro:
     bids: tuple[Nivel, ...] | None = None
     asks: tuple[Nivel, ...] | None = None
     reason: str | None = None
+    orden: int = 0  # its place among the rows of its key read at the same reading (R7)
 
     def __post_init__(self) -> None:
         _one_of(self.market, MARKETS, "a book of an unknown market")
@@ -192,6 +198,7 @@ class Libro:
         _require(ok and self.depth in DEPTHS, f"a book of depth {self.depth!r}")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
         _require(isinstance(self.valido, bool), "a book is valid or not")
+        _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
         if self.sequence is not None:
             _integer(self.sequence, 0, INT8_MAX, "the sequence of a book")
         if self.published_at is not None:
@@ -299,11 +306,11 @@ def _clave(fila: Fila) -> tuple[object, ...] | None:
     (its ``segundo`` comes from ``recibido``). A proof is one per second by the selection, and
     a disconnection is keyed by its start (``Alimento.recibir``)."""
     if isinstance(fila, Operacion):
-        return ("operacion", fila.market, fila.symbol, fila.sequence, fila.recibido)
+        return ("operacion", fila.market, fila.symbol, fila.sequence, fila.recibido, fila.orden)
     if isinstance(fila, Mark):
-        return ("mark", fila.symbol, fila.kucoin_time, fila.recibido)
+        return ("mark", fila.symbol, fila.kucoin_time, fila.recibido, fila.orden)
     if isinstance(fila, Libro):
-        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido)
+        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido, fila.orden)
     return None
 
 

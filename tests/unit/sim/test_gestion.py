@@ -21,8 +21,10 @@ from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Libro, Nivel
 from kbot.sim.motor import MotorError, NivelStop, SalidaPlan
 from kbot.sim.ordenes import DisparoEntrada
+from kbot.sim.resultado import ventanas
 from tests.unit.sim.reglas import rechaza
 from tests.unit.sim.test_motor import (
+    TIEMPOS,
     at,
     candles,
     market,
@@ -33,6 +35,7 @@ from tests.unit.sim.test_motor import (
     run,
     vela,
 )
+from tests.unit.sim.test_vivo import balances, first, followed, ledger, step
 
 
 def levels(*pairs: tuple[float, str], fresh: float = 5) -> dict:
@@ -165,14 +168,17 @@ def test_a_partial_exit_of_a_cierre_waits_for_a_new_book_and_closes_the_rest() -
     ), "S32 | the exit order waits with its rest"
 
 
-def test_one_market_exit_at_a_time_the_first_decided_runs() -> None:
-    """The stop triggers at 12 s and is decided at 12.1 s."""
+def test_one_market_exit_at_a_time_the_first_known_runs() -> None:
+    """The crossing of the stop is known at 12 s, when the line books it (decided at 12.1 s):
+    a cierre consumed after it finds the stop on its way (F5E4A-02)."""
     m = market([op(1, 10, "95")])
-    tie = run(position(), replace(plan(), salidas=(cierre(12.1),)), m)
+    tie = run(position(), replace(plan(), salidas=(cierre(12),)), m)
     assert tie.disparo is not None and tie.salida is None, "S32 | on a tie, the stop"
-    first = run(position(), replace(plan(), salidas=(cierre(12.05),)), m)
-    assert first.salida == "x1" and first.disparo is None, "S32 | the cierre decided first"
-    assert [a.t_eco for a in first.asentados if a.suceso.startswith("x1:")] == [at(12.25)], (
+    later = run(position(), replace(plan(), salidas=(cierre(12.05),)), m)
+    assert later.disparo is not None and later.salida is None, "S32 | the stop known first"
+    first = run(position(), replace(plan(), salidas=(cierre(11.95),)), m)
+    assert first.salida == "x1" and first.disparo is None, "S32 | the cierre known first"
+    assert [a.t_eco for a in first.asentados if a.suceso.startswith("x1:")] == [at(12.15)], (
         "S32 | and the stop adds nothing"
     )
 
@@ -234,15 +240,16 @@ def test_a_plan_that_breaks_the_rules_of_the_bridge_is_refused() -> None:
     wrong = {
         "a level that does not get closer": levels((20, "94")),
         "a level equal to the stop": levels((20, "95")),
-        "a level before the entry is known": levels((1.7, "98")),
+        "a level before the entry is known": levels((1.6, "98")),
         "levels out of order": levels((30, "97"), (20, "98")),
         "a level that moves back": levels((20, "98"), (30, "97")),
         "levels without the freshness": {"stops": (NivelStop(at(20), D("98")),)},
         "a cierre with the stop's id": {"salidas": (cierre(20, "s1"),)},
         "a cierre with a colon": {"salidas": (cierre(20, "x:1"),)},
-        "a cierre before the entry is known": {"salidas": (cierre(1.7),)},
+        "a cierre before the entry is known": {"salidas": (cierre(1.6),)},
         "a cierre with an unknown cause": {"salidas": (cierre(20, cause="otra"),)},
         "a cierre of nothing": {"salidas": (replace(cierre(20), cantidad=D("0")),)},
+        "a cierre of less than is open": {"salidas": (replace(cierre(20), cantidad=D("1")),)},
         "cierres out of order": {"salidas": (cierre(30), cierre(20, "x2"))},
         "two cierres with one id": {"salidas": (cierre(20), cierre(30))},
     }
@@ -253,3 +260,74 @@ def test_a_plan_that_breaks_the_rules_of_the_bridge_is_refused() -> None:
         run(position(direction=-1), replace(plan(stop="105"), **levels((20, "106"))), m)
     sim = run(position(direction=-1), replace(plan(stop="105"), **levels((20, "104"))), m)
     assert sim.disparo is None, "S34 | a short's level below it is accepted"
+
+    # The entry is known at 1.7 s: what is consumed then, and two consumptions with the same
+    # reading, in the order they were emitted (F5E4A-05).
+    def accepted(case: str, fields: dict):
+        try:
+            return run(position(), replace(plan(), **fields), m)
+        except MotorError as error:
+            raise AssertionError(f"S34 | {case}: refused ({error})") from error
+
+    at_entry = accepted("a cierre at the entry", {"salidas": (cierre(1.7),)})
+    assert at_entry.salida == "x1", "S34 | a cierre consumed when the entry is known"
+    same = accepted("levels at one reading", levels((1.7, "96"), (20, "97"), (20, "98")))
+    assert same.disparo is None, "S34 | levels at the entry and two with the same reading"
+    two = accepted("cierres at one reading", {"salidas": (cierre(20), cierre(20, "x2"))})
+    assert two.salida == "x1", "S34 | two cierres with the same reading: the first emitted"
+    more = accepted("a cierre of more", {"salidas": (replace(cierre(20), cantidad=D("3")),)})
+    assert more.posicion.cerrada and more.salida == "x1", "S34 | a cierre of more than is open"
+
+
+# F5E4A-02 and F5E4A-04: the prefix and the window of the stop.
+
+
+def test_what_is_consumed_after_the_horizon_changes_nothing_before_it() -> None:
+    """A level of 98 consumed at 20 s with 97 released at 19 s; a cierre consumed at 12.05 s
+    after the crossing of the stop is known at 12 s."""
+    pl = replace(plan(), **levels((20, "98"), fresh=3))
+    m = market([op(1, 17, "97")])
+    early = run(position(), pl, m, until=19)
+    cut = run(position(), replace(pl, stops=()), m, until=19)
+    assert early.disparo is None and early.posicion == cut.posicion, (
+        "S31 | a level consumed after the horizon does not exist yet"
+    )
+    later = run(position(), pl, m, until=25)
+    assert later.disparo is not None and later.disparo.instante == at(20), "S31 | then it acts"
+    pending = run(position(), replace(plan(), salidas=(cierre(20),)), market(), until=10)
+    alone = run(position(), plan(), market(), until=10)
+    assert pending.salida is None and pending.posicion == alone.posicion, (
+        "S32 | a cierre consumed after the horizon does not exist yet"
+    )
+    m = market([op(1, 10, "95")])
+    for until in (12.02, 12.05, 30):
+        full = run(position(), replace(plan(), salidas=(cierre(12.05),)), m, until=until)
+        alone = run(position(), plan(), m, until=until)
+        assert full.disparo is not None and full.disparo == alone.disparo, (
+            f"S32 | at {until} s: the trigger known at 12 s stays"
+        )
+        assert full.posicion == alone.posicion, f"S32 | at {until} s: the same line"
+
+
+def test_a_cierre_consumed_later_changes_nothing_booked_in_the_live_mode() -> None:
+    m = market([op(1, 10, "95")])
+    full = replace(plan(), salidas=(cierre(12.05),))
+    one = first(position(), plan(), m, 12.02)
+    two = step(one, position(), full, m, 30)
+    alone = first(position(), full, m, 30)
+    assert two.revision is None, "S32 | no revision: nothing booked changes"
+    assert balances(ledger(position(), one, two)) == balances(followed(alone)), (
+        "S32 | the steps book what one step books"
+    )
+
+
+def test_a_consumed_cierre_ends_the_window_of_the_stop() -> None:
+    """The cierre of 20 s waits for a book until 200 s: the stop is not live after 20 s."""
+    pl = replace(plan(target=None), salidas=(cierre(20),))
+    proofs = [at(s) for s in range(0, 16)] + [at(200)]
+    m = market(books=[received("C1", 0), received("C2", 200)], proofs=proofs)
+    sim = run(position(), pl, m, until=300)
+    stops = [w for w in ventanas(sim, pl, TIEMPOS.lam, True, at(300), m) if w.motivo == "stop"]
+    assert stops and all(w.hasta <= at(20) for w in stops), (
+        "S32 | the window of the stop ends at the consumption of the cierre"
+    )

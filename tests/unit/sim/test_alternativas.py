@@ -30,7 +30,16 @@ from kbot.sim.clasificador import Criterio
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Libro, Nivel
 from kbot.sim.marca import CanalPeriodico, CanalSucesos
-from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark, simular
+from kbot.sim.motor import (
+    Mercado,
+    NivelStop,
+    Plan,
+    SalidaPlan,
+    Simulacion,
+    TasaFunding,
+    ValorMark,
+    simular,
+)
 from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import estado_residual
 from kbot.sim.resultado import Series, evaluar, rango
@@ -288,6 +297,25 @@ LATE_MARK_MARKET = replace(
 )
 TARGET_STATE = discrepant(("96", "96"), ("100", "111"))
 STOP_STATE = discrepant(("96", "94"), ("100", "100"))
+# The bridge (F5E4A-03): the stop at 95 with a level of 98 from 20.25 s, fresh for 3.5 s (instants
+# that no other cut meets), and books of 96 from 19 s
+# and of 94 from 25 s; and a cierre consumed at 30 s against the stop. The old signature gave
+# 21 s and 26 s one signature, with -8 and -12.
+LEVEL_PLAN = replace(
+    plan(target=None),
+    stops=(NivelStop(at(20.25), D("98")),),
+    frescura=timedelta(seconds=3.5),
+)
+LEVEL_MARKET = market(
+    [op(1, 200, "90")],  # the line closes by the stop later: both closed, one residual state
+    [received("C1", 0), received("C2", 19, bid="96"), received("C3", 25, bid="94")],
+)
+LEVEL_STATE = discrepant(("99", "97"), ("100", "100"))
+# With one book after the entry, every version and the line end on it: one residual state. The
+# level at 40.25 s has no other cut while its last is fresh, from 36.75 s.
+LATE_LEVEL_PLAN = replace(LEVEL_PLAN, stops=(NivelStop(at(40.25), D("98")),))
+LEVEL_ONE_BOOK = market([op(1, 200, "90")], [received("C1", 0), received("C2", 19, bid="96")])
+CIERRE_PLAN = replace(plan(), salidas=(SalidaPlan("x1", at(30), "tiempo", D("2")),))
 CASES = [
     ("objetivo", TARGET_PLAN, TARGET_MARKET, TARGET_STATE, 200, "111", True),
     ("objetivo_funding", TARGET_PLAN, TARGET_FUNDING, TARGET_STATE, 200, "111", True),
@@ -297,6 +325,9 @@ CASES = [
     ("stop_marca", plan(), MARK_MARKET, STOP_STATE, HASTA, "94", True),
     ("stop_last_sin_pruebas", plan(), LAST_GAP_MARKET, STOP_STATE, HASTA, "94", True),
     ("stop_marca_tardia", plan(), LATE_MARK_MARKET, STOP_STATE, 600, "94", False),
+    ("stop_nivel", LEVEL_PLAN, LEVEL_MARKET, LEVEL_STATE, HASTA, "97", False),
+    ("stop_nivel_un_libro", LATE_LEVEL_PLAN, LEVEL_ONE_BOOK, LEVEL_STATE, HASTA, "97", True),
+    ("stop_cierre", CIERRE_PLAN, FUNDING_MARKET, STOP_STATE, HASTA, "94", True),
 ]
 
 
@@ -632,3 +663,25 @@ def test_a_version_of_its_own_left_open_has_no_bound_even_with_the_residual_of_t
         ),
     )
     assert not found.acotada, "S28 | no bound"
+
+
+def test_the_cuts_meet_the_consumptions_of_the_bridge() -> None:
+    """The level of 40.25 s, its fresh edge of 36.75 s, and the cierre of 30 s with its t_x:
+    with proofs of life every few seconds other cuts fall near them, so the reduction does not
+    show a missing one; the cuts themselves do (F5E4A-03)."""
+    base = run(position(), LATE_LEVEL_PLAN, LEVEL_ONE_BOOK, HASTA)
+    tau, rec = _tagged(
+        "S28",
+        lambda: _umbrales(minute(0), base, LATE_LEVEL_PLAN, LEVEL_ONE_BOOK, TIEMPOS, Q, at(HASTA)),
+    )
+    assert {at(40.25), at(36.75)} <= tau and at(40.25) in rec, (
+        "S28 | the consumption of the level and the freshness of its last"
+    )
+    base = run(position(), CIERRE_PLAN, FUNDING_MARKET, HASTA)
+    tau, rec = _tagged(
+        "S28",
+        lambda: _umbrales(minute(0), base, CIERRE_PLAN, FUNDING_MARKET, TIEMPOS, Q, at(HASTA)),
+    )
+    assert {at(30), at(30.2)} <= tau and {at(30), at(30.2)} <= rec, (
+        "S28 | the cierre at its tau_c and its t_x"
+    )

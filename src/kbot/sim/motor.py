@@ -495,6 +495,11 @@ def simular(
         return Simulacion(posicion, lote, (entry,), (), None, None, None, False, w)
     t_con0 = t_x0 + c
     t_act = t_con0 + lam
+    # F5-E4 takes whole cierres (F5E4A-01): after the entry, the position only shrinks, so a
+    # cierre that authorizes what the entry left open never executes more than it authorizes.
+    for s in plan.salidas:
+        if s.t_d <= hasta and s.cantidad < posicion.abierto:
+            raise MotorError(f"{s.id}: a cierre authorizes at least what the entry left open")
     # The stop supervised from t_con0; the target decided then and active from t_act (§7.2.2):
     # memories of the position, with the instant of each state (F5E2A-13).
     orders = [Orden(plan.stop_id, "stop", "supervisado", plan.stop, t_con0)]
@@ -508,7 +513,7 @@ def simular(
         base.append(_memoria(activo))
     # Each stop level from its consumption, while the stop is supervised (02 §7.4.6).
     for k, nivel in enumerate(plan.stops, 1):
-        if nivel.desde <= hasta:
+        if nivel.desde <= hasta:  # a level consumed after hasta does not exist yet (F5E4A-02)
             moved = Memoria(
                 f"nivel:{plan.stop_id}:{k}",
                 nivel.desde,
@@ -519,7 +524,7 @@ def simular(
             base.append(_Item(moved, nivel.desde, None, _ORDEN))
     disparo: Disparo | DisparoVela | DisparoEntrada | None
     ops, velas = fuentes(mercado, hasta, tiempos.L)
-    niveles = tuple((n.desde, n.nivel) for n in plan.stops)
+    niveles = tuple((n.desde, n.nivel) for n in plan.stops if n.desde <= hasta)
     por_vela = disparo_stop_velas(velas, t_con0, posicion.direccion, plan.stop, niveles)
     por_op = disparo_stop(ops, t_con0, posicion.direccion, plan.stop, niveles, plan.frescura)
     por_entrada = (
@@ -528,7 +533,9 @@ def simular(
         else None
     )
     # One source per minute: the stop triggers at the release of the first crossing (F5-E3).
-    candidatos = [d for d in (por_entrada, por_op, por_vela) if d is not None]
+    candidatos = [
+        d for d in (por_entrada, por_op, por_vela) if d is not None and d.instante <= hasta
+    ]
     disparo = min(candidatos, key=lambda d: (d.instante, d.cruce)) if candidatos else None
     ctx = _Ctx(plan, mercado, tiempos, q, hasta, b_ramas, eleccion, None)
     # An exit only goes on if the system does not know the position closed by then: that is
@@ -542,12 +549,14 @@ def simular(
         ok = sin_salida.cierre_t_con is None or sin_salida.cierre_t_con > momento
         return _linea(posicion, base, replace(ctx, disparo=d, salida=s), entry, ok)
 
-    # A position has one market exit at a time (§7.2.2): the first decided runs, the trigger
-    # of the stop (decided at its instant plus q) or the first consumed cierre (at its tau_c),
-    # the stop on a tie; the later ones find it on its way and add nothing (02 §7.4.6).
-    primera = plan.salidas[0] if plan.salidas else None
+    # A position has one market exit at a time (§7.2.2): the first known runs, the trigger of
+    # the stop (known at its instant, when the line books it) or the first consumed cierre (at
+    # its tau_c), the stop on a tie; the later ones find it on its way and add nothing (02
+    # §7.4.6). Only a cierre consumed by hasta exists in the prefix, so nothing consumed later
+    # changes a trigger already known (F5E4A-02).
+    primera = next((s for s in plan.salidas if s.t_d <= hasta), None)
     sin_stop = sin_salida if primera is None else con(None, primera)
-    if disparo is not None and (primera is None or disparo.instante + q <= primera.t_d):
+    if disparo is not None and (primera is None or disparo.instante <= primera.t_d):
         run = con(disparo, None)
     else:
         run = sin_stop
@@ -594,8 +603,8 @@ def _validar(plan: Plan, direccion: int, t_con0: datetime) -> None:
         raise MotorError("stop levels need the freshness of the last (F4)")
     antes, nivel = t_con0, plan.stop
     for n in plan.stops:
-        if n.desde <= antes:
-            raise MotorError("a stop level is consumed after the entry and the level before")
+        if n.desde < antes:
+            raise MotorError("a stop level is consumed at or after the entry and the level before")
         closer = n.nivel > nivel if direccion == 1 else n.nivel < nivel
         if n.nivel <= 0 or not closer:
             raise MotorError("a stop level is positive and strictly closer than the one before")
@@ -605,8 +614,10 @@ def _validar(plan: Plan, direccion: int, t_con0: datetime) -> None:
     for s in plan.salidas:
         if not s.id or ":" in s.id or s.id in ids:
             raise MotorError(f"{s.id!r}: an exit needs its own order id")
-        if s.t_d <= antes:
-            raise MotorError(f"{s.id}: an exit is consumed after the entry and the exit before")
+        if s.t_d < antes:
+            raise MotorError(
+                f"{s.id}: an exit is consumed at or after the entry and the exit before"
+            )
         if s.causa not in CAUSAS_SALIDA or not s.cantidad > 0:
             raise MotorError(f"{s.id}: an exit has a known cause and a positive quantity")
         ids.add(s.id)

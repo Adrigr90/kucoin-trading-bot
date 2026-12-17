@@ -1369,8 +1369,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "    niveles = tuple((n.desde, n.nivel) for n in plan.stops)\n",
-                "    niveles = tuple((t_con0, n.nivel) for n in plan.stops)\n",
+                "    niveles = tuple((n.desde, n.nivel) for n in plan.stops if n.desde <= hasta)\n",
+                "    niveles = tuple((t_con0, n.nivel) for n in plan.stops if n.desde <= hasta)\n",
             ),
         ),
     ),
@@ -1441,8 +1441,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "disparo.instante + q <= primera.t_d",
-                "disparo.instante + q < primera.t_d",
+                "disparo.instante <= primera.t_d",
+                "disparo.instante < primera.t_d",
             ),
         ),
     ),
@@ -1529,6 +1529,100 @@ MUTANTS = (
                 "        if not s.cantidad > 0:\n",
             ),
         ),
+    ),
+    Mutant(
+        "E4a-17 el cierre de menos de lo abierto que se acepta",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "        if s.t_d <= hasta and s.cantidad < posicion.abierto:\n",
+                "        if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-18 el nivel consumido después del horizonte que actúa",
+        "S31",
+        (
+            Edit(
+                MOTOR,
+                "    niveles = tuple((n.desde, n.nivel) for n in plan.stops if n.desde <= hasta)\n",
+                "    niveles = tuple((n.desde, n.nivel) for n in plan.stops)\n",
+            ),
+            Edit(
+                MOTOR,
+                " if d is not None and d.instante <= hasta\n",
+                " if d is not None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-19 el cierre consumido después del horizonte que compite",
+        "S32",
+        (
+            Edit(
+                MOTOR,
+                "    primera = next((s for s in plan.salidas if s.t_d <= hasta), None)\n",
+                "    primera = plan.salidas[0] if plan.salidas else None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-20 el stop que compite con su decisión y no con su instante conocido",
+        "S32",
+        (
+            Edit(
+                MOTOR,
+                "(primera is None or disparo.instante <= primera.t_d)",
+                "(primera is None or disparo.instante + q <= primera.t_d)",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-21 la firma sin los niveles del stop",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "        disparo_stop(ops, t_con0, direccion, plan.stop, _niveles(plan, hasta),"
+                " plan.frescura)\n",
+                "        disparo_stop(ops, t_con0, direccion, plan.stop)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-22 los cortes sin los consumos del puente",
+        "S28",
+        (Edit(ALTERNATIVAS, "    known += _consumos(plan, mercado, tiempos, hasta)\n", ""),),
+    ),
+    Mutant(
+        "E4a-23 las versiones solo con el stop inicial",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "                niveles = _niveles_desde(plan, minute, hasta)\n",
+                "                niveles = (nivel,)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-24 la ventana del stop que sigue tras el cierre",
+        "S32",
+        (
+            Edit(
+                RESULTADO,
+                "        stop_end = min(stop_end, next(s.t_d for s in plan.salidas"
+                " if s.id == sim.salida))\n",
+                "        stop_end = stop_end\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-25 el consumo en el instante de la entrada que se rechaza",
+        "S34",
+        (Edit(MOTOR, "        if s.t_d < antes:\n", "        if s.t_d <= antes:\n"),),
     ),
 )
 

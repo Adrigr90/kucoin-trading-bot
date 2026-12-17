@@ -73,6 +73,7 @@ FIXED = [
     "tests/unit/sim/test_tardios.py",
     "tests/unit/sim/test_alternativas.py",
     "tests/unit/sim/test_huecos.py",
+    "tests/unit/sim/test_gestion.py",
 ]
 HUECOS = "tests/unit/sim/test_huecos.py::"
 SEARCH = [
@@ -512,8 +513,9 @@ MUTANTS = (
         (
             Edit(
                 ORDENES,
-                "        if stop_atravesado(direccion, stop, last.precio):\n",
-                "        if False:\n",
+                "            if fresh and stop_atravesado(direccion, nivel, last.precio):\n",
+                "            if k > 0 and fresh and stop_atravesado(direccion, nivel,"
+                " last.precio):\n",
             ),
         ),
     ),
@@ -534,11 +536,12 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "    por_op = disparo_stop(ops, t_con0, posicion.direccion, plan.stop)\n",
+                "    por_op = disparo_stop(ops, t_con0, posicion.direccion, plan.stop, niveles,"
+                " plan.frescura)\n",
                 "    por_op = disparo_stop(\n"
                 "        [Operacion(m.tau, m.valor, 0, m.t_lib, m.t_lib) for m in mercado.marks]"
                 " + ops,\n"
-                "        t_con0, posicion.direccion, plan.stop,\n"
+                "        t_con0, posicion.direccion, plan.stop, niveles, plan.frescura,\n"
                 "    )\n",
             ),
         ),
@@ -549,8 +552,9 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "sin_stop.cierre_t_con is None or sin_stop.cierre_t_con > disparo.instante",
-                "True",
+                "        momento = d.instante if d is not None else s.t_d if s is not None else"
+                " hasta\n",
+                "        momento = t_x0 if d is not None else s.t_d if s is not None else hasta\n",
             ),
         ),
     ),
@@ -1356,6 +1360,173 @@ MUTANTS = (
                 MOTOR,
                 "        not mercado.solo_velas\n        and mercado.velas\n",
                 "        False\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-1 el nivel del stop que vale antes de su consumo",
+        "S31",
+        (
+            Edit(
+                MOTOR,
+                "    niveles = tuple((n.desde, n.nivel) for n in plan.stops)\n",
+                "    niveles = tuple((t_con0, n.nivel) for n in plan.stops)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-2 el último last que vale al consumir el nivel aunque no sea fresco",
+        "S31",
+        (Edit(ORDENES, "            fresh = k == 0 or (", "            fresh = True or ("),),
+    ),
+    Mutant(
+        "E4a-3 el nivel nuevo que no mira el último last al consumirlo",
+        "S31",
+        (
+            Edit(
+                ORDENES,
+                "            if fresh and stop_atravesado(direccion, nivel, last.precio):\n",
+                "            if k == 0 and fresh and stop_atravesado(direccion, nivel,"
+                " last.precio):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-4 el stop anterior que no ve lo liberado justo en el consumo",
+        "S31",
+        (
+            Edit(
+                ORDENES,
+                "(fin is not None and op.t_lib > fin)",
+                "(fin is not None and op.t_lib >= fin)",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-5 el nivel nuevo que deshace un stop ya disparado",
+        "S31",
+        (
+            Edit(
+                POSICION,
+                '            supervised = orden.tipo == "stop" and orden.estado == "supervisado"\n',
+                '            supervised = orden.tipo == "stop"\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-6 el nivel que juzga las velas desde el inicio de la supervisión",
+        "S31",
+        (
+            Edit(
+                ORDENES,
+                "                velas, desde, tramos[k + 1][0]",
+                "                velas, inicio, tramos[k + 1][0]",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-7 el cierre que actúa en su tau_c, sin lambda",
+        "S32",
+        (
+            Edit(
+                MOTOR,
+                "        stop, t_d, conocida = s.id, s.t_d, s.t_d\n",
+                "        stop, t_d, conocida = s.id, s.t_d - lam, s.t_d\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-8 el empate entre el stop y el cierre para el cierre",
+        "S32",
+        (
+            Edit(
+                MOTOR,
+                "disparo.instante + q <= primera.t_d",
+                "disparo.instante + q < primera.t_d",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-9 el cierre que no termina la supervisión del stop",
+        "S32",
+        (Edit(MOTOR, "        _push(st, _memoria(ended, True))\n", "        pass\n"),),
+    ),
+    Mutant(
+        "E4a-10 el cierre que no cancela el objetivo",
+        "S32",
+        (
+            Edit(
+                MOTOR,
+                "    if plan.objetivo_id is not None and t_d <= hasta:\n",
+                "    if s is None and plan.objetivo_id is not None and t_d <= hasta:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-11 el cierre que sigue aunque el sistema ya sepa la posición cerrada",
+        "S32",
+        (
+            Edit(
+                MOTOR,
+                "        momento = d.instante if d is not None else s.t_d if s is not None else"
+                " hasta\n",
+                "        momento = d.instante if d is not None else t_x0 if s is not None else"
+                " hasta\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-12 la entrada en el stop que no lo dispara",
+        "S33",
+        (
+            Edit(
+                MOTOR,
+                "    return nocional <= frontera if direccion == 1 else nocional >= frontera\n",
+                "    return nocional < frontera if direccion == 1 else nocional > frontera\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-13 P_e con el precio del primer nivel",
+        "S33",
+        (
+            Edit(
+                MOTOR,
+                "        nocional = sum((precio * q for precio, q in pares), ZERO)\n",
+                "        nocional = pares[0][0] * sum((q for _, q in pares), ZERO)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-14 la entrada pasada del stop sin disparo",
+        "S33",
+        (
+            Edit(
+                MOTOR,
+                "        if media is not None and _pasado(media, posicion.direccion, plan.stop)\n",
+                "        if False\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-15 el nivel que no se acerca y se acepta",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "        if n.nivel <= 0 or not closer:\n",
+                "        if n.nivel <= 0:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-16 el cierre con una causa desconocida que se acepta",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "        if s.causa not in CAUSAS_SALIDA or not s.cantidad > 0:\n",
+                "        if not s.cantidad > 0:\n",
             ),
         ),
     ),

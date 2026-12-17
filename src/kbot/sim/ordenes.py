@@ -62,7 +62,31 @@ class Disparo:
         return False
 
 
+@dataclass(frozen=True, slots=True)
+class DisparoEntrada:
+    """The stop triggered by the entry itself (02 §7.4.6): its mean price ``P_e`` already at
+    or past the stop, ``d (P_e - P_s) <= 0``. The supervisor knows it with the entry, at its
+    ``t_con``; ``cruce`` is the ``t_x`` of the entry."""
+
+    ejecucion: datetime
+    instante: datetime
+
+    @property
+    def cruce(self) -> datetime:
+        return self.ejecucion
+
+    @property
+    def disponible_en(self) -> datetime:
+        return self.instante
+
+    @property
+    def precautoria(self) -> bool:
+        return False
+
+
 _MINUTO = timedelta(minutes=1)
+# A stop level consumed after the start of the supervision (§7.4.6): valid from its tau_c.
+Tramo = tuple[datetime, Decimal]
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,16 +140,31 @@ def disparo_stop(
     inicio: datetime,
     direccion: int,
     stop: Decimal,
+    niveles: Sequence[Tramo] = (),
+    frescura: timedelta | None = None,
 ) -> Disparo | None:
-    """The trigger of a stop supervised from ``inicio`` (the ``t_con`` of the entry)."""
-    known = [o for o in operaciones if o.t_lib <= inicio]
-    if known:
-        last = max(known, key=lambda o: (o.tau, o.secuencia))
-        if stop_atravesado(direccion, stop, last.precio):
-            return Disparo(last, inicio)
-    for op in _released(operaciones):
-        if op.t_lib > inicio and stop_atravesado(direccion, stop, op.precio):
-            return Disparo(op, op.t_lib)
+    """The trigger of a stop supervised from ``inicio`` (the ``t_con`` of the entry).
+
+    ``niveles`` are the levels consumed later, each ``(tau_c, level)`` (02 §7.4.6). Each
+    level judges the operations released after its ``tau_c``, up to the next one; the one
+    before it judges those released up to it. At its ``tau_c`` it looks at the last released
+    then, only if it is fresh (its age from its tau at most ``frescura``, the F4 rule): if not,
+    the level is judged with the first operation released after it."""
+    tramos = [(inicio, stop), *niveles]
+    released = _released(operaciones)
+    for k, (desde, nivel) in enumerate(tramos):
+        fin = tramos[k + 1][0] if k + 1 < len(tramos) else None
+        known = [o for o in operaciones if o.t_lib <= desde]
+        if known:
+            last = max(known, key=lambda o: (o.tau, o.secuencia))
+            fresh = k == 0 or (frescura is not None and desde - last.tau <= frescura)
+            if fresh and stop_atravesado(direccion, nivel, last.precio):
+                return Disparo(last, desde)
+        for op in released:
+            if op.t_lib <= desde or (fin is not None and op.t_lib > fin):
+                continue
+            if stop_atravesado(direccion, nivel, op.precio):
+                return Disparo(op, op.t_lib)
     return None
 
 
@@ -149,12 +188,40 @@ def disparo_stop_velas(
     inicio: datetime,
     direccion: int,
     stop: Decimal,
+    niveles: Sequence[Tramo] = (),
 ) -> DisparoVela | None:
     """The trigger of a stop supervised from ``inicio`` with candles: at the release of the
-    first candle, not wholly before ``inicio``, whose extreme crosses it."""
+    first candle, not wholly before ``inicio``, whose extreme crosses it.
+
+    With ``niveles`` (02 §7.4.6), each level judges the candles not wholly before its
+    ``tau_c`` and not wholly from the next one on; the candle of the minute of its ``tau_c``
+    is a precautionary one, as at the start of the supervision. The earliest wins."""
+    tramos = [(inicio, stop), *niveles]
+    found = [
+        d
+        for k, (desde, nivel) in enumerate(tramos)
+        if (
+            d := _disparo_velas(
+                velas, desde, tramos[k + 1][0] if k + 1 < len(tramos) else None, direccion, nivel
+            )
+        )
+        is not None
+    ]
+    return min(found, key=lambda d: (d.instante, d.cruce)) if found else None
+
+
+def _disparo_velas(
+    velas: Sequence[VelaLast],
+    inicio: datetime,
+    fin: datetime | None,
+    direccion: int,
+    stop: Decimal,
+) -> DisparoVela | None:
     for v in sorted(velas, key=lambda v: (v.t_lib, v.minuto)):
         if v.minuto + _MINUTO <= inicio:
             continue  # wholly before the supervision
+        if fin is not None and v.minuto >= fin:
+            continue  # wholly from the next level on: that one judges it
         extreme = v.bajo if direccion == 1 else v.alto
         if stop_atravesado(direccion, stop, extreme):
             return DisparoVela(
@@ -238,10 +305,12 @@ def siguiente_intento(
 
 __all__ = [
     "Disparo",
+    "DisparoEntrada",
     "DisparoVela",
     "Intento",
     "Operacion",
     "OrdenesError",
+    "Tramo",
     "VelaLast",
     "cruce_objetivo",
     "cruce_objetivo_velas",

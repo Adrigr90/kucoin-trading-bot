@@ -175,7 +175,11 @@ def _aplicar(posicion, suceso):
 
 
 def _opened(direction: int = 1):
-    return run(position(direction=direction), plan(target=None), _funding_market(), 5).posicion
+    # The stop on the side of the loss: an entry at or past it triggers it (02 §7.4.6).
+    stop = "95" if direction == 1 else "105"
+    return run(
+        position(direction=direction), plan(stop=stop, target=None), _funding_market(), 5
+    ).posicion
 
 
 def test_the_rounding_of_a_funding_payment_is_in_the_trace() -> None:

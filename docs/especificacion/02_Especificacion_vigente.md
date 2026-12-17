@@ -3787,7 +3787,7 @@ F5-E3c se parte en dos: **c1**, la biblioteca pura `kbot.ingest.alimento` (sin E
   - **CPU:** 612,7 s del proceso del grabador en unos 20,1 minutos (30,4 s por minuto, la mitad de un núcleo de este PC) con las 40 altas, frente a 552,0 s en unos 19,6 minutos (28,2 s por minuto) en una ejecución de referencia de 22:41 a 23:01 UTC, el mismo grabador sin ninguna alta (solo pruebas). El alimento con todo el universo cubierto añade unos 2,2 s de CPU por minuto, contando la escritura del JSON, y unos 18 MB de memoria (242 MB sin altas). Las dos ejecuciones dieron un número parecido de lotes (821 y 835), que sigue a los pasos del grabador en este PC, no a las filas.
   - Tres medidas anteriores dieron tres correcciones: las altas en la primera lectura salían todas imposibles con el anillo vacío (§7.3.3, como debe ser), así que `--feed-all` espera 30 s; dos mensajes con la misma lectura del reloj (unos 2 ms en este PC) paraban el grabador (R7, el instante propio); y `FileSink` guardaba en memoria todas las filas ya escritas.
 
-### 7.4 El puente de las señales y la gestión de las posiciones (F5-E4) [diseño del 17 dic 2026, rama `fase-5-e4`. Primera revisión en `ad08cf2`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5E4-01 a F5E4-07, corregidos abajo; segunda revisión pendiente]
+### 7.4 El puente de las señales y la gestión de las posiciones (F5-E4) [diseño del 17 dic 2026, rama `fase-5-e4`. Primera revisión en `ad08cf2`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5E4-01 a F5E4-07, corregidos abajo. Segunda en `cac43c2`: APROBABLE CON CORRECCIONES DE DISEÑO, con los residuales de F5E4-02 y F5E4-07 y con F5E4-08, corregidos abajo; tercera revisión pendiente]
 
 Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo como ideas y sin copiar código:**
 - NautilusTrader usa el mismo camino de código en el backtest y en el vivo, y emula los stops con el precio de las operaciones. Aquí ya es así: un solo simulador (§7.2.1), con el stop supervisado con el last (§7.2.2).
@@ -3820,6 +3820,8 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 #### 7.4.3 El recorrido del disparo en vivo: pendiente o terminal (F5E4-01)
 
 - **La disponibilidad en vivo.** Un minuto está disponible en el `recorded_at` de su `minute_status` terminal, el último paso del cierre de un minuto (§3, «Orden de cierre»). El adaptador pasa a la ficha cada minuto con esa disponibilidad. Así, $D$ incluye el retraso real de los datos, y la regla del histórico (el final más el margen, §12.3.1) no se usa.
+  - **También para un minuto ausente o no válido:** su disponibilidad es la de su estado terminal. El adaptador nunca deja que la ficha la tome del final más el margen (`known_unusable`).
+  - **La señal no se rehace.** Conserva su $D_s$ y sus niveles, los que escribió `svc-strategy` con su conversión aprobada de las velas (§12.6). El puente solo recorre su disparo; no la vuelve a generar con otra disponibilidad.
 - **Una vela de ejecución está resuelta** en un corte cuando todos sus minutos tienen un estado terminal visible. Está **resuelta y utilizable**, o **resuelta y no utilizable** (ausente, incompleta o sin las dimensiones que necesita), según los estados de sus minutos y sus filas. **Si a algún minuto le falta el estado terminal, la vela está pendiente.** El mero futuro no recibido nunca es una caducidad.
 - **El adaptador** llama a `Ficha.decide` solo con el prefijo de velas de ejecución resueltas, $e_1, \dots, e_j$:
   - si la ficha decide en una vela del prefijo, o caduca por una vela del prefijo (no utilizable, o el contexto que ya no se cumple en su instante), **el resultado es terminal**;
@@ -3844,12 +3846,18 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
   - `created_at` = $\rho_n$.
 
   **Quien dimensiona es la F4,** con el ask de un largo o el bid de un corto, el stop y sus costes (`size_entry`, §6.2.5). $r_{est} = d(P_{ref} - P_s)$ es solo un dato de la estrategia y se guarda con ese nombre: no lo usa la puerta.
-- **La admisión.** La intención tiene un **plazo de admisión**: $A(X) = E^*(X) + \Delta_{adm}$, con $\Delta_{adm}$ = 5 s [R].
-  - Su **autorización** es la transacción de F5-E5 que la decide (§6.10). Queda disponible al confirmarse, en $\tau_a$, el instante que registra esa transacción.
-  - **Si $\tau_a > A(X)$, la entrada no se ejecuta** (`admision_vencida`), aunque la puerta la apruebe: su reserva se libera en esa misma transacción. Crear una reserva nueva no vuelve vigente una decisión antigua.
-  - **La orden se decide en $t_d = \tau_a$** y actúa en $t_x = \tau_a + \lambda$ (§7.2.4). **Ninguna ejecución precede a la disponibilidad efectiva de su autorización.**
-  - **Una respuesta perdida y su reintento:** el reintento lleva el mismo `intent_id` y la misma clave, y F5-E5 devuelve la decisión ya registrada (idempotencia, §6.10). Un reintento nunca crea otra entrada, y el plazo es el mismo.
-  - **La caducidad de la reserva** (`reservation_ttl`, §6.11.6) es otra cosa: dice cuánto vive una reserva ya aprobada hasta que la orden se envía.
+- **La admisión.** La intención de entrada tiene un **plazo de admisión**: $A(X) = E^*(X) + \Delta_{adm}$, con $\Delta_{adm}$ = 5 s [R]. **Se autoriza y se activa en dos pasos** (residual de F5E4-02), porque una transacción no puede saber antes de confirmarse a qué hora se confirmará:
+  1. **La autorización** es la transacción de F5-E5 que decide la puerta (§6.10) y crea la reserva. Deja la autorización **preparada**, con la hora de su decisión, $\tau_{dec}$, solo para la auditoría. **Una autorización preparada no se puede consumir:** el simulador no la ve como orden.
+  2. **La activación** es otra transacción, posterior. Lee la autorización ya confirmada y, después de leerla, toma su instante, $\tau_a$ (`clock_timestamp()`). Así, cuando se toma $\tau_a$, la autorización ya estaba confirmada. Con ese instante deja un resultado, uno solo por autorización y solo con inserciones:
+     - **`activa`**, si $\tau_a \le A(X)$;
+     - **`vencida`**, si $\tau_a > A(X)$. La misma transacción libera la reserva (`admision_vencida`). **Una entrada vencida nunca se publica.**
+- **Solo una autorización `activa` se consume.** La orden se decide en $t_d = \tau_a$ y actúa en $t_x = \tau_a + \lambda$ (§7.2.4). **Ninguna ejecución precede a la disponibilidad de su autorización.** La confirmación de la activación puede tardar, y no cambia $\tau_a$: ese instante solo exige que la autorización estuviera confirmada antes, y lo estaba.
+- **Lo que se registra y se reproduce:** $\tau_{dec}$, $\tau_a$ y el resultado de la activación. La reproducción usa los registrados, y un reintento nunca los sustituye por su propio instante.
+- **Las recuperaciones:**
+  - **una respuesta perdida de la autorización:** el reintento lleva el mismo `intent_id`, la misma clave y la misma solicitud guardada (§7.4.7). F5-E5 devuelve la autorización ya registrada, en el estado en que esté;
+  - **una respuesta perdida de la activación:** repetirla devuelve el resultado ya registrado, sin otro $\tau_a$;
+  - **una autorización preparada sin activar,** por ejemplo tras una caída: la activa el siguiente paso que la encuentra. Si llega tarde, queda `vencida` y se libera su reserva. La liberación es idempotente: liberar dos veces no libera más.
+- **La caducidad de la reserva** (`reservation_ttl`, §6.11.6) es otra cosa: dice cuánto vive una reserva ya aprobada hasta que la orden se envía.
 
 #### 7.4.5 Los conflictos entre familias y la ocupación
 
@@ -3865,15 +3873,21 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 
 #### 7.4.6 La gestión de una posición (F5E4-05 y F5E4-06)
 
-**Cada efecto de gestión tiene un camino de tres pasos:**
+**Cada efecto de gestión sigue los dos pasos de §7.4.4,** sin plazo de admisión, porque una salida no caduca:
 1. **su causa**, con el instante en que se conoce;
-2. **su autorización**, por la puerta y en la transacción de F5-E5. Las salidas y los acercamientos del stop se aprueban también en los estados bloqueados (§6.10): las entradas suspendidas no los detienen;
-3. **su activación** en el simulador, desde el instante en que la autorización está disponible, $\tau_a$, y nunca antes.
+2. **su autorización**, por la puerta y en la transacción de F5-E5, que la deja preparada. Las salidas y los acercamientos del stop se aprueban también en los estados bloqueados (§6.10): las entradas suspendidas no los detienen;
+3. **su activación**, en la transacción posterior, en $\tau_a$. Solo activa la consume el simulador, desde $\tau_a$ y nunca antes.
 
 **La inicialización, al conocerse la entrada.** No espera a la evaluación periódica: es una función pura del puente que el simulador llama al conocer la entrada, en el $t_{con}$ de su lote (§7.2.4), con la señal ya fijada.
 - **$P_e$ es el precio medio de ejecución del lote entero de la entrada:** $\sum p_i q_i / \sum q_i$ sobre todos sus niveles y la cantidad realmente ejecutada, sin comisiones. La primera ejecución de una entrada es su lote entero (§7.2.2, C22), así que $P_e$ es uno solo. El coste con comisiones va aparte, en el ledger.
-- **El objetivo** es `entry_target(señal, P_e, P_s)`, como fuente exacta (el `Decimal` exacto del `float`). Lo cuantiza al tick una sola función, con su traza, alejándolo de la entrada: hacia arriba en un largo y hacia abajo en un corto, para que nunca salga antes del nivel de la ficha. Forma parte del plan aprobado de la entrada, porque solo reduce. Se decide en $t_{con}$ y está en el mercado desde $t_{con} + \lambda$ (§7.2.2).
-- **Si el objetivo no es positivo o no queda del lado correcto de $P_e$,** no se coloca. La causa `objetivo_pasado` se conoce en $t_{con}$, y desde ahí sigue el camino de un `cierre`: su autorización en $\tau_a \ge t_{con}$ y su orden a mercado en $\tau_a + \lambda$.
+- **El objetivo**, en este orden (F5E4-08):
+  1. **la fuente:** `entry_target(señal, P_e, P_s)`, el `Decimal` exacto del `float`;
+  2. **la fuente se comprueba antes del tick.** Si no es positiva, o no queda estrictamente del lado del beneficio respecto al $P_e$ real ($d(T - P_e) \le 0$, también si es igual), la causa es `objetivo_pasado`;
+  3. si es válida, **se cuantiza al tick una sola vez,** con su traza, alejándola de la entrada: hacia arriba en un largo y hacia abajo en un corto, para que nunca salga antes del nivel de la ficha;
+  4. **el resultado se comprueba otra vez.** Si no es positivo (un corto que cae a 0), la causa es `objetivo_no_representable`. **El tick nunca recorta ni desplaza un nivel no válido para hacerlo ejecutable.**
+
+  Si pasa, forma parte del plan aprobado de la entrada, porque solo reduce. Se decide en $t_{con}$ y está en el mercado desde $t_{con} + \lambda$ (§7.2.2).
+- **Con `objetivo_pasado` u `objetivo_no_representable`** no se coloca objetivo. La causa se conoce en $t_{con}$, y desde ahí sigue el camino de un `cierre` en dos pasos, con su orden a mercado en $\tau_a + \lambda$.
 - **Si $d(P_e - P_s) \le 0$,** el supervisor dispara el stop en $t_{con}$ (§7.2.2).
 - **Rehacer la simulación con el objetivo da la misma entrada,** con los mismos bytes: la entrada no depende del objetivo, y la función no consulta libros posteriores ni reabre lo confirmado. Se prueba.
 
@@ -3884,12 +3898,12 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 
 **La activación de un stop nuevo** (F5E4-06):
 - El nivel nuevo vale desde $\tau_a$, y el supervisor lo aplica a las observaciones liberadas después.
-- **El cruce se resuelve al activarlo, con la regla de la F4** (F4E3-19). Si el último last liberado en $\tau_a$ es fresco y ya está al otro lado del nivel nuevo (`stop_atravesado_al_mover`), el stop se dispara en $\tau_a$. Si no es fresco (`cruce_no_evaluable`), el nivel queda activo y se juzga con la primera operación liberada después. **El nivel nuevo nunca vale antes de su activación.**
+- **El cruce se resuelve al activarlo, con la regla de la F4** (F4E3-19). Los indicadores de la puerta (`stop_atravesado_al_mover`, `cruce_no_evaluable`) salen de su foto, que es anterior a la confirmación, y solo quedan en la traza. **El que cuenta es el que mira el simulador en $\tau_a$,** con el último last liberado entonces. Si es fresco y ya está al otro lado del nivel nuevo, el stop se dispara en $\tau_a$. Si no es fresco, el nivel queda activo y se juzga con la primera operación liberada después. **El nivel nuevo nunca vale antes de su activación.**
 - **Un stop ya disparado sigue su curso:** un nivel nuevo no lo deshace.
 
 **En el simulador** (§7.2), el `Plan` de una posición pasa a llevar, además de la entrada, el stop inicial y el objetivo:
-- **`salidas`:** los `cierre` autorizados, cada uno con su $\tau_a$, su causa y su cantidad. Cada uno actúa en $\tau_a + \lambda$ sobre lo abierto en ese momento y solo reduce: si ya está cerrada, no hace nada; si está a medias, cierra lo que queda (§7.2.2).
-- **`stops`:** los niveles autorizados, cada uno con su $\tau_a$ y con lo que dijo la puerta del cruce.
+- **`salidas`:** los `cierre` activados, cada uno con su $\tau_a$, su causa y su cantidad. Cada uno actúa en $\tau_a + \lambda$ sobre lo abierto en ese momento y solo reduce: si ya está cerrada, no hace nada; si está a medias, cierra lo que queda (§7.2.2).
+- **`stops`:** los niveles activados, cada uno con su $\tau_a$. El cruce al activarlo lo resuelve el simulador, no la foto de la puerta.
 - **Las ramas** (§7.2.6) aplican cada salida y cada nivel en su instante, dentro del estado de cada rama, con sus memorias y su resolución. Una rama, su ventana de evidencia y sus revisiones usan el nivel vigente en cada instante; nunca el nuevo antes de su activación.
 - **Concurrencia en un mismo instante** con el objetivo, el stop o el funding: la cronología económica de §7.2.6 decide, y el «solo reduce» limita lo que toma cada orden.
 
@@ -3902,15 +3916,21 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
   | entrada | (`entrada`, `signal_id`) |
   | el objetivo de la posición | (`objetivo`, posición) |
   | `objetivo_pasado` | (`cierre`, posición, `objetivo_pasado`) |
+  | `objetivo_no_representable` | (`cierre`, posición, `objetivo_no_representable`) |
   | invalidación | (`cierre`, posición, `invalidacion`, apertura de la vela) |
   | tiempo | (`cierre`, posición, `tiempo`) |
-  | arrastre | (`acercar_stop`, posición, apertura de la vela, nivel exacto) |
+  | arrastre | (`acercar_stop`, posición, las aperturas de las velas que reduce, nivel exacto) |
 
   **Una misma causa da siempre el mismo efecto idempotente.** Un reinicio o una respuesta perdida vuelven a pedirlo con la misma clave, y F5-E5 devuelve lo ya decidido. **Un dato nuevo es otra causa,** con otra clave: por ejemplo, una vela de invalidación posterior.
-- **Los cursores de cada posición:** el conjunto de velas de invalidación y de arrastre ya procesadas, por apertura, no solo la última. Una vela que se hace visible tarde, pero anterior a otra ya procesada, se procesa entonces:
-  - el arrastre no depende del orden, porque `closer` es monótono;
-  - la invalidación pide un `cierre` solo si la posición no tiene ya uno autorizado o pendiente. Si lo tiene, se registra la causa sin otro efecto.
-- **Las confirmaciones que consume el puente:** de la puerta, la decisión de cada clave con su $\tau_a$; del simulador, los sucesos de la posición con su $t_{con}$. Un efecto emitido y no confirmado se vuelve a pedir con su clave tras un reinicio.
+- **Varias causas de una posición en una misma evaluación** se reducen juntas (residual de F5E4-07), y el resultado no depende del orden en que se lean:
+  - **un solo `cierre`,** si hay alguna causa de cierre y la posición no tiene ya uno pedido. Su clave es la de la primera causa en el orden canónico: `objetivo_pasado` u `objetivo_no_representable`, después el tiempo, y después la invalidación, por apertura de vela creciente. Las demás causas se registran con él, sin otro efecto;
+  - **un solo `acercar_stop`,** con el nivel más cercano de todas sus causas de arrastre (`closer` sobre todas, en orden de apertura), y solo si en esa evaluación no hay `cierre`;
+  - **el orden de activación:** los efectos de una posición se activan en el orden en que se emitieron, por evaluación y, dentro de una, por el orden canónico. Ninguno se activa antes que otro anterior de la misma posición.
+
+  Así, el mismo registro de evaluación da las mismas solicitudes, en el mismo orden, con las mismas activaciones, el mismo disparo y el mismo resultado. Dos llegadas en evaluaciones distintas pueden dar un recorrido distinto, y es legítimo.
+- **Los cursores de cada posición:** el conjunto de velas de invalidación y de arrastre ya procesadas, por apertura, no solo la última. Una vela que se hace visible tarde, anterior a otra ya procesada, es una causa nueva de la evaluación en que se ve. Una causa de cierre con un `cierre` ya pedido se registra sin otro efecto.
+- **La solicitud original se guarda entera:** su forma canónica (JCS), la misma de la huella de idempotencia de F5-E5, con su `created_at`, el $\rho_n$ de la evaluación que la emitió. **Un reintento la reenvía byte a byte:** no la regenera con el $\rho$ nuevo.
+- **Las confirmaciones que consume el puente:** de la puerta, la decisión de cada clave, y de la activación, su resultado con su $\tau_a$; del simulador, los sucesos de la posición con su $t_{con}$. Un efecto emitido y no confirmado se vuelve a pedir con su clave tras un reinicio.
 - **La versión de una vida.** Una posición queda ligada a la versión con que entró: `family`, `params_hash` y `code_commit` (§12.6.1), y su versión para el riesgo (§6.11.12). Se gestiona con esa ficha y esos parámetros hasta cerrarse, **aunque la versión deje de estar habilitada para señales nuevas:** una desactivación no deja la posición sin invalidación ni tiempo. Un cambio de código que cambie la lógica de una ficha es otra versión. Su instalación (F5-E7) espera a que no quede ninguna vida abierta de esa familia con la versión anterior.
 
 #### 7.4.8 El estado y la reproducción
@@ -3955,6 +3975,10 @@ Todo lo demás de las fichas no cambia: la señal, el disparo, los niveles, la i
   - la inicialización (F5E4-05): una entrada entre evaluaciones, dos niveles, una ejecución parcial y un objetivo atravesado antes de la evaluación siguiente;
   - la gestión (F5E4-06): un last fresco ya atravesado al acercar el stop, un last que no es fresco, sin operaciones nuevas, un stop ya disparado, una salida parcial, y la concurrencia con el objetivo y con el funding;
   - las identidades (F5E4-07): una respuesta perdida antes y después de confirmar, un reinicio entre la petición y la confirmación, una vela de gestión tardía, un cambio de versión con una vida abierta, y las entradas suspendidas;
+  - la activación en dos pasos (residual de F5E4-02): una demora antes y otra después de la última comprobación dentro de la transacción, una autorización que se confirma después de $A(X)$, la respuesta perdida de la confirmación, la recuperación de lo preparado y la liberación idempotente. Nunca se publica una entrada vencida, y el reintento conserva los tiempos registrados;
+  - el orden de la gestión (residual de F5E4-07): dos velas de arrastre en una misma evaluación (por ejemplo, un largo con el stop en 90, el last en 100 y las propuestas 95 y 105), en las dos permutaciones y con un libro distinto entre las activaciones posibles; una respuesta perdida y un reinicio entre autorizaciones; una vela más antigua que aparece en otra evaluación. Con el mismo registro coinciden las solicitudes, su orden, las activaciones, el disparo y el resultado, y el reintento lleva la misma clave y la misma solicitud canónica;
+  - el objetivo (F5E4-08): un largo con la entrada en dos niveles (0,6 a 100 y 0,4 a 101, $P_e$ = 100,4) y un objetivo fijo de 100,3, que da `objetivo_pasado` aunque el tick lo llevaría a 101; su simétrico corto; una fuente igual a $P_e$; un objetivo válido entre ticks; y un corto que cae a 0 al cuantizarlo. La entrada no cambia en ninguno;
+  - la disponibilidad en vivo: la vela escrita primero, su estado terminal después, y ese estado confirmado después de la lectura. Hasta su visibilidad registrada, la vela sigue pendiente;
   - los conflictos entre familias con todas las permutaciones de un mismo conjunto elegible; las salidas por objetivo, invalidación y tiempo, y el arrastre; una publicación tardía y la recuperación de señales antiguas, sin ninguna ejecución.
 - **El modelo de averías** (Hypothesis): llegadas de señales, velas y estados con retraso, confirmaciones tardías, evaluaciones tarde o perdidas, reinicios, respuestas perdidas y bloqueos de la puerta. Comprueba estas reglas:
   1. ninguna ejecución precede a $\tau_a + \lambda$, y ninguna decisión `tarde`, `no_evaluada` o con la admisión vencida se ejecuta;
@@ -3972,10 +3996,11 @@ Todo lo demás de las fichas no cambia: la señal, el disparo, los niveles, la i
 1. Juzgar cada instante una sola vez, en $E^*(X)$, como política de admisión declarada más estricta que prohibir las ejecuciones retrospectivas. **Conforme** en la primera revisión.
 2. La cadencia de 15 s, $M$ = 15 s, $\Delta_{ev}$ = 5 s y $\Delta_{adm}$ = 5 s: convenciones versionadas y provisionales hasta la medida de F5-E6.
 3. $P_{ref}$, el último last liberado, solo como filtro de la ficha. **Conforme** en la primera revisión.
-4. El objetivo con el $P_e$ real del lote entero, en el tick alejado de la entrada, y `objetivo_pasado` como `cierre`.
+4. El objetivo con el $P_e$ real del lote entero, en el tick alejado de la entrada, y `objetivo_pasado` como `cierre`. **Conforme** en la segunda revisión, con F5E4-08 corregido.
 5. Las extensiones del `Plan` del simulador dentro de F5-E4. **Conforme** en la primera revisión.
-6. La disponibilidad en vivo: el `recorded_at` del `minute_status` terminal.
-7. El paquete `kbot.puente`.
+6. La disponibilidad en vivo: el `recorded_at` del `minute_status` terminal. **Conforme** en la segunda revisión.
+7. La autorización y la activación en dos pasos (§7.4.4), y la reducción conjunta de las causas de gestión de una evaluación (§7.4.7).
+8. El paquete `kbot.puente`.
 
 #### 7.4.12 Qué no hace F5-E4
 

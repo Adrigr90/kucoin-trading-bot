@@ -464,6 +464,13 @@ class Alimento:
             self._claves[key] = fila
         self._sin_sellar.append(fila)
 
+    @property
+    def retenidas(self) -> int:
+        """The rows it holds to write (§7.3.8): not sealed yet, selected for the next batch,
+        and those of the batch not confirmed. The ring is bounded by its time (``ANILLO``)."""
+        pending = len(self._pendiente.filas()) if self._pendiente is not None else 0
+        return len(self._sin_sellar) + len(self._listas) + pending
+
     def frontera(self, market: str, at: datetime) -> None:
         """Everything of ``market`` received before ``at`` is already in. A frontier never
         goes back."""

@@ -864,3 +864,141 @@ def test_r10_the_recorder_stops_only_after_its_limit_of_batches_not_written_in_a
             await beat(recorder, t + timedelta(seconds=6))
 
     run(scenario())
+
+
+def _feed_down(sink: MemorySink) -> None:
+    import psycopg
+
+    def down(lote: object) -> bool:
+        raise psycopg.OperationalError("the base is down")
+
+    sink.write_feed = down  # type: ignore[method-assign]
+
+
+def test_r10_what_the_feed_holds_unwritten_is_bounded_in_time_and_rows(
+    setup: tuple[Recorder, MemorySink, FakeKucoin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kbot.ingest import service
+    from kbot.ingest.alimento import Alta
+    from kbot.ingest.service import TaskEnded
+
+    recorder, sink, _ = setup
+    mono = [1000.0]
+    recorder._monotonic = lambda: mono[0]
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
+        for n in range(1, 6):  # ten minutes with every batch written: no bound is passed
+            mono[0] += 120
+            try:
+                await beat(recorder, t + timedelta(seconds=n / 10))
+            except TaskEnded as exc:
+                raise AssertionError(f"R10 | stopped with the base up: {exc}") from exc
+        _feed_down(sink)
+        for n in range(1, 4):  # a few minutes of failures: it goes on
+            mono[0] += 120
+            await beat(recorder, t + timedelta(seconds=n))
+        mono[0] += 3 * 60 + 1  # past 9 minutes since it last held nothing
+        with rechaza("R10", TaskEnded, "unwritten"):
+            await beat(recorder, t + timedelta(seconds=5))
+        # rows: a few messages over the bound stop it at the next check, base up or down
+        monkeypatch.setattr(service, "FEED_MAX_ROWS", 3)
+        recorder._feed_clear_at = mono[0]
+        for k in range(4):
+            moment = t + timedelta(seconds=5.1 + k / 10)
+            recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", moment), moment)
+        with rechaza("R10", TaskEnded, "unwritten"):
+            recorder._feed_guard()
+
+    run(scenario())
+
+
+def test_r10_a_step_that_waits_minutes_is_stopped_by_the_feed_bound(
+    setup: tuple[Recorder, MemorySink, FakeKucoin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from kbot.core.clock import ManualClock
+    from kbot.ingest import service
+    from kbot.ingest.service import TaskEnded
+
+    recorder, sink, _ = setup
+    monkeypatch.setattr(service, "SUPERVISION_SECONDS", 0.01)
+    release = threading.Event()
+    write = sink.write_feed
+
+    def slow(lote: object) -> bool:
+        release.wait(5)
+        return write(lote)  # type: ignore[arg-type]
+
+    sink.write_feed = slow  # type: ignore[method-assign]
+    mono = [1000.0]
+    recorder._monotonic = lambda: mono[0]
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        watchdog = asyncio.create_task(asyncio.sleep(3600))
+        stop = asyncio.Event()
+        mono[0] += 9 * 60 + 1  # the write waits; the minutes pass meanwhile
+        try:
+            with rechaza("R10", TaskEnded, "unwritten"):
+                await recorder._supervised_step(
+                    ManualClock(t + timedelta(seconds=2)), stop, [], watchdog
+                )
+        finally:
+            release.set()
+            watchdog.cancel()
+
+    run(scenario())
+
+
+def test_r10_the_next_run_writes_the_interval_lost(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    recorder, sink, _ = setup
+    write = sink.write_feed
+    down = [False]
+
+    def flaky(lote: object) -> bool:
+        import psycopg
+
+        if down[0]:
+            raise psycopg.OperationalError("the base is down")
+        return write(lote)  # type: ignore[arg-type]
+
+    sink.write_feed = flaky  # type: ignore[method-assign]
+
+    async def first() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        await beat(recorder, t + timedelta(seconds=1))
+        await beat(recorder, t + timedelta(seconds=2))
+        down[0] = True
+        await beat(recorder, t + timedelta(seconds=3))  # not written: the run stops here
+
+    run(first())
+    written = sink.feed_batches[-1]
+    later = Recorder(sink, rest=recorder._rest)
+    down[0] = False
+    restart = START + timedelta(seconds=20, microseconds=300)
+
+    async def second() -> None:
+        await later.startup(restart)
+        for market in ("SPOT", "FUTURES"):
+            later._on_state(market, "connected", restart, "wss://...")
+        await beat(later, restart + timedelta(seconds=2))
+
+    run(second())
+    first_again = sink.feed_batches[sink.feed_batches.index(written) + 1]
+    assert first_again.previous == written.batch_id, f"R10 | {first_again.previous}"
+    lost = (written.hasta, START + timedelta(seconds=21))
+    assert first_again.lost == lost, f"R10 | the interval lost {first_again.lost}"

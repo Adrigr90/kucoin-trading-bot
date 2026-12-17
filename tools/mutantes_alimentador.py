@@ -234,6 +234,30 @@ MUTANTS = [
         "            self.alimentador.control(market, at)",
         "            pass",
     ),
+    _s(
+        "R10 sin límite de tiempo para lo retenido",
+        "R10",
+        "        if held > FEED_MAX_ROWS or age > FEED_MAX_HELD_SECONDS:",
+        "        if held > FEED_MAX_ROWS:",
+    ),
+    _s(
+        "R10 sin límite de filas retenidas",
+        "R10",
+        "        if held > FEED_MAX_ROWS or age > FEED_MAX_HELD_SECONDS:",
+        "        if age > FEED_MAX_HELD_SECONDS:",
+    ),
+    _s(
+        "R10 el límite no se comprueba mientras el paso espera",
+        "R10",
+        "                    _supervise(streams, watchdog)\n                    self._feed_guard()",
+        "                    _supervise(streams, watchdog)",
+    ),
+    _s(
+        "R10 el tiempo retenido no vuelve a cero al escribir",
+        "R10",
+        "        self._feed_failures = 0\n        self._feed_clear_at = self._monotonic()",
+        "        self._feed_failures = 0",
+    ),
 ]
 
 

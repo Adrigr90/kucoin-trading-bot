@@ -32,6 +32,7 @@ open (incident of 17 November 2026).
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -95,6 +96,12 @@ SECOND = timedelta(seconds=1)
 # The steps in a row whose batch of the feed is not written before the recorder stops: the
 # library holds that batch, and what arrives meanwhile, in memory (02 §7.3.8).
 FEED_RETRY_LIMIT = 60
+# What the feed holds unwritten (02 §7.3.6 and §7.3.8): the recorder stops before the 10
+# minutes of §7.3.6, measured on a monotonic clock, and before FEED_MAX_ROWS rows (a
+# convention: the reference universe, all of it covered, gave about 59,000 rows in 10
+# minutes on 16 December 2026). Checked every step and every second while one runs.
+FEED_MAX_HELD_SECONDS = 9 * 60
+FEED_MAX_ROWS = 150_000
 
 
 @dataclass
@@ -128,6 +135,8 @@ class Recorder:
         self._db_call: asyncio.Future[Any] | None = None  # the last database call (``_db``)
         self.alimentador: Alimentador | None = None  # the feed of the simulator (F5-E3c)
         self._feed_failures = 0  # steps in a row whose batch was not written
+        self._monotonic: Callable[[], float] = time.monotonic
+        self._feed_clear_at = 0.0  # monotonic: when the feed last held nothing older unwritten
         self._clock: Clock | None = None  # set by run(); None in step-driven tests
 
     # --- start ------------------------------------------------------------------------------
@@ -163,6 +172,7 @@ class Recorder:
             )
         )
         self._feed_universe()
+        self._feed_clear_at = self._monotonic()
         # The two days before, and any earlier day the database shows recorded but not closed
         # (for example kept open by a candle that could no longer be recovered).
         unclosed = await self._db(self.sink.unclosed_days, day - CLOSE_LOOKBACK, day)
@@ -574,6 +584,7 @@ class Recorder:
         if feeder is None:
             return
         feeder.frontera(now)
+        self._feed_guard()
         try:
             altas, bajas = await self._db(self.sink.feed_interest)
             feeder.feed.interes(altas, bajas)
@@ -595,6 +606,21 @@ class Recorder:
                 raise
             return
         self._feed_failures = 0
+        self._feed_clear_at = self._monotonic()
+
+    def _feed_guard(self) -> None:
+        """What the feed holds unwritten never passes ``FEED_MAX_HELD_SECONDS`` since it last
+        held nothing older, nor ``FEED_MAX_ROWS`` rows: past either, an alert and the
+        recorder stops (``TaskEnded``), and the next run writes the interval lost (§7.3.6).
+        A database that keeps failing or a step that waits minutes both end here."""
+        feeder = self.alimentador
+        if feeder is None:
+            return
+        held = feeder.feed.retenidas
+        age = self._monotonic() - self._feed_clear_at
+        if held > FEED_MAX_ROWS or age > FEED_MAX_HELD_SECONDS:
+            log.error("feed_held_too_long", rows=held, seconds=round(age, 1))
+            raise TaskEnded(f"the feed held {held} rows unwritten for {age:.0f} s")
 
     def _feed_universe(self) -> None:
         if self.alimentador is not None:
@@ -763,6 +789,7 @@ class Recorder:
                     break
                 try:
                     _supervise(streams, watchdog)
+                    self._feed_guard()
                 except TaskEnded as exc:
                     ended = exc
                     break

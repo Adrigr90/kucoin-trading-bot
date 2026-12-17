@@ -333,6 +333,7 @@ def _coverage(run: Run, chosen: list[Fila]) -> dict[tuple[str, str], list[list[d
             key = (r.market, r.symbol)
             if r.kind == "cerrada":
                 assert r.hasta == b.hasta, f"R5 | closed at {r.hasta}, its batch at {b.hasta}"
+                assert key in holders, f"R4 | {r} closes a coverage never opened"
                 holders[key].discard(r.interest_id)
                 if not holders[key]:
                     spans[key][-1][1] = b.hasta

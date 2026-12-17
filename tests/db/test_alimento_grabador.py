@@ -5,7 +5,10 @@
 The rules, as "Bn | what failed":
   B1 a batch of the library is written once, in one transaction, and never over another;
   B2 the start reads the last batch, the altas open and the last disconnection of each market;
-  B3 the interest of each second: the altas without an answer and the bajas of those open.
+  B3 the interest of each second: the altas without an answer and the bajas of those open;
+  B4 the recorder with DatabaseSink and KuCoin simulated, on the real clock: its streams, an
+     alta and its baja read from the base, a commit whose answer is lost, and a run after it
+     that follows the chain with the interval lost (F5E3C2-08).
 """
 
 from __future__ import annotations
@@ -86,9 +89,9 @@ def sealed(feed: Alimento) -> Lote:
     return lote
 
 
-def alta(admin: psycopg.Connection, owner: str, on: bool) -> int:
+def alta(admin: psycopg.Connection, owner: str, on: bool, symbol: str = XBT[1]) -> int:
     row = admin.execute(
-        "SELECT market.feed_interest_set('FUTURES', 'XBTUSDTM', 'senal', %s, %s)", (owner, on)
+        "SELECT market.feed_interest_set('FUTURES', %s, 'senal', %s, %s)", (symbol, owner, on)
     ).fetchone()
     assert row is not None and row[0] is not None, "B3 | the interest gives its row"
     return int(row[0])
@@ -167,3 +170,122 @@ def test_b2_the_start_reads_the_last_batch_and_disconnection(ingest: psycopg.Con
         again.recibir(Desconexion("SPOT", down.started_at, now(), "desconexion"))
     later = Desconexion("SPOT", t + timedelta(microseconds=1), now(), "desconexion")
     again.recibir(later)  # before the mark of the run before, after the last one written
+
+
+def test_b4_the_recorder_writes_its_feed_and_a_new_run_follows_it(
+    connect: Connect, admin: psycopg.Connection, test_client: Callable[..., object]
+) -> None:
+    import asyncio
+    from decimal import Decimal
+
+    from kbot.ingest.service import Recorder
+    from kbot.ingest.sinks import DatabaseSink
+    from kbot.kucoin.ratelimit import RestRateLimiter
+    from kbot.market.store import write_universe
+    from kbot.market.universe import CRITERIA_VERSION, UniverseEntry
+    from tests.unit.ingest.fake_kucoin import FakeKucoin
+    from tests.unit.ingest.messages import beat, book, rest_candles_until, trade
+
+    tag = uuid.uuid4().hex[:8].upper()
+    spot, futures = f"S{tag}-USDT", f"F{tag}USDTM"  # instruments of its own
+    start = now()
+    fake = FakeKucoin(
+        spot=[spot], futures=[futures], candles=rest_candles_until(start + timedelta(minutes=5))
+    )
+    owner = f"grabador-{uuid.uuid4()}"
+    with connect("kbot_ingest") as conn:
+        # the latest evaluation of today: these two, whatever other tests left today
+        write_universe(
+            conn,
+            [
+                UniverseEntry(
+                    start,
+                    m,
+                    s,
+                    1,
+                    True,
+                    False,
+                    Decimal(10**6),
+                    Decimal(1),
+                    Decimal("1.01"),
+                    CRITERIA_VERSION,
+                )
+                for m, s in (("SPOT", spot), ("FUTURES", futures))
+            ],
+        )
+        sink = DatabaseSink(conn)
+        write = sink.write_feed
+        lost = [True]
+
+        def answer_lost_once(lote: Lote) -> bool:
+            done = write(lote)
+            if lost[0] and lote.cobertura:  # the batch of the alta: committed, answer lost
+                lost[0] = False
+                raise psycopg.OperationalError("the answer of the commit was lost")
+            return done
+
+        sink.write_feed = answer_lost_once  # type: ignore[method-assign]
+        recorder = Recorder(sink, rest=test_client(fake, RestRateLimiter(pool_weight=10**6)))
+
+        async def first_run() -> tuple[int, datetime]:
+            await recorder.startup(start)
+            for market in ("SPOT", "FUTURES"):
+                recorder._on_state(market, "connected", now(), "wss://...")
+            next_second()  # past the start of the feed
+            down = now()
+            recorder._on_state("FUTURES", "disconnected", down, "ConnectionClosedError: x")
+            recorder._on_state("FUTURES", "connected", now(), "wss://...")
+            moment = now()
+            recorder._on_message("FUTURES", trade("FUTURES", futures, moment), moment)
+            read = now()
+            for sequence in (1, 2):  # two books of one reading: the last
+                recorder._on_message("FUTURES", book("FUTURES", futures, sequence, read), read)
+            interest = alta(admin, owner, True, futures)
+            await beat(recorder, next_second())  # answered, and its answer lost
+            await beat(recorder, next_second())  # the same batch again: already written
+            alta(admin, owner, False, futures)
+            await beat(recorder, next_second())  # its baja
+            return interest, down
+
+        interest, down = asyncio.run(first_run())
+        last = conn.execute(
+            "SELECT batch_id, hasta FROM market.feed_batches ORDER BY batch_id DESC LIMIT 1"
+        ).fetchone()
+        assert last is not None, "B4 | no batch"
+        coverage = conn.execute(
+            "SELECT kind FROM market.feed_coverage WHERE interest_id = %s ORDER BY kind",
+            (interest,),
+        ).fetchall()
+        assert [k for (k,) in coverage] == ["abierta", "cerrada"], f"B4 | {coverage}"
+        trades = conn.execute(
+            "SELECT count(*) FROM market.feed_trades WHERE symbol = %s", (futures,)
+        ).fetchone()
+        assert trades == (1,), f"B4 | the trade, once: {trades}"
+        books = conn.execute(
+            "SELECT sequence, valid FROM market.feed_books WHERE symbol = %s", (futures,)
+        ).fetchall()
+        assert books == [(2, True)], f"B4 | the last book of the reading: {books}"
+        falls = conn.execute(
+            "SELECT count(*) FROM market.feed_disconnections"
+            " WHERE market = 'FUTURES' AND started_at >= %s AND recibido >= %s",
+            (start, down),
+        ).fetchone()
+        assert falls == (1,), f"B4 | the disconnection: {falls}"
+
+        later = Recorder(sink, rest=test_client(fake, RestRateLimiter(pool_weight=10**6)))
+        again = now()
+
+        async def second_run() -> None:
+            await later.startup(again)
+            for market in ("SPOT", "FUTURES"):
+                later._on_state(market, "connected", now(), "wss://...")
+            next_second()
+            await beat(later, next_second())
+
+        asyncio.run(second_run())
+        follows = conn.execute(
+            "SELECT previous, lost_from, lost_to FROM market.feed_batches WHERE previous = %s",
+            (last[0],),
+        ).fetchone()
+        restart = again.replace(microsecond=0) + timedelta(seconds=1)
+        assert follows == (last[0], last[1], restart), f"B4 | the run after: {follows}"

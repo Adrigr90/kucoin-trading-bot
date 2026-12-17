@@ -6,6 +6,10 @@ rows first, table by table, and its row of ``feed_batches`` last, which the base
 against them when it is inserted. A batch whose commit was not seen is looked for before it
 is written again: the same ``batch_id`` with the same hash is written already, and with
 another hash it is an error that stops the feed (it never writes over the base).
+
+The check of a covered minute against its REST candle (F5E3C2-02) reads here what
+``contraste`` needs and writes its row to ``market.feed_rest_checks``, whose trigger reads the
+candle and the cut again: the same minute gives the same row, so a restart finds it written.
 """
 
 from __future__ import annotations
@@ -16,7 +20,19 @@ from datetime import datetime, timedelta
 import psycopg
 from psycopg.types.json import Jsonb
 
-from kbot.ingest.alimento import Alta, Desconexion, Lote
+from kbot.ingest.alimento import Alta, Desconexion, Lote, Operacion
+from kbot.ingest.contraste import (
+    ESTADOS,
+    MINUTO,
+    VENTANA,
+    Cobertura,
+    Comprobacion,
+    L,
+    LoteEscrito,
+    Vela,
+    comprobar,
+    corte,
+)
 from kbot.market.timeutil import floor_to
 
 SEGUNDO = timedelta(seconds=1)
@@ -205,3 +221,141 @@ def _rows(conn: psycopg.Connection, lote: Lote) -> None:
                 for r in lote.cobertura
             ],
         )
+
+
+def por_contrastar(
+    conn: psycopg.Connection, desde: datetime, fuera: frozenset[tuple[str, str, datetime]], n: int
+) -> list[Vela]:
+    """Up to ``n`` REST candles of ``last`` from ``desde`` to check, oldest first: of a minute
+    covered whole (an abierta from it or before that no cerrada ends inside it), with a batch
+    written whose mark is not before the candle, without its check, and not in ``fuera``
+    (the minutes already found left out, S29)."""
+    markets = [k[0] for k in fuera]
+    symbols = [k[1] for k in fuera]
+    minutes = [k[2] for k in fuera]
+    rows = conn.execute(
+        "SELECT c.market, c.symbol, c.open_time, c.recorded_at, c.open, c.high, c.low,"
+        " c.close, c.volume FROM market.candles c"
+        " WHERE c.series = 'last' AND c.state = ANY(%(estados)s) AND c.open_time >= %(desde)s"
+        " AND EXISTS (SELECT 1 FROM market.feed_coverage a"
+        " WHERE a.kind = 'abierta' AND a.market = c.market AND a.symbol = c.symbol"
+        " AND a.desde <= c.open_time AND NOT EXISTS (SELECT 1 FROM market.feed_coverage z"
+        " WHERE z.interest_id = a.interest_id AND z.kind = 'cerrada'"
+        " AND z.hasta < c.open_time + interval '1 minute'))"
+        " AND EXISTS (SELECT 1 FROM market.feed_batches b WHERE b.hasta >= c.recorded_at)"
+        " AND NOT EXISTS (SELECT 1 FROM market.feed_rest_checks k"
+        " WHERE k.market = c.market AND k.symbol = c.symbol AND k.minute = c.open_time)"
+        " AND NOT EXISTS (SELECT 1 FROM unnest(%(markets)s::text[], %(symbols)s::text[],"
+        " %(minutes)s::timestamptz[]) AS f(market, symbol, minute)"
+        " WHERE f.market = c.market AND f.symbol = c.symbol AND f.minute = c.open_time)"
+        " ORDER BY c.open_time, c.market, c.symbol LIMIT %(n)s",
+        {
+            "estados": list(ESTADOS),
+            "desde": desde,
+            "markets": markets,
+            "symbols": symbols,
+            "minutes": minutes,
+            "n": n,
+        },
+    ).fetchall()
+    return [Vela(*row) for row in rows]
+
+
+def leer_comprobacion(conn: psycopg.Connection, vela: Vela) -> Comprobacion | None:
+    """The check of the minute of ``vela`` from what the base holds (``contraste.comprobar``):
+    the batch of its candle, the answers of its instrument and their batches, the intervals
+    lost and the disconnections of its market that may reach it, and its trades."""
+    m = vela.minute
+    first = conn.execute(
+        "SELECT batch_id, hasta, sha256 FROM market.feed_batches WHERE hasta >= %s"
+        " ORDER BY hasta, batch_id LIMIT 1",
+        (vela.recorded_at,),
+    ).fetchone()
+    if first is None:
+        return None
+    answers = conn.execute(
+        "SELECT batch_id, interest_id, kind, desde, hasta FROM market.feed_coverage"
+        " WHERE market = %s AND symbol = %s",
+        (vela.market, vela.symbol),
+    ).fetchall()
+    cobertura = [Cobertura(*row) for row in answers]
+    # an interval lost reaches the minute only if it ends from it on, so its batch's mark too
+    batches = conn.execute(
+        "SELECT batch_id, hasta, sha256, lost_from, lost_to FROM market.feed_batches"
+        " WHERE batch_id = ANY(%s) OR (hasta >= %s AND lost_to >= %s AND lost_from < %s)",
+        ([c.batch_id for c in cobertura], m, m, m + MINUTO + L),
+    ).fetchall()
+    lotes = [LoteEscrito(*first)] + [
+        LoteEscrito(b, h, s, (lf, lt) if lf is not None else None) for b, h, s, lf, lt in batches
+    ]
+    found = corte(vela, lotes, cobertura)
+    if found is None:
+        return None
+    cut = found.lote
+    downs = conn.execute(
+        "SELECT started_at, recibido, batch_id FROM market.feed_disconnections"
+        " WHERE market = %s AND started_at < %s AND recibido >= %s AND batch_id <= %s",
+        (vela.market, m + MINUTO + L, m, cut),
+    ).fetchall()
+    since = m - VENTANA  # a row received from it is in a batch whose mark is after it
+    trades = conn.execute(
+        "SELECT batch_id, market, symbol, kucoin_time, sequence, price, size, side, recibido,"
+        " orden FROM market.feed_trades WHERE market = %s AND symbol = %s AND recibido >= %s"
+        " AND batch_id <= %s AND batch_id >= (SELECT b.batch_id FROM market.feed_batches b"
+        " WHERE b.hasta > %s ORDER BY b.hasta, b.batch_id LIMIT 1)",
+        (vela.market, vela.symbol, since, cut, since),
+    ).fetchall()
+    operaciones = [(row[0], Operacion(*row[1:])) for row in trades]
+    return comprobar(vela, lotes, cobertura, [tuple(d) for d in downs], operaciones)
+
+
+def escribir_comprobacion(conn: psycopg.Connection, hecha: Comprobacion) -> str:
+    """Write the check of a minute not left out: ``escrita``; ``igual`` if the base has the
+    same row already (a commit not seen, or a restart); ``distinta`` if it has another one,
+    which never happens with the same cut and is left as it is."""
+    v, cut, r = hecha.vela, hecha.corte, hecha.resultado
+    if r is None:
+        raise ValueError("a minute left out (S29) has no row")
+    row = (
+        r.operaciones,
+        r.open,
+        r.high,
+        r.low,
+        r.close,
+        r.volume,
+        r.resultado,
+        ",".join(r.motivos),
+    )
+    with conn.transaction():
+        written = conn.execute(
+            "INSERT INTO market.feed_rest_checks (market, symbol, minute, candle_recorded_at,"
+            " candle_open, candle_high, candle_low, candle_close, candle_volume, corte_vela,"
+            " corte_cobertura, corte_sha256, trades, feed_open, feed_high, feed_low,"
+            " feed_close, feed_volume, resultado, motivos)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+            " %s, %s) ON CONFLICT DO NOTHING",
+            (
+                v.market,
+                v.symbol,
+                v.minute,
+                v.recorded_at,
+                v.open,
+                v.high,
+                v.low,
+                v.close,
+                v.volume,
+                cut.corte_vela,
+                cut.corte_cobertura,
+                cut.sha256,
+                *row,
+            ),
+        ).rowcount
+        if written == 1:
+            return "escrita"
+        there = conn.execute(
+            "SELECT trades, feed_open, feed_high, feed_low, feed_close, feed_volume, resultado,"
+            " motivos FROM market.feed_rest_checks WHERE market = %s AND symbol = %s"
+            " AND minute = %s",
+            (v.market, v.symbol, v.minute),
+        ).fetchone()
+    return "igual" if there is not None and tuple(there) == row else "distinta"

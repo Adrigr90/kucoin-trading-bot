@@ -104,6 +104,12 @@ FEED_RETRY_LIMIT = 60
 # minutes on 16 December 2026). Checked every step and every second while one runs.
 FEED_MAX_HELD_SECONDS = 9 * 60
 FEED_MAX_ROWS = 150_000
+# The checks of covered minutes against their REST candles (F5E3C2-02): of the candles of the
+# last CHECK_HORIZON, at most CHECKS_PER_RUN at a time, every CHECK_EVERY, or at the next step
+# while more wait. Conventions, to keep each step short.
+CHECK_HORIZON = timedelta(days=2)
+CHECKS_PER_RUN = 60
+CHECK_EVERY = timedelta(seconds=30)
 
 
 @dataclass
@@ -137,6 +143,9 @@ class Recorder:
         self._db_call: asyncio.Future[Any] | None = None  # the last database call (``_db``)
         self.alimentador: Alimentador | None = None  # the feed of the simulator (F5-E3c)
         self._feed_failures = 0  # steps in a row whose batch was not written
+        self._next_check: datetime | None = None  # the next run of the checks (F5E3C2-02)
+        # the minutes found left out (S29) or without a cut, not read again in this run
+        self._unchecked: set[tuple[str, str, datetime]] = set()
         self._monotonic: Callable[[], float] = time.monotonic
         self._universe_keys: set[tuple[str, str]] = set()  # of the universe in force
         # (frontier, monotonic) of each step: how old, in monotonic time, a reading is
@@ -642,6 +651,38 @@ class Recorder:
                 raise
             return
         self._feed_failures = 0
+        await self._check_minutes(now)
+
+    async def _check_minutes(self, now: datetime) -> None:
+        """The checks of the covered minutes against their REST candles (F5E3C2-02), after a
+        batch is written. Each candle gives its row (``escrita``, or ``igual`` if it was
+        written already), or none: a minute left out (S29) or without its cut is kept in
+        memory for the horizon, so it is not read again; a restart reads it once more and
+        finds the same. A failure is retried at the next run; the batches never wait."""
+        if self._next_check is not None and now < self._next_check:
+            return
+        since = floor_to(now - CHECK_HORIZON, MINUTE)
+        self._unchecked = {k for k in self._unchecked if k[2] >= since}
+        try:
+            velas = await self._db(
+                self.sink.feed_check_candidates, since, frozenset(self._unchecked), CHECKS_PER_RUN
+            )
+            for vela in velas:
+                said = await self._db(self.sink.check_feed_minute, vela)
+                if said in ("fuera", "sin_corte"):
+                    self._unchecked.add((vela.market, vela.symbol, vela.minute))
+                if said in ("sin_corte", "distinta"):
+                    log.warning(
+                        "feed_rest_check_" + said,
+                        market=vela.market,
+                        symbol=vela.symbol,
+                        minute=vela.minute.isoformat(),
+                    )
+        except psycopg.Error as exc:
+            log.warning("feed_rest_check_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+            self._next_check = now + CHECK_EVERY
+            return
+        self._next_check = now if len(velas) == CHECKS_PER_RUN else now + CHECK_EVERY
 
     def _with_needed(self, specs: list[InstrumentSpec]) -> list[InstrumentSpec]:
         """The universe's ``specs``, and those of the instruments the feed covers out of it

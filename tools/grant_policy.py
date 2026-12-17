@@ -220,6 +220,7 @@ FEED_WRITTEN = (
     *FEED_PARTITIONED,
     "market.feed_disconnections",
     "market.feed_coverage",
+    "market.feed_rest_checks",  # F5E3C2-02: the checks against the REST candles
 )
 FEED_INTEREST = "market.feed_interest"
 FEED_HOLDS = "market.feed_holds"
@@ -229,6 +230,7 @@ FEED_BATCH_ROWS = (*FEED_PARTITIONED, "market.feed_disconnections", "market.feed
 CHECK_FEED_ROW = "market.check_feed_row()"
 CHECK_FEED_BATCH = "market.check_feed_batch()"
 CHECK_FEED_COVERAGE = "market.check_feed_coverage()"
+CHECK_FEED_REST_CHECK = "market.check_feed_rest_check()"
 FEED_PREPARE = "market.feed_prepare_partitions()"
 FEED_DROP_DAY = "market.feed_drop_day(date)"
 FEED_INTEREST_SET = "market.feed_interest_set(text,text,text,text,boolean)"
@@ -240,6 +242,7 @@ DEFINER_FUNCTIONS = (
     CHECK_FEED_ROW,
     CHECK_FEED_BATCH,
     CHECK_FEED_COVERAGE,
+    CHECK_FEED_REST_CHECK,
     FEED_PREPARE,
     FEED_DROP_DAY,
     *FEED_OWNED,

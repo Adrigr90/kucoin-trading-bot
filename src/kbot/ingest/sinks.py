@@ -20,7 +20,9 @@ import psycopg
 
 from kbot.ingest import alimento_db
 from kbot.ingest.alimento import Alta, Lote
+from kbot.ingest.alimento import Operacion as FeedTrade
 from kbot.ingest.alimento_db import Inicio
+from kbot.ingest.contraste import Cobertura, Comprobacion, LoteEscrito, Vela, comprobar, corte
 from kbot.ingest.core import InstrumentSpec, ResumePoints, TickOutput
 from kbot.market import store
 from kbot.market.gaps import covered_until
@@ -69,6 +71,10 @@ class Sink(Protocol):
     def promised_l50(self, moment: datetime) -> set[tuple[str, str]]: ...
     def feed_interest(self) -> tuple[list[Alta], list[int]]: ...
     def write_feed(self, lote: Lote) -> bool: ...
+    def feed_check_candidates(
+        self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
+    ) -> list[Vela]: ...
+    def check_feed_minute(self, vela: Vela) -> str: ...
 
 
 def write_tick_to(conn: psycopg.Connection, output: TickOutput) -> list[KeptEvidence]:
@@ -175,6 +181,21 @@ class DatabaseSink:
     def write_feed(self, lote: Lote) -> bool:
         return alimento_db.escribir_lote(self.conn, lote)
 
+    def feed_check_candidates(
+        self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
+    ) -> list[Vela]:
+        return alimento_db.por_contrastar(self.conn, since, skip, n)
+
+    def check_feed_minute(self, vela: Vela) -> str:
+        """``escrita``, ``igual`` or ``distinta`` (``alimento_db.escribir_comprobacion``),
+        ``fuera`` for a minute left out (S29), ``sin_corte`` for one without its cut."""
+        hecha = alimento_db.leer_comprobacion(self.conn, vela)
+        if hecha is None:
+            return "sin_corte"
+        if hecha.resultado is None:
+            return "fuera"
+        return alimento_db.escribir_comprobacion(self.conn, hecha)
+
 
 class MemorySink:
     """Everything in lists, for the tests. It answers like an empty database unless the
@@ -201,6 +222,8 @@ class MemorySink:
         self.feed_batches: list[Lote] = []
         self.feed_altas: list[Alta] = []
         self.feed_bajas: list[int] = []
+        self.feed_candles: list[Vela] = []  # the REST candles of last the checks see
+        self.feed_checks: dict[tuple[str, str, datetime], Comprobacion] = {}
 
     def resume_points(self, specs: Iterable[InstrumentSpec]) -> ResumePoints:
         return dict(self.resume)
@@ -457,6 +480,61 @@ class MemorySink:
     def write_feed(self, lote: Lote) -> bool:
         self.feed_batches.append(lote)
         return True
+
+    def _check_inputs(
+        self, vela: Vela
+    ) -> tuple[
+        list[LoteEscrito],
+        list[Cobertura],
+        list[tuple[datetime, datetime, int]],
+        list[tuple[int, FeedTrade]],
+    ]:
+        """What ``alimento_db.leer_comprobacion`` reads for ``vela``, from the batches."""
+        key = (vela.market, vela.symbol)
+        b = self.feed_batches
+        return (
+            [LoteEscrito(x.batch_id, x.hasta, x.sha256, x.lost) for x in b],
+            [
+                Cobertura(x.batch_id, r.interest_id, r.kind, r.desde, r.hasta)
+                for x in b
+                for r in x.cobertura
+                if (r.market, r.symbol) == key
+            ],
+            [
+                (d.started_at, d.recibido, x.batch_id)
+                for x in b
+                for d in x.desconexiones
+                if d.market == vela.market
+            ],
+            [(x.batch_id, o) for x in b for o in x.operaciones],
+        )
+
+    def feed_check_candidates(
+        self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
+    ) -> list[Vela]:
+        """What ``alimento_db.por_contrastar`` finds, from ``feed_candles`` (same rules)."""
+        pending = []
+        for v in self.feed_candles:
+            key = (v.market, v.symbol, v.minute)
+            if v.minute < since or key in skip or key in self.feed_checks:
+                continue
+            lotes, cobertura, _, _ = self._check_inputs(v)
+            if corte(v, lotes, cobertura) is not None:
+                pending.append(v)
+        return sorted(pending, key=lambda v: (v.minute, v.market, v.symbol))[:n]
+
+    def check_feed_minute(self, vela: Vela) -> str:
+        hecha = comprobar(vela, *self._check_inputs(vela))
+        if hecha is None:
+            return "sin_corte"
+        if hecha.resultado is None:
+            return "fuera"
+        key = (vela.market, vela.symbol, vela.minute)
+        there = self.feed_checks.get(key)
+        if there is None:
+            self.feed_checks[key] = hecha
+            return "escrita"
+        return "igual" if there == hecha else "distinta"
 
 
 FEED_ALL_AFTER = timedelta(seconds=30)

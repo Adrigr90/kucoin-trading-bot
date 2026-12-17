@@ -1,6 +1,6 @@
 """Mutation testing of the feed of the simulator in PostgreSQL (02 §7.3; F5-E3b).
 
-Each mutant changes what the ``0008`` installed in the database of the tests (one of its eight
+Each mutant changes what the ``0008`` installed in the database of the tests (one of its nine
 functions, or drops one of its triggers), runs ``tests/db/test_alimento.py`` with the plugin
 ``tools/mutantes_causas.py``, and puts back what it changed, also when the run fails or is
 stopped; then it checks that every definition it touched is the original again.
@@ -42,6 +42,7 @@ TESTS = "tests/db/test_alimento.py"
 CHECK_FEED_ROW = "market.check_feed_row()"
 CHECK_FEED_BATCH = "market.check_feed_batch()"
 CHECK_FEED_COVERAGE = "market.check_feed_coverage()"
+CHECK_FEED_REST_CHECK = "market.check_feed_rest_check()"
 FEED_PREPARE = "market.feed_prepare_partitions()"
 FEED_DROP_DAY = "market.feed_drop_day(date)"
 FEED_INTEREST_SET = "market.feed_interest_set(text, text, text, text, bool)"
@@ -51,6 +52,7 @@ FUNCTIONS = (
     CHECK_FEED_ROW,
     CHECK_FEED_BATCH,
     CHECK_FEED_COVERAGE,
+    CHECK_FEED_REST_CHECK,
     FEED_PREPARE,
     FEED_DROP_DAY,
     FEED_INTEREST_SET,
@@ -67,6 +69,7 @@ TABLES = (
     "feed_interest",
     "feed_coverage",
     "feed_holds",
+    "feed_rest_checks",
 )
 BATCH_ROWS = (
     "feed_trades",
@@ -82,10 +85,11 @@ TRIGGERS = (
     *(f"{table}_lote_abierto" for table in BATCH_ROWS),
     "feed_batches_cierre",
     "feed_coverage_respuesta",
+    "feed_rest_checks_contraste",
 )
 RULES_A = re.compile(r"^(A\d+(?:, A\d+)*) \| (.*)")
 
-# what the base looks like to the tool: the eight functions, and each trigger with its table
+# what the base looks like to the tool: the nine functions, and each trigger with its table
 State = tuple[tuple[str, ...], dict[str, tuple[str, str]]]
 Run = tuple[int, str, list[dict[str, Any]]]
 
@@ -336,6 +340,43 @@ MUTANTS = (
         "    IF current_setting('transaction_isolation') <> 'read committed' THEN",
         "    IF false THEN",
     ),
+    Mutant(
+        "A34",
+        "la comprobación de otra vela",
+        "A7",
+        CHECK_FEED_REST_CHECK,
+        "        RAISE EXCEPTION 'market: the check of % % % is not of its REST candle',\n"
+        "            NEW.market, NEW.symbol, NEW.minute;",
+        "        NULL;",
+    ),
+    Mutant(
+        "A35",
+        "la comprobación con otro lote de la vela",
+        "A7",
+        CHECK_FEED_REST_CHECK,
+        "    IF v_vela IS DISTINCT FROM NEW.corte_vela\n",
+        "    IF false\n",
+    ),
+    Mutant(
+        "A36",
+        "la comprobación con otro lote de la cobertura",
+        "A7",
+        CHECK_FEED_REST_CHECK,
+        "        OR v_cobertura IS DISTINCT FROM NEW.corte_cobertura\n",
+        "",
+    ),
+    Mutant(
+        "A37",
+        "la comprobación con otra huella",
+        "A7",
+        CHECK_FEED_REST_CHECK,
+        "AND b.sha256 = NEW.corte_sha256",
+        "AND true",
+    ),
+    Mutant(
+        "A38", "sin el disparador de la comprobación", "A7", drop=("feed_rest_checks_contraste",)
+    ),
+    Mutant("A39", "la comprobación modificable", "A7", drop=("feed_rest_checks_solo_insercion",)),
 )
 
 

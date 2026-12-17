@@ -117,6 +117,7 @@ FEED_INDEXES: Mapping[tuple[str, str], tuple[tuple[str, ...], bool, str | None]]
     ("feed_proofs", "feed_proofs_lote"): (("batch_id",), False, None),
     ("feed_disconnections", "feed_disconnections_lote"): (("batch_id",), False, None),
     ("feed_coverage", "feed_coverage_lote"): (("batch_id",), False, None),
+    ("feed_batches", "feed_batches_marca"): (("hasta", "batch_id"), False, None),
     ("feed_books", "feed_books_un_valido_por_segundo"): (
         ("market", "symbol", "depth", "segundo"),
         True,
@@ -280,6 +281,9 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
     ),
     ("market", "feed_coverage", "feed_coverage_respuesta"): TriggerSpec(
         grant_policy.CHECK_FEED_COVERAGE, BEFORE, INSERT, row=True
+    ),
+    ("market", "feed_rest_checks", "feed_rest_checks_contraste"): TriggerSpec(
+        grant_policy.CHECK_FEED_REST_CHECK, BEFORE, INSERT, row=True
     ),
     ("ledger", "postings", "postings_cuenta_cerrada"): TriggerSpec(
         grant_policy.REJECT_CLOSED, BEFORE, INSERT, row=True

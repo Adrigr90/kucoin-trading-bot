@@ -1,11 +1,12 @@
 """Mutation testing of the recorder's adapter to its feed (F5-E3c c2, 02 §7.3.13): it puts
-back, one at a time, the bugs of rules R7 to R10 in ``kbot.ingest.alimentador`` and in the
-feed step of ``kbot.ingest.service``, and checks that the tests catch each one by its rule.
+back, one at a time, the bugs of rules R7 to R14 in ``kbot.ingest.alimentador``, in the
+feed step of ``kbot.ingest.service`` and in ``kbot.ingest.contraste`` (the check against the
+REST candles, F5E3C2-02), and checks that the tests catch each one by its rule.
 
 The classification and the two measures are those of ``tools/mutantes_alimento.py``:
 
-* ``fijas``: the fixed cases (``tests/unit/ingest/test_alimentador.py`` and the R10 cases of
-  ``tests/unit/ingest/test_service.py``);
+* ``fijas``: the fixed cases (``tests/unit/ingest/test_alimentador.py``, the R10 and R14
+  cases of ``tests/unit/ingest/test_service.py`` and ``tests/unit/ingest/test_contraste.py``);
 * ``azar``: the fault model (``tests/unit/ingest/test_alimentador_averias.py``),
   ``--repeat`` times, without shrinking.
 
@@ -25,11 +26,13 @@ from tools.mutantes_riesgo import Edit, Mutant
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = REPO / "src" / "kbot" / "ingest" / "alimentador.py"
 SERVICE = REPO / "src" / "kbot" / "ingest" / "service.py"
+CONTRAST = REPO / "src" / "kbot" / "ingest" / "contraste.py"
 FIXED = [
     "tests/unit/ingest/test_alimentador.py",
     "tests/unit/ingest/test_service.py",
+    "tests/unit/ingest/test_contraste.py",
     "-k",
-    "r7 or r8 or r9 or r10",
+    "r7 or r8 or r9 or r10 or r11 or r12 or r13 or r14",
 ]
 SEARCH = ["tests/unit/ingest/test_alimentador_averias.py"]
 
@@ -40,6 +43,10 @@ def _a(label: str, rule: str, old: str, new: str) -> Mutant:
 
 def _s(label: str, rule: str, old: str, new: str) -> Mutant:
     return Mutant(label, rule, (Edit(SERVICE, old, new),))
+
+
+def _c(label: str, rule: str, old: str, new: str) -> Mutant:
+    return Mutant(label, rule, (Edit(CONTRAST, old, new),))
 
 
 MUTANTS = [
@@ -243,8 +250,8 @@ MUTANTS = [
     _s(
         "R10 la cuenta de fallos no vuelve a cero",
         "R10",
-        "        self._feed_failures = 0\n\n    def _with_needed",
-        "        pass\n\n    def _with_needed",
+        "        self._feed_failures = 0\n        await self._check_minutes(now)\n",
+        "        await self._check_minutes(now)\n",
     ),
     _s(
         "R10 la parada no llega al alimento",
@@ -357,14 +364,170 @@ MUTANTS = [
     _s(
         "R10 tras la última baja se suelta antes de medianoche",
         "R10",
-        "        self._feed_failures = 0\n\n",
-        "        self._feed_failures = 0\n"
+        "        self._feed_failures = 0\n        await self._check_minutes(now)\n",
+        "        self._feed_failures = 0\n        await self._check_minutes(now)\n"
         "        core = self._require_core()\n"
         "        keep = self._universe_keys | self.alimentador.feed.cubiertos\n"
         "        if any((s.market, s.symbol) not in keep for s in core.specs):\n"
         "            kept = [s for s in core.specs if (s.market, s.symbol) in keep]\n"
         "            core.apply_universe(kept, now)\n"
-        "            self.restart_streams = True\n\n",
+        "            self.restart_streams = True\n",
+    ),
+    # R11, the cut of a minute: its two anchors and the higher one
+    _c(
+        "R11 el corte de la vela tras una marca igual",
+        "R11",
+        "if b.hasta >= vela.recorded_at]",
+        "if b.hasta > vela.recorded_at]",
+    ),
+    _c(
+        "R11 el corte sin el lote de la cobertura",
+        "R11",
+        "        return max(self.corte_vela, self.corte_cobertura)",
+        "        return self.corte_vela",
+    ),
+    _c(
+        "R11 la última cobertura del minuto",
+        "R11",
+        "    anchors = (min(after), min(covering))",
+        "    anchors = (min(after), max(covering))",
+    ),
+    _c(
+        "R11 un cierre en el final del minuto lo deja sin cubrir",
+        "R11",
+        "or closed >= end)",
+        "or closed > end)",
+    ),
+    _c(
+        "R11 una cobertura desde dentro del minuto lo cubre",
+        "R11",
+        "and c.desde <= vela.minute",
+        "and c.desde < vela.minute + MINUTO",
+    ),
+    _c(
+        "R11 la huella del lote de la vela",
+        "R11",
+        "    return Corte(*anchors, by_id[max(anchors)].sha256)",
+        "    return Corte(*anchors, by_id[anchors[0]].sha256)",
+    ),
+    # R12, the minutes left out (S29)
+    _c(
+        "R12 la desconexión sin el retraso L",
+        "R12",
+        "floor_to(a - L, MINUTO) <= minute",
+        "floor_to(a, MINUTO) <= minute",
+    ),
+    _c(
+        "R12 una desconexión de después del corte",
+        "R12",
+        "    spans = [(a, r) for a, r, batch in desconexiones if batch <= hasta_lote]",
+        "    spans = [(a, r) for a, r, batch in desconexiones]",
+    ),
+    _c(
+        "R12 sin los intervalos perdidos",
+        "R12",
+        "    spans += [b.lost for b in lotes if b.lost is not None and b.batch_id <= hasta_lote]\n",
+        "",
+    ),
+    _c(
+        "R12 sin el minuto de r",
+        "R12",
+        "<= minute <= floor_to(r, MINUTO)",
+        "<= minute < floor_to(r, MINUTO)",
+    ),
+    _c(
+        "R12 un minuto fuera se comprueba",
+        "R12",
+        "        return Comprobacion(vela, cut, None)",
+        "        return Comprobacion(vela, cut, contraste(vela, operaciones, cut.lote))",
+    ),
+    # R13, the check: exact, by M and sequence as numbers, with every reason
+    _c(
+        "R13 por secuencia antes que por M",
+        "R13",
+        "    keyed = sorted(((int(o.kucoin_time), seq), o) for seq, o in first.items())",
+        "    keyed = sorted(((seq, int(o.kucoin_time)), o) for seq, o in first.items())",
+    ),
+    _c(
+        "R13 la secuencia como texto",
+        "R13",
+        "    keyed = sorted(((int(o.kucoin_time), seq), o) for seq, o in first.items())",
+        "    keyed = sorted(((int(o.kucoin_time), str(seq)), o) for seq, o in first.items())",
+    ),
+    _c(
+        "R13 operaciones de después del corte",
+        "R13",
+        "            batch <= hasta_lote\n",
+        "            True\n",
+    ),
+    _c(
+        "R13 el minuto con su final",
+        "R13",
+        "and start <= int(o.kucoin_time) < end",
+        "and start <= int(o.kucoin_time) <= end",
+    ),
+    _c(
+        "R13 sin la ventana",
+        "R13",
+        "            and o.recibido >= since\n",
+        "",
+    ),
+    _c(
+        "R13 otro instrumento",
+        "R13",
+        "            and (o.market, o.symbol) == (vela.market, vela.symbol)\n",
+        "",
+    ),
+    _c(
+        "R13 una secuencia repetida cuenta dos veces",
+        "R13",
+        "            seen = first.get(int(o.sequence))\n"
+        "            if seen is None or (o.recibido, o.orden) < (seen.recibido, seen.orden):\n"
+        "                first[int(o.sequence)] = o\n",
+        "            first[(int(o.sequence), o.recibido)] = o  # type: ignore[index]\n",
+    ),
+    _c(
+        "R13 de una secuencia repetida, la última leída",
+        "R13",
+        "            if seen is None or (o.recibido, o.orden) < (seen.recibido, seen.orden):\n",
+        "            if True:\n",
+    ),
+    _c(
+        "R13 sin rest_sin_feed",
+        "R13",
+        '        if vela.volume > 0:\n            reasons.append("rest_sin_feed")',
+        '        if False:\n            reasons.append("rest_sin_feed")',
+    ),
+    _c(
+        "R13 sin feed_sin_rest",
+        "R13",
+        '    if vela.volume == 0:\n        reasons.append("feed_sin_rest")\n',
+        "",
+    ),
+    _c(
+        "R13 sin el volumen",
+        "R13",
+        '    if volume != vela.volume:\n        reasons.append("volumen")\n',
+        "",
+    ),
+    _c(
+        "R13 la apertura por precio",
+        "R13",
+        "    found = (prices[0], max(prices), min(prices), prices[-1])",
+        "    found = (min(prices), max(prices), min(prices), prices[-1])",
+    ),
+    # R14, the recorder checks after its batches, each minute once
+    _s(
+        "R14 sin comprobaciones tras el lote",
+        "R14",
+        "        self._feed_failures = 0\n        await self._check_minutes(now)\n",
+        "        self._feed_failures = 0\n",
+    ),
+    _s(
+        "R14 un minuto fuera se vuelve a leer",
+        "R14",
+        "                    self._unchecked.add((vela.market, vela.symbol, vela.minute))\n",
+        "                    pass\n",
     ),
 ]
 

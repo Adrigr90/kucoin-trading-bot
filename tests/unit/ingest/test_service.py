@@ -1365,3 +1365,65 @@ def test_r10_the_rows_held_are_bounded_with_those_of_the_last_reading(
             recorder._feed_guard()
 
     run(scenario())
+
+
+def test_r14_the_recorder_checks_each_covered_minute_once_and_a_left_out_one_once(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    """F5E3C2-02: after its batches, the recorder checks the covered minutes against their
+    REST candles; a minute left out (S29) is read once, and none twice."""
+    from kbot.ingest.alimento import Alta
+    from kbot.ingest.contraste import Vela
+
+    recorder, sink, _ = setup
+    m = START.replace(second=0) + timedelta(minutes=1)  # the start's own minute is a gap
+    gap = m + timedelta(minutes=1)
+    one = Decimal("1")
+    price = Decimal("100.1")
+    sink.feed_candles = [
+        Vela("SPOT", "BTC-USDT", m, m + timedelta(seconds=61), price, price, price, price, one),
+        Vela("SPOT", "BTC-USDT", gap, gap + timedelta(seconds=21), price, price, price, price, one),
+    ]
+    calls: list[datetime] = []
+    check = sink.check_feed_minute
+
+    def counted(vela: Vela) -> str:
+        calls.append(vela.minute)
+        return check(vela)
+
+    sink.check_feed_minute = counted  # type: ignore[method-assign]
+    during: dict[object, object] = {}
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t + timedelta(seconds=0.1))
+        sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
+        events = [  # each at the first beat from its moment, every 5 s
+            (m + timedelta(seconds=5), lambda at: recorder._on_message(
+                "SPOT", trade("SPOT", "BTC-USDT", at), at)),
+            (gap + timedelta(seconds=10), lambda at: recorder._on_state(
+                "SPOT", "disconnected", at, "ConnectionClosedError: x")),
+            (gap + timedelta(seconds=20), lambda at: recorder._on_state(
+                "SPOT", "connected", at, "wss://...")),
+        ]  # fmt: skip
+        moment = t + timedelta(seconds=1)
+        while moment < MIDNIGHT - timedelta(seconds=5):
+            while events and events[0][0] <= moment:
+                events.pop(0)[1](moment)
+            await beat(recorder, moment)
+            moment += timedelta(seconds=5)
+        during.update(sink.feed_checks)  # what the steps checked, after their batches
+        for _ in range(2):  # later runs read neither minute again
+            recorder._next_check = None
+            await recorder._check_minutes(moment)
+
+    run(scenario())
+    found = {
+        k: (c.resultado.resultado if c.resultado else None) for k, c in sink.feed_checks.items()
+    }
+    assert found == {("SPOT", "BTC-USDT", m): "compatible"}, f"R14 | {found}"
+    assert list(during) == [("SPOT", "BTC-USDT", m)], f"R14 | not checked by the steps: {during}"
+    assert calls == [m, gap], f"R14 | each minute read once: {calls}"

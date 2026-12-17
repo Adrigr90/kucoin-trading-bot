@@ -1302,8 +1302,9 @@ def test_a7_a_disconnection_or_a_close_inside_the_minute_leaves_it_out(
     m = day + timedelta(minutes=40)
     covered(admin, ingest, gap, m - timedelta(seconds=10))
     b = now_batch(ingest)
-    b.disconnections = [("FUTURES", m + timedelta(seconds=61), m + timedelta(seconds=90),
-                         "desconexion")]  # fmt: skip
+    # a start of its own: the day may be that of an earlier run, and the key is the start
+    own = timedelta(seconds=61, microseconds=uuid.uuid4().int % 999_999)
+    b.disconnections = [("FUTURES", m + own, m + timedelta(seconds=90), "desconexion")]
     write(ingest, b)  # its a - L is in the minute
     rest_candle(ingest, gap, m)
     write(ingest, now_batch(ingest))

@@ -63,6 +63,7 @@ class Prueba(Ficha):
     def fires(self, signal: Signal, close: float) -> bool:
         return signal.direction * (close - signal.level("disparo")) > 0
 
+    @property
     def invalidation_timeframe(self) -> str:
         return "5m"
 

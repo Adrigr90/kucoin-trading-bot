@@ -81,6 +81,24 @@ def terminales(estados: Sequence[EstadoMinuto]) -> dict[datetime, datetime]:
     return found
 
 
+def minutos_resueltos(
+    market: str,
+    symbol: str,
+    filas: Sequence[CandleRow],
+    estados: Sequence[EstadoMinuto],
+    observaciones: Sequence[Observation],
+) -> tuple[list[MinuteCandle], dict[datetime, datetime], list[CandleRow]]:
+    """The minutes with a visible terminal state, each available at it (02 §7.4.3), the
+    terminal instants and the rows used."""
+    terminal_at = terminales(estados)
+    rows = [f for f in filas if f.open_time in terminal_at]
+    minutes = [
+        _available(m, max(row.recorded_at, terminal_at[m.candle.open_time]))
+        for m, row in zip(minutes_from_rows(market, symbol, rows, observaciones), rows, strict=True)
+    ]
+    return minutes, terminal_at, rows
+
+
 def recorrer(
     ficha: Ficha,
     senal: Signal,
@@ -93,14 +111,9 @@ def recorrer(
     ``recorded_at`` at or before it; anything later is refused, not ignored)."""
     if any(f.recorded_at > corte for f in filas) or any(e.recorded_at > corte for e in estados):
         raise RecorridoError("a row or a state beyond the cut is not visible in it")
-    terminal_at = terminales(estados)
-    rows = [f for f in filas if f.open_time in terminal_at]
-    minutes = [
-        _available(m, max(m_row.recorded_at, terminal_at[m.candle.open_time]))
-        for m, m_row in zip(
-            minutes_from_rows(senal.market, senal.symbol, rows, observaciones), rows, strict=True
-        )
-    ]
+    minutes, terminal_at, rows = minutos_resueltos(
+        senal.market, senal.symbol, filas, estados, observaciones
+    )
     p = ficha.params
     opens = _execution_opens(senal, p.signal, p.execution, p.trigger_candles)
     step = step_of(p.execution)
@@ -157,4 +170,12 @@ def _minutes(open_time: datetime, step: timedelta) -> list[datetime]:
     return [open_time + i * MINUTE for i in range(step // MINUTE)]
 
 
-__all__ = ["TERMINALES", "EstadoMinuto", "Recorrido", "RecorridoError", "recorrer", "terminales"]
+__all__ = [
+    "TERMINALES",
+    "EstadoMinuto",
+    "Recorrido",
+    "RecorridoError",
+    "minutos_resueltos",
+    "recorrer",
+    "terminales",
+]

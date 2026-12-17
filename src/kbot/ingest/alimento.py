@@ -477,6 +477,17 @@ class Alimento:
         pending = len(self._pendiente.filas()) if self._pendiente is not None else 0
         return len(self._sin_sellar) + len(self._listas) + pending
 
+    @property
+    def mas_antigua(self) -> datetime | None:
+        """The reading of the oldest row it holds to write (§7.3.8): of the batch not
+        confirmed (its mark, if it has no row), selected for the next batch or not sealed.
+        None if it holds nothing to write."""
+        found = [r.recibido for r in self._sin_sellar] + [r.recibido for r in self._listas]
+        if self._pendiente is not None:
+            rows = self._pendiente.filas()
+            found += [r.recibido for r in rows] if rows else [self._pendiente.hasta]
+        return min(found, default=None)
+
     def frontera(self, market: str, at: datetime) -> None:
         """Everything of ``market`` received before ``at`` is already in. A frontier never
         goes back."""

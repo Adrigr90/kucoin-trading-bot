@@ -127,6 +127,20 @@ class Alimentador:
 
     # -- the step ----------------------------------------------------------------------------
 
+    @property
+    def retenidas(self) -> int:
+        """The rows held to write: the feed's and those of the last reading (R7, §7.3.8)."""
+        return self.feed.retenidas + len(self._pendientes)
+
+    @property
+    def mas_antigua(self) -> datetime | None:
+        """The reading of the oldest row held to write, here or in the feed."""
+        held = [r.recibido for r in self._pendientes.values()]
+        oldest = self.feed.mas_antigua
+        if oldest is not None:
+            held.append(oldest)
+        return min(held, default=None)
+
     def frontera(self, now: datetime) -> None:
         """Everything received before ``now`` is in: the streams deliver what they read
         before anything else runs. ``now`` is the step's reading, taken before the event loop

@@ -880,7 +880,6 @@ def test_r10_what_the_feed_holds_unwritten_is_bounded_in_time_and_rows(
 ) -> None:
     import psycopg
 
-    from kbot.ingest import service
     from kbot.ingest.alimento import Alta
     from kbot.ingest.service import TaskEnded
 
@@ -910,14 +909,6 @@ def test_r10_what_the_feed_holds_unwritten_is_bounded_in_time_and_rows(
         mono[0] += 3 * 60 + 1  # past 9 minutes since it last held nothing
         with rechaza("R10", TaskEnded, "unwritten"):
             await beat(recorder, t + timedelta(seconds=5))
-        # rows: a few messages over the bound stop it at the next check, base up or down
-        monkeypatch.setattr(service, "FEED_MAX_ROWS", 3)
-        recorder._feed_clear_at = mono[0]
-        for k in range(4):
-            moment = t + timedelta(seconds=5.1 + k / 10)
-            recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", moment), moment)
-        with rechaza("R10", TaskEnded, "unwritten"):
-            recorder._feed_guard()
 
     run(scenario())
 
@@ -1130,5 +1121,66 @@ def test_r9_the_recorder_gives_each_reading_of_its_streams_as_read(
             recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", back), back)
         with rechaza("R9", RelojAtrasado):
             recorder._on_control("SPOT", back)
+
+    run(scenario())
+
+
+def test_r10_writing_an_old_batch_does_not_make_the_rows_held_after_it_younger(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    from kbot.ingest.service import TaskEnded
+
+    recorder, sink, _ = setup
+    mono = [0.0]
+    recorder._monotonic = lambda: mono[0]
+    write = sink.write_feed
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        first = t + timedelta(seconds=0.5)
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", first), first)
+        _feed_down(sink)
+        await beat(recorder, t + timedelta(seconds=1))  # its batch waits
+        later = t + timedelta(seconds=1.5)
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", later), later)
+        mono[0] = 500.0
+        sink.write_feed = write  # type: ignore[method-assign]
+        await beat(recorder, t + timedelta(seconds=2))  # only the old batch is written
+        assert sink.feed_batches, "R10 | the old batch is written"
+        _feed_down(sink)
+        mono[0] = 650.0  # the row read at 1.5 s has waited 650 s, the write 150 s
+        with rechaza("R10", TaskEnded, "unwritten"):
+            await beat(recorder, t + timedelta(seconds=3))
+
+    run(scenario())
+
+
+def test_r10_the_rows_held_are_bounded_with_those_of_the_last_reading(
+    setup: tuple[Recorder, MemorySink, FakeKucoin], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kbot.ingest import service
+    from kbot.ingest.service import TaskEnded
+
+    recorder, _, _ = setup
+    monkeypatch.setattr(service, "FEED_MAX_ROWS", 7)  # a message: its row and its proof
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        for k in range(4):  # the last one still in the adapter, its reading not over
+            moment = t + timedelta(seconds=0.1 + k / 10)
+            recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", moment), moment)
+            if k == 2:
+                try:
+                    recorder._feed_guard()  # three messages, six rows: within the bound
+                except TaskEnded as exc:
+                    raise AssertionError(f"R10 | stopped at the bound: {exc}") from exc
+        with rechaza("R10", TaskEnded, "unwritten"):
+            recorder._feed_guard()
 
     run(scenario())

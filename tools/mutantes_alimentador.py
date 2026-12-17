@@ -251,10 +251,8 @@ MUTANTS = [
     _s(
         "R10 la cuenta de fallos no vuelve a cero",
         "R10",
-        "        self._feed_failures = 0\n        self._feed_clear_at = self._monotonic()\n"
-        "        self._release_unneeded",
-        "        pass\n        self._feed_clear_at = self._monotonic()\n"
-        "        self._release_unneeded",
+        "        self._feed_failures = 0\n        self._release_unneeded",
+        "        pass\n        self._release_unneeded",
     ),
     _s(
         "R10 la parada no llega al alimento",
@@ -287,10 +285,28 @@ MUTANTS = [
         "                    _supervise(streams, watchdog)",
     ),
     _s(
-        "R10 el tiempo retenido no vuelve a cero al escribir",
+        "R10 la edad se cuenta desde el último paso",
         "R10",
-        "        self._feed_failures = 0\n        self._feed_clear_at = self._monotonic()",
-        "        self._feed_failures = 0",
+        "            age = self._monotonic() - marks[max(latest - 1, 0)][1]",
+        "            age = self._monotonic() - marks[max(len(marks) - 2, 0)][1]",
+    ),
+    _s(
+        "R10 la edad se cuenta desde el paso de la fila y no desde el anterior",
+        "R10",
+        "marks[max(latest - 1, 0)][1]",
+        "marks[max(latest, 0)][1]",
+    ),
+    _s(
+        "R10 las filas de la última lectura no cuentan",
+        "R10",
+        "        held = feeder.retenidas\n",
+        "        held = feeder.feed.retenidas\n",
+    ),
+    _s(
+        "R10 las marcas se recortan hasta la fila más antigua",
+        "R10",
+        "        keep = (oldest if oldest is not None else marks[-1][0]) - ANILLO",
+        "        keep = marks[-1][0]",
     ),
     _s(
         "R10 al salir del universo se deja de grabar lo cubierto",

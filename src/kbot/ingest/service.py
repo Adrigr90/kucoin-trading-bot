@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from bisect import bisect_right
+from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -45,7 +47,7 @@ import structlog
 
 from kbot.core.clock import Clock, SystemClock
 from kbot.ingest.alimentador import Alimentador
-from kbot.ingest.alimento import Alimento
+from kbot.ingest.alimento import ANILLO, Alimento
 from kbot.ingest.alimento_db import LoteAjeno
 from kbot.ingest.core import (
     MARKETS,
@@ -137,7 +139,8 @@ class Recorder:
         self._feed_failures = 0  # steps in a row whose batch was not written
         self._monotonic: Callable[[], float] = time.monotonic
         self._universe_keys: set[tuple[str, str]] = set()  # of the universe in force
-        self._feed_clear_at = 0.0  # monotonic: when the feed last held nothing older unwritten
+        # (frontier, monotonic) of each step: how old, in monotonic time, a reading is
+        self._feed_marks: deque[tuple[datetime, float]] = deque()
         self._clock: Clock | None = None  # set by run(); None in step-driven tests
 
     # --- start ------------------------------------------------------------------------------
@@ -177,7 +180,7 @@ class Recorder:
             )
         )
         self._feed_universe()
-        self._feed_clear_at = self._monotonic()
+        self._feed_marks = deque([(now, self._monotonic())])
         # The two days before, and any earlier day the database shows recorded but not closed
         # (for example kept open by a candle that could no longer be recovered).
         unclosed = await self._db(self.sink.unclosed_days, day - CLOSE_LOOKBACK, day)
@@ -598,6 +601,7 @@ class Recorder:
         if feeder is None:
             return
         feeder.frontera(now)
+        self._feed_marks.append((now, self._monotonic()))
         self._feed_guard()
         try:
             altas, bajas = await self._db(self.sink.feed_interest)
@@ -620,7 +624,6 @@ class Recorder:
                 raise
             return
         self._feed_failures = 0
-        self._feed_clear_at = self._monotonic()
         self._release_unneeded(now)
 
     def _with_needed(self, specs: list[InstrumentSpec]) -> list[InstrumentSpec]:
@@ -655,15 +658,29 @@ class Recorder:
         log.info("feed_instruments_released", instruments=released, at=now.isoformat())
 
     def _feed_guard(self) -> None:
-        """What the feed holds unwritten never passes ``FEED_MAX_HELD_SECONDS`` since it last
-        held nothing older, nor ``FEED_MAX_ROWS`` rows: past either, an alert and the
-        recorder stops (``TaskEnded``), and the next run writes the interval lost (§7.3.6).
-        A database that keeps failing or a step that waits minutes both end here."""
+        """The oldest row the feed holds unwritten is never older than
+        ``FEED_MAX_HELD_SECONDS``, and it never holds more than ``FEED_MAX_ROWS`` rows: past
+        either, an alert and the recorder stops (``TaskEnded``), and the next run writes the
+        interval lost (§7.3.6). A database that keeps failing, one that writes only old
+        batches or a step that waits minutes all end here (F5E3C2-07).
+
+        The age is in monotonic time, never shorter than the true one: a row read at or after
+        a step's frontier was read after the step before it ended, so it counts from that
+        earlier step. The marks are kept back to ``ANILLO`` before the oldest row, for the
+        ring rows an alta brings."""
         feeder = self.alimentador
         if feeder is None:
             return
-        held = feeder.feed.retenidas
-        age = self._monotonic() - self._feed_clear_at
+        held = feeder.retenidas
+        oldest = feeder.mas_antigua
+        marks = self._feed_marks
+        keep = (oldest if oldest is not None else marks[-1][0]) - ANILLO
+        while len(marks) > 2 and marks[2][0] <= keep:
+            marks.popleft()
+        age = 0.0
+        if oldest is not None:
+            latest = bisect_right([frontier for frontier, _ in marks], oldest) - 1
+            age = self._monotonic() - marks[max(latest - 1, 0)][1]
         if held > FEED_MAX_ROWS or age > FEED_MAX_HELD_SECONDS:
             log.error("feed_held_too_long", rows=held, seconds=round(age, 1))
             raise TaskEnded(f"the feed held {held} rows unwritten for {age:.0f} s")

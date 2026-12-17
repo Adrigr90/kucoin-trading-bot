@@ -153,6 +153,9 @@ def test_a_partial_exit_of_a_cierre_waits_for_a_new_book_and_closes_the_rest() -
     assert [a.t_eco for a in exits] == [at(20.2), at(25.2)], "S32 | the rest with a new book"
     assert sim.posicion.cerrada and sim.posicion.res == D("3"), "S32 | 1 at 101 and 1 at 102"
     waiting = run(position(), pl, market(books=books), until=22)
+    assert len(waiting.posicion.ordenes) == 1, (
+        "S32 | the cierre ends the stop and cancels the target: only its exit is left"
+    )
     (order,) = waiting.posicion.ordenes
     assert (order.id, order.tipo, order.estado, order.pendiente) == (
         "x1",

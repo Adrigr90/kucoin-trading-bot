@@ -33,10 +33,12 @@ class Case:
         self.root.mkdir()
         self.results.mkdir()
 
-    def eligible(self, day: date) -> str:
-        """``day`` sealed, archived to real Parquet, credited by an authentic result and
-        made eligible with its external copy current."""
-        _sealed_day(self.connect, self.partitions, day)
+    def eligible(
+        self, day: date, seal: Callable[[Connect, Partitions, date], None] = _sealed_day
+    ) -> str:
+        """``day`` sealed (by ``seal``), archived to real Parquet, credited by an authentic
+        result and made eligible with its external copy current."""
+        seal(self.connect, self.partitions, day)
         _archive(self.connect, self.root, [day])
         with self.connect("kbot_archive") as archive:
             row = archive.execute(

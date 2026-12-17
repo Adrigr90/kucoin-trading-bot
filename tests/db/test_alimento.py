@@ -28,11 +28,19 @@ pytestmark = pytest.mark.db
 #   A3 the interest and the answer of the coverage to each alta (§7.3.3);
 #   A4 the hold and its desde, the oldest dependency (F5E3-04);
 #   A5 the partitions and the pruning, never of a held day (§7.3.7);
-#   A6 insert-only, and who writes and executes what.
+#   A6 insert-only, and who writes and executes what;
+#   A7 the check of a covered minute against its REST candle (F5E3C2-02, 10 to 12).
 
 Connect = Callable[..., psycopg.Connection]
 VOLUME = ("feed_trades", "feed_marks", "feed_books", "feed_proofs")
-CONTROL = ("feed_batches", "feed_disconnections", "feed_interest", "feed_coverage", "feed_holds")
+CONTROL = (
+    "feed_batches",
+    "feed_disconnections",
+    "feed_interest",
+    "feed_coverage",
+    "feed_holds",
+    "feed_rest_checks",
+)
 OWNED = (
     "market.feed_interest_set(text,text,text,text,boolean)",
     "market.feed_hold_open(uuid,bigint)",
@@ -148,10 +156,12 @@ def insert_rows(conn: psycopg.Connection, batch_id: int, b: Batch) -> None:
             (r[0], r[1], r[2], batch_id, r[3]),
         )
     for r in b.coverage:
+        # an abierta promises no depth 50 unless the row says it (F5E3C2-01)
+        l50 = r[7] if len(r) > 7 else (False if r[2] == "abierta" else None)
         conn.execute(
             "INSERT INTO market.feed_coverage (batch_id, market, symbol, kind, interest_id,"
-            " desde, hasta, cause) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (batch_id, *r),
+            " desde, hasta, cause, l50) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (batch_id, *r[:7], l50),
         )
 
 
@@ -540,6 +550,49 @@ def test_an_owner_has_one_alta_at_a_time_and_its_baja(admin: psycopg.Connection)
         lambda: interest(admin, f"nadie-{uuid.uuid4()}", False),
         "to lower",
     )
+
+
+def test_an_abierta_says_the_depth_50_it_promises_and_counts_before_a_moment(
+    admin: psycopg.Connection, ingest: psycopg.Connection
+) -> None:
+    """F5E3C2-01: an abierta says whether it promises depth 50, and only an abierta says it;
+    the promises open at a moment are those of batches before it, closed by none before it."""
+    from kbot.ingest import alimento_db
+
+    key = ("FUTURES", "XBTUSDTM")
+    owner = f"senal-{uuid.uuid4()}"
+    promised, plain = interest(admin, owner, True), interest(admin, f"senal-{uuid.uuid4()}", True)
+    b = now_batch(ingest)
+    b.coverage = [(*key, "abierta", promised, just_before(b), None, None, None)]
+    refused("A3", "an abierta that does not say its depth", lambda: write(ingest, b))
+    b = now_batch(ingest)
+    b.coverage = [
+        (*key, "abierta", promised, just_before(b), None, None, True),
+        (*key, "abierta", plain, just_before(b), None, None, False),
+    ]
+    accepted("A3", "two abiertas, one promising depth 50", lambda: write(ingest, b))
+    opened = b.hasta
+    with ingest.transaction():
+        start = alimento_db.leer_inicio(ingest)
+        at_mark = alimento_db.prometidas(ingest, opened)
+        after_it = alimento_db.prometidas(ingest, opened + timedelta(microseconds=1))
+    check("A3", promised in start.prometen and plain not in start.prometen, f"{start.prometen}")
+    check("A3", key not in at_mark, "a promise of the batch at that very moment counts")
+    check("A3", key in after_it, "the promise of a batch before the moment")
+    interest(admin, owner, False)
+    b = now_batch(ingest)
+    b.coverage = [(*key, "cerrada", promised, None, b.hasta, None, True)]
+    refused("A3", "a cerrada that says a depth", lambda: write(ingest, b))
+    b = now_batch(ingest)
+    b.coverage = [(*key, "cerrada", promised, None, b.hasta, None)]
+    accepted("A3", "the close of the promise", lambda: write(ingest, b))
+    with ingest.transaction():
+        at_close = alimento_db.prometidas(ingest, b.hasta)
+        closed = alimento_db.prometidas(ingest, b.hasta + timedelta(microseconds=1))
+        start = alimento_db.leer_inicio(ingest)
+    check("A3", key in at_close, "a close of the batch at that very moment counts")
+    check("A3", key not in closed, "a promise closed before the moment")
+    check("A3", promised not in start.prometen, "the promise of a closed alta at the start")
 
 
 def test_each_alta_has_one_answer(admin: psycopg.Connection, ingest: psycopg.Connection) -> None:
@@ -1063,3 +1116,269 @@ def test_who_writes_and_executes(connect: Connect) -> None:
                 [r[0] for r in rows] == ["kbot_archive", "kbot_owner"],
                 f"only the archive executes {function}: {rows}",
             )
+
+
+# A7: the check against the REST candle --------------------------------------------------------
+
+
+def fresh_symbol() -> str:
+    return "C" + uuid.uuid4().hex[:10].upper()
+
+
+def ns_of(moment: datetime) -> str:
+    delta = moment - datetime(1970, 1, 1, tzinfo=UTC)
+    return str((delta.days * 86_400 + delta.seconds) * 10**9 + delta.microseconds * 1_000)
+
+
+def feed_trade(recibido: datetime, symbol: str, m: datetime, sequence: int, price: str):
+    """A trade of ``symbol`` with its ``M`` at ``m``, received at ``recibido``, of size 1."""
+    return (recibido, "FUTURES", symbol, ns_of(m), str(sequence), price, "1", "buy")
+
+
+def rest_candle(conn: psycopg.Connection, symbol: str, minute: datetime, volume: str = "4") -> None:
+    """The REST candle of last of ``minute``: 100, 101, 99, 100.5 and ``volume``, recorded
+    after the last mark, so the first batch marked after it is one still to be written."""
+    _, last = last_batch(conn)
+    if last is not None:
+        after(last)
+    with conn.transaction():
+        conn.execute(
+            "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+            " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+            " VALUES ('FUTURES', %s, 'trade', %s, 'S1', 60, 0, 0, 0)",
+            (symbol, minute),
+        )
+        conn.execute(
+            "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
+            " close, volume, turnover, ws_volume, ws_turnover, state, evidence, flow_channel,"
+            " flow_state) VALUES ('last', 'FUTURES', %s, %s, 100, 101, 99, 100.5, %s, 400, %s,"
+            " 400, 'cerrada_cruzada', 'vela_cruzada_consistente', 'trade', 'S1')",
+            (symbol, minute, volume, volume),
+        )
+
+
+def covered(admin: psycopg.Connection, ingest: psycopg.Connection, symbol: str, desde: datetime,
+            trades: list[tuple[Any, ...]] | None = None) -> int:  # fmt: skip
+    """An alta of ``symbol`` and its abierta from ``desde``, with ``trades`` (its ring) in
+    the same batch: the batch_id."""
+    alta = interest(admin, f"senal-{uuid.uuid4()}", True, symbol=symbol)
+    b = now_batch(ingest)
+    b.coverage = [("FUTURES", symbol, "abierta", alta, desde, None, None)]
+    b.trades = [(just_before(b), *row[1:]) for row in trades or []]
+    return write(ingest, b)
+
+
+def minute_trades(b: Batch, symbol: str, m: datetime, first: int = 1) -> list[tuple[Any, ...]]:
+    """Four trades of ``m`` as its REST candle says: 100, 101, 99 and 100.5, of size 1."""
+    t = just_before(b)
+    return [
+        feed_trade(t, symbol, m + timedelta(seconds=s), first + n, price)
+        for n, (s, price) in enumerate(((1, "100"), (20, "101"), (30, "99"), (59.9, "100.5")))
+    ]
+
+
+def candidate(ingest: psycopg.Connection, symbol: str, m: datetime) -> Any:
+    from kbot.ingest import alimento_db
+
+    found = [v for v in alimento_db.por_contrastar(ingest, m, frozenset(), 1000)
+             if v.symbol == symbol]  # fmt: skip
+    check("A7", len(found) <= 1, f"one candle a minute: {found}")
+    return found[0] if found else None
+
+
+def test_a7_a_covered_minute_is_checked_once_with_the_rows_up_to_its_cut(
+    admin: psycopg.Connection, ingest: psycopg.Connection, free_day: Callable[[], datetime]
+) -> None:
+    from kbot.ingest import alimento_db
+
+    symbol, m = fresh_symbol(), free_day() + timedelta(minutes=10)
+    cover = covered(admin, ingest, symbol, m - timedelta(seconds=10))
+    b = now_batch(ingest)
+    b.trades = minute_trades(b, symbol, m)
+    write(ingest, b)
+    check("A7", candidate(ingest, symbol, m) is None, "a minute without its REST candle")
+    rest_candle(ingest, symbol, m)
+    check("A7", candidate(ingest, symbol, m) is None, "no batch marked after the candle yet")
+    cut = write(ingest, now_batch(ingest))
+    late = now_batch(ingest)  # a trade of the minute in a batch after the cut
+    late.trades = [feed_trade(just_before(late), symbol, m + timedelta(seconds=10), 9, "200")]
+    write(ingest, late)
+    vela = candidate(ingest, symbol, m)
+    check("A7", vela is not None, "the covered minute with its candle is a candidate")
+    hecha = alimento_db.leer_comprobacion(ingest, vela)
+    check("A7", hecha is not None and hecha.resultado is not None, f"its check: {hecha}")
+    assert hecha is not None and hecha.resultado is not None
+    corte = hecha.corte
+    check("A7", (corte.corte_vela, corte.corte_cobertura) == (cut, cover), f"the cut: {corte}")
+    check("A7", hecha.resultado.motivos == () and hecha.resultado.operaciones == 4,
+          f"the rows up to the cut, compatible: {hecha.resultado}")  # fmt: skip
+    again = now_batch(ingest)  # a commit between two readings changes nothing
+    again.trades = [feed_trade(just_before(again), symbol, m + timedelta(seconds=11), 10, "300")]
+    write(ingest, again)
+    check("A7", alimento_db.leer_comprobacion(ingest, vela) == hecha, "the same check again")
+    check("A7", alimento_db.escribir_comprobacion(ingest, hecha) == "escrita", "written")
+    check("A7", alimento_db.escribir_comprobacion(ingest, hecha) == "igual", "a restart")
+    check("A7", candidate(ingest, symbol, m) is None, "a minute checked is not a candidate")
+    row = ingest.execute(
+        "SELECT resultado, motivos, trades, feed_volume, corte_sha256 FROM market.feed_rest_checks"
+        " WHERE market = 'FUTURES' AND symbol = %s AND minute = %s",
+        (symbol, m),
+    ).fetchone()
+    check("A7", row is not None and row[:4] == ("compatible", "", 4, 4), f"its row: {row}")
+    refused("A7", "a change of a check", lambda: admin.execute(
+        "UPDATE market.feed_rest_checks SET motivos = 'volumen' WHERE symbol = %s", (symbol,)
+    ), "insert-only")  # fmt: skip
+
+
+def test_a7_the_base_refuses_a_check_of_another_candle_or_cut(
+    admin: psycopg.Connection, ingest: psycopg.Connection, free_day: Callable[[], datetime]
+) -> None:
+    from dataclasses import replace
+
+    from kbot.ingest import alimento_db
+
+    symbol, m = fresh_symbol(), free_day() + timedelta(minutes=20)
+    covered(admin, ingest, symbol, m - timedelta(seconds=10))
+    b = now_batch(ingest)
+    b.trades = minute_trades(b, symbol, m)
+    write(ingest, b)
+    rest_candle(ingest, symbol, m, volume="5")  # one trade short: it discrepa
+    write(ingest, now_batch(ingest))
+    hecha = alimento_db.leer_comprobacion(ingest, candidate(ingest, symbol, m))
+    assert hecha is not None and hecha.resultado is not None
+    check("A7", hecha.resultado.motivos == ("volumen",), f"{hecha.resultado}")
+    wrong = {
+        "another open": replace(hecha, vela=replace(hecha.vela, open=hecha.vela.open + 1)),
+        "another volume": replace(hecha, vela=replace(hecha.vela, volume=hecha.vela.volume - 1)),
+        "another recorded_at": replace(hecha, vela=replace(
+            hecha.vela, recorded_at=hecha.vela.recorded_at + timedelta(microseconds=1))),
+        "another minute": replace(hecha, vela=replace(
+            hecha.vela, minute=hecha.vela.minute + timedelta(minutes=1))),
+    }  # fmt: skip
+    for what, bad in wrong.items():
+        refused("A7", what, lambda b=bad: alimento_db.escribir_comprobacion(ingest, b),
+                "is not of its REST candle")  # fmt: skip
+    cut = hecha.corte
+    wrong = {
+        "a later candle anchor": replace(cut, corte_vela=cut.corte_vela + 1),
+        "an earlier candle anchor": replace(cut, corte_vela=cut.corte_vela - 1),
+        "another coverage anchor": replace(cut, corte_cobertura=cut.corte_cobertura + 1),
+        "another hash": replace(cut, sha256="0" * 64),
+    }
+    for what, bad in wrong.items():
+        refused("A7", what, lambda c=bad: alimento_db.escribir_comprobacion(
+            ingest, replace(hecha, corte=c)), "is not that of the base")  # fmt: skip
+    check("A7", alimento_db.escribir_comprobacion(ingest, hecha) == "escrita", "the right one")
+    other = replace(hecha, resultado=replace(hecha.resultado, motivos=()))
+    check("A7", alimento_db.escribir_comprobacion(ingest, other) == "distinta", "another row")
+
+
+def test_a7_a_ring_after_the_candle_brings_the_cut_to_its_batch(
+    admin: psycopg.Connection, ingest: psycopg.Connection, free_day: Callable[[], datetime]
+) -> None:
+    from kbot.ingest import alimento_db
+
+    symbol, m = fresh_symbol(), free_day() + timedelta(minutes=30)
+    rest_candle(ingest, symbol, m)
+    first = write(ingest, now_batch(ingest))  # marked after the candle, before the alta
+    check("A7", candidate(ingest, symbol, m) is None, "not covered yet")
+    b = now_batch(ingest)
+    cover = covered(admin, ingest, symbol, m - timedelta(seconds=5), minute_trades(b, symbol, m))
+    hecha = alimento_db.leer_comprobacion(ingest, candidate(ingest, symbol, m))
+    assert hecha is not None and hecha.resultado is not None
+    check("A7", (hecha.corte.corte_vela, hecha.corte.lote) == (first, cover),
+          f"the cut reaches the batch of the ring: {hecha.corte}")  # fmt: skip
+    check("A7", hecha.resultado.resultado == "compatible", f"its ring counts: {hecha.resultado}")
+    check("A7", alimento_db.escribir_comprobacion(ingest, hecha) == "escrita", "written")
+
+
+def test_a7_the_base_reads_the_trades_before_the_window_and_every_version_of_a_sequence(
+    ingest: psycopg.Connection,
+) -> None:
+    """F5E3C2-14 and 15: a trade whose M is more than VENTANA after its reading is adelantada,
+    and the check reads it although it was received before its minute's window; and it reads
+    every version of the minute's sequences, also of another minute and from a later batch."""
+    from kbot.ingest import alimento_db
+
+    symbol = fresh_symbol()
+    b = now_batch(ingest)
+    t = just_before(b)
+    edge = int(ns_of(t + timedelta(minutes=5)))
+    f = second(t).replace(second=0) + timedelta(minutes=10)  # its window starts after t
+    b.trades = [
+        (t, "FUTURES", symbol, str(edge), "1", "100", "1", "buy"),  # exactly 5 min: not
+        (t, "FUTURES", symbol, str(edge + 1), "2", "100", "1", "buy"),  # a nanosecond more
+        feed_trade(t, symbol, f + timedelta(seconds=10), 3, "99"),
+        feed_trade(t, symbol, f + timedelta(seconds=20), 4, "100"),
+    ]
+    first = write(ingest, b)
+    flags = dict(
+        ingest.execute(
+            "SELECT sequence, adelantada FROM market.feed_trades WHERE symbol = %s", (symbol,)
+        ).fetchall()
+    )
+    check("A7", flags == {"1": False, "2": True, "3": True, "4": True}, f"adelantada: {flags}")
+    late = now_batch(ingest)  # another version of 4, of another minute, received later
+    late.trades = [feed_trade(just_before(late), symbol, f - timedelta(hours=1), 4, "100")]
+    cut = write(ingest, late)
+
+    def read(upto: int) -> list[tuple[str, str]]:
+        found = alimento_db.operaciones_del_minuto(ingest, "FUTURES", symbol, f, upto)
+        return sorted((o.sequence, o.kucoin_time) for _, o in found)
+
+    both = read(cut)
+    versions = [s for s, _ in both if s == "4"]
+    check("A7", {"3", "4"} <= {s for s, _ in both}, f"before the window: {both}")
+    check("A7", len(versions) == 2, f"every version of a sequence of the minute: {both}")
+    check("A7", read(cut) == both, "the same rows again")
+    check("A7", [s for s, _ in read(first) if s == "4"] == ["4"], "not after the cut")
+
+
+def test_a7_a_disconnection_or_a_close_inside_the_minute_leaves_it_out(
+    admin: psycopg.Connection, ingest: psycopg.Connection, free_day: Callable[[], datetime]
+) -> None:
+    from kbot.ingest import alimento_db
+
+    day = free_day()
+    gap, closed = fresh_symbol(), fresh_symbol()
+    m = day + timedelta(minutes=40)
+    covered(admin, ingest, gap, m - timedelta(seconds=10))
+    b = now_batch(ingest)
+    # a start of its own: the day may be that of an earlier run, and the key is the start
+    own = timedelta(seconds=61, microseconds=uuid.uuid4().int % 999_999)
+    b.disconnections = [("FUTURES", m + own, m + timedelta(seconds=90), "desconexion")]
+    write(ingest, b)  # its a - L is in the minute
+    rest_candle(ingest, gap, m)
+    write(ingest, now_batch(ingest))
+    hecha = alimento_db.leer_comprobacion(ingest, candidate(ingest, gap, m))
+    check("A7", hecha is not None and hecha.resultado is None, f"left out (S29): {hecha}")
+    skip = frozenset({("FUTURES", gap, m)})
+    found = [v for v in alimento_db.por_contrastar(ingest, m, skip, 1000) if v.symbol == gap]
+    check("A7", found == [], "a minute left out is not read again")
+    owner = f"senal-{uuid.uuid4()}"
+    alta = interest(admin, owner, True, symbol=closed)
+    b = now_batch(ingest)
+    b.coverage = [("FUTURES", closed, "abierta", alta, m - timedelta(seconds=10), None, None)]
+    write(ingest, b)
+    interest(admin, owner, False, symbol=closed)
+    b = now_batch(ingest)
+    b.coverage = [("FUTURES", closed, "cerrada", alta, None, m + timedelta(seconds=59), None)]
+    write(ingest, b)  # closed inside the minute
+    rest_candle(ingest, closed, m)
+    write(ingest, now_batch(ingest))
+    check("A7", candidate(ingest, closed, m) is None, "a minute not covered whole")
+
+
+def test_a7_the_checks_and_the_promises_go_in_the_hot_copy_and_the_volume_does_not(
+    connect: Connect,
+) -> None:
+    """F5E3C2-01 and 11: the context of the feed after a restore. The answers with the depth
+    they promise and the checks are control, in the hot copy; the volume never is."""
+    from kbot.backup import local
+
+    with connect("kbot_backup") as conn, conn.transaction():
+        tables = local.table_fingerprints(conn, set(), {})
+    for table in ("market.feed_coverage", "market.feed_rest_checks", "market.feed_batches"):
+        check("A7", tables[table]["modo"] == "incluido", f"{table}: {tables[table]}")
+    volume = {k: v["modo"] for k, v in tables.items() if k.startswith("market.feed_trades_p")}
+    check("A7", volume != {} and set(volume.values()) == {"fuera"}, f"the volume: {volume}")

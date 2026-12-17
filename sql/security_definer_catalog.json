@@ -80,6 +80,16 @@
     "body_sha256": "0c4a53cf98a6da568225c1f42319f4742658781631d2effb01b0d2a3e2abe5e2"
   },
   {
+    "signature": "market.check_feed_rest_check()",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "65b0ed507e79db4ec5e7d45e00094bce0312847d2fc2d95624aff22f28b52b29"
+  },
+  {
     "signature": "market.check_feed_row()",
     "owner": "kbot_owner",
     "config": [

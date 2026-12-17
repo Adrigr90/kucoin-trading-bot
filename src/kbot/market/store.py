@@ -863,6 +863,19 @@ def universe_members(conn: psycopg.Connection, day: datetime) -> set[tuple[str, 
     return {(row[0], row[1]) for row in rows}
 
 
+def traded_instruments(
+    conn: psycopg.Connection, start: datetime, end: datetime
+) -> set[tuple[str, str]]:
+    """Instruments with trade rows of ``data_quality_minute`` from ``start`` to ``end``: with
+    ``universe_members``, the instruments ``market.seal_day`` checks for a day (F5E3C2-09)."""
+    rows = conn.execute(
+        "SELECT DISTINCT market, symbol FROM market.data_quality_minute"
+        " WHERE channel = 'trade' AND minute_start >= %s AND minute_start < %s",
+        (start, end),
+    ).fetchall()
+    return {(row[0], row[1]) for row in rows}
+
+
 # --- reference data -------------------------------------------------------------------------
 
 

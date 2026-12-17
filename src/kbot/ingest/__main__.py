@@ -61,7 +61,7 @@ async def _main(arguments: argparse.Namespace) -> int:
         (arguments.out / "summary.txt").write_text(summary + "\n", encoding="utf-8")
         return 0
     if arguments.sink == "file":
-        file_sink = FileSink(arguments.out)
+        file_sink = FileSink(arguments.out, feed_all=arguments.feed_all)
         await Recorder(file_sink).run(stop)
         summary = "\n".join(f"{key}: {value}" for key, value in sorted(file_sink.counts.items()))
         print(summary)
@@ -79,6 +79,11 @@ def main() -> int:
     parser.add_argument("--sink", choices=("db", "file", "rows"), default="db")
     parser.add_argument("--out", type=Path, default=Path("grabacion"))
     parser.add_argument("--minutes", type=float, default=0, help="stop after this many minutes")
+    parser.add_argument(
+        "--feed-all",
+        action="store_true",
+        help="with --sink file: cover the whole universe in the feed, to measure it (02 §7.3.8)",
+    )
     arguments = parser.parse_args()
     if arguments.sink == "rows" and arguments.out.exists() and any(arguments.out.iterdir()):
         parser.error(f"--sink rows needs a new or empty --out folder: {arguments.out}")

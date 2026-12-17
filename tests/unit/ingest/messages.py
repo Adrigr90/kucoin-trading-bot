@@ -33,11 +33,19 @@ def book(market: str, symbol: str, sequence: int, at: datetime, depth: str = "5"
     }
 
 
-def trade(market: str, symbol: str, at: datetime) -> dict[str, Any]:
+def trade(market: str, symbol: str, at: datetime, sequence: int = 1) -> dict[str, Any]:
     return {
         "T": f"trade.{market}",
         "P": ns(at),
-        "d": {"s": symbol, "p": "100.1", "q": "1", "S": "buy", "M": ns(at), "ti": "1", "E": 1},
+        "d": {
+            "s": symbol,
+            "p": "100.1",
+            "q": "1",
+            "S": "buy",
+            "M": ns(at),
+            "ti": "1",
+            "E": sequence,
+        },
     }
 
 

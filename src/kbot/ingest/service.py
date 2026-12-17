@@ -32,16 +32,23 @@ open (incident of 17 November 2026).
 from __future__ import annotations
 
 import asyncio
+import time
+from bisect import bisect_right
+from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
+import psycopg
 import structlog
 
 from kbot.core.clock import Clock, SystemClock
+from kbot.ingest.alimentador import Alimentador
+from kbot.ingest.alimento import ANILLO, Alimento
+from kbot.ingest.alimento_db import LoteAjeno
 from kbot.ingest.core import (
     MARKETS,
     RECOVERY_HORIZON,
@@ -87,6 +94,22 @@ STALL_LIMIT = timedelta(seconds=5)
 SUPERVISION_SECONDS = 1.0
 # How long a stop waits for a database call that the step it cancelled had started.
 DB_SETTLE_SECONDS = 30.0
+SECOND = timedelta(seconds=1)
+# The steps in a row whose batch of the feed is not written before the recorder stops: the
+# library holds that batch, and what arrives meanwhile, in memory (02 §7.3.8).
+FEED_RETRY_LIMIT = 60
+# What the feed holds unwritten (02 §7.3.6 and §7.3.8): the recorder stops before the 10
+# minutes of §7.3.6, measured on a monotonic clock, and before FEED_MAX_ROWS rows (a
+# convention: the reference universe, all of it covered, gave about 59,000 rows in 10
+# minutes on 16 December 2026). Checked every step and every second while one runs.
+FEED_MAX_HELD_SECONDS = 9 * 60
+FEED_MAX_ROWS = 150_000
+# The checks of covered minutes against their REST candles (F5E3C2-02): of the candles of the
+# last CHECK_HORIZON, at most CHECKS_PER_RUN at a time, every CHECK_EVERY, or at the next step
+# while more wait. Conventions, to keep each step short.
+CHECK_HORIZON = timedelta(days=2)
+CHECKS_PER_RUN = 60
+CHECK_EVERY = timedelta(seconds=30)
 
 
 @dataclass
@@ -118,6 +141,16 @@ class Recorder:
         # When the stop began, if it had to cancel a running step (``_supervised_step``).
         self._stop_began: datetime | None = None
         self._db_call: asyncio.Future[Any] | None = None  # the last database call (``_db``)
+        self.alimentador: Alimentador | None = None  # the feed of the simulator (F5-E3c)
+        self._feed_failures = 0  # steps in a row whose batch was not written
+        self._next_check: datetime | None = None  # the next run of the checks (F5E3C2-02)
+        # the minutes found left out (S29) or without a cut, not read again in this run
+        self._unchecked: set[tuple[str, str, datetime]] = set()
+        self._monotonic: Callable[[], float] = time.monotonic
+        self._universe_keys: set[tuple[str, str]] = set()  # of the universe in force
+        # (frontier, monotonic) of each step: how old, in monotonic time, a reading is
+        self._feed_marks: deque[tuple[datetime, float]] = deque()
+        self._clock: Clock | None = None  # set by run(); None in step-driven tests
 
     # --- start ------------------------------------------------------------------------------
 
@@ -135,11 +168,42 @@ class Recorder:
         if not entries:
             entries = self._evaluate(listings, evaluated_at=now)
             await self._db(self.sink.write_universe, entries)
-        specs = await self._reference(entries, listings, now)
+        # The feed's start first: an instrument with an alta open stays recorded also out of
+        # the universe (F5E3C2-01).
+        start = await self._db(self.sink.feed_start)
+        self._universe_keys = {(e.market, e.symbol) for e in entries if e.in_universe}
+        # The day of F2 is whole (F5E3C2-09): an instrument recorded today out of the
+        # universe, as one the feed covered until its last baja, goes on until midnight.
+        traded = await self._db(self.sink.traded_instruments, day, now)
+        needed = frozenset((a.market, a.symbol) for a in start.abiertas) | (
+            frozenset(traded) - self._universe_keys
+        )
+        specs = await self._reference(entries, listings, now, needed)
+        # Depth 50 also where a coverage promised it (F5E3C2-01): one open at the last switch
+        # of the universe (the midnight, or later if it was out of time), as the run that
+        # switched gave it, and each alta still open that promised it since.
+        switched = max([day, *(e.evaluated_at for e in entries if e.evaluated_at > day)])
+        promised = await self._db(self.sink.promised_l50, switched)
+        promises = set(start.prometen)
+        promised |= {(a.market, a.symbol) for a in start.abiertas if a.interest_id in promises}
+        specs = [replace(s, l50=s.l50 or (s.market, s.symbol) in promised) for s in specs]
         resume = await self._db(self.sink.resume_points, specs)
         gap_starts = await self._db(self.sink.stop_gap_starts, resume)
         core = RecorderCore(specs, started_at=now, resume=resume, gap_starts=gap_starts)
         self.core = core
+        # The feed starts at the next whole second, after what the runs before wrote (§7.3.13).
+        self.alimentador = Alimentador(
+            Alimento(
+                floor_to(now, SECOND) + SECOND,
+                ultimo_lote=start.ultimo_lote,
+                marca=start.marca,
+                abiertas=start.abiertas,
+                desconexiones=start.desconexiones,
+                prometen=start.prometen,
+            )
+        )
+        self._feed_universe()
+        self._feed_marks = deque([(now, self._monotonic())])
         # The two days before, and any earlier day the database shows recorded but not closed
         # (for example kept open by a candle that could no longer be recovered).
         unclosed = await self._db(self.sink.unclosed_days, day - CLOSE_LOOKBACK, day)
@@ -182,6 +246,7 @@ class Recorder:
         # leave stop exactly at midnight and the ones that enter start there (audit E2-04).
         while self._next_midnight is not None and now >= self._next_midnight:
             self._switch_day(self._next_midnight)
+        await self._feed_step(now)
         output = core.tick(now)
         if output.is_empty():
             core.written()
@@ -211,7 +276,9 @@ class Recorder:
         tomorrow = self._tomorrow
         if tomorrow is not None and tomorrow[0] <= midnight:
             if tomorrow[0] == midnight:
-                changed = core.apply_universe(tomorrow[1], midnight)
+                self._universe_keys = {(s.market, s.symbol) for s in tomorrow[1]}
+                changed = core.apply_universe(self._with_needed(tomorrow[1]), midnight)
+                self._feed_universe()
                 self.restart_streams = self.restart_streams or changed
                 log.info("universe_switched", at=midnight.isoformat(), changed=changed)
             self._tomorrow = None
@@ -235,7 +302,12 @@ class Recorder:
             if now < end + STABILIZATION:
                 continue
             if day not in self._closing:
-                self._closing[day] = set(await self._db(self.sink.universe_members, day))
+                # The instruments market.seal_day checks: the members of the day and every
+                # instrument with trade rows in it, also one recorded out of the universe
+                # (F5E3C2-09).
+                members = await self._db(self.sink.universe_members, day)
+                traded = await self._db(self.sink.traded_instruments, day, end)
+                self._closing[day] = set(members) | set(traded)
             remaining = self._closing[day]
             for market, symbol in sorted(remaining):
                 if not core.closed_through(market, symbol, end):
@@ -433,10 +505,15 @@ class Recorder:
         entries: list[UniverseEntry],
         listings: Mapping[str, tuple[list[Any], list[Any]]],
         now: datetime,
+        needed: frozenset[tuple[str, str]] = frozenset(),
     ) -> list[InstrumentSpec]:
-        """Store the reference data of the members and return their specs. A member whose
-        data does not match its contract is left out (fail closed) and logged."""
-        members = [e for e in entries if e.in_universe]
+        """Store the reference data of the members, and of the instruments ``needed`` by the
+        feed out of the universe, and return their specs. One whose data does not match its
+        contract is left out (fail closed) and logged."""
+        members = [e for e in entries if e.in_universe or (e.market, e.symbol) in needed]
+        evaluated = {(e.market, e.symbol) for e in entries}
+        for market, symbol in sorted(needed - evaluated):
+            log.warning("feed_instrument_without_evaluation", market=market, symbol=symbol)
         rows: dict[tuple[str, str], InstrumentRow] = {}
         for market in MARKETS:
             for raw in listings[market][0]:
@@ -455,19 +532,23 @@ class Recorder:
             {s: i for s, i in index_of.items() if isinstance(s, str) and isinstance(i, str)}
         )
         specs: list[InstrumentSpec] = []
-        for entry in members:
-            row = rows.get((entry.market, entry.symbol))
-            index_symbol = index_of.get(entry.symbol) if entry.market == "FUTURES" else None
-            if row is None or (entry.market == "FUTURES" and not isinstance(index_symbol, str)):
-                log.warning("member_without_reference", market=entry.market, symbol=entry.symbol)
+        # depth 50 by the evaluation only in the universe; out of it, only what a coverage
+        # promised (added by the caller), as ``_with_needed`` gives it to a running one
+        wanted = [(e.market, e.symbol, e.l50_candidate and e.in_universe) for e in members]
+        wanted += [(m, s, False) for m, s in sorted(needed - evaluated)]
+        for market, symbol, l50 in wanted:
+            row = rows.get((market, symbol))
+            index_symbol = index_of.get(symbol) if market == "FUTURES" else None
+            if row is None or (market == "FUTURES" and not isinstance(index_symbol, str)):
+                log.warning("member_without_reference", market=market, symbol=symbol)
                 continue
             specs.append(
                 InstrumentSpec(
-                    market=entry.market,
-                    symbol=entry.symbol,
+                    market=market,
+                    symbol=symbol,
                     tick_size=row.tick_size,
                     multiplier=row.multiplier,
-                    l50=entry.l50_candidate,
+                    l50=l50,
                     index_symbol=index_symbol,
                 )
             )
@@ -532,11 +613,166 @@ class Recorder:
         entries = self._evaluate(listings, evaluated_at=now)
         await self._db(self.sink.write_universe, entries)
         specs = await self._reference(entries, listings, now)
-        changed = self._require_core().apply_universe(specs, now)
+        self._universe_keys = {(s.market, s.symbol) for s in specs}
+        # A switch out of time (the evaluation was missed) lets go during the day, as of the
+        # members that leave (F2): the day closes all the same, the rest of it in S3.
+        changed = self._require_core().apply_universe(self._with_needed(specs), now)
+        self._feed_universe()
         self.restart_streams = self.restart_streams or changed
         log.info("universe_switched", at=now.isoformat(), changed=changed)
 
     # --- helpers ---------------------------------------------------------------------------
+
+    async def _feed_step(self, now: datetime) -> None:
+        """One batch of the feed (§7.3.4): the frontiers at ``now``, the interest of this
+        second, and the batch written in one transaction. One not written is given again
+        the next step, the same, up to ``FEED_RETRY_LIMIT`` steps in a row; then the
+        recorder stops, and the next run writes the interval lost. A batch_id of the base
+        with another hash stops it at once (``LoteAjeno``)."""
+        feeder = self.alimentador
+        if feeder is None:
+            return
+        feeder.frontera(now)
+        if now > self._feed_marks[-1][0]:  # a repeated frontier keeps its oldest mark
+            self._feed_marks.append((now, self._monotonic()))
+        self._feed_guard()
+        try:
+            altas, bajas = await self._db(self.sink.feed_interest)
+            feeder.feed.interes(altas, bajas)
+            lote = feeder.feed.lote()
+            if lote is not None:
+                await self._db(
+                    self.sink.write_feed, lote, on_success=lambda: feeder.feed.escrito(lote)
+                )
+        except LoteAjeno:
+            raise
+        except psycopg.Error as exc:
+            self._feed_failures += 1
+            log.warning(
+                "feed_batch_not_written",
+                failures=self._feed_failures,
+                error=f"{type(exc).__name__}: {exc}"[:300],
+            )
+            if self._feed_failures >= FEED_RETRY_LIMIT:
+                raise
+            return
+        self._feed_failures = 0
+        await self._check_minutes(now)
+
+    async def _check_minutes(self, now: datetime) -> None:
+        """The checks of the covered minutes against their REST candles (F5E3C2-02), after a
+        batch is written. Each candle gives its row (``escrita``, or ``igual`` if it was
+        written already), or none: a minute left out (S29) or without its cut is kept in
+        memory for the horizon, so it is not read again; a restart reads it once more and
+        finds the same. A failure is retried at the next run; the batches never wait."""
+        if self._next_check is not None and now < self._next_check:
+            return
+        since = floor_to(now - CHECK_HORIZON, MINUTE)
+        self._unchecked = {k for k in self._unchecked if k[2] >= since}
+        try:
+            velas = await self._db(
+                self.sink.feed_check_candidates, since, frozenset(self._unchecked), CHECKS_PER_RUN
+            )
+            for vela in velas:
+                try:
+                    said = await self._db(self.sink.check_feed_minute, vela)
+                except (ArithmeticError, ValueError) as exc:
+                    # an amount of the feed or of the candle that is not a number: that minute
+                    # gets no row, as one left out, and is logged; the rest go on
+                    said = "invalida"
+                    log.warning(
+                        "feed_rest_check_invalida",
+                        market=vela.market,
+                        symbol=vela.symbol,
+                        minute=vela.minute.isoformat(),
+                        error=f"{type(exc).__name__}: {exc}"[:300],
+                    )
+                if said in ("fuera", "sin_corte", "invalida"):
+                    self._unchecked.add((vela.market, vela.symbol, vela.minute))
+                if said in ("sin_corte", "distinta"):
+                    log.warning(
+                        "feed_rest_check_" + said,
+                        market=vela.market,
+                        symbol=vela.symbol,
+                        minute=vela.minute.isoformat(),
+                    )
+        except psycopg.Error as exc:
+            log.warning("feed_rest_check_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+            self._next_check = now + CHECK_EVERY
+            return
+        self._next_check = now if len(velas) == CHECKS_PER_RUN else now + CHECK_EVERY
+
+    def _with_needed(self, specs: list[InstrumentSpec]) -> list[InstrumentSpec]:
+        """The universe's ``specs``, and those of the instruments the feed covers out of it
+        (F5E3C2-01). An instrument out of the universe is let go only at a switch of the
+        universe where nothing covers it, at midnight: its day is whole (F5E3C2-09). Each
+        has depth 50 if its evaluation gives it, or if an alta open promised it: what a
+        coverage promised, and nothing more, the same after a restart."""
+        if self.alimentador is None:
+            return specs
+        feed = self.alimentador.feed
+        needed, promised = feed.cubiertos, feed.prometidas
+        have = {(s.market, s.symbol) for s in specs}
+        kept = [
+            s
+            for s in self._require_core().specs
+            if (s.market, s.symbol) in needed and (s.market, s.symbol) not in have
+        ]
+        out = [replace(s, l50=False) for s in kept]  # out of the universe: no evaluation
+        return [replace(s, l50=s.l50 or (s.market, s.symbol) in promised) for s in [*specs, *out]]
+
+    def _feed_guard(self) -> None:
+        """The oldest row the feed holds unwritten is never older than
+        ``FEED_MAX_HELD_SECONDS``, and it never holds more than ``FEED_MAX_ROWS`` rows: past
+        either, an alert and the recorder stops (``TaskEnded``), and the next run writes the
+        interval lost (§7.3.6). A database that keeps failing, one that writes only old
+        batches or a step that waits minutes all end here (F5E3C2-07).
+
+        The age is in monotonic time, never shorter than the true one: a row read at or after
+        a step's frontier was read after the step before it ended, so it counts from that
+        earlier step. The marks are kept back to ``ANILLO`` before the oldest row, for the
+        ring rows an alta brings."""
+        feeder = self.alimentador
+        if feeder is None:
+            return
+        held = feeder.retenidas
+        oldest = feeder.mas_antigua
+        marks = self._feed_marks
+        keep = (oldest if oldest is not None else marks[-1][0]) - ANILLO
+        while len(marks) > 2 and marks[2][0] <= keep:
+            marks.popleft()
+        age = 0.0
+        if oldest is not None:
+            latest = bisect_right([frontier for frontier, _ in marks], oldest) - 1
+            age = self._monotonic() - marks[max(latest - 1, 0)][1]
+        if held > FEED_MAX_ROWS or age > FEED_MAX_HELD_SECONDS:
+            log.error("feed_held_too_long", rows=held, seconds=round(age, 1))
+            raise TaskEnded(f"the feed held {held} rows unwritten for {age:.0f} s")
+
+    def _feed_universe(self) -> None:
+        if self.alimentador is not None:
+            specs = self._require_core().specs
+            self.alimentador.feed.universo(
+                ((s.market, s.symbol) for s in specs),
+                l50=((s.market, s.symbol) for s in specs if s.l50),
+            )
+
+    def _on_message(self, market: str, message: dict[str, Any], at: datetime) -> None:
+        self._require_core().on_message(market, message, at)
+        if self.alimentador is not None:
+            self.alimentador.mensaje(market, message, at)
+
+    def _on_state(self, market: str, state: str, at: datetime, detail: str) -> None:
+        self._require_core().on_state(market, state, at, detail)
+        if self.alimentador is not None:
+            # the reading of this callback as read: R9 sees it before anything bounds it
+            told = self._clock.now() if self._clock is not None else at
+            self.alimentador.estado(market, state, at, detail, told)
+
+    def _on_control(self, market: str, at: datetime) -> None:
+        self._require_core().on_alive(market, at)
+        if self.alimentador is not None:
+            self.alimentador.control(market, at)
 
     def _require_core(self) -> RecorderCore:
         if self.core is None:
@@ -591,6 +827,8 @@ class Recorder:
         seconds = (end - start).total_seconds()
         log.warning("recorder_stalled", start=start.isoformat(), seconds=round(seconds, 1))
         core.on_stall(start, end, f"Stall: did not run for {seconds:.0f} s")
+        if self.alimentador is not None:
+            self.alimentador.parada(start, end)
 
     def _check_stall(self, now: datetime) -> None:
         """Called by the watchdog every second and by every step before it closes anything,
@@ -618,6 +856,7 @@ class Recorder:
         the Spot stream ended in silence at 17:45 and nothing noticed until midnight).
         However it stops, it first records what it leaves open (``_record_stop``)."""
         clock = clock or SystemClock()
+        self._clock = clock
         self._stop_began = None
         await self.startup(clock.now())
         self._last_beat = clock.now()
@@ -633,7 +872,7 @@ class Recorder:
                     await _close_streams(streams)
                     moment = clock.now()
                     for market in MARKETS:
-                        self._require_core().on_state(
+                        self._on_state(
                             market, "disconnected", moment, "SessionRotation: universe change"
                         )
                     streams = self._open_streams(pacer)
@@ -681,6 +920,7 @@ class Recorder:
                     break
                 try:
                     _supervise(streams, watchdog)
+                    self._feed_guard()
                 except TaskEnded as exc:
                     ended = exc
                     break
@@ -738,10 +978,10 @@ class Recorder:
             stream = _open_stream(
                 market,
                 subscriptions,
-                on_message=lambda message, at, m=market: core.on_message(m, message, at),
-                on_state=lambda state, at, detail, m=market: core.on_state(m, state, at, detail),
+                on_message=lambda message, at, m=market: self._on_message(m, message, at),
+                on_state=lambda state, at, detail, m=market: self._on_state(m, state, at, detail),
                 # Pongs and acknowledgements are proofs of life too (RecorderCore._proven).
-                on_control=lambda _message, at, m=market: core.on_alive(m, at),
+                on_control=lambda _message, at, m=market: self._on_control(m, at),
                 pacer=pacer,
             )
             streams.append(_Stream(market, stop, asyncio.create_task(stream.run(stop))))

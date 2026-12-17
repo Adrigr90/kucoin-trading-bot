@@ -36,6 +36,7 @@ from kbot.market.timeutil import as_utc, floor_to
 
 MARKETS = ("SPOT", "FUTURES")
 SEGUNDO = timedelta(seconds=1)
+ORDEN_MAX = 32_767  # int2 in 0008
 ANILLO = timedelta(seconds=120)  # §7.3.3: what an alta finds already recorded
 
 DEPTHS = (5, 50)
@@ -49,7 +50,10 @@ CAUSAS = frozenset(
         "mensaje_invalido",
     }
 )
-_DIGITS = re.compile(r"[0-9]+")  # whole: PostgreSQL's ``$`` is the end, Python's is not
+# whole, and without leading zeros (one text per number, F5E3C2-15): PostgreSQL's ``$`` is
+# the end, Python's is not
+_DIGITS = re.compile(r"0|[1-9][0-9]*")
+_TIME = re.compile(r"0|[1-9][0-9]{0,29}")  # a trade's time: a number for ``adelantada``
 _NUMBER = re.compile(r"[0-9]")  # its start
 INT8_MAX = 2**63 - 1  # int8: the sequence of a book, an alta, a batch
 INT4_MAX = 2**31 - 1  # int4: the counts of a batch
@@ -83,6 +87,11 @@ def _text(value: object, what: str) -> str:
 
 def _digits(value: object, what: str) -> str:
     _require(_DIGITS.fullmatch(_text(value, what)) is not None, f"{what} in digits")
+    return value  # type: ignore[return-value]
+
+
+def _time(value: object, what: str) -> str:
+    _require(_TIME.fullmatch(_text(value, what)) is not None, f"{what} in at most 30 digits")
     return value  # type: ignore[return-value]
 
 
@@ -137,16 +146,18 @@ class Operacion:
     size: str
     side: str
     recibido: datetime
+    orden: int = 0  # its place among the rows of its key read at the same reading (R7)
 
     def __post_init__(self) -> None:
         _one_of(self.market, MARKETS, "a trade of an unknown market")
         _text(self.symbol, "the symbol of a trade")
-        _digits(self.kucoin_time, "the time of a trade")
+        _time(self.kucoin_time, "the time of a trade")
         _digits(self.sequence, "the sequence of a trade")
         _amount(self.price, "the price of a trade")
         _amount(self.size, "the size of a trade")
         _one_of(self.side, ("buy", "sell"), "a trade of side")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
+        _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,12 +168,14 @@ class Mark:
     kucoin_time: str
     value: str
     recibido: datetime
+    orden: int = 0  # its place among the rows of its key read at the same reading (R7)
 
     def __post_init__(self) -> None:
         _text(self.symbol, "the symbol of a mark")
         _digits(self.kucoin_time, "the time of a mark")
         _amount(self.value, "the value of a mark")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
+        _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
 
     @property
     def market(self) -> str:
@@ -184,6 +197,7 @@ class Libro:
     bids: tuple[Nivel, ...] | None = None
     asks: tuple[Nivel, ...] | None = None
     reason: str | None = None
+    orden: int = 0  # its place among the rows of its key read at the same reading (R7)
 
     def __post_init__(self) -> None:
         _one_of(self.market, MARKETS, "a book of an unknown market")
@@ -192,6 +206,7 @@ class Libro:
         _require(ok and self.depth in DEPTHS, f"a book of depth {self.depth!r}")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
         _require(isinstance(self.valido, bool), "a book is valid or not")
+        _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
         if self.sequence is not None:
             _integer(self.sequence, 0, INT8_MAX, "the sequence of a book")
         if self.published_at is not None:
@@ -268,6 +283,8 @@ class Respuesta:
     desde: datetime | None = None
     hasta: datetime | None = None
     cause: str | None = None
+    # abierta only: whether it promises depth 50, the instrument's when it opens (F5E3C2-01)
+    l50: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,11 +316,11 @@ def _clave(fila: Fila) -> tuple[object, ...] | None:
     (its ``segundo`` comes from ``recibido``). A proof is one per second by the selection, and
     a disconnection is keyed by its start (``Alimento.recibir``)."""
     if isinstance(fila, Operacion):
-        return ("operacion", fila.market, fila.symbol, fila.sequence, fila.recibido)
+        return ("operacion", fila.market, fila.symbol, fila.sequence, fila.recibido, fila.orden)
     if isinstance(fila, Mark):
-        return ("mark", fila.symbol, fila.kucoin_time, fila.recibido)
+        return ("mark", fila.symbol, fila.kucoin_time, fila.recibido, fila.orden)
     if isinstance(fila, Libro):
-        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido)
+        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido, fila.orden)
     return None
 
 
@@ -367,8 +384,9 @@ class Alimento:
     not recorded, and after a previous run (``marca``, its last batch) the batch says the
     interval between them is lost. ``respondidas`` are the altas already answered, and
     ``abiertas`` those answered abierta without their close: they stay covered from the start,
-    and the lost interval is their gap (§7.3.6). ``desconexiones`` are the last disconnection
-    written of each market: a new one starts after it, whatever the marks (F5E3C-02).
+    and the lost interval is their gap (§7.3.6); ``prometen`` are those of them that promise
+    depth 50 (F5E3C2-01). ``desconexiones`` are the last disconnection written of each
+    market: a new one starts after it, whatever the marks (F5E3C-02).
     """
 
     def __init__(
@@ -380,6 +398,7 @@ class Alimento:
         abiertas: Iterable[Alta] = (),
         desconexiones: Iterable[Desconexion] = (),
         markets: tuple[str, ...] = MARKETS,
+        prometen: Iterable[int] = (),
     ) -> None:
         arranque = _moment(arranque, "arranque")
         if arranque != _second(arranque):
@@ -404,6 +423,8 @@ class Alimento:
         self._sellado = arranque  # every row received before it is selected
         self._anillo: dict[tuple[str, str], deque[DeInstrumento]] = {}
         self._universo: set[tuple[str, str]] = set()
+        self._l50: set[tuple[str, str]] = set()  # the instruments recorded with depth 50
+        self._prometen: set[int] = set(prometen)  # open altas that promise depth 50
         self._cubiertos: dict[tuple[str, str], _Cubierto] = {}
         self._altas: dict[int, Alta] = {}  # open altas, answered abierta
         self._escrito: dict[tuple[str, str], datetime] = {}  # where a closed coverage ended
@@ -423,8 +444,13 @@ class Alimento:
 
     # -- what comes in -----------------------------------------------------------------------
 
-    def universo(self, instrumentos: Iterable[tuple[str, str]]) -> None:
+    def universo(
+        self, instrumentos: Iterable[tuple[str, str]], l50: Iterable[tuple[str, str]] = ()
+    ) -> None:
+        """The instruments the recorder records, and those of them with depth 50: an alta
+        answered abierta promises the depth its instrument has then (F5E3C2-01)."""
         self._universo = set(instrumentos)
+        self._l50 = set(l50)
         for key in list(self._anillo):
             if key not in self._universo and key not in self._cubiertos:
                 del self._anillo[key]
@@ -457,10 +483,43 @@ class Alimento:
             seen = self._claves.get(key)
             if seen is not None:
                 if seen != fila:
-                    raise AlimentoError("two different rows with the same key of its table")
+                    raise AlimentoError(
+                        f"two different rows with the same key of its table: {key[:3]}"
+                    )
                 return  # the same row again
             self._claves[key] = fila
         self._sin_sellar.append(fila)
+
+    @property
+    def cubiertos(self) -> frozenset[tuple[str, str]]:
+        """The instruments it covers now, each with an alta open (§7.3.3): the recorder keeps
+        recording them also out of the universe, until their last baja."""
+        return frozenset(self._cubiertos)
+
+    @property
+    def prometidas(self) -> frozenset[tuple[str, str]]:
+        """The instruments with an alta open that promises depth 50 (F5E3C2-01)."""
+        return frozenset(
+            (a.market, a.symbol) for i, a in self._altas.items() if i in self._prometen
+        )
+
+    @property
+    def retenidas(self) -> int:
+        """The rows it holds to write (§7.3.8): not sealed yet, selected for the next batch,
+        and those of the batch not confirmed. The ring is bounded by its time (``ANILLO``)."""
+        pending = len(self._pendiente.filas()) if self._pendiente is not None else 0
+        return len(self._sin_sellar) + len(self._listas) + pending
+
+    @property
+    def mas_antigua(self) -> datetime | None:
+        """The reading of the oldest row it holds to write (§7.3.8): of the batch not
+        confirmed (its mark, if it has no row), selected for the next batch or not sealed.
+        None if it holds nothing to write."""
+        found = [r.recibido for r in self._sin_sellar] + [r.recibido for r in self._listas]
+        if self._pendiente is not None:
+            rows = self._pendiente.filas()
+            found += [r.recibido for r in rows] if rows else [self._pendiente.hasta]
+        return min(found, default=None)
 
     def frontera(self, market: str, at: datetime) -> None:
         """Everything of ``market`` received before ``at`` is already in. A frontier never
@@ -541,11 +600,17 @@ class Alimento:
                 covered = self._cubiertos[key] = _Cubierto(desde=ring[0].recibido)
             covered.altas.add(alta.interest_id)
             self._altas[alta.interest_id] = alta
-            answers.append(Respuesta(alta.interest_id, *key, "abierta", desde=covered.desde))
+            l50 = key in self._l50
+            if l50:
+                self._prometen.add(alta.interest_id)
+            answers.append(
+                Respuesta(alta.interest_id, *key, "abierta", desde=covered.desde, l50=l50)
+            )
         for alta_id in self._bajas:
             alta = self._altas.pop(alta_id, None)
             if alta is None:
                 continue
+            self._prometen.discard(alta_id)
             key = (alta.market, alta.symbol)
             answers.append(Respuesta(alta_id, *key, "cerrada", hasta=hasta))
             covered = self._cubiertos[key]

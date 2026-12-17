@@ -11,13 +11,18 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import asdict, is_dataclass
-from datetime import datetime, timedelta
+from dataclasses import asdict, is_dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
 import psycopg
 
+from kbot.ingest import alimento_db
+from kbot.ingest.alimento import Alta, Lote
+from kbot.ingest.alimento import Operacion as FeedTrade
+from kbot.ingest.alimento_db import Inicio
+from kbot.ingest.contraste import Cobertura, Comprobacion, LoteEscrito, Vela, comprobar, corte
 from kbot.ingest.core import InstrumentSpec, ResumePoints, TickOutput
 from kbot.market import store
 from kbot.market.gaps import covered_until
@@ -49,6 +54,7 @@ class Sink(Protocol):
     def unclosed_days(self, since: datetime, before: datetime) -> list[datetime]: ...
     def load_universe(self, day: datetime) -> list[UniverseEntry]: ...
     def universe_members(self, day: datetime) -> set[tuple[str, str]]: ...
+    def traded_instruments(self, start: datetime, end: datetime) -> set[tuple[str, str]]: ...
     def write_universe(self, entries: list[UniverseEntry]) -> None: ...
     def write_instruments(self, rows: list[InstrumentRow], observed_at: datetime) -> int: ...
     def write_risk_tiers(
@@ -61,6 +67,14 @@ class Sink(Protocol):
     def write_exhausted_index(self, minutes: list[tuple[IndexMinute, int]]) -> None: ...
     def day_is_closed(self, market: str, symbol: str, day: datetime) -> bool: ...
     def close_day(self, market: str, symbol: str, day: datetime) -> int: ...
+    def feed_start(self) -> Inicio: ...
+    def promised_l50(self, moment: datetime) -> set[tuple[str, str]]: ...
+    def feed_interest(self) -> tuple[list[Alta], list[int]]: ...
+    def write_feed(self, lote: Lote) -> bool: ...
+    def feed_check_candidates(
+        self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
+    ) -> list[Vela]: ...
+    def check_feed_minute(self, vela: Vela) -> str: ...
 
 
 def write_tick_to(conn: psycopg.Connection, output: TickOutput) -> list[KeptEvidence]:
@@ -120,6 +134,9 @@ class DatabaseSink:
     def universe_members(self, day: datetime) -> set[tuple[str, str]]:
         return store.universe_members(self.conn, day)
 
+    def traded_instruments(self, start: datetime, end: datetime) -> set[tuple[str, str]]:
+        return store.traded_instruments(self.conn, start, end)
+
     def write_universe(self, entries: list[UniverseEntry]) -> None:
         store.write_universe(self.conn, entries)
 
@@ -152,6 +169,33 @@ class DatabaseSink:
     def close_day(self, market: str, symbol: str, day: datetime) -> int:
         return store.close_day(self.conn, market, symbol, day)
 
+    def feed_start(self) -> Inicio:
+        return alimento_db.leer_inicio(self.conn)
+
+    def promised_l50(self, moment: datetime) -> set[tuple[str, str]]:
+        return alimento_db.prometidas(self.conn, moment)
+
+    def feed_interest(self) -> tuple[list[Alta], list[int]]:
+        return alimento_db.leer_interes(self.conn)
+
+    def write_feed(self, lote: Lote) -> bool:
+        return alimento_db.escribir_lote(self.conn, lote)
+
+    def feed_check_candidates(
+        self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
+    ) -> list[Vela]:
+        return alimento_db.por_contrastar(self.conn, since, skip, n)
+
+    def check_feed_minute(self, vela: Vela) -> str:
+        """``escrita``, ``igual`` or ``distinta`` (``alimento_db.escribir_comprobacion``),
+        ``fuera`` for a minute left out (S29), ``sin_corte`` for one without its cut."""
+        hecha = alimento_db.leer_comprobacion(self.conn, vela)
+        if hecha is None:
+            return "sin_corte"
+        if hecha.resultado is None:
+            return "fuera"
+        return alimento_db.escribir_comprobacion(self.conn, hecha)
+
 
 class MemorySink:
     """Everything in lists, for the tests. It answers like an empty database unless the
@@ -174,6 +218,12 @@ class MemorySink:
         self.late_ws_candles: list[LateWsCandle] = []
         self.late_ws_trading: list[LateWsCandle] = []
         self.late_ws_repeats: list[LateWsRepeat] = []
+        # the feed (F5-E3c): its batches, and the interest a test sets
+        self.feed_batches: list[Lote] = []
+        self.feed_altas: list[Alta] = []
+        self.feed_bajas: list[int] = []
+        self.feed_candles: list[Vela] = []  # the REST candles of last the checks see
+        self.feed_checks: dict[tuple[str, str, datetime], Comprobacion] = {}
 
     def resume_points(self, specs: Iterable[InstrumentSpec]) -> ResumePoints:
         return dict(self.resume)
@@ -334,6 +384,14 @@ class MemorySink:
             if e.in_universe and start <= e.evaluated_at < day + _DAY
         }
 
+    def traded_instruments(self, start: datetime, end: datetime) -> set[tuple[str, str]]:
+        return {
+            (flow.market, flow.symbol)
+            for tick in self.ticks
+            for flow in tick.flows
+            if flow.channel == "trade" and start <= flow.minute < end
+        }
+
     def write_universe(self, entries: list[UniverseEntry]) -> None:
         self.universe += entries
 
@@ -376,20 +434,153 @@ class MemorySink:
         self.closed_days.append((market, symbol, day))
         return 24 * 60
 
+    def feed_start(self) -> Inicio:
+        last = self.feed_batches[-1] if self.feed_batches else None
+        answers = {(r.interest_id, r.kind) for b in self.feed_batches for r in b.cobertura}
+        abiertas = tuple(
+            a
+            for a in self.feed_altas
+            if (a.interest_id, "abierta") in answers and (a.interest_id, "cerrada") not in answers
+        )
+        last_down = {d.market: d for b in self.feed_batches for d in b.desconexiones}
+        promise = {r.interest_id for b in self.feed_batches for r in b.cobertura if r.l50}
+        return Inicio(
+            ultimo_lote=last.batch_id if last else 0,
+            marca=last.hasta if last else None,
+            abiertas=abiertas,
+            desconexiones=tuple(last_down.values()),
+            prometen=frozenset(a.interest_id for a in abiertas if a.interest_id in promise),
+        )
+
+    def promised_l50(self, moment: datetime) -> set[tuple[str, str]]:
+        """What ``alimento_db.prometidas`` finds, from the lists (same rules)."""
+        before = [r for b in self.feed_batches if b.hasta < moment for r in b.cobertura]
+        closed = {r.interest_id for r in before if r.kind == "cerrada"}
+        return {
+            (r.market, r.symbol)
+            for r in before
+            if r.kind == "abierta" and r.l50 and r.interest_id not in closed
+        }
+
+    def feed_interest(self) -> tuple[list[Alta], list[int]]:
+        answers = {(r.interest_id, r.kind) for b in self.feed_batches for r in b.cobertura}
+        altas = [
+            a
+            for a in self.feed_altas
+            if (a.interest_id, "abierta") not in answers
+            and (a.interest_id, "imposible") not in answers
+        ]
+        bajas = [
+            i
+            for i in self.feed_bajas
+            if (i, "abierta") in answers and (i, "cerrada") not in answers
+        ]
+        return altas, bajas
+
+    def write_feed(self, lote: Lote) -> bool:
+        self.feed_batches.append(lote)
+        return True
+
+    def _check_inputs(
+        self, vela: Vela
+    ) -> tuple[
+        list[LoteEscrito],
+        list[Cobertura],
+        list[tuple[datetime, datetime, int]],
+        list[tuple[int, FeedTrade]],
+    ]:
+        """What ``alimento_db.leer_comprobacion`` reads for ``vela``, from the batches."""
+        key = (vela.market, vela.symbol)
+        b = self.feed_batches
+        return (
+            [LoteEscrito(x.batch_id, x.hasta, x.sha256, x.lost) for x in b],
+            [
+                Cobertura(x.batch_id, r.interest_id, r.kind, r.desde, r.hasta)
+                for x in b
+                for r in x.cobertura
+                if (r.market, r.symbol) == key
+            ],
+            [
+                (d.started_at, d.recibido, x.batch_id)
+                for x in b
+                for d in x.desconexiones
+                if d.market == vela.market
+            ],
+            [(x.batch_id, o) for x in b for o in x.operaciones],
+        )
+
+    def feed_check_candidates(
+        self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
+    ) -> list[Vela]:
+        """What ``alimento_db.por_contrastar`` finds, from ``feed_candles`` (same rules)."""
+        pending = []
+        for v in self.feed_candles:
+            key = (v.market, v.symbol, v.minute)
+            if v.minute < since or key in skip or key in self.feed_checks:
+                continue
+            lotes, cobertura, _, _ = self._check_inputs(v)
+            if corte(v, lotes, cobertura) is not None:
+                pending.append(v)
+        return sorted(pending, key=lambda v: (v.minute, v.market, v.symbol))[:n]
+
+    def check_feed_minute(self, vela: Vela) -> str:
+        hecha = comprobar(vela, *self._check_inputs(vela))
+        if hecha is None:
+            return "sin_corte"
+        if hecha.resultado is None:
+            return "fuera"
+        key = (vela.market, vela.symbol, vela.minute)
+        there = self.feed_checks.get(key)
+        if there is None:
+            self.feed_checks[key] = hecha
+            return "escrita"
+        return "igual" if there == hecha else "distinta"
+
+
+FEED_ALL_AFTER = timedelta(seconds=30)
+
 
 class FileSink(MemorySink):
     """JSON lines in a folder, plus counters, for a run on a PC without PostgreSQL."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, *, feed_all: bool = False) -> None:
         super().__init__()
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
         self.counts: Counter[str] = Counter()
+        # To measure the feed (02 §7.3.8): an alta of every instrument of the universe once
+        # its streams have run FEED_ALL_AFTER, so that the whole universe is covered. One at
+        # the first read finds an empty ring and is answered imposible (§7.3.3).
+        self._feed_all = feed_all
+        self._feed_all_at: datetime | None = None
+
+    def feed_interest(self) -> tuple[list[Alta], list[int]]:
+        if self._feed_all and not self.feed_altas:
+            at = datetime.now(UTC)
+            if self._feed_all_at is None:
+                self._feed_all_at = at + FEED_ALL_AFTER
+            if at < self._feed_all_at:
+                return super().feed_interest()
+            members = [e for e in self.universe if e.in_universe]
+            self.feed_altas = [Alta(i, e.market, e.symbol, at) for i, e in enumerate(members, 1)]
+        return super().feed_interest()
 
     def _append(self, name: str, rows: Iterable[Any]) -> None:
         with (self.folder / f"{name}.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
             for row in rows:
                 fh.write(json.dumps(_plain(row), default=str, separators=(",", ":")) + "\n")
+
+    def write_feed(self, lote: Lote) -> bool:
+        for name in ("operaciones", "marks", "libros", "pruebas", "desconexiones", "cobertura"):
+            rows = getattr(lote, name)
+            self._append(f"feed_{name}", rows)
+            self.counts[f"feed_{name}"] += len(rows)
+        # Only its head, its answers and its disconnections stay in memory: the rows are in
+        # the files, and a run of hours would keep them all (the measure of 02 §7.3.8 is the
+        # recorder's, not this sink's).
+        super().write_feed(replace(lote, operaciones=(), marks=(), libros=(), pruebas=()))
+        self.counts["feed_lotes"] += 1
+        return True
 
     def write_universe(self, entries: list[UniverseEntry]) -> None:
         super().write_universe(entries)

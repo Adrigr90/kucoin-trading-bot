@@ -38,12 +38,21 @@ CREATE TABLE market.feed_trades (
         REFERENCES market.feed_batches (batch_id) DEFERRABLE INITIALLY DEFERRED,
     market text NOT NULL CHECK (market IN ('SPOT', 'FUTURES')),
     symbol text NOT NULL,
-    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^[0-9]+$'),
-    sequence text NOT NULL CHECK (sequence ~ '^[0-9]+$'),
+    -- whole numbers as their digits, without leading zeros: one text per number, so a sequence
+    -- is found by its text (F5E3C2-15); a time of at most 30 digits, a number for adelantada
+    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^(0|[1-9][0-9]{0,29})$'),
+    sequence text NOT NULL CHECK (sequence ~ '^(0|[1-9][0-9]*)$'),
     price text NOT NULL CHECK (price ~ '^[0-9]'),
     size text NOT NULL CHECK (size ~ '^[0-9]'),
     side text NOT NULL CHECK (side IN ('buy', 'sell')),
-    PRIMARY KEY (market, symbol, sequence, recibido)
+    orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
+    -- KuCoin's M more than 5 minutes (contraste.VENTANA) after the reading: the only rows of a
+    -- minute received before the window by which the check reads them (F5E3C2-14)
+    adelantada boolean NOT NULL GENERATED ALWAYS AS (
+        kucoin_time::numeric
+        > (extract(epoch FROM recibido - timestamptz '1970-01-01 00:00:00+00') + 300) * 1000000000
+    ) STORED,
+    PRIMARY KEY (market, symbol, sequence, recibido, orden)
 ) PARTITION BY RANGE (recibido);
 
 -- Every value of the mark-price channel of a covered instrument (Futures).
@@ -52,9 +61,10 @@ CREATE TABLE market.feed_marks (
     batch_id int8 NOT NULL
         REFERENCES market.feed_batches (batch_id) DEFERRABLE INITIALLY DEFERRED,
     symbol text NOT NULL,
-    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^[0-9]+$'),
+    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^(0|[1-9][0-9]*)$'),
     value text NOT NULL CHECK (value ~ '^[0-9]'),
-    PRIMARY KEY (symbol, kucoin_time, recibido)
+    orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
+    PRIMARY KEY (symbol, kucoin_time, recibido, orden)
 ) PARTITION BY RANGE (recibido);
 
 -- Each invalid book, without its levels, and the last valid one of each second of recibido,
@@ -74,7 +84,8 @@ CREATE TABLE market.feed_books (
     bids jsonb,
     asks jsonb,
     reason text,
-    PRIMARY KEY (market, symbol, depth, segundo, recibido),
+    orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
+    PRIMARY KEY (market, symbol, depth, segundo, recibido, orden),
     CHECK (
         date_trunc('second', recibido AT TIME ZONE 'UTC') = segundo AT TIME ZONE 'UTC'
     ),
@@ -103,6 +114,8 @@ CREATE TABLE market.feed_proofs (
 
 -- The batch of each row, for the counts of its batch and for the reader of a replay.
 CREATE INDEX feed_trades_lote ON market.feed_trades (batch_id);
+-- the trades read before the window of their minute (F5E3C2-14): almost never any
+CREATE INDEX feed_trades_adelantadas ON market.feed_trades (market, symbol) WHERE adelantada;
 CREATE INDEX feed_marks_lote ON market.feed_marks (batch_id);
 CREATE INDEX feed_books_lote ON market.feed_books (batch_id);
 CREATE INDEX feed_proofs_lote ON market.feed_proofs (batch_id);
@@ -153,7 +166,10 @@ CREATE TABLE market.feed_coverage (
     desde timestamptz,
     hasta timestamptz,
     cause text CHECK (cause IN ('grabador_parado', 'sin_datos_validos')),
+    -- abierta only: whether it promises depth 50, its instrument's when it opens (F5E3C2-01)
+    l50 boolean,
     PRIMARY KEY (interest_id, kind),
+    CHECK ((kind = 'abierta') = (l50 IS NOT NULL)),
     CHECK (
         (kind = 'abierta' AND desde IS NOT NULL AND hasta IS NULL AND cause IS NULL)
         OR (kind = 'imposible' AND desde IS NULL AND hasta IS NULL AND cause IS NOT NULL)
@@ -162,6 +178,9 @@ CREATE TABLE market.feed_coverage (
 );
 
 CREATE INDEX feed_coverage_lote ON market.feed_coverage (batch_id);
+-- The first batch whose mark is not before a moment (the cut of a check): the marks never go
+-- back from one batch to the next, so it is the first by mark and batch_id.
+CREATE INDEX feed_batches_marca ON market.feed_batches (hasta, batch_id);
 
 -- The holds (§7.3.7): an open life keeps its feed from its desde on. Written only by
 -- feed_hold_open and feed_hold_close.
@@ -328,6 +347,116 @@ CREATE TRIGGER feed_coverage_respuesta
 
 CREATE UNIQUE INDEX feed_coverage_una_respuesta ON market.feed_coverage (interest_id)
     WHERE kind IN ('abierta', 'imposible');
+
+-- The check of a covered minute against its REST candle (F5E3C2-02, 10 to 12; 02 §7.3.13):
+-- one row a minute, only inserted and never pruned, a control table in the hot copy. It keeps
+-- the candle as it was, with no foreign key to its partition, which E4c-4b retires; its
+-- trigger reads the candle and the cut again, so what it says comes from the base.
+CREATE TABLE market.feed_rest_checks (
+    market text NOT NULL CHECK (market IN ('SPOT', 'FUTURES')),
+    symbol text NOT NULL,
+    minute timestamptz NOT NULL CHECK (date_trunc('minute', minute) = minute),
+    candle_recorded_at timestamptz NOT NULL,
+    candle_open numeric NOT NULL,
+    candle_high numeric NOT NULL,
+    candle_low numeric NOT NULL,
+    candle_close numeric NOT NULL,
+    candle_volume numeric NOT NULL CHECK (candle_volume >= 0),
+    corte_vela int8 NOT NULL REFERENCES market.feed_batches (batch_id),
+    corte_cobertura int8 NOT NULL REFERENCES market.feed_batches (batch_id),
+    corte_sha256 text NOT NULL CHECK (corte_sha256 ~ '^[0-9a-f]{64}$'),
+    trades int4 NOT NULL CHECK (trades >= 0),
+    feed_open numeric,
+    feed_high numeric,
+    feed_low numeric,
+    feed_close numeric,
+    feed_volume numeric NOT NULL CHECK (feed_volume >= 0),
+    resultado text NOT NULL CHECK (resultado IN ('compatible', 'discrepa')),
+    -- its reasons in this order, separated by commas; none when compatible
+    motivos text NOT NULL CHECK (motivos = '' OR motivos ~ (
+        '^(contradictoria|rest_sin_feed|feed_sin_rest|apertura|maximo|minimo|cierre|volumen)'
+        '(,(rest_sin_feed|feed_sin_rest|apertura|maximo|minimo|cierre|volumen))*$'
+    )),
+    conocido timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (market, symbol, minute),
+    CHECK ((resultado = 'compatible') = (motivos = '')),
+    CHECK ((trades = 0) = (feed_open IS NULL)),
+    CHECK (
+        (feed_open IS NULL) = (feed_high IS NULL)
+        AND (feed_open IS NULL) = (feed_low IS NULL)
+        AND (feed_open IS NULL) = (feed_close IS NULL)
+    )
+);
+CREATE TRIGGER feed_rest_checks_solo_insercion
+    BEFORE UPDATE OR DELETE ON market.feed_rest_checks
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER feed_rest_checks_sin_vaciado
+    BEFORE TRUNCATE ON market.feed_rest_checks
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+
+-- A check is of the REST candle of last of its minute, as the base holds it, and of the cut
+-- the base gives: the lowest batch whose mark is not before the candle's recorded_at, and the
+-- lowest batch with an abierta of the instrument from the minute or before that no cerrada
+-- ends before the minute does; the hash is that of the higher of the two.
+CREATE FUNCTION market.check_feed_rest_check() RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = market, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_candle market.candles%ROWTYPE;
+    v_vela int8;
+    v_cobertura int8;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: the feed runs only in READ COMMITTED';
+    END IF;
+    SELECT * INTO v_candle FROM market.candles c
+    WHERE c.series = 'last' AND c.market = NEW.market AND c.symbol = NEW.symbol
+      AND c.open_time = NEW.minute
+      AND c.state IN ('cerrada_rest', 'cerrada_cruzada', 'discrepante');
+    IF NOT FOUND
+        OR v_candle.recorded_at <> NEW.candle_recorded_at
+        OR v_candle.open <> NEW.candle_open OR v_candle.high <> NEW.candle_high
+        OR v_candle.low <> NEW.candle_low OR v_candle.close <> NEW.candle_close
+        OR v_candle.volume IS DISTINCT FROM NEW.candle_volume
+    THEN
+        RAISE EXCEPTION 'market: the check of % % % is not of its REST candle',
+            NEW.market, NEW.symbol, NEW.minute;
+    END IF;
+    -- the lowest batch_id with its mark not before the candle: the marks never go back, so
+    -- the first by mark and batch_id (feed_batches_marca)
+    SELECT b.batch_id INTO v_vela
+    FROM market.feed_batches b WHERE b.hasta >= v_candle.recorded_at
+    ORDER BY b.hasta, b.batch_id LIMIT 1;
+    SELECT min(a.batch_id) INTO v_cobertura
+    FROM market.feed_coverage a
+    WHERE a.kind = 'abierta' AND a.market = NEW.market AND a.symbol = NEW.symbol
+      AND a.desde <= NEW.minute
+      AND NOT EXISTS (
+          SELECT 1 FROM market.feed_coverage z
+          WHERE z.interest_id = a.interest_id AND z.kind = 'cerrada'
+            AND z.hasta < NEW.minute + interval '1 minute'
+      );
+    IF v_vela IS DISTINCT FROM NEW.corte_vela
+        OR v_cobertura IS DISTINCT FROM NEW.corte_cobertura
+        OR NOT EXISTS (
+            SELECT 1 FROM market.feed_batches b
+            WHERE b.batch_id = greatest(v_vela, v_cobertura) AND b.sha256 = NEW.corte_sha256
+        )
+    THEN
+        RAISE EXCEPTION 'market: the cut of the check of % % % is not that of the base',
+            NEW.market, NEW.symbol, NEW.minute;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER feed_rest_checks_contraste
+    BEFORE INSERT ON market.feed_rest_checks
+    FOR EACH ROW EXECUTE FUNCTION market.check_feed_rest_check();
 
 -- The row of a batch closes it: it follows the previous one without going back, its lost
 -- interval comes after the previous mark, it counts exactly the rows written for it, and
@@ -682,6 +811,7 @@ $$;
 REVOKE ALL ON FUNCTION market.check_feed_row() FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.check_feed_batch() FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.check_feed_coverage() FROM PUBLIC;
+REVOKE ALL ON FUNCTION market.check_feed_rest_check() FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.feed_prepare_partitions() FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.feed_drop_day(date) FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.feed_interest_set(text, text, text, text, bool) FROM PUBLIC;
@@ -693,7 +823,8 @@ REVOKE ALL ON FUNCTION market.feed_hold_close(uuid) FROM PUBLIC;
 -- svc-broker and svc-risk come with F5-E5 and F5-E6.
 GRANT SELECT, INSERT ON TABLE
     market.feed_batches, market.feed_trades, market.feed_marks, market.feed_books,
-    market.feed_proofs, market.feed_disconnections, market.feed_coverage
+    market.feed_proofs, market.feed_disconnections, market.feed_coverage,
+    market.feed_rest_checks
     TO kbot_ingest;
 GRANT SELECT ON TABLE market.feed_interest TO kbot_ingest;
 GRANT EXECUTE ON FUNCTION market.feed_prepare_partitions(), market.feed_drop_day(date)

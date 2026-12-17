@@ -215,6 +215,18 @@ MUTANTS = [
             ),
         ),
     ),
+    _m(
+        "R4 el alta no promete la profundidad de su instrumento",
+        "R4",
+        "            l50 = key in self._l50\n",
+        "            l50 = False\n",
+    ),
+    _m(
+        "R4 la promesa no pasa de una ejecución a la siguiente",
+        "R4",
+        "        self._prometen: set[int] = set(prometen)",
+        "        self._prometen: set[int] = set()",
+    ),
     # R5, the baja
     _m(
         "R5 la primera baja cierra con otra alta abierta",
@@ -288,6 +300,18 @@ MUTANTS = [
         "self._perdido = None",
     ),
     # F5E3C-01, what PostgreSQL can hold (R1); the head of a batch (R6)
+    _m(
+        "R1 los ceros a la izquierda",
+        "R1",
+        '_DIGITS = re.compile(r"0|[1-9][0-9]*")',
+        '_DIGITS = re.compile(r"[0-9]+")',
+    ),
+    _m(
+        "R1 la hora de una operación sin límite de cifras",
+        "R1",
+        '_TIME = re.compile(r"0|[1-9][0-9]{0,29}")',
+        '_TIME = re.compile(r"0|[1-9][0-9]*")',
+    ),
     _m(
         "R1 los dígitos con el $ de Python",
         "R1",
@@ -365,8 +389,8 @@ MUTANTS = [
     _m(
         "R2 la clave de un libro sin su profundidad",
         "R2",
-        '        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido)',
-        '        return ("libro", fila.market, fila.symbol, fila.recibido)',
+        '        return ("libro", fila.market, fila.symbol, fila.depth, fila.recibido, fila.orden)',
+        '        return ("libro", fila.market, fila.symbol, fila.recibido, fila.orden)',
     ),
     _m(
         "R2 una desconexión con el inicio de otra",

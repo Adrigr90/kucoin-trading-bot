@@ -44,6 +44,7 @@ from tests.unit.ingest.alimento_comun import (
     ETH,
     OUT,
     T0,
+    UNIVERSO,
     XBT,
     alta,
     at,
@@ -147,6 +148,12 @@ def test_r1_a_row_the_base_would_refuse_never_enters() -> None:
     refused(lambda: Operacion(*BTC, "1.5", "1", "1", "1", "buy", at(0)))
     refused(lambda: Operacion("MARGIN", "BTC-USDT", "1", "1", "1", "1", "buy", at(0)))
     refused(lambda: Mark(XBT[1], "x", "1", at(0)))
+    # one text per number (F5E3C2-15), and a trade's time a number for adelantada (14)
+    refused(lambda: Operacion(*BTC, "1", "09", "1", "1", "buy", at(0)))
+    refused(lambda: Operacion(*BTC, "01", "9", "1", "1", "buy", at(0)))
+    refused(lambda: Mark(XBT[1], "01", "1", at(0)))
+    refused(lambda: Operacion(*BTC, "1" * 31, "9", "1", "1", "buy", at(0)))
+    assert Operacion(*BTC, "1" * 30, "0", "1", "1", "buy", at(0)).sequence == "0", "R1 | limits"
     refused(lambda: Libro(*BTC, 1, at(0), False, reason="secuencia"))
     refused(lambda: Libro(*BTC, 5, at(0), True, -1, at(0), (), ()))
     refused(lambda: Libro(*BTC, 5, at(0), True, 1, at(0), None, ()))
@@ -365,7 +372,7 @@ def test_r4_the_alta_opens_at_the_oldest_row_of_its_ring_and_brings_it() -> None
     f.interes([alta(1, BTC, 199)], [])
     lote = written(f, "R4")
     assert lote.hasta == at(200), "R4 | the mark"
-    answer = Respuesta(1, *BTC, "abierta", desde=at(80.5))  # the first at 80 s or later
+    answer = Respuesta(1, *BTC, "abierta", desde=at(80.5), l50=False)  # the first at 80 s or later
     assert lote.cobertura == (answer,), f"R4 | {lote.cobertura}"
     got = [b.recibido for b in lote.libros]
     assert got == [at(s + 0.5) for s in range(80, 200, 10)], f"R4 | the ring {got}"
@@ -406,7 +413,7 @@ def test_r4_impossible_when_stopped_or_without_data_and_one_answer_each() -> Non
         Respuesta(1, *BTC, "imposible", cause="grabador_parado"),
         Respuesta(2, *OUT, "imposible", cause="sin_datos_validos"),
         Respuesta(3, *ETH, "imposible", cause="sin_datos_validos"),
-        Respuesta(4, *BTC, "abierta", desde=at(0.5)),
+        Respuesta(4, *BTC, "abierta", desde=at(0.5), l50=False),
     ), f"R4 | {lote.cobertura}"
     f.interes([alta(4, BTC, 0.5)], [])
     both(f, 2)
@@ -434,9 +441,39 @@ def test_r4_a_second_alta_of_a_covered_instrument_keeps_its_desde() -> None:
     both(f, 2)
     f.interes([alta(2, BTC, 1.5)], [])
     lote = written(f, "R4")
-    answer = Respuesta(2, *BTC, "abierta", desde=at(0.5))
+    answer = Respuesta(2, *BTC, "abierta", desde=at(0.5), l50=False)
     assert lote.cobertura == (answer,), f"R4 | {lote.cobertura}"
     assert lote.libros == (book(BTC, 1.5),), f"R4 | written again {lote.libros}"
+
+
+def test_r4_an_abierta_promises_the_depth_50_its_instrument_has_when_it_opens() -> None:
+    f = feed()
+    f.universo(UNIVERSO, l50=[BTC])
+    f.recibir(book(BTC, 0.5))
+    both(f, 1)
+    f.interes([alta(1, BTC, 0.5)], [])
+    lote = written(f, "R4")
+    answer = Respuesta(1, *BTC, "abierta", desde=at(0.5), l50=True)
+    assert lote.cobertura == (answer,), f"R4 | {lote.cobertura}"
+    assert f.prometidas == {BTC}, f"R4 | {f.prometidas}"
+    f.universo(UNIVERSO)  # without depth 50 now: a second alta does not promise it
+    f.recibir(book(BTC, 1.5))
+    both(f, 2)
+    f.interes([alta(2, BTC, 1.5)], [1])
+    lote = written(f, "R4")
+    answers = [(r.interest_id, r.kind, r.l50) for r in lote.cobertura]
+    assert answers == [(2, "abierta", False), (1, "cerrada", None)], f"R4 | {answers}"
+    assert f.prometidas == frozenset(), f"R4 | the promise of a closed alta {f.prometidas}"
+    before = [alta(1, BTC, -60), alta(2, BTC, -50)]
+    g = Alimento(
+        T0, ultimo_lote=7, marca=at(-30), respondidas=[1, 2], abiertas=before, prometen=[1]
+    )
+    g.universo(UNIVERSO)
+    assert g.prometidas == {BTC}, f"R4 | the promise of a run before {g.prometidas}"
+    both(g, 1)
+    g.interes([], [1])
+    written(g, "R4")
+    assert g.prometidas == frozenset(), f"R4 | the promise of a closed alta {g.prometidas}"
 
 
 # -- R5 ----------------------------------------------------------------------------------------

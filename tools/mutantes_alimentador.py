@@ -133,6 +133,12 @@ MUTANTS = [
         "default=None)",
         "        last = self._lectura",
     ),
+    _s(
+        "R9 el estado da la hora del suceso y no la lectura",
+        "R9",
+        "            self.alimentador.estado(market, state, at, detail, told)",
+        "            self.alimentador.estado(market, state, at, detail, max(told, at))",
+    ),
     _a(
         "R9 una frontera anterior a la anterior pasa",
         "R9",

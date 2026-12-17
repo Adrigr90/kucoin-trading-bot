@@ -681,8 +681,9 @@ class Recorder:
     def _on_state(self, market: str, state: str, at: datetime, detail: str) -> None:
         self._require_core().on_state(market, state, at, detail)
         if self.alimentador is not None:
+            # the reading of this callback as read: R9 sees it before anything bounds it
             told = self._clock.now() if self._clock is not None else at
-            self.alimentador.estado(market, state, at, detail, max(told, at))
+            self.alimentador.estado(market, state, at, detail, told)
 
     def _on_control(self, market: str, at: datetime) -> None:
         self._require_core().on_alive(market, at)

@@ -1090,3 +1090,45 @@ def test_r10_a_run_starts_recording_a_covered_instrument_out_of_the_universe(
     later_core = later.core
     assert later_core is not None
     assert ("SPOT", "BTC-USDT") not in later._universe_keys, "R10 | it is not of the universe"
+
+
+def test_r9_the_recorder_gives_each_reading_of_its_streams_as_read(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    from kbot.ingest.alimentador import RelojAtrasado
+
+    recorder, _, _ = setup
+    reading = [START]
+
+    class Clock:
+        def now(self) -> datetime:
+            return reading[0]
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        feed = recorder.alimentador
+        assert feed is not None
+        t = START + timedelta(seconds=3)
+        recorder._clock = Clock()  # type: ignore[assignment]
+        reading[0] = t
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        # a step that read its now before the event loop gave what came meanwhile
+        late = t + timedelta(seconds=0.6)
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", late), late)
+        recorder._on_control("FUTURES", late)
+        try:
+            feed.frontera(t + timedelta(seconds=0.5))
+        except RelojAtrasado as exc:
+            raise AssertionError(f"R9 | a step's reading taken before: {exc}") from exc
+        # a reading inside a callback, before the streams' last: the clock went back
+        back = t + timedelta(seconds=0.55)
+        reading[0] = back
+        with rechaza("R9", RelojAtrasado):  # never hidden behind the time of its event
+            recorder._on_state("FUTURES", "disconnected", late, "ConnectionClosedError: x")
+        with rechaza("R9", RelojAtrasado):
+            recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", back), back)
+        with rechaza("R9", RelojAtrasado):
+            recorder._on_control("SPOT", back)
+
+    run(scenario())

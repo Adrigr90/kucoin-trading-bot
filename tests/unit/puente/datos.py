@@ -47,8 +47,8 @@ class Params:
 class Prueba(Ficha):
     family = "tendencia"
 
-    def __init__(self, target: float | None = None, holds: bool = True) -> None:
-        super().__init__(Params())
+    def __init__(self, target: float | None = None, holds: bool = True, **params) -> None:
+        super().__init__(Params(**params))
         self._target, self._holds = target, holds
 
     def indicators(self):
@@ -75,13 +75,17 @@ class Prueba(Ficha):
 
 
 def senal(
-    d: int = 1, family: str = "tendencia", written: datetime | None = None, level: float = 100.0
+    d: int = 1,
+    family: str = "tendencia",
+    written: datetime | None = None,
+    level: float = 100.0,
+    timeframe: str = "5m",
 ) -> Signal:
     return Signal(
         family,
         MARKET,
         SYMBOL,
-        "5m",
+        timeframe,
         T0,
         d,
         written or at(5, 20),

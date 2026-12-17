@@ -9,8 +9,6 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal as D
 
-import pytest
-
 from kbot.puente.gestion import Vida, canonica, gestionar, inicio
 from kbot.puente.senales import PuenteError, SenalLeida, Version
 from kbot.strategies.rules import Check, Trail
@@ -165,8 +163,20 @@ def test_a_closed_position_is_not_managed() -> None:
 
 def test_a_candle_or_a_state_beyond_the_cut_is_refused() -> None:
     e = at(16, 30)
-    rows, states = [fila(m, "100") for m in range(17)], estados(17)
-    with pytest.raises(PuenteError):
-        gestionar(
-            vida(), Gestora(), D("1"), D("90"), rows, states, OBS, e, e, e - timedelta(seconds=15)
-        )
+    for rows, states in ((range(17), 16), (range(16), 17)):
+        try:
+            gestionar(
+                vida(),
+                Gestora(),
+                D("1"),
+                D("90"),
+                [fila(m, "100") for m in rows],
+                estados(states),
+                OBS,
+                e,
+                e,
+                e - timedelta(seconds=15),
+            )
+        except PuenteError:
+            continue
+        raise AssertionError(f"P6 | {len(rows)} rows, {states} states: beyond the cut, refused")

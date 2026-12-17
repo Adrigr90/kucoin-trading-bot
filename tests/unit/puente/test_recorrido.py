@@ -53,6 +53,18 @@ def test_a_discrepant_minute_expires_at_its_state() -> None:
     assert r.decision.at == at(7, 3), "P2 | at its state"
 
 
+def test_a_candle_with_two_bad_minutes_expires_at_the_first_one_known() -> None:
+    """15m signal, 5m execution: the first trigger candle, 12:15, lacks 12:16 and 12:18."""
+    rows = [fila(m, "99") for m in range(20) if m not in (16, 18)]
+    states = [*estados(16), estado(16, "ausencia_no_verificable"), estado(17)]
+    states += [estado(18, "ausencia_no_verificable"), estado(19)]
+    ficha = Prueba(context="1h", signal="15m", execution="5m", trigger_candles=3)
+    signal = senal(written=at(15, 20), timeframe="15m")
+    r = walk(rows, states, corte=at(21), ficha=ficha, signal=signal)
+    assert r.decision is not None and r.decision.outcome is Outcome.UNUSABLE, "P2 | it expires"
+    assert r.decision.at == at(17, 3), "P2 | at the first bad minute known, not at the last"
+
+
 def test_without_a_trigger_it_ends_only_when_its_k_candles_are_resolved() -> None:
     four = walk(closes("99", "99", "99", "99"), estados(9))
     assert four.decision is None, "P2 | four of five: still pending"

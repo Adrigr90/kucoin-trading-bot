@@ -136,6 +136,7 @@ class Recorder:
         self.alimentador: Alimentador | None = None  # the feed of the simulator (F5-E3c)
         self._feed_failures = 0  # steps in a row whose batch was not written
         self._monotonic: Callable[[], float] = time.monotonic
+        self._universe_keys: set[tuple[str, str]] = set()  # of the universe in force
         self._feed_clear_at = 0.0  # monotonic: when the feed last held nothing older unwritten
         self._clock: Clock | None = None  # set by run(); None in step-driven tests
 
@@ -155,13 +156,17 @@ class Recorder:
         if not entries:
             entries = self._evaluate(listings, evaluated_at=now)
             await self._db(self.sink.write_universe, entries)
-        specs = await self._reference(entries, listings, now)
+        # The feed's start first: an instrument with an alta open stays recorded also out of
+        # the universe (F5E3C2-01).
+        start = await self._db(self.sink.feed_start)
+        self._universe_keys = {(e.market, e.symbol) for e in entries if e.in_universe}
+        needed = frozenset((a.market, a.symbol) for a in start.abiertas)
+        specs = await self._reference(entries, listings, now, needed)
         resume = await self._db(self.sink.resume_points, specs)
         gap_starts = await self._db(self.sink.stop_gap_starts, resume)
         core = RecorderCore(specs, started_at=now, resume=resume, gap_starts=gap_starts)
         self.core = core
         # The feed starts at the next whole second, after what the runs before wrote (§7.3.13).
-        start = await self._db(self.sink.feed_start)
         self.alimentador = Alimentador(
             Alimento(
                 floor_to(now, SECOND) + SECOND,
@@ -245,7 +250,8 @@ class Recorder:
         tomorrow = self._tomorrow
         if tomorrow is not None and tomorrow[0] <= midnight:
             if tomorrow[0] == midnight:
-                changed = core.apply_universe(tomorrow[1], midnight)
+                self._universe_keys = {(s.market, s.symbol) for s in tomorrow[1]}
+                changed = core.apply_universe(self._with_needed(tomorrow[1]), midnight)
                 self._feed_universe()
                 self.restart_streams = self.restart_streams or changed
                 log.info("universe_switched", at=midnight.isoformat(), changed=changed)
@@ -468,10 +474,15 @@ class Recorder:
         entries: list[UniverseEntry],
         listings: Mapping[str, tuple[list[Any], list[Any]]],
         now: datetime,
+        needed: frozenset[tuple[str, str]] = frozenset(),
     ) -> list[InstrumentSpec]:
-        """Store the reference data of the members and return their specs. A member whose
-        data does not match its contract is left out (fail closed) and logged."""
-        members = [e for e in entries if e.in_universe]
+        """Store the reference data of the members, and of the instruments ``needed`` by the
+        feed out of the universe, and return their specs. One whose data does not match its
+        contract is left out (fail closed) and logged."""
+        members = [e for e in entries if e.in_universe or (e.market, e.symbol) in needed]
+        evaluated = {(e.market, e.symbol) for e in entries}
+        for market, symbol in sorted(needed - evaluated):
+            log.warning("feed_instrument_without_evaluation", market=market, symbol=symbol)
         rows: dict[tuple[str, str], InstrumentRow] = {}
         for market in MARKETS:
             for raw in listings[market][0]:
@@ -490,19 +501,21 @@ class Recorder:
             {s: i for s, i in index_of.items() if isinstance(s, str) and isinstance(i, str)}
         )
         specs: list[InstrumentSpec] = []
-        for entry in members:
-            row = rows.get((entry.market, entry.symbol))
-            index_symbol = index_of.get(entry.symbol) if entry.market == "FUTURES" else None
-            if row is None or (entry.market == "FUTURES" and not isinstance(index_symbol, str)):
-                log.warning("member_without_reference", market=entry.market, symbol=entry.symbol)
+        wanted = [(e.market, e.symbol, e.l50_candidate) for e in members]
+        wanted += [(m, s, False) for m, s in sorted(needed - evaluated)]
+        for market, symbol, l50 in wanted:
+            row = rows.get((market, symbol))
+            index_symbol = index_of.get(symbol) if market == "FUTURES" else None
+            if row is None or (market == "FUTURES" and not isinstance(index_symbol, str)):
+                log.warning("member_without_reference", market=market, symbol=symbol)
                 continue
             specs.append(
                 InstrumentSpec(
-                    market=entry.market,
-                    symbol=entry.symbol,
+                    market=market,
+                    symbol=symbol,
                     tick_size=row.tick_size,
                     multiplier=row.multiplier,
-                    l50=entry.l50_candidate,
+                    l50=l50,
                     index_symbol=index_symbol,
                 )
             )
@@ -567,7 +580,8 @@ class Recorder:
         entries = self._evaluate(listings, evaluated_at=now)
         await self._db(self.sink.write_universe, entries)
         specs = await self._reference(entries, listings, now)
-        changed = self._require_core().apply_universe(specs, now)
+        self._universe_keys = {(s.market, s.symbol) for s in specs}
+        changed = self._require_core().apply_universe(self._with_needed(specs), now)
         self._feed_universe()
         self.restart_streams = self.restart_streams or changed
         log.info("universe_switched", at=now.isoformat(), changed=changed)
@@ -607,6 +621,38 @@ class Recorder:
             return
         self._feed_failures = 0
         self._feed_clear_at = self._monotonic()
+        self._release_unneeded(now)
+
+    def _with_needed(self, specs: list[InstrumentSpec]) -> list[InstrumentSpec]:
+        """The universe's ``specs``, and those of the instruments the feed covers out of it:
+        their recording, subscriptions included, goes on until their last baja
+        (F5E3C2-01)."""
+        if self.alimentador is None:
+            return specs
+        needed = self.alimentador.feed.cubiertos
+        have = {(s.market, s.symbol) for s in specs}
+        kept = [
+            s
+            for s in self._require_core().specs
+            if (s.market, s.symbol) in needed and (s.market, s.symbol) not in have
+        ]
+        return [*specs, *kept]
+
+    def _release_unneeded(self, now: datetime) -> None:
+        """After its last baja is written, an instrument out of the universe stops being
+        recorded, and the subscriptions are renewed."""
+        if self.alimentador is None:
+            return
+        core = self._require_core()
+        keep = self._universe_keys | self.alimentador.feed.cubiertos
+        specs = core.specs
+        if all((s.market, s.symbol) in keep for s in specs):
+            return
+        released = [(s.market, s.symbol) for s in specs if (s.market, s.symbol) not in keep]
+        changed = core.apply_universe([s for s in specs if (s.market, s.symbol) in keep], now)
+        self._feed_universe()
+        self.restart_streams = self.restart_streams or changed
+        log.info("feed_instruments_released", instruments=released, at=now.isoformat())
 
     def _feed_guard(self) -> None:
         """What the feed holds unwritten never passes ``FEED_MAX_HELD_SECONDS`` since it last

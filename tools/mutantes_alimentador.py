@@ -258,6 +258,31 @@ MUTANTS = [
         "        self._feed_failures = 0\n        self._feed_clear_at = self._monotonic()",
         "        self._feed_failures = 0",
     ),
+    _s(
+        "R10 al salir del universo se deja de grabar lo cubierto",
+        "R10",
+        "        if self.alimentador is None:\n            return specs\n        needed",
+        "        if True:\n            return specs\n        needed",
+    ),
+    _s(
+        "R10 al arrancar no se graba lo cubierto fuera del universo",
+        "R10",
+        "        specs = await self._reference(entries, listings, now, needed)",
+        "        specs = await self._reference(entries, listings, now)",
+    ),
+    _s(
+        "R10 lo cubierto fuera del universo no se suelta tras su última baja",
+        "R10",
+        "        self._release_unneeded(now)\n",
+        "        pass\n",
+    ),
+    _s(
+        "R10 al soltarlo no se renuevan las suscripciones",
+        "R10",
+        "        self.restart_streams = self.restart_streams or changed\n"
+        '        log.info("feed_instruments_released"',
+        '        log.info("feed_instruments_released"',
+    ),
 ]
 
 

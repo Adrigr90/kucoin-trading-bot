@@ -465,6 +465,12 @@ class Alimento:
         self._sin_sellar.append(fila)
 
     @property
+    def cubiertos(self) -> frozenset[tuple[str, str]]:
+        """The instruments it covers now, each with an alta open (§7.3.3): the recorder keeps
+        recording them also out of the universe, until their last baja."""
+        return frozenset(self._cubiertos)
+
+    @property
     def retenidas(self) -> int:
         """The rows it holds to write (§7.3.8): not sealed yet, selected for the next batch,
         and those of the batch not confirmed. The ring is bounded by its time (``ANILLO``)."""

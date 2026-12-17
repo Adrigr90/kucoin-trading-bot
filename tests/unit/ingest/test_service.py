@@ -1002,3 +1002,80 @@ def test_r10_the_next_run_writes_the_interval_lost(
     assert first_again.previous == written.batch_id, f"R10 | {first_again.previous}"
     lost = (written.hasta, START + timedelta(seconds=21))
     assert first_again.lost == lost, f"R10 | the interval lost {first_again.lost}"
+
+
+def _subscribed(recorder: Recorder, symbol: str) -> bool:
+    core = recorder.core
+    assert core is not None
+    return any(s.symbol == symbol for m in ("SPOT", "FUTURES") for s in core.subscriptions(m))
+
+
+def test_r10_a_covered_instrument_stays_recorded_out_of_the_universe_until_its_last_baja(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    from kbot.ingest.alimento import Alta
+
+    recorder, sink, _ = setup
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t + timedelta(seconds=0.1))
+        sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
+        sink.feed_altas.append(Alta(2, "SPOT", "ETH-USDT", t + timedelta(seconds=0.5)))
+        await beat(recorder, t + timedelta(seconds=1))
+        answers = {(r.interest_id, r.kind) for b in sink.feed_batches for r in b.cobertura}
+        assert answers == {(1, "abierta"), (2, "imposible")}, f"R10 | {answers}"
+        assert not _subscribed(recorder, "ETH-USDT"), "R10 | an alta out of the universe"
+        core = recorder.core
+        assert core is not None
+        # BTC leaves the universe (at a midnight) with its alta open: still recorded
+        recorder._tomorrow = (
+            t + timedelta(seconds=1.5),
+            [s for s in core.specs if s.symbol != "BTC-USDT"],
+        )
+        recorder._switch_day(t + timedelta(seconds=1.5))
+        assert _subscribed(recorder, "BTC-USDT"), "R10 | a covered instrument lost its streams"
+        recorder.restart_streams = False
+        await beat(recorder, t + timedelta(seconds=2))
+        assert _subscribed(recorder, "BTC-USDT"), "R10 | released with its alta open"
+        sink.feed_bajas.append(1)  # its last baja
+        await beat(recorder, t + timedelta(seconds=3))
+        closed = {(r.interest_id, r.kind) for b in sink.feed_batches for r in b.cobertura}
+        assert (1, "cerrada") in closed, f"R10 | {closed}"
+        assert not _subscribed(recorder, "BTC-USDT"), "R10 | recorded after its last baja"
+        assert recorder.restart_streams, "R10 | the subscriptions were not renewed"
+
+    run(scenario())
+
+
+def test_r10_a_run_starts_recording_a_covered_instrument_out_of_the_universe(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    from dataclasses import replace
+
+    from kbot.ingest.alimento import Alta
+
+    recorder, sink, _ = setup
+
+    async def first() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t + timedelta(seconds=0.1))
+        sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
+        await beat(recorder, t + timedelta(seconds=1))
+
+    run(first())
+    sink.universe = [
+        replace(e, in_universe=False) if e.symbol == "BTC-USDT" else e for e in sink.universe
+    ]
+    later = Recorder(sink, rest=recorder._rest)
+    run(later.startup(START + timedelta(seconds=30)))
+    assert _subscribed(later, "BTC-USDT"), "R10 | a covered instrument not recorded at the start"
+    later_core = later.core
+    assert later_core is not None
+    assert ("SPOT", "BTC-USDT") not in later._universe_keys, "R10 | it is not of the universe"

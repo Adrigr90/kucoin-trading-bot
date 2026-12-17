@@ -289,6 +289,49 @@ def test_a_day_is_sealed_only_72_hours_after_its_end_and_once_closed(
         archive.execute("SELECT market.seal_day(%s)", (open_day,))
 
 
+def test_a_day_recorded_out_of_the_universe_closes_whole_and_is_sealed(
+    connect: Connect, partitions: Partitions, admin: psycopg.Connection
+) -> None:
+    """F5E3C2-09: an instrument recorded out of the universe (one the feed kept) is of the
+    instruments the recorder closes, the same ones market.seal_day checks: closed, its day
+    has its 1440 minutes, and it is sealed and archived with its rows."""
+    day = date(2020, 4, 21)
+    partitions(day, day)
+    start, held = midnight(day), "HELD-USDT"
+    end = start + timedelta(days=1)
+    with connect("kbot_ingest") as ingest:
+        ingest.execute(
+            "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+            " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+            " VALUES ('SPOT', %s, 'trade', %s, 'S1', 1, 0, 0, 0)",
+            (held, start + timedelta(hours=12)),
+        )
+        found = store.traded_instruments(ingest, start, end)
+        next_day = store.traded_instruments(ingest, end, end + timedelta(days=1))
+    assert ("SPOT", held) in found, f"F5E3C2-09 | {found}"
+    assert ("SPOT", held) not in next_day, f"F5E3C2-09 | {next_day}"
+    with (
+        connect("kbot_archive") as archive,
+        pytest.raises(errors.RaiseException, match="not closed"),
+    ):
+        archive.execute("SELECT market.seal_day(%s)", (day,))
+    with connect("kbot_ingest") as ingest:
+        store.close_day(ingest, "SPOT", held, start)
+    statuses = admin.execute(
+        "SELECT count(*) FROM market.minute_status"
+        " WHERE symbol = %s AND minute_start >= %s AND minute_start < %s",
+        (held, start, end),
+    ).fetchone()
+    assert statuses == (1440,), f"F5E3C2-09 | {statuses}"
+    generation = archive_day(connect, day)
+    exported = admin.execute(
+        "SELECT row_count FROM market.archive_files"
+        " WHERE generation_id = %s AND table_name = 'minute_status'",
+        (generation,),
+    ).fetchone()
+    assert exported is not None and exported[0] >= 1440, f"F5E3C2-09 | {exported}"
+
+
 def test_retire_drops_an_archived_old_day_once(
     connect: Connect, partitions: Partitions, admin: psycopg.Connection
 ) -> None:

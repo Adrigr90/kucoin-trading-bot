@@ -34,6 +34,7 @@ class Inicio:
     marca: datetime | None
     abiertas: tuple[Alta, ...]
     desconexiones: tuple[Desconexion, ...]
+    prometen: frozenset[int] = frozenset()  # the abiertas that promise depth 50
 
 
 def leer_inicio(conn: psycopg.Connection) -> Inicio:
@@ -44,7 +45,7 @@ def leer_inicio(conn: psycopg.Connection) -> Inicio:
             "SELECT batch_id, hasta FROM market.feed_batches ORDER BY batch_id DESC LIMIT 1"
         ).fetchone()
         abiertas = conn.execute(
-            "SELECT i.interest_id, i.market, i.symbol, i.recorded_at"
+            "SELECT i.interest_id, i.market, i.symbol, i.recorded_at, c.l50"
             " FROM market.feed_interest i"
             " JOIN market.feed_coverage c ON c.interest_id = i.interest_id AND c.kind = 'abierta'"
             " WHERE NOT EXISTS (SELECT 1 FROM market.feed_coverage z"
@@ -58,9 +59,26 @@ def leer_inicio(conn: psycopg.Connection) -> Inicio:
     return Inicio(
         ultimo_lote=last[0] if last else 0,
         marca=last[1] if last else None,
-        abiertas=tuple(Alta(*row) for row in abiertas),
+        abiertas=tuple(Alta(*row[:4]) for row in abiertas),
         desconexiones=tuple(Desconexion(*row) for row in desconexiones),
+        prometen=frozenset(row[0] for row in abiertas if row[4]),
     )
+
+
+def prometidas(conn: psycopg.Connection, momento: datetime) -> set[tuple[str, str]]:
+    """The instruments with a coverage open at ``momento`` that promises depth 50: its
+    abierta in a batch before it, and no cerrada in a batch before it (F5E3C2-01). A
+    midnight's own batches are written after the switch of the day, so they do not count."""
+    rows = conn.execute(
+        "SELECT DISTINCT c.market, c.symbol FROM market.feed_coverage c"
+        " JOIN market.feed_batches b ON b.batch_id = c.batch_id"
+        " WHERE c.kind = 'abierta' AND c.l50 AND b.hasta < %s"
+        " AND NOT EXISTS (SELECT 1 FROM market.feed_coverage z"
+        " JOIN market.feed_batches y ON y.batch_id = z.batch_id"
+        " WHERE z.interest_id = c.interest_id AND z.kind = 'cerrada' AND y.hasta < %s)",
+        (momento, momento),
+    ).fetchall()
+    return {(row[0], row[1]) for row in rows}
 
 
 def leer_interes(conn: psycopg.Connection) -> tuple[list[Alta], list[int]]:
@@ -181,9 +199,9 @@ def _rows(conn: psycopg.Connection, lote: Lote) -> None:
         )
         cur.executemany(
             "INSERT INTO market.feed_coverage (batch_id, market, symbol, kind, interest_id,"
-            " desde, hasta, cause) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            " desde, hasta, cause, l50) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
-                (b, r.market, r.symbol, r.kind, r.interest_id, r.desde, r.hasta, r.cause)
+                (b, r.market, r.symbol, r.kind, r.interest_id, r.desde, r.hasta, r.cause, r.l50)
                 for r in lote.cobertura
             ],
         )

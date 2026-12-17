@@ -1106,6 +1106,104 @@ def test_r10_a_day_closes_also_what_was_recorded_out_of_the_universe(
     assert ("SPOT", "BTC-USDT", DAY) in sink.closed_days, f"R10 | closed {sink.closed_days}"
 
 
+def _evaluation(sink: MemorySink, at: datetime, member: bool, l50: bool) -> None:
+    """A new evaluation of the universe at ``at``, with BTC-USDT as said and the rest as
+    the latest one."""
+    from dataclasses import replace
+
+    latest = max(e.evaluated_at for e in sink.universe)
+    sink.universe += [
+        replace(e, evaluated_at=at, in_universe=member, l50_candidate=l50)
+        if e.symbol == "BTC-USDT"
+        else replace(e, evaluated_at=at)
+        for e in sink.universe
+        if e.evaluated_at == latest
+    ]
+
+
+def _l50(recorder: Recorder, symbol: str) -> bool:
+    core = recorder.core
+    assert core is not None
+    return next(s.l50 for s in core.specs if s.symbol == symbol)
+
+
+def _covered_btc(sink: MemorySink, recorder: Recorder, l50: bool) -> Recorder:
+    """A run where BTC-USDT is a member with depth 50 as said, and an alta of it answered
+    abierta and written."""
+    from kbot.ingest.alimento import Alta
+
+    run(recorder.startup(START))
+    _evaluation(sink, START + timedelta(milliseconds=1), member=True, l50=l50)  # the latest
+    covered = Recorder(sink, rest=recorder._rest)
+
+    async def scenario() -> None:
+        await covered.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            covered._on_state(market, "connected", t, "wss://...")
+        covered._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t + timedelta(seconds=0.1))
+        sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
+        await beat(covered, t + timedelta(seconds=1))
+
+    run(scenario())
+    answers = [(r.kind, r.l50) for b in sink.feed_batches for r in b.cobertura]
+    assert answers == [("abierta", l50)], f"R10 | {answers}"
+    return covered
+
+
+def test_r10_a_coverage_keeps_after_any_stop_the_depth_50_it_promised(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    recorder, sink, _ = setup
+    covered = _covered_btc(sink, recorder, l50=True)
+    core = covered.core
+    assert core is not None
+    btc = "BTC-USDT"
+    covered._tomorrow = (
+        MIDNIGHT,
+        [replace_l50(s, False) if s.symbol == btc else s for s in core.specs],
+    )
+    covered._switch_day(MIDNIGHT)
+    assert _l50(covered, btc), "R10 | a midnight lost the depth 50 its coverage promised"
+    # three days stopped; the evaluation of the day has it out, without depth 50
+    day = MIDNIGHT + timedelta(days=2)
+    _evaluation(sink, day + timedelta(seconds=1), member=False, l50=False)
+    later = Recorder(sink, rest=recorder._rest)
+    run(later.startup(day + timedelta(hours=1)))
+    assert _subscribed(later, "BTC-USDT"), "R10 | a covered instrument not recorded"
+    assert _l50(later, "BTC-USDT"), "R10 | the depth 50 its coverage promised is lost"
+
+
+def test_r10_depth_50_gained_as_a_member_after_the_coverage_goes_when_it_leaves(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    recorder, sink, _ = setup
+    covered = _covered_btc(sink, recorder, l50=False)
+    core = covered.core
+    assert core is not None
+    btc = "BTC-USDT"
+    covered._tomorrow = (MIDNIGHT, [replace_l50(s, s.symbol == btc or s.l50) for s in core.specs])
+    covered._switch_day(MIDNIGHT)
+    assert _l50(covered, btc), "R10 | a member without the depth 50 of its evaluation"
+    second = MIDNIGHT + timedelta(days=1)
+    covered._tomorrow = (second, [s for s in core.specs if s.symbol != btc])
+    covered._switch_day(second)
+    assert _subscribed(covered, btc), "R10 | a covered instrument let go"
+    assert not _l50(covered, btc), "R10 | depth 50 its coverage did not promise"
+    # a run of that day rebuilds the same channels from the base
+    _evaluation(sink, second + timedelta(seconds=1), member=False, l50=False)
+    later = Recorder(sink, rest=recorder._rest)
+    run(later.startup(second + timedelta(hours=1)))
+    assert _subscribed(later, btc), "R10 | a covered instrument not recorded at the start"
+    assert not _l50(later, btc), "R10 | a run gives depth 50 its coverage did not promise"
+
+
+def replace_l50(spec: object, l50: bool) -> object:
+    from dataclasses import replace
+
+    return replace(spec, l50=l50)  # type: ignore[type-var]
+
+
 def test_r10_a_run_starts_recording_a_covered_instrument_out_of_the_universe(
     setup: tuple[Recorder, MemorySink, FakeKucoin],
 ) -> None:

@@ -215,6 +215,18 @@ MUTANTS = [
             ),
         ),
     ),
+    _m(
+        "R4 el alta no promete la profundidad de su instrumento",
+        "R4",
+        "            l50 = key in self._l50\n",
+        "            l50 = False\n",
+    ),
+    _m(
+        "R4 la promesa no pasa de una ejecución a la siguiente",
+        "R4",
+        "        self._prometen: set[int] = set(prometen)",
+        "        self._prometen: set[int] = set()",
+    ),
     # R5, the baja
     _m(
         "R5 la primera baja cierra con otra alta abierta",

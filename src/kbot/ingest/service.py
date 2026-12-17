@@ -37,7 +37,7 @@ from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -170,6 +170,10 @@ class Recorder:
             frozenset(traded) - self._universe_keys
         )
         specs = await self._reference(entries, listings, now, needed)
+        # Depth 50 also where a coverage open when the day began promised it (F5E3C2-01):
+        # the same channels as the run that switched the day at that midnight.
+        promised = await self._db(self.sink.promised_l50, day)
+        specs = [replace(s, l50=s.l50 or (s.market, s.symbol) in promised) for s in specs]
         resume = await self._db(self.sink.resume_points, specs)
         gap_starts = await self._db(self.sink.stop_gap_starts, resume)
         core = RecorderCore(specs, started_at=now, resume=resume, gap_starts=gap_starts)
@@ -182,6 +186,7 @@ class Recorder:
                 marca=start.marca,
                 abiertas=start.abiertas,
                 desconexiones=start.desconexiones,
+                prometen=start.prometen,
             )
         )
         self._feed_universe()
@@ -639,20 +644,23 @@ class Recorder:
         self._feed_failures = 0
 
     def _with_needed(self, specs: list[InstrumentSpec]) -> list[InstrumentSpec]:
-        """The universe's ``specs``, and those of the instruments the feed covers out of it,
-        with their subscriptions (F5E3C2-01). An instrument out of the universe is let go
-        only at a switch of the universe where nothing covers it, at midnight: its day is
-        whole (F5E3C2-09)."""
+        """The universe's ``specs``, and those of the instruments the feed covers out of it
+        (F5E3C2-01). An instrument out of the universe is let go only at a switch of the
+        universe where nothing covers it, at midnight: its day is whole (F5E3C2-09). Each
+        has depth 50 if its evaluation gives it, or if an alta open promised it: what a
+        coverage promised, and nothing more, the same after a restart."""
         if self.alimentador is None:
             return specs
-        needed = self.alimentador.feed.cubiertos
+        feed = self.alimentador.feed
+        needed, promised = feed.cubiertos, feed.prometidas
         have = {(s.market, s.symbol) for s in specs}
         kept = [
             s
             for s in self._require_core().specs
             if (s.market, s.symbol) in needed and (s.market, s.symbol) not in have
         ]
-        return [*specs, *kept]
+        out = [replace(s, l50=False) for s in kept]  # out of the universe: no evaluation
+        return [replace(s, l50=s.l50 or (s.market, s.symbol) in promised) for s in [*specs, *out]]
 
     def _feed_guard(self) -> None:
         """The oldest row the feed holds unwritten is never older than
@@ -685,7 +693,10 @@ class Recorder:
     def _feed_universe(self) -> None:
         if self.alimentador is not None:
             specs = self._require_core().specs
-            self.alimentador.feed.universo((s.market, s.symbol) for s in specs)
+            self.alimentador.feed.universo(
+                ((s.market, s.symbol) for s in specs),
+                l50=((s.market, s.symbol) for s in specs if s.l50),
+            )
 
     def _on_message(self, market: str, message: dict[str, Any], at: datetime) -> None:
         self._require_core().on_message(market, message, at)

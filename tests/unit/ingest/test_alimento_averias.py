@@ -362,7 +362,9 @@ def _coverage(run: Run, chosen: list[Fila]) -> dict[tuple[str, str], list[list[d
                 assert r.kind == "imposible", f"R4 | {r} with nothing in its ring"
                 assert r.cause == "sin_datos_validos", f"R4 | {r}"
                 continue
-            assert r == type(r)(r.interest_id, *key, "abierta", desde=min(ring)), f"R4 | {r}"
+            assert r == type(r)(r.interest_id, *key, "abierta", desde=min(ring), l50=False), (
+                f"R4 | {r}"
+            )
             holders[key] = {r.interest_id}
             spans.setdefault(key, []).append([min(ring), final])
     assert all(n == 1 for n in answered.values()), f"R4 | answers {answered}"

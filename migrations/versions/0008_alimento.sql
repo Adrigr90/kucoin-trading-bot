@@ -156,7 +156,10 @@ CREATE TABLE market.feed_coverage (
     desde timestamptz,
     hasta timestamptz,
     cause text CHECK (cause IN ('grabador_parado', 'sin_datos_validos')),
+    -- abierta only: whether it promises depth 50, its instrument's when it opens (F5E3C2-01)
+    l50 boolean,
     PRIMARY KEY (interest_id, kind),
+    CHECK ((kind = 'abierta') = (l50 IS NOT NULL)),
     CHECK (
         (kind = 'abierta' AND desde IS NOT NULL AND hasta IS NULL AND cause IS NULL)
         OR (kind = 'imposible' AND desde IS NULL AND hasta IS NULL AND cause IS NOT NULL)

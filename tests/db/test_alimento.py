@@ -148,10 +148,12 @@ def insert_rows(conn: psycopg.Connection, batch_id: int, b: Batch) -> None:
             (r[0], r[1], r[2], batch_id, r[3]),
         )
     for r in b.coverage:
+        # an abierta promises no depth 50 unless the row says it (F5E3C2-01)
+        l50 = r[7] if len(r) > 7 else (False if r[2] == "abierta" else None)
         conn.execute(
             "INSERT INTO market.feed_coverage (batch_id, market, symbol, kind, interest_id,"
-            " desde, hasta, cause) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (batch_id, *r),
+            " desde, hasta, cause, l50) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (batch_id, *r[:7], l50),
         )
 
 
@@ -540,6 +542,49 @@ def test_an_owner_has_one_alta_at_a_time_and_its_baja(admin: psycopg.Connection)
         lambda: interest(admin, f"nadie-{uuid.uuid4()}", False),
         "to lower",
     )
+
+
+def test_an_abierta_says_the_depth_50_it_promises_and_counts_before_a_moment(
+    admin: psycopg.Connection, ingest: psycopg.Connection
+) -> None:
+    """F5E3C2-01: an abierta says whether it promises depth 50, and only an abierta says it;
+    the promises open at a moment are those of batches before it, closed by none before it."""
+    from kbot.ingest import alimento_db
+
+    key = ("FUTURES", "XBTUSDTM")
+    owner = f"senal-{uuid.uuid4()}"
+    promised, plain = interest(admin, owner, True), interest(admin, f"senal-{uuid.uuid4()}", True)
+    b = now_batch(ingest)
+    b.coverage = [(*key, "abierta", promised, just_before(b), None, None, None)]
+    refused("A3", "an abierta that does not say its depth", lambda: write(ingest, b))
+    b = now_batch(ingest)
+    b.coverage = [
+        (*key, "abierta", promised, just_before(b), None, None, True),
+        (*key, "abierta", plain, just_before(b), None, None, False),
+    ]
+    accepted("A3", "two abiertas, one promising depth 50", lambda: write(ingest, b))
+    opened = b.hasta
+    with ingest.transaction():
+        start = alimento_db.leer_inicio(ingest)
+        at_mark = alimento_db.prometidas(ingest, opened)
+        after_it = alimento_db.prometidas(ingest, opened + timedelta(microseconds=1))
+    check("A3", promised in start.prometen and plain not in start.prometen, f"{start.prometen}")
+    check("A3", key not in at_mark, "a promise of the batch at that very moment counts")
+    check("A3", key in after_it, "the promise of a batch before the moment")
+    interest(admin, owner, False)
+    b = now_batch(ingest)
+    b.coverage = [(*key, "cerrada", promised, None, b.hasta, None, True)]
+    refused("A3", "a cerrada that says a depth", lambda: write(ingest, b))
+    b = now_batch(ingest)
+    b.coverage = [(*key, "cerrada", promised, None, b.hasta, None)]
+    accepted("A3", "the close of the promise", lambda: write(ingest, b))
+    with ingest.transaction():
+        at_close = alimento_db.prometidas(ingest, b.hasta)
+        closed = alimento_db.prometidas(ingest, b.hasta + timedelta(microseconds=1))
+        start = alimento_db.leer_inicio(ingest)
+    check("A3", key in at_close, "a close of the batch at that very moment counts")
+    check("A3", key not in closed, "a promise closed before the moment")
+    check("A3", promised not in start.prometen, "the promise of a closed alta at the start")
 
 
 def test_each_alta_has_one_answer(admin: psycopg.Connection, ingest: psycopg.Connection) -> None:

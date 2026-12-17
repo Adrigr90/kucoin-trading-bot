@@ -303,14 +303,38 @@ MUTANTS = [
     _s(
         "R10 al salir del universo se deja de grabar lo cubierto",
         "R10",
-        "        if self.alimentador is None:\n            return specs\n        needed",
-        "        if True:\n            return specs\n        needed",
+        "        if self.alimentador is None:\n            return specs\n        feed =",
+        "        if True:\n            return specs\n        feed =",
     ),
     _s(
         "R10 al arrancar no se graba lo cubierto fuera del universo",
         "R10",
         "        specs = await self._reference(entries, listings, now, needed)",
         "        specs = await self._reference(entries, listings, now)",
+    ),
+    _s(
+        "R10 al arrancar sin la promesa de las coberturas",
+        "R10",
+        "l50=s.l50 or (s.market, s.symbol) in promised) for s in specs]",
+        "l50=s.l50) for s in specs]",
+    ),
+    _s(
+        "R10 el cubierto fuera del universo conserva la profundidad que tenía",
+        "R10",
+        "        out = [replace(s, l50=False) for s in kept]",
+        "        out = kept",
+    ),
+    _s(
+        "R10 a medianoche sin la promesa de las coberturas",
+        "R10",
+        "replace(s, l50=s.l50 or (s.market, s.symbol) in promised) for s in [*specs, *out]",
+        "replace(s, l50=s.l50) for s in [*specs, *out]",
+    ),
+    _s(
+        "R10 el alimento no sabe qué instrumentos tienen profundidad 50",
+        "R10",
+        "                l50=((s.market, s.symbol) for s in specs if s.l50),",
+        "                l50=(),",
     ),
     _s(
         "R10 el día se cierra solo con los miembros",

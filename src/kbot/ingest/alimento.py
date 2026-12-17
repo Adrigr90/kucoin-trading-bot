@@ -275,6 +275,8 @@ class Respuesta:
     desde: datetime | None = None
     hasta: datetime | None = None
     cause: str | None = None
+    # abierta only: whether it promises depth 50, the instrument's when it opens (F5E3C2-01)
+    l50: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,8 +376,9 @@ class Alimento:
     not recorded, and after a previous run (``marca``, its last batch) the batch says the
     interval between them is lost. ``respondidas`` are the altas already answered, and
     ``abiertas`` those answered abierta without their close: they stay covered from the start,
-    and the lost interval is their gap (§7.3.6). ``desconexiones`` are the last disconnection
-    written of each market: a new one starts after it, whatever the marks (F5E3C-02).
+    and the lost interval is their gap (§7.3.6); ``prometen`` are those of them that promise
+    depth 50 (F5E3C2-01). ``desconexiones`` are the last disconnection written of each
+    market: a new one starts after it, whatever the marks (F5E3C-02).
     """
 
     def __init__(
@@ -387,6 +390,7 @@ class Alimento:
         abiertas: Iterable[Alta] = (),
         desconexiones: Iterable[Desconexion] = (),
         markets: tuple[str, ...] = MARKETS,
+        prometen: Iterable[int] = (),
     ) -> None:
         arranque = _moment(arranque, "arranque")
         if arranque != _second(arranque):
@@ -411,6 +415,8 @@ class Alimento:
         self._sellado = arranque  # every row received before it is selected
         self._anillo: dict[tuple[str, str], deque[DeInstrumento]] = {}
         self._universo: set[tuple[str, str]] = set()
+        self._l50: set[tuple[str, str]] = set()  # the instruments recorded with depth 50
+        self._prometen: set[int] = set(prometen)  # open altas that promise depth 50
         self._cubiertos: dict[tuple[str, str], _Cubierto] = {}
         self._altas: dict[int, Alta] = {}  # open altas, answered abierta
         self._escrito: dict[tuple[str, str], datetime] = {}  # where a closed coverage ended
@@ -430,8 +436,13 @@ class Alimento:
 
     # -- what comes in -----------------------------------------------------------------------
 
-    def universo(self, instrumentos: Iterable[tuple[str, str]]) -> None:
+    def universo(
+        self, instrumentos: Iterable[tuple[str, str]], l50: Iterable[tuple[str, str]] = ()
+    ) -> None:
+        """The instruments the recorder records, and those of them with depth 50: an alta
+        answered abierta promises the depth its instrument has then (F5E3C2-01)."""
         self._universo = set(instrumentos)
+        self._l50 = set(l50)
         for key in list(self._anillo):
             if key not in self._universo and key not in self._cubiertos:
                 del self._anillo[key]
@@ -476,6 +487,13 @@ class Alimento:
         """The instruments it covers now, each with an alta open (§7.3.3): the recorder keeps
         recording them also out of the universe, until their last baja."""
         return frozenset(self._cubiertos)
+
+    @property
+    def prometidas(self) -> frozenset[tuple[str, str]]:
+        """The instruments with an alta open that promises depth 50 (F5E3C2-01)."""
+        return frozenset(
+            (a.market, a.symbol) for i, a in self._altas.items() if i in self._prometen
+        )
 
     @property
     def retenidas(self) -> int:
@@ -574,11 +592,17 @@ class Alimento:
                 covered = self._cubiertos[key] = _Cubierto(desde=ring[0].recibido)
             covered.altas.add(alta.interest_id)
             self._altas[alta.interest_id] = alta
-            answers.append(Respuesta(alta.interest_id, *key, "abierta", desde=covered.desde))
+            l50 = key in self._l50
+            if l50:
+                self._prometen.add(alta.interest_id)
+            answers.append(
+                Respuesta(alta.interest_id, *key, "abierta", desde=covered.desde, l50=l50)
+            )
         for alta_id in self._bajas:
             alta = self._altas.pop(alta_id, None)
             if alta is None:
                 continue
+            self._prometen.discard(alta_id)
             key = (alta.market, alta.symbol)
             answers.append(Respuesta(alta_id, *key, "cerrada", hasta=hasta))
             covered = self._cubiertos[key]

@@ -66,6 +66,7 @@ class Sink(Protocol):
     def day_is_closed(self, market: str, symbol: str, day: datetime) -> bool: ...
     def close_day(self, market: str, symbol: str, day: datetime) -> int: ...
     def feed_start(self) -> Inicio: ...
+    def promised_l50(self, moment: datetime) -> set[tuple[str, str]]: ...
     def feed_interest(self) -> tuple[list[Alta], list[int]]: ...
     def write_feed(self, lote: Lote) -> bool: ...
 
@@ -164,6 +165,9 @@ class DatabaseSink:
 
     def feed_start(self) -> Inicio:
         return alimento_db.leer_inicio(self.conn)
+
+    def promised_l50(self, moment: datetime) -> set[tuple[str, str]]:
+        return alimento_db.prometidas(self.conn, moment)
 
     def feed_interest(self) -> tuple[list[Alta], list[int]]:
         return alimento_db.leer_interes(self.conn)
@@ -416,12 +420,24 @@ class MemorySink:
             if (a.interest_id, "abierta") in answers and (a.interest_id, "cerrada") not in answers
         )
         last_down = {d.market: d for b in self.feed_batches for d in b.desconexiones}
+        promise = {r.interest_id for b in self.feed_batches for r in b.cobertura if r.l50}
         return Inicio(
             ultimo_lote=last.batch_id if last else 0,
             marca=last.hasta if last else None,
             abiertas=abiertas,
             desconexiones=tuple(last_down.values()),
+            prometen=frozenset(a.interest_id for a in abiertas if a.interest_id in promise),
         )
+
+    def promised_l50(self, moment: datetime) -> set[tuple[str, str]]:
+        """What ``alimento_db.prometidas`` finds, from the lists (same rules)."""
+        before = [r for b in self.feed_batches if b.hasta < moment for r in b.cobertura]
+        closed = {r.interest_id for r in before if r.kind == "cerrada"}
+        return {
+            (r.market, r.symbol)
+            for r in before
+            if r.kind == "abierta" and r.l50 and r.interest_id not in closed
+        }
 
     def feed_interest(self) -> tuple[list[Alta], list[int]]:
         answers = {(r.interest_id, r.kind) for b in self.feed_batches for r in b.cobertura}

@@ -1012,7 +1012,7 @@ def _subscribed(recorder: Recorder, symbol: str) -> bool:
     return any(s.symbol == symbol for m in ("SPOT", "FUTURES") for s in core.subscriptions(m))
 
 
-def test_r10_a_covered_instrument_stays_recorded_out_of_the_universe_until_its_last_baja(
+def test_r10_a_covered_instrument_out_of_the_universe_is_kept_to_the_midnight_after_its_baja(
     setup: tuple[Recorder, MemorySink, FakeKucoin],
 ) -> None:
     from kbot.ingest.alimento import Alta
@@ -1047,10 +1047,63 @@ def test_r10_a_covered_instrument_stays_recorded_out_of_the_universe_until_its_l
         await beat(recorder, t + timedelta(seconds=3))
         closed = {(r.interest_id, r.kind) for b in sink.feed_batches for r in b.cobertura}
         assert (1, "cerrada") in closed, f"R10 | {closed}"
-        assert not _subscribed(recorder, "BTC-USDT"), "R10 | recorded after its last baja"
+        # its day is whole (F5E3C2-09): recorded until the midnight after its last baja
+        assert _subscribed(recorder, "BTC-USDT"), "R10 | let go before midnight"
+        recorder.restart_streams = False
+        midnight = t + timedelta(seconds=4)
+        recorder._tomorrow = (midnight, [s for s in core.specs if s.symbol != "BTC-USDT"])
+        recorder._switch_day(midnight)
+        assert not _subscribed(recorder, "BTC-USDT"), "R10 | recorded after that midnight"
         assert recorder.restart_streams, "R10 | the subscriptions were not renewed"
 
     run(scenario())
+
+
+def _out_of_universe(sink: MemorySink, symbol: str) -> None:
+    from dataclasses import replace
+
+    sink.universe = [
+        replace(e, in_universe=False) if e.symbol == symbol else e for e in sink.universe
+    ]
+
+
+def _traded(sink: MemorySink, symbol: str, minute: datetime) -> None:
+    """A trade row of ``data_quality_minute`` of the Spot ``symbol``, as a run wrote it."""
+    from kbot.ingest.core import TickOutput
+    from kbot.market.last_candles import FlowMinute
+
+    flow = FlowMinute("SPOT", symbol, "trade", minute, FlowState.S3, 0, 0, 0)
+    sink.ticks.append(TickOutput(flows=[flow]))
+
+
+def test_r10_a_run_goes_on_until_midnight_with_what_was_recorded_today_out_of_the_universe(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    recorder, sink, _ = setup
+    run(recorder.startup(START))
+    _out_of_universe(sink, "BTC-USDT")
+    _traded(sink, "BTC-USDT", DAY - timedelta(minutes=1))  # the day before only
+    before = Recorder(sink, rest=recorder._rest)
+    run(before.startup(START))
+    assert not _subscribed(before, "BTC-USDT"), "R10 | recorded for a day before today"
+    _traded(sink, "BTC-USDT", START - timedelta(minutes=5))  # today, with no alta open
+    later = Recorder(sink, rest=recorder._rest)
+    run(later.startup(START))
+    assert _subscribed(later, "BTC-USDT"), "R10 | a run let go of what was recorded today"
+    assert ("SPOT", "BTC-USDT") not in later._universe_keys, "R10 | it is not of the universe"
+
+
+def test_r10_a_day_closes_also_what_was_recorded_out_of_the_universe(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    recorder, sink, _ = setup
+    run(recorder.startup(START))
+    _out_of_universe(sink, "BTC-USDT")
+    _traded(sink, "BTC-USDT", MIDNIGHT - timedelta(minutes=8))
+    later = Recorder(sink, rest=recorder._rest)  # once its candle can no longer be recovered
+    run(later.startup(MIDNIGHT + timedelta(days=2, hours=1)))
+    run(beat(later, MIDNIGHT + timedelta(days=2, hours=1, seconds=1)))
+    assert ("SPOT", "BTC-USDT", DAY) in sink.closed_days, f"R10 | closed {sink.closed_days}"
 
 
 def test_r10_a_run_starts_recording_a_covered_instrument_out_of_the_universe(

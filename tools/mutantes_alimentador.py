@@ -243,8 +243,8 @@ MUTANTS = [
     _s(
         "R10 la cuenta de fallos no vuelve a cero",
         "R10",
-        "        self._feed_failures = 0\n        self._release_unneeded",
-        "        pass\n        self._release_unneeded",
+        "        self._feed_failures = 0\n\n    def _with_needed",
+        "        pass\n\n    def _with_needed",
     ),
     _s(
         "R10 la parada no llega al alimento",
@@ -313,17 +313,34 @@ MUTANTS = [
         "        specs = await self._reference(entries, listings, now)",
     ),
     _s(
-        "R10 lo cubierto fuera del universo no se suelta tras su última baja",
+        "R10 el día se cierra solo con los miembros",
         "R10",
-        "        self._release_unneeded(now)\n",
-        "        pass\n",
+        "                self._closing[day] = set(members) | set(traded)",
+        "                self._closing[day] = set(members)",
     ),
     _s(
-        "R10 al soltarlo no se renuevan las suscripciones",
+        "R10 al arrancar se suelta lo grabado hoy fuera del universo",
         "R10",
-        "        self.restart_streams = self.restart_streams or changed\n"
-        '        log.info("feed_instruments_released"',
-        '        log.info("feed_instruments_released"',
+        "            frozenset(traded) - self._universe_keys",
+        "            frozenset()",
+    ),
+    _s(
+        "R10 al arrancar cuenta lo grabado el día anterior",
+        "R10",
+        "        traded = await self._db(self.sink.traded_instruments, day, now)",
+        "        traded = await self._db(self.sink.traded_instruments, day - DAY, now)",
+    ),
+    _s(
+        "R10 tras la última baja se suelta antes de medianoche",
+        "R10",
+        "        self._feed_failures = 0\n\n",
+        "        self._feed_failures = 0\n"
+        "        core = self._require_core()\n"
+        "        keep = self._universe_keys | self.alimentador.feed.cubiertos\n"
+        "        if any((s.market, s.symbol) not in keep for s in core.specs):\n"
+        "            kept = [s for s in core.specs if (s.market, s.symbol) in keep]\n"
+        "            core.apply_universe(kept, now)\n"
+        "            self.restart_streams = True\n\n",
     ),
 ]
 

@@ -163,7 +163,12 @@ class Recorder:
         # the universe (F5E3C2-01).
         start = await self._db(self.sink.feed_start)
         self._universe_keys = {(e.market, e.symbol) for e in entries if e.in_universe}
-        needed = frozenset((a.market, a.symbol) for a in start.abiertas)
+        # The day of F2 is whole (F5E3C2-09): an instrument recorded today out of the
+        # universe, as one the feed covered until its last baja, goes on until midnight.
+        traded = await self._db(self.sink.traded_instruments, day, now)
+        needed = frozenset((a.market, a.symbol) for a in start.abiertas) | (
+            frozenset(traded) - self._universe_keys
+        )
         specs = await self._reference(entries, listings, now, needed)
         resume = await self._db(self.sink.resume_points, specs)
         gap_starts = await self._db(self.sink.stop_gap_starts, resume)
@@ -279,7 +284,12 @@ class Recorder:
             if now < end + STABILIZATION:
                 continue
             if day not in self._closing:
-                self._closing[day] = set(await self._db(self.sink.universe_members, day))
+                # The instruments market.seal_day checks: the members of the day and every
+                # instrument with trade rows in it, also one recorded out of the universe
+                # (F5E3C2-09).
+                members = await self._db(self.sink.universe_members, day)
+                traded = await self._db(self.sink.traded_instruments, day, end)
+                self._closing[day] = set(members) | set(traded)
             remaining = self._closing[day]
             for market, symbol in sorted(remaining):
                 if not core.closed_through(market, symbol, end):
@@ -584,6 +594,8 @@ class Recorder:
         await self._db(self.sink.write_universe, entries)
         specs = await self._reference(entries, listings, now)
         self._universe_keys = {(s.market, s.symbol) for s in specs}
+        # A switch out of time (the evaluation was missed) lets go during the day, as of the
+        # members that leave (F2): the day closes all the same, the rest of it in S3.
         changed = self._require_core().apply_universe(self._with_needed(specs), now)
         self._feed_universe()
         self.restart_streams = self.restart_streams or changed
@@ -625,12 +637,12 @@ class Recorder:
                 raise
             return
         self._feed_failures = 0
-        self._release_unneeded(now)
 
     def _with_needed(self, specs: list[InstrumentSpec]) -> list[InstrumentSpec]:
-        """The universe's ``specs``, and those of the instruments the feed covers out of it:
-        their recording, subscriptions included, goes on until their last baja
-        (F5E3C2-01)."""
+        """The universe's ``specs``, and those of the instruments the feed covers out of it,
+        with their subscriptions (F5E3C2-01). An instrument out of the universe is let go
+        only at a switch of the universe where nothing covers it, at midnight: its day is
+        whole (F5E3C2-09)."""
         if self.alimentador is None:
             return specs
         needed = self.alimentador.feed.cubiertos
@@ -641,22 +653,6 @@ class Recorder:
             if (s.market, s.symbol) in needed and (s.market, s.symbol) not in have
         ]
         return [*specs, *kept]
-
-    def _release_unneeded(self, now: datetime) -> None:
-        """After its last baja is written, an instrument out of the universe stops being
-        recorded, and the subscriptions are renewed."""
-        if self.alimentador is None:
-            return
-        core = self._require_core()
-        keep = self._universe_keys | self.alimentador.feed.cubiertos
-        specs = core.specs
-        if all((s.market, s.symbol) in keep for s in specs):
-            return
-        released = [(s.market, s.symbol) for s in specs if (s.market, s.symbol) not in keep]
-        changed = core.apply_universe([s for s in specs if (s.market, s.symbol) in keep], now)
-        self._feed_universe()
-        self.restart_streams = self.restart_streams or changed
-        log.info("feed_instruments_released", instruments=released, at=now.isoformat())
 
     def _feed_guard(self) -> None:
         """The oldest row the feed holds unwritten is never older than

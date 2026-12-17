@@ -52,6 +52,7 @@ class Sink(Protocol):
     def unclosed_days(self, since: datetime, before: datetime) -> list[datetime]: ...
     def load_universe(self, day: datetime) -> list[UniverseEntry]: ...
     def universe_members(self, day: datetime) -> set[tuple[str, str]]: ...
+    def traded_instruments(self, start: datetime, end: datetime) -> set[tuple[str, str]]: ...
     def write_universe(self, entries: list[UniverseEntry]) -> None: ...
     def write_instruments(self, rows: list[InstrumentRow], observed_at: datetime) -> int: ...
     def write_risk_tiers(
@@ -125,6 +126,9 @@ class DatabaseSink:
 
     def universe_members(self, day: datetime) -> set[tuple[str, str]]:
         return store.universe_members(self.conn, day)
+
+    def traded_instruments(self, start: datetime, end: datetime) -> set[tuple[str, str]]:
+        return store.traded_instruments(self.conn, start, end)
 
     def write_universe(self, entries: list[UniverseEntry]) -> None:
         store.write_universe(self.conn, entries)
@@ -351,6 +355,14 @@ class MemorySink:
             (e.market, e.symbol)
             for e in self.universe
             if e.in_universe and start <= e.evaluated_at < day + _DAY
+        }
+
+    def traded_instruments(self, start: datetime, end: datetime) -> set[tuple[str, str]]:
+        return {
+            (flow.market, flow.symbol)
+            for tick in self.ticks
+            for flow in tick.flows
+            if flow.channel == "trade" and start <= flow.minute < end
         }
 
     def write_universe(self, entries: list[UniverseEntry]) -> None:

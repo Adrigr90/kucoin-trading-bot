@@ -417,8 +417,9 @@ def _restore(conn: Any, original: State) -> None:
         raise RuntimeError("la base no ha vuelto a su definición original")
 
 
-def _run(destino: str) -> Run:
-    """pytest on the tests of the feed, against ``destino``, with the plugin of the causes."""
+def _run(destino: str, select: str = "") -> Run:
+    """pytest on the tests of the feed, against ``destino``, with the plugin of the causes;
+    ``select`` is pytest's ``-k``, empty for all of them."""
     handle, name = tempfile.mkstemp(prefix="kbot-causas-", suffix=".jsonl")
     os.close(handle)
     written = Path(name)
@@ -431,7 +432,7 @@ def _run(destino: str) -> Run:
     )
     try:
         done = subprocess.run(
-            [*PYTEST, "-p", base.PLUGIN, TESTS],
+            [*PYTEST, "-p", base.PLUGIN, TESTS, *(["-k", select] if select else [])],
             cwd=REPO,
             capture_output=True,
             text=True,
@@ -443,6 +444,13 @@ def _run(destino: str) -> Run:
         return done.returncode, done.stdout, base.read_failures(written)
     finally:
         written.unlink(missing_ok=True)
+
+
+def _select(mutant: Mutant) -> str:
+    """The tests a mutant runs: those of the check against the REST candle (A7) for its
+    mutants, and the rest for the others. Each A7 test waits for its batches' seconds, and
+    the whole file for each of the 39 mutants passed the job's 60 minutes (17 Dec 2026)."""
+    return "test_a7_" if mutant.rule == "A7" else "not test_a7_"
 
 
 def classify(run: Run, rule: str) -> base.Measure:
@@ -458,10 +466,10 @@ def classify(run: Run, rule: str) -> base.Measure:
 def measure(
     destino: str,
     mutants: tuple[Mutant, ...] = MUTANTS,
-    run: Callable[[str], Run] = _run,
+    run: Callable[[str, str], Run] = _run,
     connect: Callable[[str], Any] = _connect,
 ) -> list[tuple[str, str]]:
-    plain = classify(run(destino), "A0")  # no failure is expected, so no rule
+    plain = classify(run(destino, ""), "A0")  # all of them; no failure is expected, so no rule
     if plain.outcome != "ESCAPA":
         detail = plain.detail or ", ".join(plain.rules)
         return [("ERROR", f"sin mutante: {plain.outcome}: {detail}")]
@@ -473,7 +481,7 @@ def measure(
         for mutant in mutants:
             try:
                 _apply(conn, mutant)
-                found = classify(run(destino), mutant.rule)
+                found = classify(run(destino, _select(mutant)), mutant.rule)
             finally:
                 _restore(conn, original)
             label = f"{mutant.number} ({mutant.name}, {mutant.rule})"

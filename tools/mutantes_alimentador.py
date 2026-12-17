@@ -445,52 +445,80 @@ MUTANTS = [
     _c(
         "R13 por secuencia antes que por M",
         "R13",
-        "    keyed = sorted(((int(o.kucoin_time), seq), o) for seq, o in first.items())",
-        "    keyed = sorted(((seq, int(o.kucoin_time)), o) for seq, o in first.items())",
+        "            keyed.append(((int(first.kucoin_time), sequence), first))",
+        "            keyed.append(((sequence, int(first.kucoin_time)), first))",
     ),
     _c(
         "R13 la secuencia como texto",
         "R13",
-        "    keyed = sorted(((int(o.kucoin_time), seq), o) for seq, o in first.items())",
-        "    keyed = sorted(((int(o.kucoin_time), str(seq)), o) for seq, o in first.items())",
+        "            keyed.append(((int(first.kucoin_time), sequence), first))",
+        "            keyed.append(((int(first.kucoin_time), str(sequence)), first))",
     ),
     _c(
         "R13 operaciones de después del corte",
         "R13",
-        "            batch <= hasta_lote\n",
-        "            True\n",
+        "        if batch <= hasta_lote and (o.market",
+        "        if True and (o.market",
     ),
     _c(
         "R13 el minuto con su final",
         "R13",
-        "and start <= int(o.kucoin_time) < end",
-        "and start <= int(o.kucoin_time) <= end",
+        "        return start <= int(o.kucoin_time) < end\n",
+        "        return start <= int(o.kucoin_time) <= end\n",
     ),
     _c(
-        "R13 sin la ventana",
+        "R13 la ventana otra vez en la función",
         "R13",
-        "            and o.recibido >= since\n",
+        "        if batch <= hasta_lote and (o.market, o.symbol) == (vela.market, vela.symbol):\n",
+        "        if (\n"
+        "            batch <= hasta_lote\n"
+        "            and (o.market, o.symbol) == (vela.market, vela.symbol)\n"
+        "            and o.recibido >= vela.minute - VENTANA\n"
+        "        ):\n",
+    ),
+    _c(
+        "R13 la suma en el contexto del llamador",
+        "R13",
+        "    with localcontext(EXACTO):\n        return _contraste(",
+        "    if True:\n        return _contraste(",
+    ),
+    _c(
+        "R13 una versión distinta no es una contradicción",
+        "R13",
+        "        contradictory = contradictory or len(seen) > 1\n",
         "",
+    ),
+    _c(
+        "R13 la contradicción solo por el precio",
+        "R13",
+        "        seen = {(int(o.kucoin_time), Decimal(o.price), Decimal(o.size), o.side)"
+        " for o in rows}\n",
+        "        seen = {Decimal(o.price) for o in rows}\n",
+    ),
+    _c(
+        "R13 las versiones de otro minuto no cuentan",
+        "R13",
+        "Decimal(o.size), o.side) for o in rows}\n",
+        "Decimal(o.size), o.side) for o in rows if inside(o)}\n",
     ),
     _c(
         "R13 otro instrumento",
         "R13",
-        "            and (o.market, o.symbol) == (vela.market, vela.symbol)\n",
-        "",
+        "        if batch <= hasta_lote and (o.market, o.symbol) == (vela.market, vela.symbol):\n",
+        "        if batch <= hasta_lote:\n",
     ),
     _c(
         "R13 una secuencia repetida cuenta dos veces",
         "R13",
-        "            seen = first.get(int(o.sequence))\n"
-        "            if seen is None or (o.recibido, o.orden) < (seen.recibido, seen.orden):\n"
-        "                first[int(o.sequence)] = o\n",
-        "            first[(int(o.sequence), o.recibido)] = o  # type: ignore[index]\n",
+        "            versions.setdefault(int(o.sequence), []).append(o)\n",
+        "            versions.setdefault((int(o.sequence), o.recibido), [])"
+        ".append(o)  # type: ignore\n",
     ),
     _c(
         "R13 de una secuencia repetida, la última leída",
         "R13",
-        "            if seen is None or (o.recibido, o.orden) < (seen.recibido, seen.orden):\n",
-        "            if True:\n",
+        "        first = min(rows, key=lambda o: (o.recibido, o.orden))\n",
+        "        first = max(rows, key=lambda o: (o.recibido, o.orden))\n",
     ),
     _c(
         "R13 sin rest_sin_feed",

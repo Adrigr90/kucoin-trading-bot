@@ -1502,7 +1502,7 @@ def test_r14_the_recorder_checks_each_covered_minute_once_and_a_left_out_one_onc
         sink.feed_altas.append(Alta(1, "SPOT", "BTC-USDT", t + timedelta(seconds=0.5)))
         events = [  # each at the first beat from its moment, every 5 s
             (m + timedelta(seconds=5), lambda at: recorder._on_message(
-                "SPOT", trade("SPOT", "BTC-USDT", at), at)),
+                "SPOT", trade("SPOT", "BTC-USDT", at, sequence=2), at)),
             (gap + timedelta(seconds=10), lambda at: recorder._on_state(
                 "SPOT", "disconnected", at, "ConnectionClosedError: x")),
             (gap + timedelta(seconds=20), lambda at: recorder._on_state(

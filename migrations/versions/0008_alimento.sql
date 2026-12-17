@@ -38,12 +38,20 @@ CREATE TABLE market.feed_trades (
         REFERENCES market.feed_batches (batch_id) DEFERRABLE INITIALLY DEFERRED,
     market text NOT NULL CHECK (market IN ('SPOT', 'FUTURES')),
     symbol text NOT NULL,
-    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^[0-9]+$'),
-    sequence text NOT NULL CHECK (sequence ~ '^[0-9]+$'),
+    -- whole numbers as their digits, without leading zeros: one text per number, so a sequence
+    -- is found by its text (F5E3C2-15); a time of at most 30 digits, a number for adelantada
+    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^(0|[1-9][0-9]{0,29})$'),
+    sequence text NOT NULL CHECK (sequence ~ '^(0|[1-9][0-9]*)$'),
     price text NOT NULL CHECK (price ~ '^[0-9]'),
     size text NOT NULL CHECK (size ~ '^[0-9]'),
     side text NOT NULL CHECK (side IN ('buy', 'sell')),
     orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
+    -- KuCoin's M more than 5 minutes (contraste.VENTANA) after the reading: the only rows of a
+    -- minute received before the window by which the check reads them (F5E3C2-14)
+    adelantada boolean NOT NULL GENERATED ALWAYS AS (
+        kucoin_time::numeric
+        > (extract(epoch FROM recibido - timestamptz '1970-01-01 00:00:00+00') + 300) * 1000000000
+    ) STORED,
     PRIMARY KEY (market, symbol, sequence, recibido, orden)
 ) PARTITION BY RANGE (recibido);
 
@@ -53,7 +61,7 @@ CREATE TABLE market.feed_marks (
     batch_id int8 NOT NULL
         REFERENCES market.feed_batches (batch_id) DEFERRABLE INITIALLY DEFERRED,
     symbol text NOT NULL,
-    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^[0-9]+$'),
+    kucoin_time text NOT NULL CHECK (kucoin_time ~ '^(0|[1-9][0-9]*)$'),
     value text NOT NULL CHECK (value ~ '^[0-9]'),
     orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
     PRIMARY KEY (symbol, kucoin_time, recibido, orden)
@@ -106,6 +114,8 @@ CREATE TABLE market.feed_proofs (
 
 -- The batch of each row, for the counts of its batch and for the reader of a replay.
 CREATE INDEX feed_trades_lote ON market.feed_trades (batch_id);
+-- the trades read before the window of their minute (F5E3C2-14): almost never any
+CREATE INDEX feed_trades_adelantadas ON market.feed_trades (market, symbol) WHERE adelantada;
 CREATE INDEX feed_marks_lote ON market.feed_marks (batch_id);
 CREATE INDEX feed_books_lote ON market.feed_books (batch_id);
 CREATE INDEX feed_proofs_lote ON market.feed_proofs (batch_id);
@@ -364,8 +374,8 @@ CREATE TABLE market.feed_rest_checks (
     resultado text NOT NULL CHECK (resultado IN ('compatible', 'discrepa')),
     -- its reasons in this order, separated by commas; none when compatible
     motivos text NOT NULL CHECK (motivos = '' OR motivos ~ (
-        '^(rest_sin_feed|feed_sin_rest|apertura|maximo|minimo|cierre|volumen)'
-        '(,(feed_sin_rest|apertura|maximo|minimo|cierre|volumen))*$'
+        '^(contradictoria|rest_sin_feed|feed_sin_rest|apertura|maximo|minimo|cierre|volumen)'
+        '(,(rest_sin_feed|feed_sin_rest|apertura|maximo|minimo|cierre|volumen))*$'
     )),
     conocido timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (market, symbol, minute),

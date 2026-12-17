@@ -301,6 +301,18 @@ MUTANTS = [
     ),
     # F5E3C-01, what PostgreSQL can hold (R1); the head of a batch (R6)
     _m(
+        "R1 los ceros a la izquierda",
+        "R1",
+        '_DIGITS = re.compile(r"0|[1-9][0-9]*")',
+        '_DIGITS = re.compile(r"[0-9]+")',
+    ),
+    _m(
+        "R1 la hora de una operación sin límite de cifras",
+        "R1",
+        '_TIME = re.compile(r"0|[1-9][0-9]{0,29}")',
+        '_TIME = re.compile(r"0|[1-9][0-9]*")',
+    ),
+    _m(
         "R1 los dígitos con el $ de Python",
         "R1",
         "    _require(_DIGITS.fullmatch(_text(value, what)) is not None",

@@ -152,6 +152,12 @@ def test_the_grants_of_the_matrix_are_accepted() -> None:
         "CREATE TABLE config.x (a timestamptz DEFAULT pg_catalog.clock_timestamp());",
         "CREATE TABLE config.x (a int GENERATED ALWAYS AS IDENTITY);",
         "CREATE TABLE config.x (a int, b int GENERATED ALWAYS AS (a * 2) STORED);",
+        "CREATE TABLE market.feed_trades (kucoin_time text, adelantada boolean"
+        " GENERATED ALWAYS AS (kucoin_time::numeric > 1) VIRTUAL);",
+        "CREATE TABLE market.feed_trades (recibido timestamptz, adelantada boolean"
+        " GENERATED ALWAYS AS (extract(hour FROM recibido) > 1) STORED);",
+        "CREATE TABLE market.feed_trades (kucoin_time text, adelantada boolean"
+        " GENERATED ALWAYS AS (random() > 0.5) STORED);",
         'CREATE TABLE config.x (a text COLLATE "C");',
         "CREATE TABLE config.x (a money);",
         "CREATE TABLE config.x (a public.evil_type);",

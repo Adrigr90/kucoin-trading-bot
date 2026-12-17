@@ -50,7 +50,10 @@ CAUSAS = frozenset(
         "mensaje_invalido",
     }
 )
-_DIGITS = re.compile(r"[0-9]+")  # whole: PostgreSQL's ``$`` is the end, Python's is not
+# whole, and without leading zeros (one text per number, F5E3C2-15): PostgreSQL's ``$`` is
+# the end, Python's is not
+_DIGITS = re.compile(r"0|[1-9][0-9]*")
+_TIME = re.compile(r"0|[1-9][0-9]{0,29}")  # a trade's time: a number for ``adelantada``
 _NUMBER = re.compile(r"[0-9]")  # its start
 INT8_MAX = 2**63 - 1  # int8: the sequence of a book, an alta, a batch
 INT4_MAX = 2**31 - 1  # int4: the counts of a batch
@@ -84,6 +87,11 @@ def _text(value: object, what: str) -> str:
 
 def _digits(value: object, what: str) -> str:
     _require(_DIGITS.fullmatch(_text(value, what)) is not None, f"{what} in digits")
+    return value  # type: ignore[return-value]
+
+
+def _time(value: object, what: str) -> str:
+    _require(_TIME.fullmatch(_text(value, what)) is not None, f"{what} in at most 30 digits")
     return value  # type: ignore[return-value]
 
 
@@ -143,7 +151,7 @@ class Operacion:
     def __post_init__(self) -> None:
         _one_of(self.market, MARKETS, "a trade of an unknown market")
         _text(self.symbol, "the symbol of a trade")
-        _digits(self.kucoin_time, "the time of a trade")
+        _time(self.kucoin_time, "the time of a trade")
         _digits(self.sequence, "the sequence of a trade")
         _amount(self.price, "the price of a trade")
         _amount(self.size, "the size of a trade")

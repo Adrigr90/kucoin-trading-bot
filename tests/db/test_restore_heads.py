@@ -31,7 +31,7 @@ import tarfile
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 from typing import Any
@@ -493,6 +493,97 @@ def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_install
     current_hot: Copy, installed_globals: Path, tmp_path: Path
 ) -> None:
     _complete(_restore(tmp_path, 5484, current_hot, installed_globals, _the_head_survives))
+
+
+CHECK_ROW = (
+    "SELECT market, symbol, minute, corte_vela, corte_cobertura, corte_sha256, trades,"
+    " feed_open, feed_high, feed_low, feed_close, feed_volume, resultado, motivos, conocido"
+    " FROM market.feed_rest_checks WHERE symbol = %s AND minute = %s"
+)
+
+
+def test_a_check_and_a_promise_survive_the_retirement_of_their_candle_and_a_restore(
+    connect: Callable[..., psycopg.Connection],
+    partitions: Callable[[date, date], None],
+    installed_globals: Path,
+    pghost: str,
+    tmp_path: Path,
+) -> None:
+    """F5E3C2-11: a check against a REST candle and a promise of depth 50 are context. After
+    kbot_retire retires the candle's day, a real hot copy restores both whole, with the
+    batches they point at, and without the candle."""
+    from kbot.ingest import alimento_db
+    from tests.db.test_retirada import Case
+
+    day = date(2010, 3, 4)  # older than every other day a test makes eligible
+    m = datetime(2010, 3, 4, 10, 0, tzinfo=UTC)
+    symbol = f"F{os.getpid()}USDTM"
+
+    def seal(connect_: Callable[..., psycopg.Connection], partitions_: Any, sealed: date) -> None:
+        partitions_(sealed, sealed)
+        with connect_("kbot_ingest") as ingest:
+            alimento.rest_candle(ingest, symbol, m)
+        with connect_("kbot_archive") as archive:
+            archive.execute("SELECT market.seal_day(%s)", (sealed,))
+
+    case = Case(connect, partitions, tmp_path)
+    generation = case.eligible(day, seal)
+    with connect("postgres") as admin, connect("kbot_ingest") as ingest:
+        alta = alimento.interest(admin, f"retirada-{os.getpid()}", True, symbol=symbol)
+        batch = alimento.now_batch(ingest)
+        desde = m - timedelta(seconds=10)
+        batch.coverage = [("FUTURES", symbol, "abierta", alta, desde, None, None, True)]
+        batch.trades = alimento.minute_trades(batch, symbol, m)
+        alimento.write(ingest, batch)
+        vela = alimento.candidate(ingest, symbol, m)
+        assert vela is not None
+        hecha = alimento_db.leer_comprobacion(ingest, vela)
+        assert hecha is not None and hecha.resultado is not None, hecha
+        assert hecha.resultado.motivos == () and hecha.resultado.operaciones == 4, hecha
+        assert alimento_db.escribir_comprobacion(ingest, hecha) == "escrita"
+        before = ingest.execute(CHECK_ROW, (symbol, m)).fetchone()
+    assert before is not None
+    report = case.retire()
+    assert report.retired[:1] == [(day, generation)], report
+    assert case.partitions_of(day) == 0
+    root = tmp_path / "copia"
+    root.mkdir()
+    identity, recipients = _identity(root)
+    copies = root / "copias"
+    copies.mkdir()
+    copy = local.hot_copy(
+        copies,
+        recipients,
+        now=NOW,
+        dsn=f"host={pghost} dbname=kbot user=kbot_backup",
+        omit={},
+        listing="L1",
+    )
+    made = _decrypted(identity, copy.path)
+
+    def survives(conn: psycopg.Connection) -> None:
+        assert conn.execute(CHECK_ROW, (symbol, m)).fetchone() == before
+        promised = conn.execute(
+            "SELECT l50 FROM market.feed_coverage WHERE interest_id = %s AND kind = 'abierta'",
+            (alta,),
+        ).fetchall()
+        assert promised == [(True,)], promised
+        anchors = {before[3], before[4]}
+        found = conn.execute(
+            "SELECT count(*) FROM market.feed_batches WHERE batch_id = ANY(%s)",
+            (sorted(anchors),),
+        ).fetchone()
+        assert found == (len(anchors),), found
+        candle = conn.execute(
+            "SELECT count(*) FROM market.candles WHERE symbol = %s", (symbol,)
+        ).fetchone()
+        assert candle == (0,), "the candle's day is retired"
+        retired = conn.execute(
+            "SELECT generation_id::text FROM market.archive_retirements WHERE day = %s", (day,)
+        ).fetchone()
+        assert retired == (generation,), retired
+
+    _complete(_restore(tmp_path, 5491, made, installed_globals, survives))
 
 
 def test_a_hot_copy_of_0005_restores_with_its_own_global_objects(

@@ -148,6 +148,12 @@ def test_r1_a_row_the_base_would_refuse_never_enters() -> None:
     refused(lambda: Operacion(*BTC, "1.5", "1", "1", "1", "buy", at(0)))
     refused(lambda: Operacion("MARGIN", "BTC-USDT", "1", "1", "1", "1", "buy", at(0)))
     refused(lambda: Mark(XBT[1], "x", "1", at(0)))
+    # one text per number (F5E3C2-15), and a trade's time a number for adelantada (14)
+    refused(lambda: Operacion(*BTC, "1", "09", "1", "1", "buy", at(0)))
+    refused(lambda: Operacion(*BTC, "01", "9", "1", "1", "buy", at(0)))
+    refused(lambda: Mark(XBT[1], "01", "1", at(0)))
+    refused(lambda: Operacion(*BTC, "1" * 31, "9", "1", "1", "buy", at(0)))
+    assert Operacion(*BTC, "1" * 30, "0", "1", "1", "buy", at(0)).sequence == "0", "R1 | limits"
     refused(lambda: Libro(*BTC, 1, at(0), False, reason="secuencia"))
     refused(lambda: Libro(*BTC, 5, at(0), True, -1, at(0), (), ()))
     refused(lambda: Libro(*BTC, 5, at(0), True, 1, at(0), None, ()))

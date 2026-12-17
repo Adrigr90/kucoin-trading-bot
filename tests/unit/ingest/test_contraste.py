@@ -171,24 +171,84 @@ def test_r13_by_m_and_sequence_as_numbers_and_only_the_minute_up_to_the_cut() ->
     assert result.motivos == () and result.operaciones == 4, f"R13 | {result}"
 
 
-def test_r13_a_sequence_received_twice_is_one_trade_the_first_received() -> None:
-    again = trade(20, 2, "102", recibido=at(21))  # the same trade on the other connection
-    result = contraste(candle(), [*TRADES, again], 3)
-    assert result.motivos == () and result.operaciones == 4, f"R13 | counted twice: {result}"
-    other = trade(20, 2, "103", recibido=at(19))  # received first, so it is the one counted
-    result = contraste(candle(), [other, *TRADES], 3)
-    assert result.motivos == ("maximo",), f"R13 | not the first received: {result}"
+def test_r13_copies_of_a_sequence_are_one_trade_in_either_order() -> None:
+    """F5E3C2-15: the same trade on the other connection of a rotation counts once."""
+    for again in (
+        trade(20, 2, "102", recibido=at(21)),  # after it
+        trade(20, 2, "102.0", recibido=at(19)),  # before it, the same number
+    ):
+        for rows in ([*TRADES, again], [again, *TRADES]):
+            result = contraste(candle(), rows, 3)
+            assert result.motivos == () and result.operaciones == 4, f"R13 | twice: {result}"
+            assert result.volume == D("4"), f"R13 | the volume counted twice: {result}"
 
 
-def test_r13_only_its_instrument_and_received_from_the_minute_minus_the_window() -> None:
+def test_r13_versions_of_a_sequence_that_differ_are_contradictory() -> None:
+    """F5E3C2-15: another price, size, M or side of the same sequence is a contradiction,
+    in either order and also when the first received agrees with the candle."""
+    versions = {
+        "price": trade(20, 2, "110", recibido=at(21)),
+        "size": trade(20, 2, "102", size="2", recibido=at(21)),
+        "M in the minute": trade(25, 2, "102", recibido=at(21)),
+        "M in another minute": trade(80, 2, "102", recibido=at(21)),
+    }
+    side = Operacion("SPOT", "BTC-USDT", str(ns(20)), "2", "102", "1", "sell", at(21))
+    versions["side"] = (1, side)
+    for what, other in versions.items():
+        for rows in ([*TRADES, other], [other, *TRADES]):
+            result = contraste(candle(), rows, 3)
+            assert result.motivos == ("contradictoria",), f"R13 | {what}: {result}"
+            assert result.operaciones == 4, f"R13 | {what}: the first received counts: {result}"
+    first = trade(20, 2, "110", recibido=at(19))  # received first: its aggregates, not the truth
+    result = contraste(candle(), [first, *TRADES], 3)
+    assert result.motivos == ("contradictoria", "maximo"), f"R13 | {result}"
+    later = trade(20, 2, "110", batch=4, recibido=at(21))  # after the cut: not read
+    assert contraste(candle(), [*TRADES, later], 3).motivos == (), "R13 | after the cut"
+
+
+def test_r13_only_its_instrument_and_every_reception_of_the_minute() -> None:
+    """F5E3C2-14: every trade of the minute counts, whenever it was received; the window is
+    only how the base reads them (with the flag adelantada for those before it)."""
     elsewhere = trade(10, 7, "500", symbol="ETH-USDT")
     assert contraste(candle(), [*TRADES, elsewhere], 3).motivos == (), "R13 | another instrument"
     edge = M - VENTANA
-    early = trade(10, 7, "100", size="0", recibido=edge)  # five minutes ahead: still counted
-    assert contraste(candle(), [*TRADES, early], 3).operaciones == 5, "R13 | at the window"
-    before = trade(10, 7, "200", recibido=edge - timedelta(microseconds=1))
-    result = contraste(candle(), [*TRADES, before], 3)
-    assert result.operaciones == 4 and result.motivos == (), f"R13 | before the window: {result}"
+    for received in (edge, edge - timedelta(microseconds=1), M - timedelta(seconds=301)):
+        early = trade(10, 7, "99", size="0", recibido=received)
+        result = contraste(candle(), [*TRADES, early], 3)
+        assert result.operaciones == 5 and result.motivos == (), f"R13 | {received}: {result}"
+    # the reviewer's case: a 99 received 301 s before the minute changes the aggregates
+    one = [trade(10, 1, "99", recibido=M - timedelta(seconds=301)), trade(20, 2, "100")]
+    result = contraste(candle(o="100", h="100", lo="100", c="100", v="1"), one, 3)
+    assert result.motivos == ("apertura", "minimo", "volumen"), f"R13 | {result}"
+
+
+def test_r13_the_same_check_in_any_decimal_context_of_the_caller() -> None:
+    """F5E3C2-13: the sum is exact in the module's own context, whatever the caller's."""
+    from decimal import Inexact, InvalidOperation, Rounded, localcontext
+
+    tiny = "0." + "0" * 69 + "1"
+    cases = [
+        ([trade(10, 1, "100", size="1.234"), trade(20, 2, "100", size="0.001")], "1.235"),
+        ([trade(10, 1, "100", size="1"), trade(20, 2, "100", size=tiny)], "1" + tiny[1:]),
+    ]
+    for rows, volume in cases:
+        exact = contraste(candle(o="100", h="100", lo="100", c="100", v=volume), rows, 3)
+        assert exact.motivos == () and exact.volume == D(volume), f"R13 | {exact}"
+        for prec in (3, 28, 60, 80):
+            for rounding in ("ROUND_DOWN", "ROUND_HALF_EVEN", "ROUND_UP"):
+                for traps in ([], [Inexact, Rounded]):
+                    with localcontext(prec=prec, rounding=rounding, traps=traps):
+                        got = contraste(
+                            candle(o="100", h="100", lo="100", c="100", v=volume), rows, 3
+                        )
+                    assert got == exact, f"R13 | prec {prec} {rounding} {traps}: {got}"
+    with localcontext(traps=[]):  # a caller that would take '5.1.2' as NaN
+        try:
+            contraste(candle(), [trade(10, 1, "5.1.2")], 3)
+        except InvalidOperation:
+            pass
+        else:
+            raise AssertionError("R13 | an amount that is not a number gave a check")
 
 
 def test_r11_to_r13_a_minute_without_a_cut_left_out_or_checked() -> None:

@@ -13,11 +13,18 @@ and what the check says. ``alimento_db`` reads its inputs and writes its row to
   the minute of ``a - L`` to that of ``r`` of each disconnection of the market, and of each
   interval lost by the chain, of the batches up to the cut.
 - **The trades** of the minute are those of the batches up to the cut with their ``M`` in it,
-  received from ``m`` - ``VENTANA``: a trade received before that would need KuCoin's clock
-  five minutes ahead of the server's, and with that bound the base reads them by batch, a few
-  minutes of rows, and not every row of the instrument.
-- **The check** compares those trades with the candle, exactly:
-  ``rest_sin_feed`` (the candle has volume and the feed no trade), ``feed_sin_rest`` (the
+  all of them (F5E3C2-14). The base reads those received from ``m`` - ``VENTANA``, by batch,
+  and the ones received earlier through their flag ``adelantada`` (``M`` more than
+  ``VENTANA`` after their reading, KuCoin's clock ahead of the server's): only those can be
+  of the minute and received before the window. This function takes every row it is given.
+- **A sequence** is one trade. Copies with the same ``M``, price, size and side (two
+  connections of a rotation) count once, the first received. Versions that differ in any of
+  them, of this minute or of another, make the check ``discrepa`` with
+  ``contradictoria`` (F5E3C2-15): the first received gives the aggregates, but it is not
+  taken as the true one. The base reads every version of the minute's sequences.
+- **The check** compares those trades with the candle, exactly, in its own decimal context
+  and never the caller's (F5E3C2-13): ``contradictoria``, ``rest_sin_feed`` (the candle has
+  volume and the feed no trade), ``feed_sin_rest`` (the
   reverse), ``apertura``, ``maximo``, ``minimo`` and ``cierre`` (by ``M`` and sequence, as
   numbers) and ``volumen`` (the candle's volume is not the sum of the sizes). With none it is
   ``compatible``; otherwise ``discrepa``, with all its reasons. It says how the aggregates
@@ -30,15 +37,54 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import (
+    Clamped,
+    Context,
+    Decimal,
+    DivisionByZero,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    Rounded,
+    Subnormal,
+    Underflow,
+    localcontext,
+)
 
 from kbot.ingest.alimento import Operacion
 from kbot.market.timeutil import floor_to
 
 MINUTO = timedelta(minutes=1)
 L = timedelta(seconds=2)  # D26: the delay of §7.3.6, the same as S29's
-VENTANA = timedelta(minutes=5)  # a trade of a minute counts if received from it minus this
-MOTIVOS = ("rest_sin_feed", "feed_sin_rest", "apertura", "maximo", "minimo", "cierre", "volumen")
+VENTANA = timedelta(minutes=5)  # the quick read of the base; earlier rows are adelantadas
+MOTIVOS = (
+    "contradictoria",
+    "rest_sin_feed",
+    "feed_sin_rest",
+    "apertura",
+    "maximo",
+    "minimo",
+    "cierre",
+    "volumen",
+)
+# The context of every amount (F5E3C2-13): far more digits than any sum of KuCoin's amounts
+# needs, and a trap on anything not exact, so a sum is the exact one or an error (the recorder
+# logs that minute and leaves it without a row), never a rounded one, whatever the caller's.
+EXACTO = Context(
+    prec=500,
+    Emax=999_999,
+    Emin=-999_999,
+    traps=[
+        Clamped,
+        DivisionByZero,
+        Inexact,
+        InvalidOperation,
+        Overflow,
+        Rounded,
+        Subnormal,
+        Underflow,
+    ],
+)
 ESTADOS = ("cerrada_rest", "cerrada_cruzada", "discrepante")  # a REST candle of ``last``
 
 
@@ -169,27 +215,39 @@ def contraste(
     vela: Vela, operaciones: Iterable[tuple[int, Operacion]], hasta_lote: int
 ) -> Resultado:
     """The check of the minute of ``vela`` with the trades ``(batch_id, trade)`` of its
-    instrument, of the batches up to ``hasta_lote``, received from the minute minus
-    ``VENTANA``, whose ``M`` is in it: by ``M`` and sequence as numbers. A sequence received
-    twice (two connections of a rotation) is one trade, the first received."""
+    instrument, of the batches up to ``hasta_lote``: by ``M`` and sequence as numbers, one
+    trade per sequence, with ``contradictoria`` if its versions differ."""
+    with localcontext(EXACTO):
+        return _contraste(vela, operaciones, hasta_lote)
+
+
+def _contraste(
+    vela: Vela, operaciones: Iterable[tuple[int, Operacion]], hasta_lote: int
+) -> Resultado:
     start = _ns(vela.minute)
     end = _ns(vela.minute + MINUTO)
-    since = vela.minute - VENTANA
-    first: dict[int, Operacion] = {}  # a sequence received twice is one trade: the first
+
+    def inside(o: Operacion) -> bool:
+        return start <= int(o.kucoin_time) < end
+
+    versions: dict[int, list[Operacion]] = {}
     for batch, o in operaciones:
-        if (
-            batch <= hasta_lote
-            and (o.market, o.symbol) == (vela.market, vela.symbol)
-            and o.recibido >= since
-            and start <= int(o.kucoin_time) < end
-        ):
-            seen = first.get(int(o.sequence))
-            if seen is None or (o.recibido, o.orden) < (seen.recibido, seen.orden):
-                first[int(o.sequence)] = o
-    keyed = sorted(((int(o.kucoin_time), seq), o) for seq, o in first.items())
+        if batch <= hasta_lote and (o.market, o.symbol) == (vela.market, vela.symbol):
+            versions.setdefault(int(o.sequence), []).append(o)
+    contradictory = False
+    keyed: list[tuple[tuple[int, int], Operacion]] = []
+    for sequence, rows in versions.items():
+        if not any(inside(o) for o in rows):
+            continue  # no version of it is of this minute
+        seen = {(int(o.kucoin_time), Decimal(o.price), Decimal(o.size), o.side) for o in rows}
+        contradictory = contradictory or len(seen) > 1
+        first = min(rows, key=lambda o: (o.recibido, o.orden))
+        if inside(first):
+            keyed.append(((int(first.kucoin_time), sequence), first))
+    keyed.sort(key=lambda pair: pair[0])
     trades = [(Decimal(o.price), Decimal(o.size)) for _, o in keyed]
     volume = sum((size for _, size in trades), Decimal(0))
-    reasons: list[str] = []
+    reasons: list[str] = ["contradictoria"] if contradictory else []
     if not trades:
         if vela.volume > 0:
             reasons.append("rest_sin_feed")

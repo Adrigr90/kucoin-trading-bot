@@ -1292,6 +1292,48 @@ def test_a7_a_ring_after_the_candle_brings_the_cut_to_its_batch(
     check("A7", alimento_db.escribir_comprobacion(ingest, hecha) == "escrita", "written")
 
 
+def test_a7_the_base_reads_the_trades_before_the_window_and_every_version_of_a_sequence(
+    ingest: psycopg.Connection,
+) -> None:
+    """F5E3C2-14 and 15: a trade whose M is more than VENTANA after its reading is adelantada,
+    and the check reads it although it was received before its minute's window; and it reads
+    every version of the minute's sequences, also of another minute and from a later batch."""
+    from kbot.ingest import alimento_db
+
+    symbol = fresh_symbol()
+    b = now_batch(ingest)
+    t = just_before(b)
+    edge = int(ns_of(t + timedelta(minutes=5)))
+    f = second(t).replace(second=0) + timedelta(minutes=10)  # its window starts after t
+    b.trades = [
+        (t, "FUTURES", symbol, str(edge), "1", "100", "1", "buy"),  # exactly 5 min: not
+        (t, "FUTURES", symbol, str(edge + 1), "2", "100", "1", "buy"),  # a nanosecond more
+        feed_trade(t, symbol, f + timedelta(seconds=10), 3, "99"),
+        feed_trade(t, symbol, f + timedelta(seconds=20), 4, "100"),
+    ]
+    first = write(ingest, b)
+    flags = dict(
+        ingest.execute(
+            "SELECT sequence, adelantada FROM market.feed_trades WHERE symbol = %s", (symbol,)
+        ).fetchall()
+    )
+    check("A7", flags == {"1": False, "2": True, "3": True, "4": True}, f"adelantada: {flags}")
+    late = now_batch(ingest)  # another version of 4, of another minute, received later
+    late.trades = [feed_trade(just_before(late), symbol, f - timedelta(hours=1), 4, "100")]
+    cut = write(ingest, late)
+
+    def read(upto: int) -> list[tuple[str, str]]:
+        found = alimento_db.operaciones_del_minuto(ingest, "FUTURES", symbol, f, upto)
+        return sorted((o.sequence, o.kucoin_time) for _, o in found)
+
+    both = read(cut)
+    versions = [s for s, _ in both if s == "4"]
+    check("A7", {"3", "4"} <= {s for s, _ in both}, f"before the window: {both}")
+    check("A7", len(versions) == 2, f"every version of a sequence of the minute: {both}")
+    check("A7", read(cut) == both, "the same rows again")
+    check("A7", [s for s, _ in read(first) if s == "4"] == ["4"], "not after the cut")
+
+
 def test_a7_a_disconnection_or_a_close_inside_the_minute_leaves_it_out(
     admin: psycopg.Connection, ingest: psycopg.Connection, free_day: Callable[[], datetime]
 ) -> None:

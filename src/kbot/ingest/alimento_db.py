@@ -15,7 +15,7 @@ candle and the cut again: the same minute gives the same row, so a restart finds
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -297,16 +297,49 @@ def leer_comprobacion(conn: psycopg.Connection, vela: Vela) -> Comprobacion | No
         " WHERE market = %s AND started_at < %s AND recibido >= %s AND batch_id <= %s",
         (vela.market, m + MINUTO + L, m, cut),
     ).fetchall()
-    since = m - VENTANA  # a row received from it is in a batch whose mark is after it
-    trades = conn.execute(
-        "SELECT batch_id, market, symbol, kucoin_time, sequence, price, size, side, recibido,"
-        " orden FROM market.feed_trades WHERE market = %s AND symbol = %s AND recibido >= %s"
-        " AND batch_id <= %s AND batch_id >= (SELECT b.batch_id FROM market.feed_batches b"
-        " WHERE b.hasta > %s ORDER BY b.hasta, b.batch_id LIMIT 1)",
-        (vela.market, vela.symbol, since, cut, since),
-    ).fetchall()
-    operaciones = [(row[0], Operacion(*row[1:])) for row in trades]
+    operaciones = operaciones_del_minuto(conn, vela.market, vela.symbol, m, cut)
     return comprobar(vela, lotes, cobertura, [tuple(d) for d in downs], operaciones)
+
+
+def operaciones_del_minuto(
+    conn: psycopg.Connection, market: str, symbol: str, m: datetime, cut: int
+) -> list[tuple[int, Operacion]]:
+    """The trades ``(batch_id, trade)`` of the batches up to ``cut`` that the check of the
+    minute ``m`` needs: every one with its ``M`` in it, and every version of their
+    sequences."""
+    # Every trade of the minute (F5E3C2-14): those received from m - VENTANA, by batch (a row
+    # received from it is in a batch whose mark is after it), and those received earlier,
+    # which only an M more than VENTANA after the reading allows: the flag adelantada.
+    since = m - VENTANA
+    rows = conn.execute(
+        "SELECT batch_id, market, symbol, kucoin_time, sequence, price, size, side, recibido,"
+        " orden FROM market.feed_trades WHERE market = %s AND symbol = %s"
+        " AND recibido >= %s AND batch_id <= %s AND batch_id >= (SELECT b.batch_id"
+        " FROM market.feed_batches b WHERE b.hasta > %s ORDER BY b.hasta, b.batch_id LIMIT 1)",
+        (market, symbol, since, cut, since),
+    ).fetchall()
+    rows += conn.execute(
+        "SELECT batch_id, market, symbol, kucoin_time, sequence, price, size, side, recibido,"
+        " orden FROM market.feed_trades WHERE market = %s AND symbol = %s"
+        " AND adelantada AND batch_id <= %s",
+        (market, symbol, cut),
+    ).fetchall()
+    # every version of the minute's sequences, of any minute (F5E3C2-15): one text per number
+    start, end = _ns(m), _ns(m + MINUTO)
+    sequences = sorted({row[4] for row in rows if start <= int(row[3]) < end})
+    rows += conn.execute(
+        "SELECT batch_id, market, symbol, kucoin_time, sequence, price, size, side, recibido,"
+        " orden FROM market.feed_trades WHERE market = %s AND symbol = %s"
+        " AND sequence = ANY(%s) AND batch_id <= %s",
+        (market, symbol, sequences, cut),
+    ).fetchall()
+    unique = {(row[4], row[8], row[9]): row for row in rows}  # the key of a row
+    return [(row[0], Operacion(*row[1:])) for row in unique.values()]
+
+
+def _ns(moment: datetime) -> int:
+    delta = moment - datetime(1970, 1, 1, tzinfo=UTC)
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
 
 
 def escribir_comprobacion(conn: psycopg.Connection, hecha: Comprobacion) -> str:

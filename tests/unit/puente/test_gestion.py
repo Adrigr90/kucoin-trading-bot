@@ -9,8 +9,10 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal as D
 
+import pytest
+
 from kbot.puente.gestion import Vida, canonica, gestionar, inicio
-from kbot.puente.senales import SenalLeida, Version
+from kbot.puente.senales import PuenteError, SenalLeida, Version
 from kbot.strategies.rules import Check, Trail
 from tests.unit.puente.datos import OBS, Prueba, at, estados, fila, senal
 
@@ -159,3 +161,12 @@ def test_the_time_comes_first_in_the_canonical_order_and_a_second_cierre_is_not_
 
 def test_a_closed_position_is_not_managed() -> None:
     assert manage(Gestora(invalid={at(5)}), open_="0").efectos == (), "P6 | nothing open"
+
+
+def test_a_candle_or_a_state_beyond_the_cut_is_refused() -> None:
+    e = at(16, 30)
+    rows, states = [fila(m, "100") for m in range(17)], estados(17)
+    with pytest.raises(PuenteError):
+        gestionar(
+            vida(), Gestora(), D("1"), D("90"), rows, states, OBS, e, e, e - timedelta(seconds=15)
+        )

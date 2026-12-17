@@ -204,6 +204,8 @@ def gestionar(
     corte: datetime,
 ) -> Gestion:
     """One evaluation of a position open with ``abierta`` and the stop in force ``stop``."""
+    if any(f.recorded_at > corte for f in filas) or any(s.recorded_at > corte for s in estados):
+        raise PuenteError("a row or a state beyond the cut is not visible in it")
     if abierta <= 0:
         return Gestion(vida, (), ())
     senal = vida.leida.senal

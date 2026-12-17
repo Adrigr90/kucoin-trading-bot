@@ -1198,6 +1198,54 @@ def test_r10_depth_50_gained_as_a_member_after_the_coverage_goes_when_it_leaves(
     assert not _l50(later, btc), "R10 | a run gives depth 50 its coverage did not promise"
 
 
+def test_r10_a_run_keeps_the_depth_50_each_open_alta_promised_after_the_switch(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    recorder, sink, _ = setup
+    _covered_btc(sink, recorder, l50=True)  # its alta opens in the day, and promises
+    # an evaluation out of time before that alta's batch: only the open promise gives it
+    _evaluation(sink, START + timedelta(seconds=1), member=False, l50=False)
+    later = Recorder(sink, rest=recorder._rest)
+    run(later.startup(START + timedelta(seconds=90)))
+    assert _subscribed(later, "BTC-USDT"), "R10 | a covered instrument not recorded"
+    assert _l50(later, "BTC-USDT"), "R10 | a restart loses the depth 50 promised in the day"
+
+
+def test_r10_a_run_after_a_switch_out_of_time_drops_a_promise_closed_before_it(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    from kbot.ingest.alimento import Lote, Respuesta
+
+    recorder, sink, _ = setup
+    _covered_btc(sink, recorder, l50=True)  # open at the midnight, promising
+    last = sink.feed_batches[-1]
+    closed = MIDNIGHT + timedelta(seconds=10)
+    cerrada = Respuesta(1, "SPOT", "BTC-USDT", "cerrada", hasta=closed)
+    sink.feed_batches.append(
+        Lote(
+            last.batch_id + 1, last.batch_id, closed, None, (), (), (), (), (), (cerrada,), "0" * 64
+        )
+    )
+    # a switch out of time after the close: the run that switched gave no depth 50
+    _evaluation(sink, MIDNIGHT + timedelta(seconds=30), member=True, l50=False)
+    later = Recorder(sink, rest=recorder._rest)
+    run(later.startup(MIDNIGHT + timedelta(seconds=90)))
+    assert _subscribed(later, "BTC-USDT"), "R10 | a member not recorded"
+    assert not _l50(later, "BTC-USDT"), "R10 | depth 50 of a coverage closed before the switch"
+
+
+def test_r10_a_covered_instrument_out_of_the_universe_has_no_depth_50_of_its_evaluation(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    recorder, sink, _ = setup
+    _covered_btc(sink, recorder, l50=False)
+    _evaluation(sink, START + timedelta(seconds=30), member=False, l50=True)
+    later = Recorder(sink, rest=recorder._rest)
+    run(later.startup(START + timedelta(seconds=90)))
+    assert _subscribed(later, "BTC-USDT"), "R10 | a covered instrument not recorded"
+    assert not _l50(later, "BTC-USDT"), "R10 | depth 50 of an evaluation out of the universe"
+
+
 def replace_l50(spec: object, l50: bool) -> object:
     from dataclasses import replace
 
@@ -1365,6 +1413,57 @@ def test_r10_the_rows_held_are_bounded_with_those_of_the_last_reading(
             recorder._feed_guard()
 
     run(scenario())
+
+
+def test_r14_a_candle_that_cannot_be_checked_is_logged_and_the_rest_go_on(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    """An amount that is not a number (the base only asks it to start with a digit) leaves
+    its minute without a row, read once, and never stops the recorder."""
+    from decimal import InvalidOperation
+
+    from kbot.ingest.contraste import Vela
+
+    recorder, sink, _ = setup
+    m = START.replace(second=0)
+    one = Decimal("1")
+    velas = [
+        Vela("SPOT", s, m, m + timedelta(seconds=61), one, one, one, one, one)
+        for s in ("BTC-USDT", "ETH-USDT")
+    ]
+    calls: list[str] = []
+    written: set[str] = set()
+
+    def candidates(
+        since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
+    ) -> list[Vela]:
+        return [
+            v
+            for v in velas
+            if (v.market, v.symbol, v.minute) not in skip and v.symbol not in written
+        ][:n]
+
+    def check(vela: Vela) -> str:
+        calls.append(vela.symbol)
+        if vela.symbol == "BTC-USDT":
+            raise InvalidOperation("5.1.2")
+        written.add(vela.symbol)
+        return "escrita"
+
+    sink.feed_check_candidates = candidates  # type: ignore[method-assign]
+    sink.check_feed_minute = check  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        for _ in range(2):
+            recorder._next_check = None
+            await recorder._check_minutes(m + timedelta(minutes=2))
+
+    try:
+        run(scenario())
+    except ArithmeticError as exc:
+        raise AssertionError(f"R14 | an invalid amount stops the recorder: {exc!r}") from exc
+    assert calls == ["BTC-USDT", "ETH-USDT"], f"R14 | {calls}"
+    assert ("SPOT", "BTC-USDT", m) in recorder._unchecked, "R14 | an invalid minute read again"
 
 
 def test_r14_the_recorder_checks_each_covered_minute_once_and_a_left_out_one_once(

@@ -179,9 +179,13 @@ class Recorder:
             frozenset(traded) - self._universe_keys
         )
         specs = await self._reference(entries, listings, now, needed)
-        # Depth 50 also where a coverage open when the day began promised it (F5E3C2-01):
-        # the same channels as the run that switched the day at that midnight.
-        promised = await self._db(self.sink.promised_l50, day)
+        # Depth 50 also where a coverage promised it (F5E3C2-01): one open at the last switch
+        # of the universe (the midnight, or later if it was out of time), as the run that
+        # switched gave it, and each alta still open that promised it since.
+        switched = max([day, *(e.evaluated_at for e in entries if e.evaluated_at > day)])
+        promised = await self._db(self.sink.promised_l50, switched)
+        promises = set(start.prometen)
+        promised |= {(a.market, a.symbol) for a in start.abiertas if a.interest_id in promises}
         specs = [replace(s, l50=s.l50 or (s.market, s.symbol) in promised) for s in specs]
         resume = await self._db(self.sink.resume_points, specs)
         gap_starts = await self._db(self.sink.stop_gap_starts, resume)
@@ -528,7 +532,9 @@ class Recorder:
             {s: i for s, i in index_of.items() if isinstance(s, str) and isinstance(i, str)}
         )
         specs: list[InstrumentSpec] = []
-        wanted = [(e.market, e.symbol, e.l50_candidate) for e in members]
+        # depth 50 by the evaluation only in the universe; out of it, only what a coverage
+        # promised (added by the caller), as ``_with_needed`` gives it to a running one
+        wanted = [(e.market, e.symbol, e.l50_candidate and e.in_universe) for e in members]
         wanted += [(m, s, False) for m, s in sorted(needed - evaluated)]
         for market, symbol, l50 in wanted:
             row = rows.get((market, symbol))
@@ -668,8 +674,20 @@ class Recorder:
                 self.sink.feed_check_candidates, since, frozenset(self._unchecked), CHECKS_PER_RUN
             )
             for vela in velas:
-                said = await self._db(self.sink.check_feed_minute, vela)
-                if said in ("fuera", "sin_corte"):
+                try:
+                    said = await self._db(self.sink.check_feed_minute, vela)
+                except (ArithmeticError, ValueError) as exc:
+                    # an amount of the feed or of the candle that is not a number: that minute
+                    # gets no row, as one left out, and is logged; the rest go on
+                    said = "invalida"
+                    log.warning(
+                        "feed_rest_check_invalida",
+                        market=vela.market,
+                        symbol=vela.symbol,
+                        minute=vela.minute.isoformat(),
+                        error=f"{type(exc).__name__}: {exc}"[:300],
+                    )
+                if said in ("fuera", "sin_corte", "invalida"):
                     self._unchecked.add((vela.market, vela.symbol, vela.minute))
                 if said in ("sin_corte", "distinta"):
                     log.warning(

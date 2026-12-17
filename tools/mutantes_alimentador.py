@@ -516,12 +516,45 @@ MUTANTS = [
         "    found = (prices[0], max(prices), min(prices), prices[-1])",
         "    found = (min(prices), max(prices), min(prices), prices[-1])",
     ),
+    # R10, the promise at a start: the last switch, the open altas, the universe only
+    _s(
+        "R10 la promesa desde la medianoche aunque el cambio fuera de hora sea después",
+        "R10",
+        "        switched = max([day, *(e.evaluated_at for e in entries"
+        " if e.evaluated_at > day)])\n",
+        "        switched = day\n",
+    ),
+    _s(
+        "R10 sin las altas abiertas que prometen",
+        "R10",
+        "        promised |= {(a.market, a.symbol) for a in start.abiertas"
+        " if a.interest_id in promises}\n",
+        "",
+    ),
+    _s(
+        "R10 la evaluación da profundidad 50 fuera del universo",
+        "R10",
+        "e.l50_candidate and e.in_universe) for e in members]",
+        "e.l50_candidate) for e in members]",
+    ),
     # R14, the recorder checks after its batches, each minute once
     _s(
         "R14 sin comprobaciones tras el lote",
         "R14",
         "        self._feed_failures = 0\n        await self._check_minutes(now)\n",
         "        self._feed_failures = 0\n",
+    ),
+    _s(
+        "R14 un importe que no es un número para el grabador",
+        "R14",
+        "                except (ArithmeticError, ValueError) as exc:\n",
+        "                except psycopg.Error as exc:\n",
+    ),
+    _s(
+        "R14 una vela inválida se vuelve a leer",
+        "R14",
+        '                if said in ("fuera", "sin_corte", "invalida"):\n',
+        '                if said in ("fuera", "sin_corte"):\n',
     ),
     _s(
         "R14 un minuto fuera se vuelve a leer",

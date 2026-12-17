@@ -3732,7 +3732,7 @@ Un lote con la frontera parada (el núcleo retrasado) repite `hasta` sin filas o
   - `tools/mutantes_alimento_db.py`: 33 mutantes (A01 a A33) de las funciones y los disparadores, medidos en la CI después de las pruebas. Los de la primera revisión del código: las filas y el lote sin el cerrojo del escritor (A27, A28) o con una instantánea antigua (A33), la poda y el alta con una instantánea antigua (A29, A31), la retención en el instante de la llamada (A30) y el cierre sin serializar (A32).
   - **Los intercalados de la primera revisión**, con dos sesiones: una fila de cada una de las seis tablas, antes y después de la marca, que otra transacción no confirma mientras se publica su lote; dos respuestas contrarias a la vez, en los dos órdenes; la retención con un libro del día anterior a medianoche, una prueba y un mark que llegan después del alta; la poda con la instantánea fijada antes de abrir una retención, en REPEATABLE READ, SERIALIZABLE y READ COMMITTED; y dos cierres a la vez.
 
-#### 7.3.13 Cómo queda en el grabador (F5-E3c) [c1: código APROBADO en b128f7d; c2 pendiente]
+#### 7.3.13 Cómo queda en el grabador (F5-E3c) [c1: código APROBADO en b128f7d; c2: código APROBADO en 3f47d06 (siete rondas, F5E3C2-01 a 16), integrado en `main` el 17 dic 2026]
 
 F5-E3c se parte en dos: **c1**, la biblioteca pura `kbot.ingest.alimento` (sin E/S ni reloj: cada instante lo da quien la llama), y **c2**, su integración en `svc-ingest` (la cola con las fronteras, el sumidero de PostgreSQL, la lectura del interés y las medidas de §7.3.8). Esta nota es la de c1.
 

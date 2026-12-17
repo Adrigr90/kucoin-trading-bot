@@ -43,7 +43,7 @@ CREATE TABLE market.feed_trades (
     price text NOT NULL CHECK (price ~ '^[0-9]'),
     size text NOT NULL CHECK (size ~ '^[0-9]'),
     side text NOT NULL CHECK (side IN ('buy', 'sell')),
-    orden int2 NOT NULL CHECK (orden >= 0),  -- its place among the rows of its key of one reading
+    orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
     PRIMARY KEY (market, symbol, sequence, recibido, orden)
 ) PARTITION BY RANGE (recibido);
 
@@ -55,7 +55,7 @@ CREATE TABLE market.feed_marks (
     symbol text NOT NULL,
     kucoin_time text NOT NULL CHECK (kucoin_time ~ '^[0-9]+$'),
     value text NOT NULL CHECK (value ~ '^[0-9]'),
-    orden int2 NOT NULL CHECK (orden >= 0),  -- its place among the rows of its key of one reading
+    orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
     PRIMARY KEY (symbol, kucoin_time, recibido, orden)
 ) PARTITION BY RANGE (recibido);
 
@@ -76,7 +76,7 @@ CREATE TABLE market.feed_books (
     bids jsonb,
     asks jsonb,
     reason text,
-    orden int2 NOT NULL CHECK (orden >= 0),  -- its place among the rows of its key of one reading
+    orden int2 NOT NULL DEFAULT 0 CHECK (orden >= 0),  -- its place among the rows of its key of one reading
     PRIMARY KEY (market, symbol, depth, segundo, recibido, orden),
     CHECK (
         date_trunc('second', recibido AT TIME ZONE 'UTC') = segundo AT TIME ZONE 'UTC'

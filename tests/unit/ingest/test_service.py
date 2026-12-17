@@ -1128,6 +1128,8 @@ def test_r9_the_recorder_gives_each_reading_of_its_streams_as_read(
 def test_r10_writing_an_old_batch_does_not_make_the_rows_held_after_it_younger(
     setup: tuple[Recorder, MemorySink, FakeKucoin],
 ) -> None:
+    import psycopg
+
     from kbot.ingest.service import TaskEnded
 
     recorder, sink, _ = setup
@@ -1143,7 +1145,10 @@ def test_r10_writing_an_old_batch_does_not_make_the_rows_held_after_it_younger(
         first = t + timedelta(seconds=0.5)
         recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", first), first)
         _feed_down(sink)
-        await beat(recorder, t + timedelta(seconds=1))  # its batch waits
+        try:
+            await beat(recorder, t + timedelta(seconds=1))  # its batch waits
+        except psycopg.Error as exc:
+            raise AssertionError(f"R10 | stopped at a batch not written: {exc}") from exc
         later = t + timedelta(seconds=1.5)
         recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", later), later)
         mono[0] = 500.0

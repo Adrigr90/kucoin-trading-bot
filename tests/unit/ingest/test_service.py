@@ -1163,6 +1163,31 @@ def test_r10_writing_an_old_batch_does_not_make_the_rows_held_after_it_younger(
     run(scenario())
 
 
+def test_r10_a_frontier_repeated_does_not_make_the_rows_held_at_it_younger(
+    setup: tuple[Recorder, MemorySink, FakeKucoin],
+) -> None:
+    from kbot.ingest.service import TaskEnded
+
+    recorder, _, _ = setup
+    mono = [0.0]
+    recorder._monotonic = lambda: mono[0]
+
+    async def scenario() -> None:
+        await recorder.startup(START)
+        t = START + timedelta(seconds=1)
+        for market in ("SPOT", "FUTURES"):
+            recorder._on_state(market, "connected", t, "wss://...")
+        recorder._on_message("SPOT", trade("SPOT", "BTC-USDT", t), t)  # read at the frontier
+        await beat(recorder, t)
+        mono[0] = 500.0  # the wall clock stays at t while the monotonic one goes on
+        await beat(recorder, t)
+        mono[0] = 650.0  # the row read at t has waited 650 s
+        with rechaza("R10", TaskEnded, "unwritten"):
+            await beat(recorder, t)
+
+    run(scenario())
+
+
 def test_r10_the_rows_held_are_bounded_with_those_of_the_last_reading(
     setup: tuple[Recorder, MemorySink, FakeKucoin], monkeypatch: pytest.MonkeyPatch
 ) -> None:

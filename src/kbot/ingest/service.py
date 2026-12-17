@@ -601,7 +601,8 @@ class Recorder:
         if feeder is None:
             return
         feeder.frontera(now)
-        self._feed_marks.append((now, self._monotonic()))
+        if now > self._feed_marks[-1][0]:  # a repeated frontier keeps its oldest mark
+            self._feed_marks.append((now, self._monotonic()))
         self._feed_guard()
         try:
             altas, bajas = await self._db(self.sink.feed_interest)

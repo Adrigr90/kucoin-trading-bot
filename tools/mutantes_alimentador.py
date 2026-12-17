@@ -277,6 +277,12 @@ MUTANTS = [
         "                    _supervise(streams, watchdog)",
     ),
     _s(
+        "R10 una frontera repetida da una marca nueva",
+        "R10",
+        "        if now > self._feed_marks[-1][0]:  # a repeated frontier keeps its oldest mark",
+        "        if now >= self._feed_marks[-1][0]:  # a repeated frontier keeps its oldest mark",
+    ),
+    _s(
         "R10 la edad se cuenta desde el último paso",
         "R10",
         "            age = self._monotonic() - marks[max(latest - 1, 0)][1]",

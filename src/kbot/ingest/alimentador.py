@@ -77,7 +77,7 @@ class Alimentador:
         # the greatest C and P of the consistent books of each subscription, and its last C
         self._books: dict[tuple[str, str, int], tuple[int | None, datetime | None, Any]] = {}
         self._frontera: datetime | None = None
-        self._lectura: datetime | None = None  # the last reading of the clock, of any kind
+        self._lectura: datetime | None = None  # the last reading of the streams' clock
         # The rows of the last reading, by their key: one of a key that comes again at the
         # same reading takes the place of the one before (R7).
         self._pendientes: dict[tuple[object, ...], Fila] = {}
@@ -114,8 +114,9 @@ class Alimentador:
 
     def parada(self, start: datetime, end: datetime) -> None:
         """The process did not run from ``start`` to ``end`` (the watchdog): every connection
-        up is down from its last proof, never after ``start``, and up again at ``end``."""
-        start, end = as_utc(start, "start"), self._leer(as_utc(end, "end"))
+        up is down from its last proof, never after ``start``, and up again at ``end``. ``end``
+        is a reading of the step or of the watchdog, like a frontier (R9)."""
+        start, end = as_utc(start, "start"), self._paso(as_utc(end, "end"))
         for market in MARKETS:
             if self._up[market] is None:
                 continue
@@ -128,8 +129,10 @@ class Alimentador:
 
     def frontera(self, now: datetime) -> None:
         """Everything received before ``now`` is in: the streams deliver what they read
-        before anything else runs."""
-        now = self._leer(as_utc(now, "now"))
+        before anything else runs. ``now`` is the step's reading, taken before the event loop
+        gave what came meanwhile, so it may be before the streams' last reading; never before
+        the last frontier (R9)."""
+        now = self._paso(as_utc(now, "now"))
         if self._pendientes and next(iter(self._pendientes.values())).recibido < now:
             self._vaciar()  # rows read at ``now`` itself may still be taken over: they wait
         self._frontera = now
@@ -138,11 +141,20 @@ class Alimentador:
 
     # -- inside ------------------------------------------------------------------------------
 
+    def _paso(self, reading: datetime) -> datetime:
+        """A reading of the step or of the watchdog: taken before the event loop gave what
+        came meanwhile, so it may be before the streams' last reading; never before the last
+        frontier (R9)."""
+        if self._frontera is not None and reading < self._frontera:
+            raise RelojAtrasado(f"the clock went back from {self._frontera} to {reading}")
+        return reading
+
     def _leer(self, reading: datetime) -> datetime:
-        """A reading of the wall clock, never before the last one of any kind (R9): the
-        streams take each reading and give it before anything else runs."""
-        if self._lectura is not None and reading < self._lectura:
-            raise RelojAtrasado(f"the clock went back from {self._lectura} to {reading}")
+        """A reading of the streams' clock, never before their last one nor before the last
+        frontier (R9): the streams take each reading and give it before anything else runs."""
+        last = max((r for r in (self._lectura, self._frontera) if r is not None), default=None)
+        if last is not None and reading < last:
+            raise RelojAtrasado(f"the clock went back from {last} to {reading}")
         self._lectura = reading
         return reading
 

@@ -173,7 +173,10 @@ def test_b2_the_start_reads_the_last_batch_and_disconnection(ingest: psycopg.Con
 
 
 def test_b4_the_recorder_writes_its_feed_and_a_new_run_follows_it(
-    connect: Connect, admin: psycopg.Connection, test_client: Callable[..., object]
+    connect: Connect,
+    admin: psycopg.Connection,
+    test_client: Callable[..., object],
+    partitions: Callable[..., object],
 ) -> None:
     import asyncio
     from decimal import Decimal
@@ -189,6 +192,8 @@ def test_b4_the_recorder_writes_its_feed_and_a_new_run_follows_it(
     tag = uuid.uuid4().hex[:8].upper()
     spot, futures = f"S{tag}-USDT", f"F{tag}USDTM"  # instruments of its own
     start = now()
+    # F2 writes today and closes the two days before, on the real clock: their partitions
+    partitions(start.date() - timedelta(days=2), start.date() + timedelta(days=1))
     fake = FakeKucoin(
         spot=[spot], futures=[futures], candles=rest_candles_until(start + timedelta(minutes=5))
     )

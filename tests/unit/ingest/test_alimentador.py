@@ -216,14 +216,30 @@ def test_r9_any_reading_before_the_last_is_a_clock_that_went_back() -> None:
         lambda a: a.mensaje("SPOT", trade("SPOT", BTC[1], at(1.7)), at(1.7)),
         lambda a: a.control("FUTURES", at(1.7)),
         lambda a: a.estado("SPOT", "disconnected", at(1.0), "ConnectionClosed: x", at(1.7)),
-        lambda a: a.parada(at(1.0), at(1.7)),
-        lambda a: a.frontera(at(1.7)),
     ):
         a = fed()
         a.frontera(at(1))
         a.mensaje("SPOT", trade("SPOT", BTC[1], at(1.8)), at(1.8))  # within the step
         with rechaza("R9", RelojAtrasado):
             late(a)
+    # The step's reading is taken before the event loop gives what came meanwhile: a frontier
+    # before the streams' last reading is no clock gone back; one before the last frontier is,
+    # and so is a reading of the streams before the last frontier.
+    a = fed()
+    a.frontera(at(1))
+    a.mensaje("SPOT", trade("SPOT", BTC[1], at(1.8)), at(1.8))
+    try:
+        a.parada(at(1.0), at(1.7))  # so is the end of a stall, read by the step
+        a.frontera(at(1.7))
+    except RelojAtrasado as exc:
+        raise AssertionError(f"R9 | a step reading before the last message: {exc}") from exc
+    with rechaza("R9", RelojAtrasado):
+        a.frontera(at(1.6))
+    with rechaza("R9", RelojAtrasado):
+        a.parada(at(1.0), at(1.6))
+    a.frontera(at(2.0))
+    with rechaza("R9", RelojAtrasado):
+        a.control("SPOT", at(1.9))  # after the streams' last reading, before the frontier
     a = fed()
     a.mensaje("SPOT", book("SPOT", BTC[1], 1, at(0.5)), at(0.5))
     a.frontera(at(0.5))  # a row read at the frontier itself may still be taken over

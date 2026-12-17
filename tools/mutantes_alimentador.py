@@ -122,8 +122,34 @@ MUTANTS = [
     _a(
         "R9 una lectura anterior a la última pasa",
         "R9",
-        "        if self._lectura is not None and reading < self._lectura:",
+        "        last = max((r for r in (self._lectura, self._frontera) if r is not None), "
+        "default=None)",
+        "        last = self._frontera",
+    ),
+    _a(
+        "R9 una lectura no se compara con la frontera",
+        "R9",
+        "        last = max((r for r in (self._lectura, self._frontera) if r is not None), "
+        "default=None)",
+        "        last = self._lectura",
+    ),
+    _a(
+        "R9 una frontera anterior a la anterior pasa",
+        "R9",
+        "        if self._frontera is not None and reading < self._frontera:",
         "        if False:",
+    ),
+    _a(
+        "R9 la frontera se compara con la última lectura de los flujos",
+        "R9",
+        '        now = self._paso(as_utc(now, "now"))',
+        '        now = self._leer(as_utc(now, "now"))',
+    ),
+    _a(
+        "R9 el fin de una parada se compara con la última lectura de los flujos",
+        "R9",
+        'self._paso(as_utc(end, "end"))',
+        'self._leer(as_utc(end, "end"))',
     ),
     _a(
         "R9 la frontera da también lo leído en su mismo instante",

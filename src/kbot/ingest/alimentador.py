@@ -27,7 +27,7 @@ next run writes the interval lost.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from kbot.ingest.alimento import (
@@ -40,6 +40,7 @@ from kbot.ingest.alimento import (
     Mark,
     Operacion,
     Prueba,
+    _clave,
 )
 from kbot.market.depth import parse_snapshot
 from kbot.market.gaps import GapCause, cause_from_state_detail
@@ -53,8 +54,9 @@ class _SinFila(Exception):
 
 
 class RelojAtrasado(RuntimeError):
-    """A row received before a frontier its market already passed: the wall clock went
-    back, and nothing received from then on can be placed until the recorder starts again."""
+    """A reading of the wall clock before the last one (a message, a control, a state told,
+    a stall or a step): the clock went back, and nothing read from then on can be placed
+    until the recorder starts again (R9)."""
 
 
 def _digits(value: Any) -> str:
@@ -62,9 +64,6 @@ def _digits(value: Any) -> str:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return str(value)
     raise AlimentoError(f"not a whole number: {value!r}")
-
-
-MICROSECOND = timedelta(microseconds=1)
 
 
 class Alimentador:
@@ -78,13 +77,17 @@ class Alimentador:
         # the greatest C and P of the consistent books of each subscription, and its last C
         self._books: dict[tuple[str, str, int], tuple[int | None, datetime | None, Any]] = {}
         self._frontera: datetime | None = None
-        self._lecturas: dict[str, tuple[datetime, datetime]] = {}  # last reading, instant
+        self._lectura: datetime | None = None  # the last reading of the clock, of any kind
+        # The rows of the last reading, by their key: one of a key that comes again at the
+        # same reading takes the place of the one before (R7).
+        self._pendientes: dict[tuple[object, ...], Fila] = {}
+        self.sustituidas = 0
 
     # -- the streams -------------------------------------------------------------------------
 
     def mensaje(self, market: str, message: dict[str, Any], received_at: datetime) -> None:
         """A message of ``market``'s stream (``on_message``)."""
-        received_at = self._instante(market, as_utc(received_at, "received_at"))
+        received_at = self._leer(as_utc(received_at, "received_at"))
         self._give(Prueba(market, received_at))
         try:
             row = self._row(market, message, received_at)
@@ -92,18 +95,18 @@ class Alimentador:
             self.anomalias += 1
             return
         if row is not None:  # None: the same book again
-            self._give(row)
+            self._dar(row)
 
     def control(self, market: str, at: datetime) -> None:
         """A pong, an acknowledgement or a welcome (``on_control``): a proof of life."""
-        self._give(Prueba(market, as_utc(at, "at")))
+        self._give(Prueba(market, self._leer(as_utc(at, "at"))))
 
     def estado(self, market: str, state: str, at: datetime, detail: str, now: datetime) -> None:
         """A state of ``market``'s stream (``on_state``), told at ``now``. ``connected`` at
         ``at`` opens it: an alta never opens its coverage before (§7.3.3), and its books are
         a new subscription. ``disconnected`` from ``at`` (its last proof, as the stream says)
         is written once, if it was up."""
-        at, now = as_utc(at, "at"), as_utc(now, "now")
+        at, now = as_utc(at, "at"), self._leer(as_utc(now, "now"))
         if state == "connected":
             self._open(market, at)
         elif state == "disconnected":
@@ -112,7 +115,7 @@ class Alimentador:
     def parada(self, start: datetime, end: datetime) -> None:
         """The process did not run from ``start`` to ``end`` (the watchdog): every connection
         up is down from its last proof, never after ``start``, and up again at ``end``."""
-        start, end = as_utc(start, "start"), as_utc(end, "end")
+        start, end = as_utc(start, "start"), self._leer(as_utc(end, "end"))
         for market in MARKETS:
             if self._up[market] is None:
                 continue
@@ -126,31 +129,43 @@ class Alimentador:
     def frontera(self, now: datetime) -> None:
         """Everything received before ``now`` is in: the streams deliver what they read
         before anything else runs."""
-        now = as_utc(now, "now")
-        if self._frontera is not None and now < self._frontera:
-            raise RelojAtrasado(f"the clock went back from {self._frontera} to {now}")
+        now = self._leer(as_utc(now, "now"))
+        if self._pendientes and next(iter(self._pendientes.values())).recibido < now:
+            self._vaciar()  # rows read at ``now`` itself may still be taken over: they wait
         self._frontera = now
         for market in MARKETS:
             self.feed.frontera(market, now)
 
     # -- inside ------------------------------------------------------------------------------
 
-    def _instante(self, market: str, reading: datetime) -> datetime:
-        """Each message of a market at an instant of its own. The clock can give two messages
-        the same reading (about 2 ms apart on Windows), and two rows of one key would stop the
-        feed (R2). A reading not before the last one is placed at least 1 µs after the last
-        instant given, never before its reading; one before it, a clock that went back, is
-        left as it is for R9."""
-        last = self._lecturas.get(market)
-        instant = reading
-        if last is not None and reading >= last[0]:
-            instant = max(reading, last[1] + MICROSECOND)
-        self._lecturas[market] = (reading, instant)
-        return instant
+    def _leer(self, reading: datetime) -> datetime:
+        """A reading of the wall clock, never before the last one of any kind (R9): the
+        streams take each reading and give it before anything else runs."""
+        if self._lectura is not None and reading < self._lectura:
+            raise RelojAtrasado(f"the clock went back from {self._lectura} to {reading}")
+        self._lectura = reading
+        return reading
+
+    def _dar(self, row: Fila) -> None:
+        """A row at its reading (R7). Rows of one reading cannot be told apart in time: of a
+        key that comes again at the same reading, the feed keeps the last, the state after
+        that reading, and the one before is counted in ``sustituidas``. Never moved to
+        another instant."""
+        if self._pendientes and next(iter(self._pendientes.values())).recibido != row.recibido:
+            self._vaciar()
+        key = _clave(row)
+        if key is None:  # never: a trade, a mark or a book
+            raise AlimentoError("a row with no key of its table")
+        if self._pendientes.pop(key, None) is not None:
+            self.sustituidas += 1
+        self._pendientes[key] = row
+
+    def _vaciar(self) -> None:
+        rows, self._pendientes = list(self._pendientes.values()), {}
+        for row in rows:
+            self._give(row)
 
     def _give(self, row: Fila) -> None:
-        if self._frontera is not None and row.recibido < self._frontera:
-            raise RelojAtrasado(f"a row received at {row.recibido}, before {self._frontera}")
         if isinstance(row, Prueba):
             alive = self._alive[row.market]
             if alive is None or row.recibido > alive:
@@ -210,8 +225,8 @@ class Alimentador:
             return None  # the same book again: the depth channel ignores it too
         try:
             snapshot = parse_snapshot(message, received_at, greatest, latest)
-        except ValueError:
-            self._books[key] = (greatest, latest, sequence)
+        except ValueError:  # as the depth channel: a malformed book has no sequence
+            self._books[key] = (greatest, latest, None)
             return Libro(market, symbol, depth, received_at, False, reason="malformed message")
         if snapshot.consistent:
             if greatest is None or snapshot.sequence > greatest:
@@ -220,25 +235,47 @@ class Alimentador:
                 latest = snapshot.published_at
         self._books[key] = (greatest, latest, snapshot.sequence)
         if not snapshot.consistent:
-            return Libro(
+            return _libro(
                 market,
                 symbol,
                 depth,
                 received_at,
-                False,
                 snapshot.sequence,
                 snapshot.published_at,
                 reason=snapshot.problem,
             )
         data = message["d"]
-        return Libro(
+        return _libro(
             market,
             symbol,
             depth,
             received_at,
-            True,
             snapshot.sequence,
             snapshot.published_at,
-            data["b"],
-            data["a"],
+            (data["b"], data["a"]),
+        )
+
+
+def _libro(
+    market: str,
+    symbol: str,
+    depth: int,
+    received_at: datetime,
+    sequence: int | None,
+    published_at: datetime | None,
+    levels: tuple[Any, Any] | None = None,
+    reason: str | None = None,
+) -> Libro:
+    """The row of a book: valid with its levels, or invalid with its reason. A book the base
+    cannot hold (a sequence out of int8, levels it cannot keep) is still a book that changes
+    what is known: its invalid row, with what cannot be held left empty (R7)."""
+    try:
+        if levels is not None:
+            return Libro(market, symbol, depth, received_at, True, sequence, published_at, *levels)
+        return Libro(
+            market, symbol, depth, received_at, False, sequence, published_at, reason=reason
+        )
+    except AlimentoError:
+        return Libro(
+            market, symbol, depth, received_at, False, reason=reason or "unrepresentable book"
         )

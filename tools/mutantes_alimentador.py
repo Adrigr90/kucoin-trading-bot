@@ -94,22 +94,42 @@ MUTANTS = [
         "        if True:\n            if greatest",
     ),
     _a(
-        "R7 un libro mal formado no recuerda su secuencia",
+        "R7 una fila de la misma lectura no sustituye a la anterior",
         "R7",
-        "            self._books[key] = (greatest, latest, sequence)\n",
-        "            pass\n",
+        "        if self._pendientes.pop(key, None) is not None:\n"
+        "            self.sustituidas += 1\n"
+        "        self._pendientes[key] = row",
+        "        self._give(row)",
     ),
     _a(
-        "R7 dos mensajes de una misma lectura del reloj comparten instante",
+        "R7 no cuenta las filas sustituidas",
         "R7",
-        "            instant = max(reading, last[1] + MICROSECOND)",
-        "            instant = reading",
+        "            self.sustituidas += 1",
+        "            pass",
     ),
     _a(
-        "R7 el desempate esconde un reloj que va hacia atrás",
+        "R7 un libro mal formado recuerda su secuencia",
+        "R7",
+        "            self._books[key] = (greatest, latest, None)",
+        "            self._books[key] = (greatest, latest, sequence)",
+    ),
+    _a(
+        "R7 un libro que la base no guarda se pierde como anomalía",
+        "R7",
+        "    except AlimentoError:\n        return Libro(",
+        "    except AlimentoError:\n        raise\n        return Libro(",
+    ),
+    _a(
+        "R9 una lectura anterior a la última pasa",
         "R9",
-        "        if last is not None and reading >= last[0]:",
-        "        if last is not None:",
+        "        if self._lectura is not None and reading < self._lectura:",
+        "        if False:",
+    ),
+    _a(
+        "R9 la frontera da también lo leído en su mismo instante",
+        "R9",
+        ".recibido < now:",
+        ".recibido <= now:",
     ),
     # R8, disconnections and reconnections
     _a(
@@ -161,18 +181,6 @@ MUTANTS = [
         "        self.feed",
     ),
     # R9, the frontier and the clock
-    _a(
-        "R9 el reloj puede volver atrás",
-        "R9",
-        "        if self._frontera is not None and now < self._frontera:",
-        "        if False:",
-    ),
-    _a(
-        "R9 una fila anterior a la frontera entra",
-        "R9",
-        "        if self._frontera is not None and row.recibido < self._frontera:",
-        "        if False:",
-    ),
     _a(
         "R9 la frontera de un solo mercado",
         "R9",

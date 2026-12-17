@@ -1,0 +1,80 @@
+"""The live walk of a signal's trigger (02 §7.4.3): rule P2, each signal ends once, and never
+because of a future not yet received."""
+
+from __future__ import annotations
+
+import pytest
+
+from kbot.puente.recorrido import RecorridoError, recorrer
+from kbot.strategies.rules import Outcome
+from tests.unit.puente.datos import OBS, Prueba, at, closes, estado, estados, fila, senal
+
+
+def walk(rows, states, corte=None, ficha=None, signal=None):
+    cut = corte or at(10)
+    return recorrer(ficha or Prueba(), signal or senal(), rows, states, OBS, cut)
+
+
+def test_a_decision_is_known_when_the_state_of_its_minute_is() -> None:
+    r = walk(closes("99", "101"), estados(7))
+    assert r.decision is not None and r.decision.outcome is Outcome.DECISION, "P2 | decided"
+    assert (r.decision.at, r.decision.trigger_open) == (at(7, 3), at(6)), (
+        "P2 | at the recorded_at of the terminal state of the minute 12:06"
+    )
+
+
+def test_a_state_recorded_late_delays_the_decision() -> None:
+    states = [*estados(6), estado(6, recorded=40)]
+    r = walk(closes("99", "101"), states)
+    assert r.decision is not None and r.decision.at == at(7, 40), "P2 | the late state rules"
+
+
+def test_a_candle_without_its_terminal_state_is_pending_not_expired() -> None:
+    r = walk(closes("99"), estados(6))
+    assert r.decision is None and r.faltan == (at(6),), (
+        "P2 | the minute 12:06 has no state yet: pending, never an expiry"
+    )
+    waiting = walk(closes("99", "101"), [*estados(6), estado(6, "pendiente_estabilizacion")])
+    assert waiting.decision is None, "P2 | a state that is not terminal does not resolve it"
+
+
+def test_an_absent_minute_expires_at_its_terminal_state_not_at_its_end_plus_the_margin() -> None:
+    states = [*estados(6), estado(6, "ausencia_no_verificable")]
+    r = walk(closes("99"), states)
+    assert r.decision is not None and r.decision.outcome is Outcome.UNUSABLE, "P2 | it expires"
+    assert r.decision.at == at(7, 3), "P2 | at its state, 12:07:03, not at 12:07:15"
+
+
+def test_a_discrepant_minute_expires_at_its_state() -> None:
+    rows = [*closes("99"), fila(6, "101")]
+    rows[-1] = type(rows[-1])(**{**rows[-1].__dict__, "state": "discrepante"})
+    r = walk(rows, [*estados(6), estado(6, "discrepante")])
+    assert r.decision is not None and r.decision.outcome is Outcome.UNUSABLE, "P2 | it expires"
+    assert r.decision.at == at(7, 3), "P2 | at its state"
+
+
+def test_without_a_trigger_it_ends_only_when_its_k_candles_are_resolved() -> None:
+    four = walk(closes("99", "99", "99", "99"), estados(9))
+    assert four.decision is None, "P2 | four of five: still pending"
+    five = walk(closes("99", "99", "99", "99", "99"), estados(10), corte=at(11))
+    assert five.decision is not None and five.decision.outcome is Outcome.NO_TRIGGER, (
+        "P2 | the five resolved and none fires: it expires"
+    )
+    assert five.decision.at == at(10, 3), "P2 | when the last one was known"
+
+
+def test_a_context_that_no_longer_holds_ends_it_at_a_resolved_candle() -> None:
+    r = walk(closes("99"), estados(6), ficha=Prueba(holds=False))
+    assert r.decision is not None and r.decision.outcome is Outcome.CONTEXT, "P2 | it expires"
+    assert r.decision.at == at(6, 3), "P2 | at the first execution candle"
+
+
+def test_what_is_beyond_the_cut_is_refused_not_ignored() -> None:
+    with pytest.raises(RecorridoError):
+        walk(closes("99", "101"), estados(7), corte=at(7))
+
+
+def test_the_record_keeps_the_rows_and_states_it_used() -> None:
+    r = walk(closes("99"), estados(6))
+    assert r.usadas == tuple((at(m), at(m + 1, 2)) for m in range(6)), "P8 | rows and recorded_at"
+    assert r.estados == tuple((at(m), at(m + 1, 3)) for m in range(6)), "P8 | the states"

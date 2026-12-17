@@ -521,8 +521,31 @@ def test_a_check_and_a_promise_survive_the_retirement_of_their_candle_and_a_rest
 
     def seal(connect_: Callable[..., psycopg.Connection], partitions_: Any, sealed: date) -> None:
         partitions_(sealed, sealed)
+        start = datetime(sealed.year, sealed.month, sealed.day, tzinfo=UTC)
         with connect_("kbot_ingest") as ingest:
             alimento.rest_candle(ingest, symbol, m)
+            # the day of an instrument with trades closes whole: its 1440 minute states
+            others = "FROM generate_series(%s::timestamptz, %s::timestamptz, interval '1 minute') g"
+            others += " WHERE g <> %s"
+            span = (start, start + timedelta(minutes=1439), m)
+            ingest.execute(
+                "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+                " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+                " SELECT 'FUTURES', %s, 'trade', g, 'S2', 0, 0, 0, 0 " + others,
+                (symbol, *span),
+            )
+            ingest.execute(
+                "INSERT INTO market.minute_status (market, symbol, minute_start, status,"
+                " candle_state, flow_channel, flow_state) SELECT 'FUTURES', %s, g,"
+                " 'sin_explicar', 'ausencia_no_verificable', 'trade', 'S2' " + others,
+                (symbol, *span),
+            )
+            ingest.execute(
+                "INSERT INTO market.minute_status (market, symbol, minute_start, status,"
+                " candle_state, flow_channel, flow_state, candle_series) VALUES ('FUTURES', %s,"
+                " %s, 'datos', 'cerrada_cruzada', 'trade', 'S1', 'last')",
+                (symbol, m),
+            )
         with connect_("kbot_archive") as archive:
             archive.execute("SELECT market.seal_day(%s)", (sealed,))
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import pickle
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -183,7 +184,17 @@ class Run:
         )
 
     def give(self, row: Fila) -> None:
-        self.feed.recibir(row)
+        """A row the model takes as valid: one from before the start leaves the feed as
+        it was (R1), and a refusal fails with its rule, never as an error of its own
+        (F5E3C2-16)."""
+        before = pickle.dumps(self.feed) if row.recibido < T0 else None
+        try:
+            self.feed.recibir(row)
+        except AlimentoError as error:
+            rule = "R2" if isinstance(row, Desconexion) else "R1"
+            raise AssertionError(f"{rule} | a valid row refused: {row}: {error}") from None
+        if before is not None:
+            assert pickle.dumps(self.feed) == before, f"R1 | kept from before the start: {row}"
         self.received.append(row)
         self.last = row
 
@@ -374,6 +385,18 @@ def _coverage(run: Run, chosen: list[Fila]) -> dict[tuple[str, str], list[list[d
     open_ = {i for i in run.lowered if kinds[(i, "abierta")] and not kinds[(i, "cerrada")]}
     assert not open_, f"R5 | lowered and never closed {open_}"
     return spans
+
+
+def test_r1_a_disconnection_before_the_start_leaves_nothing_for_the_next_one() -> None:
+    """F5E3C2-16: the first disconnection, received before the start, is ignored; the
+    second, received after it with an earlier start, is the first of the run and is
+    taken. Feeding the first one breaks R1 at once, not as a refusal of the second."""
+    run = Run(restart=False)
+    run.now = at(-0.541)
+    # received at -0.5 s and started at -1.5 s; then received at +0.1 s, started at -2 s
+    run.play([("disc", "SPOT", 1), ("wait", 518), ("disc", "SPOT", 2.1)])
+    assert [r.started_at for r in run.received] == [at(-1.5), at(-2)]
+    _check(run)
 
 
 @SETTINGS

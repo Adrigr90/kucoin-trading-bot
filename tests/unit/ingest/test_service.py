@@ -878,6 +878,8 @@ def _feed_down(sink: MemorySink) -> None:
 def test_r10_what_the_feed_holds_unwritten_is_bounded_in_time_and_rows(
     setup: tuple[Recorder, MemorySink, FakeKucoin], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import psycopg
+
     from kbot.ingest import service
     from kbot.ingest.alimento import Alta
     from kbot.ingest.service import TaskEnded
@@ -901,7 +903,10 @@ def test_r10_what_the_feed_holds_unwritten_is_bounded_in_time_and_rows(
         _feed_down(sink)
         for n in range(1, 4):  # a few minutes of failures: it goes on
             mono[0] += 120
-            await beat(recorder, t + timedelta(seconds=n))
+            try:
+                await beat(recorder, t + timedelta(seconds=n))
+            except psycopg.Error as exc:
+                raise AssertionError(f"R10 | stopped at a batch not written: {exc}") from exc
         mono[0] += 3 * 60 + 1  # past 9 minutes since it last held nothing
         with rechaza("R10", TaskEnded, "unwritten"):
             await beat(recorder, t + timedelta(seconds=5))
@@ -931,12 +936,14 @@ def test_r10_a_step_that_waits_minutes_is_stopped_by_the_feed_bound(
     release = threading.Event()
     write = sink.write_feed
 
+    mono = [1000.0]
+
     def slow(lote: object) -> bool:
-        release.wait(5)
+        mono[0] += 9 * 60 + 1  # the minutes pass while the write waits
+        release.wait(2)
         return write(lote)  # type: ignore[arg-type]
 
     sink.write_feed = slow  # type: ignore[method-assign]
-    mono = [1000.0]
     recorder._monotonic = lambda: mono[0]
 
     async def scenario() -> None:
@@ -946,7 +953,6 @@ def test_r10_a_step_that_waits_minutes_is_stopped_by_the_feed_bound(
             recorder._on_state(market, "connected", t, "wss://...")
         watchdog = asyncio.create_task(asyncio.sleep(3600))
         stop = asyncio.Event()
-        mono[0] += 9 * 60 + 1  # the write waits; the minutes pass meanwhile
         try:
             with rechaza("R10", TaskEnded, "unwritten"):
                 await recorder._supervised_step(
@@ -983,7 +989,12 @@ def test_r10_the_next_run_writes_the_interval_lost(
         await beat(recorder, t + timedelta(seconds=1))
         await beat(recorder, t + timedelta(seconds=2))
         down[0] = True
-        await beat(recorder, t + timedelta(seconds=3))  # not written: the run stops here
+        import contextlib
+
+        import psycopg
+
+        with contextlib.suppress(psycopg.Error):  # how this run ends is not this test's
+            await beat(recorder, t + timedelta(seconds=3))  # not written: the run stops here
 
     run(first())
     written = sink.feed_batches[-1]

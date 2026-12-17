@@ -53,8 +53,8 @@ MUTANTS = [
     _a(
         "R7 un control no es prueba de vida",
         "R7",
-        '        self._give(Prueba(market, as_utc(at, "at")))',
-        '        as_utc(at, "at")',
+        '        self._give(Prueba(market, self._leer(as_utc(at, "at"))))',
+        '        self._leer(as_utc(at, "at"))',
     ),
     _a(
         "R7 lo que no da fila no es una anomalía",
@@ -219,8 +219,10 @@ MUTANTS = [
     _s(
         "R10 la cuenta de fallos no vuelve a cero",
         "R10",
-        "        self._feed_failures = 0\n\n    def _feed_universe",
-        "        pass\n\n    def _feed_universe",
+        "        self._feed_failures = 0\n        self._feed_clear_at = self._monotonic()\n"
+        "        self._release_unneeded",
+        "        pass\n        self._feed_clear_at = self._monotonic()\n"
+        "        self._release_unneeded",
     ),
     _s(
         "R10 la parada no llega al alimento",

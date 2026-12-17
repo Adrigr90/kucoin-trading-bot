@@ -201,9 +201,12 @@ def test_r7_r9_books_read_at_the_end_of_a_second_stay_in_it() -> None:
     a.mensaje("SPOT", book("SPOT", BTC[1], 1, at(0.5)), at(0.5))
     batch(a, 1, BTC, rule="R7")
     edge = at(1.999999)
-    for sequence in (2, 3, 4):
-        a.mensaje("SPOT", book("SPOT", BTC[1], sequence, edge), edge)
-    lote = batch(a, 2, rule="R9")
+    try:
+        for sequence in (2, 3, 4):
+            a.mensaje("SPOT", book("SPOT", BTC[1], sequence, edge), edge)
+        lote = batch(a, 2, rule="R9")
+    except AlimentoError as exc:
+        raise AssertionError(f"R7 | rows of one reading of the clock: {exc}") from exc
     got = [(b.recibido, b.sequence) for b in lote.libros]
     assert got == [(edge, 4)], f"R9 | {got}"
 

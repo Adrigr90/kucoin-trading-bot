@@ -1419,8 +1419,8 @@ MUTANTS = (
         (
             Edit(
                 ORDENES,
-                "                velas, desde, tramos[k + 1][0]",
-                "                velas, inicio, tramos[k + 1][0]",
+                "                velas,\n                desde,\n                tramos[k + 1][0]",
+                "                velas,\n                inicio,\n                tramos[k + 1][0]",
             ),
         ),
     ),
@@ -1623,6 +1623,50 @@ MUTANTS = (
         "E4a-25 el consumo en el instante de la entrada que se rechaza",
         "S34",
         (Edit(MOTOR, "        if s.t_d < antes:\n", "        if s.t_d <= antes:\n"),),
+    ),
+    Mutant(
+        "E4a-26 el cruce juzgado con el nivel vigente, no con el que disparó",
+        "S28",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "                crossed = linea.disparo.nivel\n",
+                "                crossed = _nivel_en(plan, linea.disparo.instante, hasta)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-27 la cola sin el orden de emisión",
+        "S31",
+        (
+            Edit(
+                MOTOR,
+                "    key = (item.suceso.instante, item.prioridad, item.emision, item.suceso.id)\n",
+                "    key = (item.suceso.instante, item.prioridad, 0, item.suceso.id)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-28 la memoria del disparo después de los niveles de su lectura",
+        "S31",
+        (
+            Edit(
+                MOTOR,
+                "        prioridad, emision = (_ORDEN, 2 * d.tramo + 1) if tied else (_MEM, 0)\n",
+                "        prioridad, emision = (_MEM, 0)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-29 la memoria del disparo antes de su propio nivel",
+        "S31",
+        (
+            Edit(
+                MOTOR,
+                "        prioridad, emision = (_ORDEN, 2 * d.tramo + 1) if tied else (_MEM, 0)\n",
+                "        prioridad, emision = (_ORDEN, 2 * d.tramo - 1) if tied else (_MEM, 0)\n",
+            ),
+        ),
     ),
 )
 

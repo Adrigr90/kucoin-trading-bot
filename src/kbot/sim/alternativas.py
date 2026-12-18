@@ -645,7 +645,8 @@ def alternativas(
             if ventana.motivo != "stop":
                 niveles: tuple[Decimal, ...] = (nivel,)
             elif ventana.uso is Uso.CRUCE and linea.disparo is not None:
-                crossed = _nivel_en(plan, linea.disparo.instante, hasta)
+                # The level that triggered it, not the one in force then (F5E4A-03).
+                crossed = linea.disparo.nivel
                 niveles = (crossed,) if crossed is not None else (nivel,)
             else:
                 niveles = _niveles_desde(plan, minute, hasta)

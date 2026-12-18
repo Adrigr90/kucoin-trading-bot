@@ -331,3 +331,51 @@ def test_a_consumed_cierre_ends_the_window_of_the_stop() -> None:
     assert stops and all(w.hasta <= at(20) for w in stops), (
         "S32 | the window of the stop ends at the consumption of the cierre"
     )
+
+
+# F5E4A-06 and F5E4A-07: the order of the levels of one reading, and the trigger among them.
+
+
+def _stop_order(sim):
+    return next(o for o in sim.posicion.ordenes if o.tipo == "stop")
+
+
+def test_levels_of_one_reading_apply_in_the_order_they_were_emitted() -> None:
+    """Up to ten levels consumed at 20 s, from 96 to 105 (from 104 down to 95 for a short):
+    each prefix of them leaves the last one, so every transition is in its order."""
+    for direction, stop, delta in ((1, "95", 1), (-1, "105", -1)):
+        base = plan() if direction == 1 else plan(stop=stop)
+        for n in range(1, 11):
+            pairs = [(20, str(D(stop) + delta * k)) for k in range(1, n + 1)]
+            sim = run(position(direction=direction), replace(base, **levels(*pairs)), market())
+            assert _stop_order(sim).precio == D(pairs[-1][1]), (
+                f"S31 | {n} levels at one reading ({direction}): the last emitted"
+            )
+
+
+def test_a_level_of_the_same_reading_does_not_move_a_stop_already_triggered() -> None:
+    """No admissible book after 20 s: the exit waits and the order keeps its price."""
+    proofs = [at(s) for s in range(0, 16)]
+    books = [received("C1", 0)]
+    # 94 released at 20 s triggers the stop of 95, judged before the level of 98 consumed then.
+    m = market([op(1, 18, "94")], books, proofs)
+    sim = run(position(), replace(plan(), **levels((20, "98"), fresh=1)), m, until=21)
+    assert sim.disparo is not None and sim.disparo.nivel == D("95"), "S31 | the stop before"
+    order = _stop_order(sim)
+    assert (order.precio, order.estado) != (D("98"), "supervisado") and order.precio == D("95"), (
+        "S31 | the level of 98 finds it triggered: the price of 95 stays"
+    )
+    # 95.5, fresh at 20 s, triggers the level of 96; the level of 98 of the same reading after.
+    m = market([op(1, 17.9, "95.5")], books, proofs)
+    sim = run(position(), replace(plan(), **levels((20, "96"), (20, "98"), fresh=3)), m, until=21)
+    assert sim.disparo is not None and sim.disparo.nivel == D("96"), "S31 | the first level"
+    assert _stop_order(sim).precio == D("96"), "S31 | the next level keeps it at 96"
+    # The short, the same two traces mirrored.
+    short = replace(plan(stop="105", target="90"), **levels((20, "102"), fresh=1))
+    m = market([op(1, 18, "106")], books, proofs)
+    sim = run(position(direction=-1), short, m, until=21)
+    assert _stop_order(sim).precio == D("105"), "S31 | a short: the price of 105 stays"
+    short = replace(plan(stop="105", target="90"), **levels((20, "104"), (20, "102"), fresh=3))
+    m = market([op(1, 17.9, "104.5")], books, proofs)
+    sim = run(position(direction=-1), short, m, until=21)
+    assert _stop_order(sim).precio == D("104"), "S31 | a short: the next level keeps it at 104"

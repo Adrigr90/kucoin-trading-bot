@@ -48,6 +48,9 @@ class Disparo:
 
     operacion: Operacion
     instante: datetime  # its t_lib, or the start of the supervision if later
+    # The level that triggered it (02 §7.4.6; F5E4A-03, 07): 0 the stop, k its k-th level.
+    tramo: int = 0
+    nivel: Decimal | None = None
 
     @property
     def cruce(self) -> datetime:
@@ -70,6 +73,8 @@ class DisparoEntrada:
 
     ejecucion: datetime
     instante: datetime
+    nivel: Decimal | None = None  # the stop it is at or past
+    tramo: int = 0
 
     @property
     def cruce(self) -> datetime:
@@ -112,6 +117,8 @@ class DisparoVela:
     instante: datetime
     cruce: datetime
     precautoria: bool
+    tramo: int = 0
+    nivel: Decimal | None = None
 
     @property
     def disponible_en(self) -> datetime:
@@ -159,12 +166,12 @@ def disparo_stop(
             last = max(known, key=lambda o: (o.tau, o.secuencia))
             fresh = k == 0 or (frescura is not None and desde - last.tau <= frescura)
             if fresh and stop_atravesado(direccion, nivel, last.precio):
-                return Disparo(last, desde)
+                return Disparo(last, desde, k, nivel)
         for op in released:
             if op.t_lib <= desde or (fin is not None and op.t_lib > fin):
                 continue
             if stop_atravesado(direccion, nivel, op.precio):
-                return Disparo(op, op.t_lib)
+                return Disparo(op, op.t_lib, k, nivel)
     return None
 
 
@@ -202,7 +209,12 @@ def disparo_stop_velas(
         for k, (desde, nivel) in enumerate(tramos)
         if (
             d := _disparo_velas(
-                velas, desde, tramos[k + 1][0] if k + 1 < len(tramos) else None, direccion, nivel
+                velas,
+                desde,
+                tramos[k + 1][0] if k + 1 < len(tramos) else None,
+                direccion,
+                nivel,
+                k,
             )
         )
         is not None
@@ -216,6 +228,7 @@ def _disparo_velas(
     fin: datetime | None,
     direccion: int,
     stop: Decimal,
+    tramo: int = 0,
 ) -> DisparoVela | None:
     for v in sorted(velas, key=lambda v: (v.t_lib, v.minuto)):
         if v.minuto + _MINUTO <= inicio:
@@ -225,7 +238,12 @@ def _disparo_velas(
         extreme = v.bajo if direccion == 1 else v.alto
         if stop_atravesado(direccion, stop, extreme):
             return DisparoVela(
-                v, max(v.t_lib, inicio), cruce_con_velas(v.minuto, inicio), v.minuto <= inicio
+                v,
+                max(v.t_lib, inicio),
+                cruce_con_velas(v.minuto, inicio),
+                v.minuto <= inicio,
+                tramo,
+                stop,
             )
     return None
 

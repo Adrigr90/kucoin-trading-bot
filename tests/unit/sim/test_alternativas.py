@@ -685,3 +685,37 @@ def test_the_cuts_meet_the_consumptions_of_the_bridge() -> None:
     assert {at(30), at(30.2)} <= tau and {at(30), at(30.2)} <= rec, (
         "S28 | the cierre at its tau_c and its t_x"
     )
+
+
+# F5E4A-03 (residual): the crossing is judged against the level that triggered the line, not the
+# last one in force at that instant. Long 2 at 100, out by C2 at 99 (-2); the other version of the
+# minute does not cross that level and leaves by the later crossing at 200 on C3 (-20).
+LATER_BOOKS = [received("C1", 0), received("C2", 21), received("C3", 201, bid="90")]
+
+
+def _crossing_case(stops, fresh: float, first: str, other: str, level: str) -> None:
+    pl = replace(plan(target=None), stops=stops, frescura=timedelta(seconds=fresh))
+    tau = 18 if fresh <= 1 else 17.9
+    m = market([op(1, tau, first), op(2, 200, "90")], LATER_BOOKS)
+    sim = run(position(), pl, m)
+    assert sim.disparo is not None and sim.disparo.nivel == D(level), "S28 | the trigger's level"
+    assert sim.posicion.res == D(-2), "S28 | the line leaves at 99"
+    s = series({minute(0): discrepant((first, other), ("100", "100"))})
+    stops_found = [a for a in alts(sim, pl, m, s) if a.motivo == "stop"]
+    assert any(
+        not a.acotada or (a.mejor is not None and a.peor is not None and a.peor <= D(-20))
+        for a in stops_found
+    ), "S28 | the other version (-20, another book) is in the range or has no bound"
+
+
+def test_the_crossing_is_judged_by_the_level_that_triggered() -> None:
+    # 94 released at 20 s triggers the stop of 95; the level of 98 consumed then finds a last
+    # 2 s old (fresh 1 s). The other version, 96, crosses neither.
+    _crossing_case((NivelStop(at(20), D("98")),), 1, "94", "96", "95")
+
+
+def test_the_crossing_by_the_first_of_two_levels_of_one_reading() -> None:
+    # 95.5, fresh, triggers the first level of the reading, 96; the other version, 97, does not
+    # cross it (it would cross the second, 98, in force at that instant).
+    stops = (NivelStop(at(20), D("96")), NivelStop(at(20), D("98")))
+    _crossing_case(stops, 3, "95.5", "97", "96")

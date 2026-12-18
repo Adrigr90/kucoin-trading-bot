@@ -131,6 +131,8 @@ def ventanas(
     sucesos = _sucesos(sim, mercado)
     out: list[Ventana] = []
     stop_end = min(sim.disparo.instante, fin) if sim.disparo is not None else fin
+    if sim.salida is not None:  # a consumed cierre ends the supervision at its tau_c (F5E4A-04)
+        stop_end = min(stop_end, next(s.t_d for s in plan.salidas if s.id == sim.salida))
     if entry.t_con <= stop_end:
         out.append(ventana_stop(direction, entry.t_con, stop_end))
     if sim.disparo is not None:

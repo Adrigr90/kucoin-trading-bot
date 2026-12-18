@@ -168,7 +168,11 @@ class Memoria:
     """A decision of the system that only changes the memories of the position (§7.2.6,
     F5E2A-13): the state of a live order from ``instante`` (``None``: no longer live), the
     attempt it is in, and with the trigger of the stop, the tau of its crossing. It books
-    nothing, and nothing happens once the position is closed."""
+    nothing, and nothing happens once the position is closed.
+
+    Two more, from the bridge (02 §7.4.6): with ``tipo``, a new exit order born in that state
+    (a consumed ``cierre``); with ``precio``, a new level of the stop from its consumption,
+    which only changes a stop still supervised (a stop already triggered goes on)."""
 
     id: str
     instante: datetime
@@ -176,6 +180,8 @@ class Memoria:
     estado: str | None
     intento: int | None = None
     disparo: datetime | None = None
+    precio: Decimal | None = None
+    tipo: str | None = None
 
 
 SucesoEconomico = SalidaMercado | Limitada | MarkLiquidacion | FundingTk | Cancelacion | Memoria
@@ -282,10 +288,20 @@ def aplicar_suceso(posicion: Posicion, suceso: SucesoEconomico) -> Aplicado:
 
 
 def _memoria(posicion: Posicion, suceso: Memoria) -> Posicion:
+    if suceso.tipo is not None:
+        if suceso.estado is None or any(o.id == suceso.orden for o in posicion.ordenes):
+            raise PosicionError(f"{suceso.id}: a new order needs a state and a new id")
+        nueva = Orden(
+            suceso.orden, suceso.tipo, suceso.estado, suceso.precio, suceso.instante, suceso.intento
+        )
+        return replace(posicion, ordenes=(*posicion.ordenes, nueva))
     ordenes = []
     for orden in posicion.ordenes:
         if orden.id != suceso.orden:
             ordenes.append(orden)
+        elif suceso.precio is not None:
+            supervised = orden.tipo == "stop" and orden.estado == "supervisado"
+            ordenes.append(replace(orden, precio=suceso.precio) if supervised else orden)
         elif suceso.estado is not None:
             ordenes.append(
                 replace(

@@ -6,6 +6,7 @@ and the next ones. Both the invalidation and the trailing look at 5m candles her
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from decimal import (
     ROUND_CEILING,
@@ -31,7 +32,10 @@ from kbot.sim.lote import Libro, Nivel
 from kbot.sim.motor import MotorError
 from kbot.strategies.rules import Check, Trail
 from tests.unit.puente.datos import OBS, Prueba, at, estado, estados, fila, senal
-from tests.unit.sim.test_gestion import ETH, spot_plan, spot_position
+from tests.unit.risk.support import AT, snapshot, spot_instrument
+from tests.unit.risk.support import spot_position as gate_position
+from tests.unit.risk.test_gate_and_states import decide
+from tests.unit.sim.test_gestion import ETH, cierre, spot_plan, spot_position
 from tests.unit.sim.test_motor import at as sim_at
 from tests.unit.sim.test_motor import market, received, run
 
@@ -336,3 +340,28 @@ def test_a_spot_cierre_of_the_bridge_goes_through_the_gate_and_the_simulator() -
         sold = [e for a in sim.asentados for e in a.eventos if type(e).__name__ == "VentaSpot"]
         assert sim.posicion.cerrada and sum(e.q for e in sold) == D("0.99"), "P6 | 0.99 sold"
         assert sold[-1].min_base == D("0.01"), "P6 | and 0.009 to dust"
+
+
+def test_a_spot_life_below_a_step_closes_by_dust_through_the_gate() -> None:
+    """F5E4B-05 (residual): an entry of 0.01 leaves 0.00999. The bridge asks for all of it; the
+    real gate answers nada_que_cerrar; the cierre of 0 closes the life by dust, with no sale."""
+    g = _tagged("P6", lambda: _manage(Gestora(limit=at(8)), [], [], abierta="0.00999"))
+    (efecto,) = g.efectos
+    asked = efecto.intent
+    position = gate_position(q="0.00999", cost="29.97", position_id=asked.position_id)
+    foto = snapshot((spot_instrument(step="0.01"),), spot_positions=(position,))
+    # The bridge's own request, on the gate's Spot instrument of the snapshot.
+    intent = asked.model_dump(exclude_none=True) | {"created_at": AT, "symbol": "ETH-USDT"}
+    decision = decide(foto, intent).decision
+    assert (decision.result, decision.reason) == ("rechazada", "nada_que_cerrar"), (
+        "P6 | the gate authorizes nothing: there is nothing to sell"
+    )
+    small = replace(spot_plan(), aprobada=D("0.01"))
+    dust = replace(small, salidas=(replace(cierre(30), cantidad=D("0")),))
+    sim = _tagged("P6", lambda: run(spot_position(), dust, market()))
+    events = [type(e).__name__ for a in sim.asentados for e in a.eventos]
+    assert sim.posicion.cerrada and "VentaSpot" not in events, "P6 | closed with no sale"
+    assert events.count("CierrePolvo") == 1, "P6 | by one cierre_polvo"
+    assert run(spot_position(), dust, market()) == sim, "P6 | the same again"
+    again = _manage(Gestora(limit=at(8)), [], [], abierta="0.00999").efectos[0]
+    assert (again.clave, again.canonica) == (efecto.clave, efecto.canonica), "P6 | one identity"

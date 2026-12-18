@@ -70,6 +70,32 @@ class Recorrido:
         return self.decision is not None
 
 
+@dataclass(frozen=True, slots=True)
+class Manifiesto:
+    """What a reading used (02 §7.4.2, F5E4B-04): the rows and the terminal states, each as
+    (minute, recorded_at), the minutes without a visible terminal state, and, for a position,
+    the candles looked at (with or without an effect) and those resolved without any row to
+    build the frames from. A replay takes exactly these rows and states, never all that now
+    meets the cut."""
+
+    usadas: tuple[tuple[datetime, datetime], ...] = ()
+    estados: tuple[tuple[datetime, datetime], ...] = ()
+    faltan: tuple[datetime, ...] = ()
+    comprobadas: tuple[tuple[str, datetime], ...] = ()
+    sin_precio: tuple[tuple[str, datetime], ...] = ()
+
+
+def segun(
+    manifiesto: Manifiesto, filas: Sequence[CandleRow], estados: Sequence[EstadoMinuto]
+) -> tuple[list[CandleRow], list[EstadoMinuto]]:
+    """The rows and states of a replay: those the manifest names, by minute and recorded_at."""
+    rows, states = set(manifiesto.usadas), set(manifiesto.estados)
+    return (
+        [f for f in filas if (f.open_time, f.recorded_at) in rows],
+        [e for e in estados if (e.minute, e.recorded_at) in states],
+    )
+
+
 def terminales(estados: Sequence[EstadoMinuto]) -> dict[datetime, datetime]:
     """Each minute with a visible terminal state, at its first terminal ``recorded_at``."""
     found: dict[datetime, datetime] = {}
@@ -117,8 +143,6 @@ def recorrer(
     p = ficha.params
     opens = _execution_opens(senal, p.signal, p.execution, p.trigger_candles)
     step = step_of(p.execution)
-    frames = ficha.frames(minutes, downloaded_until=corte)
-    decision = ficha.decide(frames, senal)
     used = tuple(sorted((r.open_time, r.recorded_at) for r in rows))
     states = tuple(sorted(terminal_at.items()))
 
@@ -129,6 +153,21 @@ def recorrer(
     faltan = tuple(m for o in opens for m in _minutes(o, step) if m not in terminal_at)
     if pending is not None:
         faltan = tuple(m for m in faltan if m < pending + step)
+    if not minutes:
+        # No row with a visible terminal state (F5E4B-03): the frames need one, so the walk is
+        # resolved here, as the card would. While its first execution candle lacks a terminal
+        # state it is pending; once resolved, every minute of it is absent: the candle is
+        # unusable and the signal expires when its first minute was known.
+        first = opens[0]
+        if not resolved(first):
+            return Recorrido(None, used, states, faltan)
+        known = min(terminal_at[m] for m in _minutes(first, step))
+        expiry = Decision(
+            senal, Outcome.UNUSABLE, max(senal.at, known), None, None, None, senal.provenance
+        )
+        return Recorrido(expiry, used, states, faltan)
+    frames = ficha.frames(minutes, downloaded_until=corte)
+    decision = ficha.decide(frames, senal)
     if decision.outcome is not Outcome.UNUSABLE:
         return Recorrido(decision, used, states, faltan)
     execution = frames[p.execution]
@@ -173,9 +212,11 @@ def _minutes(open_time: datetime, step: timedelta) -> list[datetime]:
 __all__ = [
     "TERMINALES",
     "EstadoMinuto",
+    "Manifiesto",
     "Recorrido",
     "RecorridoError",
     "minutos_resueltos",
     "recorrer",
+    "segun",
     "terminales",
 ]

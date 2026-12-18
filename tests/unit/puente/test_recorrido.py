@@ -90,3 +90,31 @@ def test_the_record_keeps_the_rows_and_states_it_used() -> None:
     r = walk(closes("99"), estados(6))
     assert r.usadas == tuple((at(m), at(m + 1, 2)) for m in range(6)), "P8 | rows and recorded_at"
     assert r.estados == tuple((at(m), at(m + 1, 3)) for m in range(6)), "P8 | the states"
+
+
+def _tagged(compute):
+    try:
+        return compute()
+    except Exception as error:
+        raise AssertionError(f"P2 | it fails: {type(error).__name__}: {error}") from error
+
+
+def test_without_rows_the_walk_waits_or_expires_by_its_absent_candle() -> None:
+    """F5E4B-03: no row with a terminal state; the frames are not built from a made-up candle.
+    The first trigger candle is 12:05."""
+    absent = [estado(m, "ausencia_no_verificable") for m in range(5)]
+    r = _tagged(lambda: walk([], absent))
+    assert r.decision is None and r.faltan == (at(5),), (
+        "P2 | pending: its first candle lacks a state"
+    )
+    r = _tagged(lambda: walk([], [*absent, estado(5, "ausencia_no_verificable")]))
+    assert r.decision is not None and r.decision.outcome is Outcome.UNUSABLE, "P2 | it expires"
+    assert r.decision.at == at(6, 3), "P2 | at the terminal state of its absent candle"
+    assert r.usadas == (), "P8 | no row used"
+    with_rows = walk(
+        [fila(m, "99") for m in range(5)], [*estados(5), estado(5, "ausencia_no_verificable")]
+    )
+    assert with_rows.decision is not None and with_rows.decision.at == r.decision.at, (
+        "P2 | the same expiry as with the rows before it"
+    )
+    assert r.faltan == with_rows.faltan, "P8 | the same minutes missing"

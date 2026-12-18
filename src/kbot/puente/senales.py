@@ -27,7 +27,7 @@ from types import MappingProxyType
 
 from kbot.core.decimal import accounting
 from kbot.puente.calendario import Calendario
-from kbot.puente.recorrido import EstadoMinuto, Recorrido, recorrer
+from kbot.puente.recorrido import EstadoMinuto, Manifiesto, Recorrido, recorrer
 from kbot.risk.gate import Intent
 from kbot.strategies.combiner import combine
 from kbot.strategies.ficha import Ficha
@@ -152,6 +152,9 @@ class Registro:
     faltan: Mapping[Instrumento, tuple[datetime, ...]] = field(default_factory=dict)
     # Per instrument and X judged, the eligible set: its signal_ids.
     elegibles: tuple[tuple[Instrumento, datetime, tuple[str, ...]], ...] = ()
+    # Per position managed in this evaluation, the manifest of its reading (F5E4B-04), added
+    # with ``gestion.registrar``.
+    posiciones: tuple[tuple[str, Manifiesto], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

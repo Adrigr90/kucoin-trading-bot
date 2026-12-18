@@ -1536,7 +1536,7 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "        if s.t_d <= hasta and s.cantidad < posicion.abierto:\n",
+                "        if s.t_d <= hasta and s.cantidad < whole:\n",
                 "        if False:\n",
             ),
         ),
@@ -1665,6 +1665,29 @@ MUTANTS = (
                 MOTOR,
                 "        prioridad, emision = (_ORDEN, 2 * d.tramo + 1) if tied else (_MEM, 0)\n",
                 "        prioridad, emision = (_ORDEN, 2 * d.tramo - 1) if tied else (_MEM, 0)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-30 el cierre de Spot que debe autorizar también el polvo",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "        return abierto - abierto % posicion.instrumento.step\n",
+                "        return abierto\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-31 el cierre de Spot que acepta un paso de menos",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "        return abierto - abierto % posicion.instrumento.step\n",
+                "        return abierto - abierto % posicion.instrumento.step"
+                " - posicion.instrumento.step\n",
             ),
         ),
     ),

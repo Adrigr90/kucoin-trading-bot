@@ -19,18 +19,19 @@ Pure, like the signal side."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from fractions import Fraction
 
-from kbot.core.decimal import RoundingEvent, accounting, quantize_to_step, to_canonical
+from kbot.core.decimal import RoundingEvent, accounting, quantize_to_step
 from kbot.core.jcs import canonicalize
 from kbot.market.timeutil import MINUTE, floor_to
-from kbot.puente.recorrido import EstadoMinuto, minutos_resueltos
-from kbot.puente.senales import PuenteError, SenalLeida
+from kbot.puente.recorrido import EstadoMinuto, Manifiesto, minutos_resueltos
+from kbot.puente.senales import PuenteError, Registro, SenalLeida
 from kbot.risk.gate import Intent
-from kbot.risk.quantize import to_record
+from kbot.risk.quantize import exact_text, to_record
 from kbot.strategies.ficha import Ficha
 from kbot.strategies.frames import step_of
 from kbot.strategies.recorded import CandleRow, Observation
@@ -83,6 +84,9 @@ class Gestion:
     vida: Vida
     efectos: tuple[Efecto, ...]  # the new ones
     causas: tuple[Causa, ...]  # every cause found, with or without an effect
+    lectura: Manifiesto = field(
+        default_factory=Manifiesto
+    )  # what it read, for the record and a replay (F5E4B-04)
 
 
 def _key_part(text: str) -> str:
@@ -106,7 +110,8 @@ def clave_cierre(posicion: str, causa: Causa) -> str:
 
 def clave_acercar(posicion: str, velas: Sequence[datetime], nivel: Decimal) -> str:
     opens = ",".join(_stamp(v) for v in velas)
-    return f"acercar_stop:{_key_part(posicion)}:{opens}:{to_canonical(nivel)}"
+    # The exact level, of any scale, as the request carries it (F5E4B-01): never quantized here.
+    return f"acercar_stop:{_key_part(posicion)}:{opens}:{exact_text(nivel)}"
 
 
 def canonica(intent: Intent) -> str:
@@ -160,9 +165,9 @@ def inicio(
     if cantidad <= 0 or tick <= 0:
         raise PuenteError("an entry with a quantity and a tick")
     d = leida.senal.direction
-    with localcontext() as ctx:
-        ctx.prec = 40
-        p_e = float(nocional / cantidad)
+    # The card takes P_e as a float: the nearest one to the exact quotient, with no decimal
+    # context of the caller (F5E4B-02). The check against P_e below does not divide.
+    p_e = float(Fraction(nocional) / Fraction(cantidad))
     source = ficha.entry_target(leida.senal, p_e, float(stop))
     if source is None:
         return Inicio(None, None, None)
@@ -210,12 +215,17 @@ def gestionar(
         return Gestion(vida, (), ())
     senal = vida.leida.senal
     d = senal.direction
-    minutes, terminal_at, _ = minutos_resueltos(
+    minutes, terminal_at, rows = minutos_resueltos(
         senal.market, senal.symbol, filas, estados, observaciones
     )
-    frames = ficha.frames(minutes, downloaded_until=corte)
+    # Without any row the frames cannot be built (F5E4B-03): the candles that need prices wait,
+    # recorded as such, and the time still gives its cierre.
+    frames = ficha.frames(minutes, downloaded_until=corte) if minutes else None
     causas: list[Causa] = []
     procesadas = set(vida.procesadas)
+    comprobadas: list[tuple[str, datetime]] = []
+    sin_precio: list[tuple[str, datetime]] = []
+    faltan: set[datetime] = set()
     for timeframe, tipo in (
         (ficha.invalidation_timeframe, "invalidacion"),
         (senal.timeframe, "arrastre"),
@@ -229,8 +239,16 @@ def gestionar(
             opened += step
         while opened + step <= corte:
             minutes_of = [opened + i * MINUTE for i in range(step // MINUTE)]
-            if (tipo, opened) not in procesadas and all(m in terminal_at for m in minutes_of):
+            missing = [m for m in minutes_of if m not in terminal_at]
+            if (tipo, opened) in procesadas:
+                pass
+            elif missing:
+                faltan.update(missing)  # pending: looked at again in a later evaluation
+            elif frames is None:
+                sin_precio.append((tipo, opened))
+            else:
                 procesadas.add((tipo, opened))
+                comprobadas.append((tipo, opened))
                 if tipo == "invalidacion":
                     check = ficha.invalidation(frames, senal, opened)
                     if isinstance(check, Check) and check.exit:
@@ -278,7 +296,20 @@ def gestionar(
         cierre=cierre,
         efectos=(*vida.efectos, *nuevos),
     )
-    return Gestion(nueva, tuple(nuevos), tuple(causas))
+    lectura = Manifiesto(
+        tuple(sorted((r.open_time, r.recorded_at) for r in rows)),
+        tuple(sorted(terminal_at.items())),
+        tuple(sorted(faltan)),
+        tuple(comprobadas),
+        tuple(sin_precio),
+    )
+    return Gestion(nueva, tuple(nuevos), tuple(causas), lectura)
+
+
+def registrar(registro: Registro, gestiones: Mapping[str, Gestion]) -> Registro:
+    """The record of an evaluation with the reading of each position managed in it (F5E4B-04):
+    a replay of a position takes its rows and states with ``recorrido.segun``."""
+    return replace(registro, posiciones=tuple(sorted((p, g.lectura) for p, g in gestiones.items())))
 
 
 __all__ = [
@@ -293,4 +324,5 @@ __all__ = [
     "clave_cierre",
     "gestionar",
     "inicio",
+    "registrar",
 ]

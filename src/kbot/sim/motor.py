@@ -500,8 +500,12 @@ def simular(
     t_act = t_con0 + lam
     # F5-E4 takes whole cierres (F5E4A-01): after the entry, the position only shrinks, so a
     # cierre that authorizes what the entry left open never executes more than it authorizes.
+    # In Spot, what is open rounded down to the step: what the gate authorizes (``close_quantity``),
+    # all that can be sold; the rest, below a step, goes to dust by the exit's own rule, as with
+    # the target (F5E4B-05). In Futures, every contract open.
+    whole = _vendible(posicion)
     for s in plan.salidas:
-        if s.t_d <= hasta and s.cantidad < posicion.abierto:
+        if s.t_d <= hasta and s.cantidad < whole:
             raise MotorError(f"{s.id}: a cierre authorizes at least what the entry left open")
     # The stop supervised from t_con0; the target decided then and active from t_act (§7.2.2):
     # memories of the position, with the instant of each state (F5E2A-13).
@@ -726,6 +730,14 @@ class _Estado:
             list(self.aplicados),
             None,
         )
+
+
+def _vendible(posicion: Posicion) -> Decimal:
+    """What a whole cierre must authorize: in Spot, what is open rounded down to the step."""
+    abierto = posicion.abierto
+    if isinstance(posicion.instrumento, Spot):
+        return abierto - abierto % posicion.instrumento.step
+    return abierto
 
 
 def _push(st: _Estado, item: _Item) -> None:

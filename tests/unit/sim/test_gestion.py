@@ -17,15 +17,20 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 
+from kbot.ledger.book import Book
+from kbot.ledger.events import Apertura, Reserva
 from kbot.sim.libros import LibroRecibido
-from kbot.sim.lote import Libro, Nivel
-from kbot.sim.motor import MotorError, NivelStop, SalidaPlan
+from kbot.sim.lote import Comision, Libro, Nivel, Spot
+from kbot.sim.motor import MotorError, NivelStop, Plan, SalidaPlan
 from kbot.sim.ordenes import DisparoEntrada
+from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import ventanas
 from tests.unit.sim.reglas import rechaza
 from tests.unit.sim.test_motor import (
+    T0,
     TIEMPOS,
     at,
+    book_,
     candles,
     market,
     op,
@@ -379,3 +384,35 @@ def test_a_level_of_the_same_reading_does_not_move_a_stop_already_triggered() ->
     m = market([op(1, 17.9, "104.5")], books, proofs)
     sim = run(position(direction=-1), short, m, until=21)
     assert _stop_order(sim).precio == D("104"), "S31 | a short: the next level keeps it at 104"
+
+
+# F5E4B-05: in Spot, the gate authorizes what is open rounded down to the step.
+ETH = Spot("ETH", D("0.01"), D("0.01"), D("0"))
+BASE_FEE = Comision(D("0.001"), "conjunto:prueba")
+
+
+def spot_position() -> Posicion:
+    book = book_(Book(), Apertura(T0, "apertura", D("10000")))
+    return Posicion("p", ETH, 1, book_(book, Reserva(T0, "reserva", "o1", "p", D("1000"))))
+
+
+def spot_plan(cantidad: str | None = None) -> Plan:
+    base = replace(plan(contracts=1, target=None), comision=BASE_FEE)
+    if cantidad is None:
+        return base
+    return replace(base, salidas=(replace(cierre(30), cantidad=D(cantidad)),))
+
+
+def test_a_spot_cierre_authorizes_what_can_be_sold_and_the_rest_goes_to_dust() -> None:
+    """A buy of 1 with a fee of 0.001 in base leaves 0.999: the gate authorizes 0.99."""
+    m = market()
+    assert run(spot_position(), spot_plan(), m).posicion.abierto == D("0.999"), "S34 | open"
+    try:
+        sim = run(spot_position(), spot_plan("0.99"), m)
+    except MotorError as error:
+        raise AssertionError(f"S34 | 0.99 of 0.999 refused ({error})") from error
+    sold = [e for a in sim.asentados for e in a.eventos if type(e).__name__ == "VentaSpot"]
+    assert sim.posicion.cerrada and sum(e.q for e in sold) == D("0.99"), "S32 | 0.99 sold"
+    assert sold[-1].min_base == D("0.01"), "S32 | the residue of 0.009, below u, to dust"
+    with rechaza("S34 | a Spot cierre of less than can be sold", MotorError):
+        run(spot_position(), spot_plan("0.98"), m)

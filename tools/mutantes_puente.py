@@ -151,8 +151,8 @@ MUTANTS = (
         (
             Edit(
                 GESTION,
-                "if (tipo, opened) not in procesadas and all(",
-                "if all(",
+                "            if (tipo, opened) in procesadas:\n                pass\n",
+                "            if False:\n                pass\n",
             ),
         ),
     ),
@@ -162,8 +162,8 @@ MUTANTS = (
         (
             Edit(
                 GESTION,
-                "procesadas and all(m in terminal_at for m in minutes_of):",
-                "procesadas:",
+                "            elif missing:\n",
+                "            elif False:\n",
             ),
         ),
     ),
@@ -204,6 +204,61 @@ MUTANTS = (
                 "    if False and any(f.recorded_at > corte for f in filas) or",
             ),
         ),
+    ),
+    Mutant(
+        "6 la clave del arrastre con el nivel redondeado",
+        "P6",
+        (
+            Edit(
+                GESTION,
+                '{exact_text(nivel)}"\n',
+                "{exact_text(nivel.quantize(Decimal('0.01')))}\"\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "6 el P_e de la ficha con el contexto decimal del llamador",
+        "P6",
+        (
+            Edit(
+                GESTION,
+                "    p_e = float(Fraction(nocional) / Fraction(cantidad))\n",
+                "    p_e = float(nocional / cantidad)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "6 la gestión que necesita filas para el cierre por tiempo",
+        "P6",
+        (
+            Edit(
+                GESTION,
+                "    frames = ficha.frames(minutes, downloaded_until=corte) if minutes else None\n",
+                "    frames = ficha.frames(minutes, downloaded_until=corte)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "2 el recorrido que necesita filas para caducar",
+        "P2",
+        (Edit(RECORRIDO, "    if not minutes:\n", "    if False:\n"),),
+    ),
+    Mutant(
+        "8 el manifiesto de la gestión sin los minutos pendientes",
+        "P8",
+        (
+            Edit(
+                GESTION,
+                "                faltan.update(missing)"
+                "  # pending: looked at again in a later evaluation\n",
+                "                pass\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "8 el manifiesto de la gestión sin sus estados",
+        "P8",
+        (Edit(GESTION, "        tuple(sorted(terminal_at.items())),\n", "        (),\n"),),
     ),
 )
 

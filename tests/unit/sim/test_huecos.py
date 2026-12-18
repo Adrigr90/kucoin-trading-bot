@@ -485,7 +485,9 @@ def test_a_candle_known_later_with_an_earlier_target_crossing_opens_the_revision
     assert paso.revision is not None and paso.revision.desenlace == "corregida", (
         "S30 | the candle closes before the funding: +20, a correction of 0.2"
     )
-    assert paso.revision.correccion is not None and paso.revision.correccion.funding == D("0.2")
+    assert paso.revision.correccion is not None and paso.revision.correccion.funding == D("0.2"), (
+        "S22 | the correction carries the funding of 0.2 with the sign of its difference"
+    )
     paso = late_target(".001", known, 140, (124, 220))
     assert paso.revision is not None and paso.revision.desenlace == "confirmada", (
         "S30 | paying the funding the candle would be better: nothing is improved"
@@ -501,7 +503,7 @@ def test_a_candle_known_later_with_an_earlier_target_crossing_opens_the_revision
     assert paso.revision is not None and paso.revision.desenlace == "conservada", (
         "S30 | booked the worst branch of the candle; the operation would be better: it stays"
     )
-    assert paso.vivo.linea.posicion.res == D("19.8")
+    assert paso.vivo.linea.posicion.res == D("19.8"), "S21 | -0.2 of funding paid, booked"
 
 
 @pytest.mark.parametrize("late", [0, 1])
@@ -512,7 +514,7 @@ def test_a_candle_after_24_hours_opens_no_revision(late: int) -> None:
     paso = late_target("-.001", known, came, (124, came + 60))
     if late:
         assert paso.revision is None, "S30 | a candle come late corrects nothing by itself"
-        assert paso.vivo.linea.posicion.res == D("20.2")
+        assert paso.vivo.linea.posicion.res == D("20.2"), "S21 | +0.2 of funding received"
     else:
         assert paso.revision is not None and paso.revision.desenlace == "corregida", (
             "S30 | at the deadline it is still a source"

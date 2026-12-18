@@ -157,6 +157,7 @@ def _umbrales(
     for a in linea.asentados:
         known += [a.t_eco, a.t_lib, a.t_con]
     known += [minute + k * MINUTE for k in range(-3, 5)]  # the minutes of orden_directo
+    known += _consumos(plan, mercado, tiempos, hasta)
     lo, hi = _alcance(minute, tiempos, q)
     near = (ZERO_TIME, delta, -delta, _VENTANA, -_VENTANA)
     cerca = [e for e in known if lo <= e <= hi]
@@ -271,9 +272,50 @@ def _alcance(minute: datetime, tiempos: Tiempos, q: timedelta) -> tuple[datetime
 
 
 def _cruza(plan: Plan, direccion: int, precio: Decimal) -> bool:
-    return (plan.stop is not None and stop_atravesado(direccion, plan.stop, precio)) or (
+    """Whether ``precio`` crosses the stop, any of its levels (02 §7.4.6) or the target."""
+    stops = [plan.stop, *(n.nivel for n in plan.stops)] if plan.stop is not None else []
+    return any(stop_atravesado(direccion, s, precio) for s in stops) or (
         plan.objetivo is not None and objetivo_atravesado(direccion, plan.objetivo, precio)
     )
+
+
+def _niveles(plan: Plan, hasta: datetime) -> tuple[tuple[datetime, Decimal], ...]:
+    """The levels of the stop consumed by ``hasta`` (02 §7.4.6; F5E4A-02)."""
+    return tuple((n.desde, n.nivel) for n in plan.stops if n.desde <= hasta)
+
+
+def _consumos(plan: Plan, mercado: Mercado, tiempos: Tiempos, hasta: datetime) -> list[datetime]:
+    """The instants of the bridge the engine compares an operation with (F5E4A-03): each level
+    from its consumption, with the freshness of the last and the last released then; and each
+    cierre at its tau_c (against the trigger) and its t_x (the cancellation of the target)."""
+    out: list[datetime] = []
+    for desde, _ in _niveles(plan, hasta):
+        out.append(desde)
+        if plan.frescura is not None:
+            out.append(desde - plan.frescura)
+        previas = [o for o in mercado.operaciones if o.t_lib <= desde]
+        if previas:
+            out.append(max(previas, key=lambda o: (o.tau, o.secuencia)).tau)
+    for s in plan.salidas:
+        if s.t_d <= hasta:
+            out += [s.t_d, s.t_d + tiempos.lam]
+    return out
+
+
+def _nivel_en(plan: Plan, at: datetime, hasta: datetime) -> Decimal | None:
+    """The level of the stop in force at ``at``."""
+    nivel = plan.stop
+    for desde, value in _niveles(plan, hasta):
+        if desde <= at:
+            nivel = value
+    return nivel
+
+
+def _niveles_desde(plan: Plan, minute: datetime, hasta: datetime) -> tuple[Decimal, ...]:
+    """Every level of the stop in force at some instant from ``minute`` to ``hasta``."""
+    first = _nivel_en(plan, minute, hasta)
+    later = [value for desde, value in _niveles(plan, hasta) if desde > minute]
+    return tuple(dict.fromkeys(v for v in (first, *later) if v is not None))
 
 
 def _clases(lo: datetime, hi: datetime, cortes: set[datetime]) -> list[tuple[datetime, datetime]]:
@@ -336,6 +378,7 @@ def _contexto(
     if mercado.canales:
         # The channels can release the version at any instant up to ``hasta``.
         hi = max(hi, hasta + (hi - minute - MINUTE))
+    cola |= set(_consumos(plan, mercado, tiempos, hasta))
     sucesos = {e for e in sucesos if lo <= e <= hi}
     cola = {e for e in cola if lo <= e <= hi} | sucesos | {hasta}
     inicios = {r.disponible_en for r in mercado.libros} | set(mercado.pruebas_libro)
@@ -404,7 +447,11 @@ def _firma(ctx: _Contexto, op: Operacion) -> tuple:
     ops = [o for o in (*m.operaciones, op) if o.t_lib <= hasta]
     t_con0 = plan.t_d + lam + c
     firma: list[object] = []
-    d = disparo_stop(ops, t_con0, direccion, plan.stop) if plan.stop is not None else None
+    d = (
+        disparo_stop(ops, t_con0, direccion, plan.stop, _niveles(plan, hasta), plan.frescura)
+        if plan.stop is not None
+        else None
+    )
     if d is not None and d.operacion is op:
         t_d = d.instante + q
         t_x = t_d + lam
@@ -487,7 +534,7 @@ def _versiones(
     ventana: Ventana,
     minute: datetime,
     estado: MinutoLast,
-    nivel: Decimal,
+    niveles: tuple[Decimal, ...],
     direccion: int,
     mercado: Mercado,
     tiempos: Tiempos,
@@ -497,16 +544,22 @@ def _versiones(
     hasta: datetime,
 ) -> list[tuple[frozenset[Supuesto], frozenset[Supuesto]]] | None:
     """What each version of the minute adds to the market and takes away; None if there are
-    too many to simulate (``_representantes``)."""
-    cruza: Callable[[int, Decimal, Decimal], bool] = (
+    too many to simulate (``_representantes``). ``niveles``: the level of the order, or for a
+    stop with levels (02 §7.4.6), every level in force from the minute on (F5E4A-03)."""
+    atraviesa: Callable[[int, Decimal, Decimal], bool] = (
         stop_atravesado if ventana.motivo == "stop" else objetivo_atravesado
     )
+
+    def cruza(d: int, _: object, v: Decimal) -> bool:
+        return any(atraviesa(d, n, v) for n in niveles)
+
+    nivel = niveles[0]
     maximo = ventana.dimension is Dimension.MAXIMO
     pair = estado.maximos if maximo else estado.minimos
     if estado.estado == "discrepante" and pair is not None:
         values = [_precio(v) for v in pair]
     elif ventana.motivo == "stop":
-        values = [nivel]  # it acted at its level, with an operation not received
+        values = list(niveles)  # it acted at a level, with an operation not received
     else:
         values = [nivel + _PASO if direccion == 1 else nivel - _PASO]
     end = minute + MINUTE
@@ -545,11 +598,14 @@ def _versiones(
     crossing = [v for v in values if cruza(direccion, nivel, v)]
     if not crossing:
         return []  # no version crosses it: nothing changes
-    price = crossing[0]
-    ops = _representantes(minute, price, linea, plan, mercado, tiempos, q, hasta)
-    if ops is None:
-        return None
-    return [(frozenset({op}), frozenset()) for op in ops]
+    # One price for a discrepant minute, its other version; without operations, each level.
+    out: list[tuple[frozenset[Supuesto], frozenset[Supuesto]]] = []
+    for price in crossing if estado.estado != "discrepante" else crossing[:1]:
+        ops = _representantes(minute, price, linea, plan, mercado, tiempos, q, hasta)
+        if ops is None:
+            return None
+        out += [(frozenset({op}), frozenset()) for op in ops]
+    return out
 
 
 def _vigentes(mercado: Mercado, at: datetime) -> frozenset[str]:
@@ -584,6 +640,16 @@ def alternativas(
         if ventana.serie is not Serie.LAST or ventana.dimension is None or nivel is None:
             continue
         for minute in ventana.minutos():
+            # The levels of the stop in force from the minute on; for the crossing of the stop,
+            # the level it crossed (F5E4A-03).
+            if ventana.motivo != "stop":
+                niveles: tuple[Decimal, ...] = (nivel,)
+            elif ventana.uso is Uso.CRUCE and linea.disparo is not None:
+                # The level that triggered it, not the one in force then (F5E4A-03).
+                crossed = linea.disparo.nivel
+                niveles = (crossed,) if crossed is not None else (nivel,)
+            else:
+                niveles = _niveles_desde(plan, minute, hasta)
             estado = series.last.get(minute)
             if estado is None or minuto_last(estado, ventana.dimension) is not Minuto.ALTERNATIVA:
                 continue
@@ -594,7 +660,7 @@ def alternativas(
                 ventana,
                 minute,
                 estado,
-                nivel,
+                niveles,
                 linea.posicion.direccion,
                 mercado,
                 tiempos,

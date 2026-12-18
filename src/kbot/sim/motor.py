@@ -231,6 +231,9 @@ class _Item:
     # Set off by the trigger of the stop: dropped by a line that knew the position closed
     # before the trigger (§7.2.5), each line with what it knows then (F5E2A-13).
     condicional: bool = False
+    # The order of emission among items of one instant and priority (F5E4A-06, 07): level k
+    # of the stop is 2k, and the trigger by level k, 2k + 1; the rest 0, by id as before.
+    emision: int = 0
 
 
 def _t_con(t_eco: datetime, t_lib: datetime, c: timedelta) -> datetime:
@@ -495,6 +498,11 @@ def simular(
         return Simulacion(posicion, lote, (entry,), (), None, None, None, False, w)
     t_con0 = t_x0 + c
     t_act = t_con0 + lam
+    # F5-E4 takes whole cierres (F5E4A-01): after the entry, the position only shrinks, so a
+    # cierre that authorizes what the entry left open never executes more than it authorizes.
+    for s in plan.salidas:
+        if s.t_d <= hasta and s.cantidad < posicion.abierto:
+            raise MotorError(f"{s.id}: a cierre authorizes at least what the entry left open")
     # The stop supervised from t_con0; the target decided then and active from t_act (§7.2.2):
     # memories of the position, with the instant of each state (F5E2A-13).
     orders = [Orden(plan.stop_id, "stop", "supervisado", plan.stop, t_con0)]
@@ -508,7 +516,7 @@ def simular(
         base.append(_memoria(activo))
     # Each stop level from its consumption, while the stop is supervised (02 §7.4.6).
     for k, nivel in enumerate(plan.stops, 1):
-        if nivel.desde <= hasta:
+        if nivel.desde <= hasta:  # a level consumed after hasta does not exist yet (F5E4A-02)
             moved = Memoria(
                 f"nivel:{plan.stop_id}:{k}",
                 nivel.desde,
@@ -516,19 +524,21 @@ def simular(
                 "supervisado",
                 precio=nivel.nivel,
             )
-            base.append(_Item(moved, nivel.desde, None, _ORDEN))
+            base.append(_Item(moved, nivel.desde, None, _ORDEN, emision=2 * k))
     disparo: Disparo | DisparoVela | DisparoEntrada | None
     ops, velas = fuentes(mercado, hasta, tiempos.L)
-    niveles = tuple((n.desde, n.nivel) for n in plan.stops)
+    niveles = tuple((n.desde, n.nivel) for n in plan.stops if n.desde <= hasta)
     por_vela = disparo_stop_velas(velas, t_con0, posicion.direccion, plan.stop, niveles)
     por_op = disparo_stop(ops, t_con0, posicion.direccion, plan.stop, niveles, plan.frescura)
     por_entrada = (
-        DisparoEntrada(t_x0, t_con0)
+        DisparoEntrada(t_x0, t_con0, plan.stop)
         if media is not None and _pasado(media, posicion.direccion, plan.stop)
         else None
     )
     # One source per minute: the stop triggers at the release of the first crossing (F5-E3).
-    candidatos = [d for d in (por_entrada, por_op, por_vela) if d is not None]
+    candidatos = [
+        d for d in (por_entrada, por_op, por_vela) if d is not None and d.instante <= hasta
+    ]
     disparo = min(candidatos, key=lambda d: (d.instante, d.cruce)) if candidatos else None
     ctx = _Ctx(plan, mercado, tiempos, q, hasta, b_ramas, eleccion, None)
     # An exit only goes on if the system does not know the position closed by then: that is
@@ -542,12 +552,14 @@ def simular(
         ok = sin_salida.cierre_t_con is None or sin_salida.cierre_t_con > momento
         return _linea(posicion, base, replace(ctx, disparo=d, salida=s), entry, ok)
 
-    # A position has one market exit at a time (§7.2.2): the first decided runs, the trigger
-    # of the stop (decided at its instant plus q) or the first consumed cierre (at its tau_c),
-    # the stop on a tie; the later ones find it on its way and add nothing (02 §7.4.6).
-    primera = plan.salidas[0] if plan.salidas else None
+    # A position has one market exit at a time (§7.2.2): the first known runs, the trigger of
+    # the stop (known at its instant, when the line books it) or the first consumed cierre (at
+    # its tau_c), the stop on a tie; the later ones find it on its way and add nothing (02
+    # §7.4.6). Only a cierre consumed by hasta exists in the prefix, so nothing consumed later
+    # changes a trigger already known (F5E4A-02).
+    primera = next((s for s in plan.salidas if s.t_d <= hasta), None)
     sin_stop = sin_salida if primera is None else con(None, primera)
-    if disparo is not None and (primera is None or disparo.instante + q <= primera.t_d):
+    if disparo is not None and (primera is None or disparo.instante <= primera.t_d):
         run = con(disparo, None)
     else:
         run = sin_stop
@@ -594,8 +606,8 @@ def _validar(plan: Plan, direccion: int, t_con0: datetime) -> None:
         raise MotorError("stop levels need the freshness of the last (F4)")
     antes, nivel = t_con0, plan.stop
     for n in plan.stops:
-        if n.desde <= antes:
-            raise MotorError("a stop level is consumed after the entry and the level before")
+        if n.desde < antes:
+            raise MotorError("a stop level is consumed at or after the entry and the level before")
         closer = n.nivel > nivel if direccion == 1 else n.nivel < nivel
         if n.nivel <= 0 or not closer:
             raise MotorError("a stop level is positive and strictly closer than the one before")
@@ -605,8 +617,10 @@ def _validar(plan: Plan, direccion: int, t_con0: datetime) -> None:
     for s in plan.salidas:
         if not s.id or ":" in s.id or s.id in ids:
             raise MotorError(f"{s.id!r}: an exit needs its own order id")
-        if s.t_d <= antes:
-            raise MotorError(f"{s.id}: an exit is consumed after the entry and the exit before")
+        if s.t_d < antes:
+            raise MotorError(
+                f"{s.id}: an exit is consumed at or after the entry and the exit before"
+            )
         if s.causa not in CAUSAS_SALIDA or not s.cantidad > 0:
             raise MotorError(f"{s.id}: an exit has a known cause and a positive quantity")
         ids.add(s.id)
@@ -686,7 +700,7 @@ class _Estado:
     """A line being replayed: what a branch copies to go on by itself (F5E2A-14)."""
 
     run: _Run
-    heap: list[tuple[datetime, int, str, _Item]]
+    heap: list[tuple[datetime, int, int, str, _Item]]
     attempts: int = 0
     usados: frozenset[str] = frozenset()
     stop_ids: list[str] = field(default_factory=list)
@@ -715,7 +729,8 @@ class _Estado:
 
 
 def _push(st: _Estado, item: _Item) -> None:
-    heapq.heappush(st.heap, (item.suceso.instante, item.prioridad, item.suceso.id, item))
+    key = (item.suceso.instante, item.prioridad, item.emision, item.suceso.id)
+    heapq.heappush(st.heap, (*key, item))
 
 
 def _memoria(suceso: Memoria, condicional: bool = False) -> _Item:
@@ -759,7 +774,7 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
     """Replay the line from its state until nothing is left or it waits."""
     run, delta, c = st.run, ctx.tiempos.delta, ctx.tiempos.c
     while st.heap:
-        _, _, _, first = heapq.heappop(st.heap)
+        *_, first = heapq.heappop(st.heap)
         if not _activo(st, ctx, first):
             continue  # this line knew the position closed before the trigger
         if isinstance(first.suceso, Memoria):
@@ -769,9 +784,9 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
             raise MotorError(f"{first.suceso.id}: a market event without its order data")
         horizon = first.suceso.instante + _VENTANA
         window = [
-            h[3]
+            h[-1]
             for h in st.heap
-            if h[0] <= horizon and h[3].orden is not None and _activo(st, ctx, h[3])
+            if h[0] <= horizon and h[-1].orden is not None and _activo(st, ctx, h[-1])
         ]
         recent = [s for s in st.aplicados if s.instante >= first.suceso.instante - _VENTANA]
         by_id = {i.orden.id: i for i in (first, *window) if i.orden is not None}
@@ -789,7 +804,7 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
         if mine is not None:
             ids = {x.id for x in mine}
             group = [by_id[x.id] for x in mine if x.id in by_id]
-            st.heap = [h for h in st.heap if h[3].orden is None or h[3].orden.id not in ids]
+            st.heap = [h for h in st.heap if h[-1].orden is None or h[-1].orden.id not in ids]
             heapq.heapify(st.heap)
         # The accounting date of what it books: when the last of them is known (F5E2A-10).
         t_con = max(_t_con(i.suceso.instante, i.t_lib, c) for i in group)
@@ -904,7 +919,11 @@ def _disparar(st: _Estado, ctx: _Ctx) -> None:
     if d is not None:
         stop = plan.stop_id
         trigger = Memoria(f"disparado:{stop}", d.instante, stop, "disparado", disparo=d.cruce)
-        _push(st, _memoria(trigger, True))
+        # Right after the level that triggered it and before the next one consumed at the same
+        # reading, which finds it triggered and keeps its price (F5E4A-07).
+        tied = any(n.desde == d.instante for n in plan.stops if n.desde <= hasta)
+        prioridad, emision = (_ORDEN, 2 * d.tramo + 1) if tied else (_MEM, 0)
+        _push(st, _Item(trigger, d.instante, None, prioridad, True, emision))
         t_d, conocida = d.instante + ctx.q, d.instante
     elif s is not None:
         stop, t_d, conocida = s.id, s.t_d, s.t_d

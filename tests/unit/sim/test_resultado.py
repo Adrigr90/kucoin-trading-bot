@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from kbot.sim.clasificador import Criterio, Estado, estado
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Libro, Nivel
-from kbot.sim.motor import Mercado, Plan, Simulacion, TasaFunding, ValorMark
+from kbot.sim.motor import Mercado, MotorError, Plan, Simulacion, TasaFunding, ValorMark
 from kbot.sim.resultado import (
     Evaluacion,
     Series,
@@ -148,7 +148,12 @@ def test_f3_judges_the_book_of_the_entry_not_what_was_consumed_before() -> None:
         "C1", (Nivel(D("99"), D("50")),), (Nivel(D("100"), D("3")), Nivel(D("101"), D("50")))
     )
     for books in (None, [LibroRecibido(levels, at(0), True)]):
-        sim = run(replace(position(), consumo=before), plan(), market([op(1, 140, "111")], books))
+        try:
+            sim = run(
+                replace(position(), consumo=before), plan(), market([op(1, 140, "111")], books)
+            )
+        except MotorError as error:
+            raise AssertionError(f"S11 | the book of the entry: {error}") from error
         assert sim.entrada is not None and sim.entrada.taken > 0
         assert sim.libros[0] == "C1" and "OLD" not in sim.libros, "S11 | the book of the entry"
         valid = {book: "valida" for book in sim.libros} | {"OLD": "valida"}

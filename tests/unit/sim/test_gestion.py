@@ -15,17 +15,31 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import timedelta
+from decimal import (
+    ROUND_CEILING,
+    ROUND_DOWN,
+    ROUND_HALF_EVEN,
+    Context,
+    Inexact,
+    Rounded,
+    localcontext,
+)
 from decimal import Decimal as D
 
+from kbot.ledger.book import Book
+from kbot.ledger.events import Apertura, Reserva
 from kbot.sim.libros import LibroRecibido
-from kbot.sim.lote import Libro, Nivel
-from kbot.sim.motor import MotorError, NivelStop, SalidaPlan
+from kbot.sim.lote import Comision, Libro, Nivel, Spot
+from kbot.sim.motor import MotorError, NivelStop, Plan, SalidaPlan
 from kbot.sim.ordenes import DisparoEntrada
+from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import ventanas
 from tests.unit.sim.reglas import rechaza
 from tests.unit.sim.test_motor import (
+    T0,
     TIEMPOS,
     at,
+    book_,
     candles,
     market,
     op,
@@ -379,3 +393,82 @@ def test_a_level_of_the_same_reading_does_not_move_a_stop_already_triggered() ->
     m = market([op(1, 17.9, "104.5")], books, proofs)
     sim = run(position(direction=-1), short, m, until=21)
     assert _stop_order(sim).precio == D("104"), "S31 | a short: the next level keeps it at 104"
+
+
+# F5E4B-05: in Spot, the gate authorizes what is open rounded down to the step.
+ETH = Spot("ETH", D("0.01"), D("0.01"), D("0"))
+BASE_FEE = Comision(D("0.001"), "conjunto:prueba")
+
+
+def spot_position() -> Posicion:
+    book = book_(Book(), Apertura(T0, "apertura", D("10000")))
+    return Posicion("p", ETH, 1, book_(book, Reserva(T0, "reserva", "o1", "p", D("1000"))))
+
+
+def spot_plan(cantidad: str | None = None) -> Plan:
+    base = replace(plan(contracts=1, target=None), comision=BASE_FEE)
+    if cantidad is None:
+        return base
+    return replace(base, salidas=(replace(cierre(30), cantidad=D(cantidad)),))
+
+
+def test_a_spot_cierre_authorizes_what_can_be_sold_and_the_rest_goes_to_dust() -> None:
+    """A buy of 1 with a fee of 0.001 in base leaves 0.999: the gate authorizes 0.99."""
+    m = market()
+    assert run(spot_position(), spot_plan(), m).posicion.abierto == D("0.999"), "S34 | open"
+    try:
+        sim = run(spot_position(), spot_plan("0.99"), m)
+    except MotorError as error:
+        raise AssertionError(f"S34 | 0.99 of 0.999 refused ({error})") from error
+    sold = [e for a in sim.asentados for e in a.eventos if type(e).__name__ == "VentaSpot"]
+    assert sim.posicion.cerrada and sum(e.q for e in sold) == D("0.99"), "S32 | 0.99 sold"
+    assert sold[-1].min_base == D("0.01"), "S32 | the residue of 0.009, below u, to dust"
+    with rechaza("S34 | a Spot cierre of less than can be sold", MotorError):
+        run(spot_position(), spot_plan("0.98"), m)
+
+
+def test_a_spot_position_below_a_step_closes_by_dust() -> None:
+    """F5E4B-05 (residual): a buy of 0.01 leaves 0.00999, nothing to sell; the gate answers
+    nada_que_cerrar and the cierre of 0 is one cierre_polvo, with no sale."""
+    small = replace(spot_plan(), aprobada=D("0.01"))
+    m = market()
+    assert run(spot_position(), small, m).posicion.abierto == D("0.00999"), "S34 | open"
+    dust = replace(small, salidas=(replace(cierre(30), cantidad=D("0")),))
+    try:
+        sim = run(spot_position(), dust, m)
+    except MotorError as error:
+        raise AssertionError(f"S34 | the dust closure refused ({error})") from error
+    events = [type(e).__name__ for a in sim.asentados for e in a.eventos]
+    assert sim.posicion.cerrada and "VentaSpot" not in events, "S32 | closed, nothing sold"
+    assert events.count("CierrePolvo") == 1, "S32 | one cierre_polvo"
+    assert run(spot_position(), dust, m) == sim, "S32 | the same again"
+    with rechaza("S34 | a cierre of 0 with something to sell", MotorError):
+        run(spot_position(), spot_plan("0"), m)
+
+
+def test_what_can_be_sold_does_not_depend_on_the_callers_decimal_context() -> None:
+    """F5E4B-06: a step of 1E-8; the quotient of the remainder has more digits than 3."""
+    tiny = Spot("ETH", D("0.00000001"), D("0.00000001"), D("0"))
+
+    def go(cantidad):
+        book = book_(Book(), Apertura(T0, "apertura", D("10000")))
+        pos = Posicion("p", tiny, 1, book_(book, Reserva(T0, "reserva", "o1", "p", D("1000"))))
+        pl = replace(plan(contracts=1, target=None), comision=BASE_FEE)
+        if cantidad is not None:
+            pl = replace(pl, salidas=(replace(cierre(30), cantidad=D(cantidad)),))
+        return run(pos, pl, market())
+
+    reference = [go(None), go("0.999")]
+    for prec in (3, 28, 60, 80):
+        for rounding in (ROUND_HALF_EVEN, ROUND_DOWN, ROUND_CEILING):
+            for traps in ([], [Inexact, Rounded]):
+                with localcontext(Context(prec=prec, rounding=rounding, traps=traps)):
+                    try:
+                        found = [go(None), go("0.999")]
+                    except MotorError as error:
+                        raise AssertionError(f"S34 | refused at {prec} ({error})") from error
+                    except ArithmeticError as error:
+                        raise AssertionError(f"S34 | {prec}: {type(error).__name__}") from error
+                    with rechaza("S34 | a step less than can be sold", MotorError):
+                        go("0.99899999")
+                assert found == reference, f"S34 | the same simulation at {prec}, {rounding}"

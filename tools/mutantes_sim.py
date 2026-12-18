@@ -1536,7 +1536,8 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "        if s.t_d <= hasta and s.cantidad < posicion.abierto:\n",
+                "        if whole is None or s.cantidad < whole"
+                " or (s.cantidad == 0 and whole > 0):\n",
                 "        if False:\n",
             ),
         ),
@@ -1665,6 +1666,52 @@ MUTANTS = (
                 MOTOR,
                 "        prioridad, emision = (_ORDEN, 2 * d.tramo + 1) if tied else (_MEM, 0)\n",
                 "        prioridad, emision = (_ORDEN, 2 * d.tramo - 1) if tied else (_MEM, 0)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-30 el cierre de Spot que debe autorizar también el polvo",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "            return abierto - abierto % posicion.instrumento.step\n",
+                "            return abierto\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-31 el cierre de Spot que acepta un paso de menos",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "            return abierto - abierto % posicion.instrumento.step\n",
+                "            return abierto - abierto % posicion.instrumento.step"
+                " - posicion.instrumento.step\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-32 el cierre de polvo de Spot que se rechaza",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                " or (s.cantidad == 0 and whole > 0):\n",
+                " or s.cantidad == 0:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "E4a-33 lo vendible con el contexto del llamador",
+        "S34",
+        (
+            Edit(
+                MOTOR,
+                "        with accounting():  # exact, never the caller's context (F5E4B-06)\n"
+                "            return abierto - abierto % posicion.instrumento.step\n",
+                "        return abierto - abierto % posicion.instrumento.step\n",
             ),
         ),
     ),

@@ -500,8 +500,16 @@ def simular(
     t_act = t_con0 + lam
     # F5-E4 takes whole cierres (F5E4A-01): after the entry, the position only shrinks, so a
     # cierre that authorizes what the entry left open never executes more than it authorizes.
-    for s in plan.salidas:
-        if s.t_d <= hasta and s.cantidad < posicion.abierto:
+    # In Spot, what is open rounded down to the step: what the gate authorizes (``close_quantity``),
+    # all that can be sold; the rest, below a step, goes to dust by the exit's own rule, as with
+    # the target (F5E4B-05). In Futures, every contract open.
+    # A Spot position below a step has nothing to sell: the gate answers ``nada_que_cerrar`` and
+    # the cierre is the dust closure, a cierre of 0 that the exit resolves as one ``cierre_polvo``
+    # (F5E4B-05, residual). Anywhere else, a cierre of 0 is refused.
+    consumed = [s for s in plan.salidas if s.t_d <= hasta]
+    whole = _vendible(posicion) if consumed else None
+    for s in consumed:
+        if whole is None or s.cantidad < whole or (s.cantidad == 0 and whole > 0):
             raise MotorError(f"{s.id}: a cierre authorizes at least what the entry left open")
     # The stop supervised from t_con0; the target decided then and active from t_act (§7.2.2):
     # memories of the position, with the instant of each state (F5E2A-13).
@@ -621,8 +629,8 @@ def _validar(plan: Plan, direccion: int, t_con0: datetime) -> None:
             raise MotorError(
                 f"{s.id}: an exit is consumed at or after the entry and the exit before"
             )
-        if s.causa not in CAUSAS_SALIDA or not s.cantidad > 0:
-            raise MotorError(f"{s.id}: an exit has a known cause and a positive quantity")
+        if s.causa not in CAUSAS_SALIDA or s.cantidad < 0:
+            raise MotorError(f"{s.id}: an exit has a known cause and a quantity")
         ids.add(s.id)
         antes = s.t_d
 
@@ -726,6 +734,15 @@ class _Estado:
             list(self.aplicados),
             None,
         )
+
+
+def _vendible(posicion: Posicion) -> Decimal:
+    """What a whole cierre must authorize: in Spot, what is open rounded down to the step."""
+    abierto = posicion.abierto
+    if isinstance(posicion.instrumento, Spot):
+        with accounting():  # exact, never the caller's context (F5E4B-06)
+            return abierto - abierto % posicion.instrumento.step
+    return abierto
 
 
 def _push(st: _Estado, item: _Item) -> None:

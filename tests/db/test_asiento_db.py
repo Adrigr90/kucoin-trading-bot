@@ -467,6 +467,7 @@ def test_an_entry_without_execution_gives_all_back(desk: Desk) -> None:
 
 
 def test_what_a_lot_of_an_entry_must_say(desk: Desk) -> None:
+    other = desk.position()
     symbol = future_symbol()
     built, _, position = desk.entered(symbol)
     data = built[0]
@@ -501,6 +502,7 @@ def test_what_a_lot_of_an_entry_must_say(desk: Desk) -> None:
         ("start.request", "{}", "huella: the request"),
         ("start.crossing", desk.crossing(position), "beyond its stop"),
         ("evidence.result_id", str(uuid.uuid4()), "resultado"),
+        ("evidence", desk.evidence(other), "resultado"),
     ):
         deny(desk, changed(data, path, value), f"{path} changed", why)
     moved = changed(data, "chronology.economic_at", early)
@@ -511,6 +513,13 @@ def test_what_a_lot_of_an_entry_must_say(desk: Desk) -> None:
     moved = changed(moved, "chronology.released_at", far)
     moved = changed(moved, "chronology.known_at", far_known)
     deny(desk, moved, "a lot known in the future", "after the transaction")
+    desk.settle(built)
+
+
+def test_the_state_of_spot_is_the_one_of_the_ledger(desk: Desk) -> None:
+    built, _, _ = desk.entered(spot_symbol())
+    for path, value in (("state.quantity", "2"), ("state.cost", "1")):
+        deny(desk, changed(built[0], path, value), f"{path} changed", "estado")
     desk.settle(built)
 
 
@@ -590,7 +599,7 @@ def test_a_close_in_two_books(desk: Desk) -> None:
     check("R7", desk.last(position) == (3, "abierta", 1), f"its state: {desk.last(position)}")
     # nothing else of that reservation
     more = desk.exit(order, position, 1, symbol)
-    deny(desk, more[0], "more than what was reserved", "cantidad")
+    deny(desk, more[0], "more than what was reserved", "pendiente: the lot closes")
 
 
 def test_a_lot_goes_after_what_is_booked(desk: Desk) -> None:
@@ -607,6 +616,20 @@ def test_a_lot_goes_after_what_is_booked(desk: Desk) -> None:
               old[0]["chronology"]["book_sequence"]),
     )  # fmt: skip
     deny(desk, built[0], "a lot before the last one", "before what is booked")
+
+
+def test_a_lot_never_uses_a_later_book(desk: Desk) -> None:
+    symbol = future_symbol()
+    position = desk.position(symbol)
+    order = desk.closing(position, "2")
+    built = desk.exit(order, position, 1, symbol)
+    economic = datetime.fromisoformat(built[0]["chronology"]["economic_at"])
+    book = desk.quote(symbol)
+    later = desk.lot(
+        order, f"libro:{book[1]}", "propia", economic, desk.sold(position, 1), position, book=book
+    )
+    deny(desk, later[0], "a book received after the execution", "libro: no valid")
+    desk.settle(built)
 
 
 def test_the_target_lets_go_the_closes(desk: Desk) -> None:
@@ -859,7 +882,14 @@ def future_metadata(desk: Desk, symbol: str) -> None:
 
 @pytest.mark.parametrize(
     ("direction", "rate", "paid"),
-    [(1, "0.0001", "0.03012"), (-1, "0.0001", "-0.03012"), (1, "0", None)],
+    [
+        (1, "0.0001", "0.03012"),
+        (-1, "0.0001", "-0.03012"),
+        (1, "0", None),
+        # to 18 decimals, always against the account
+        (1, "0.000033333333333333333", "0.01004"),
+        (-1, "0.000033333333333333333", "-0.010039999999999999"),
+    ],
 )
 def test_the_funding_waits_for_its_two_inputs(
     desk: Desk, direction: int, rate: str, paid: str | None
@@ -901,7 +931,8 @@ def test_the_funding_waits_for_its_two_inputs(
     )
     check("R7", got == (2, due.at, 3), f"the state after it: {got}")
     before = rows(desk)
-    again = accepted("R2", "the same funding", lambda: desk.send(FUNDING, data))
+    same = data | {"evidence": desk.evidence(position)}
+    again = accepted("R2", "the same funding", lambda: desk.send(FUNDING, same))
     check("R2", (again, rows(desk)) == (view, before), "a repeated funding writes")
     refused(
         "R2",
@@ -943,6 +974,22 @@ def test_the_funding_goes_in_order(desk: Desk) -> None:
     untouched(
         desk, "R7", "the funding of a closed position", lambda: desk.send(FUNDING, data),
         "posicion_cerrada",
+    )  # fmt: skip
+
+
+def test_a_lot_does_not_hide_a_funding_not_booked(desk: Desk) -> None:
+    symbol = future_symbol()
+    future_metadata(desk, symbol)
+    position = desk.position(symbol)
+    skipped = Settled(desk, symbol)
+    skipped.write_rate()
+    order = desk.closing(position, "1")
+    desk.settle(desk.exit(order, position, 1, symbol))
+    then = Settled(desk, symbol)
+    data = then.request(position, "0.02008", then.write_rate(), then.write_mark())[0]
+    untouched(
+        desk, "R7", "a funding after a lot, with another before it not booked",
+        lambda: desk.send(FUNDING, data), "orden_del_funding",
     )  # fmt: skip
 
 
@@ -1019,6 +1066,9 @@ def test_a_life_is_released_with_its_result(desk: Desk) -> None:
     deny_it("a life whose evidence does not say its bound", "resultado_pendiente")
     evidence()
     deny_it("a life with a revision without classification", "resultado_pendiente")
+    classified(desk, position, "falla")
+    deny_it("a life whose result fails", "resultado_pendiente")
+    evidence()
     classified(desk, position)
     held = "SELECT count(*) FROM market.feed_holds WHERE hold_id = %s AND kind = 'cerrada'"
     check("R11", call(desk.conn, held, reservation) == 0, "its hold is closed before")

@@ -934,8 +934,8 @@ LIFE_MUTANTS = (
         "el resultado de otra posición",
         "R3",
         AUTHORIZE,
-        "        IF v_given -> 'result' -> 'request' ->> 'position' IS DISTINCT FROM v_position\n            OR",
-        "        IF",
+        "v_given -> 'result' -> 'request' ->> 'position' IS DISTINCT FROM v_position",
+        "false",
     ),
     _one(
         "L35",
@@ -1136,11 +1136,11 @@ LIFE_MUTANTS = (
         function=AUTHORIZE,
         changes=(
             (
-                "            OR v_event -> 'context' ->> 'order' IS DISTINCT FROM v_reservation::text\n",
+                "OR v_event -> 'context' ->> 'order' IS DISTINCT FROM v_reservation::text",
                 "",
             ),
             (
-                "            OR trading.reserved_cash(p_paper_account, v_reservation::text) <> v_cash\n",
+                "OR trading.reserved_cash(p_paper_account, v_reservation::text) <> v_cash",
                 "",
             ),
         ),
@@ -1152,11 +1152,11 @@ LIFE_MUTANTS = (
         function=AUTHORIZE,
         changes=(
             (
-                "            OR (v_event -> 'request' ->> 'amount')::numeric IS DISTINCT FROM v_cash\n",
+                "OR (v_event -> 'request' ->> 'amount')::numeric IS DISTINCT FROM v_cash",
                 "",
             ),
             (
-                "            OR trading.reserved_cash(p_paper_account, v_reservation::text) <> v_cash\n",
+                "OR trading.reserved_cash(p_paper_account, v_reservation::text) <> v_cash",
                 "",
             ),
         ),

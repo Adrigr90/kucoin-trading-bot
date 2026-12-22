@@ -243,7 +243,7 @@ class Desk(Layer):
         start = parts.pop("start", self.target(position, "110" if direction == 1 else "90"))
         built = self.lot(
             order, "entrada", "propia", max(acts, book[0]), events, position, book=book,
-            start=start, **({} if spot else {"risk_tiers": "[]"}), **parts,
+            start=start, **({} if spot else {"risk_tiers": parts.pop("risk_tiers", "[]")}), **parts,
         )  # fmt: skip
         return built, reservation, position
 

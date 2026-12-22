@@ -1426,7 +1426,7 @@ def test_every_table_of_the_settlement_is_insert_only(desk: Desk) -> None:
         column = "source" if "fee_" in table else "paper_account_id"
         value: Any = "trade_fees" if "fee_" in table else desk.paper
         present = call(conn, f"SELECT count(*) FROM {table} WHERE {column} = %s", value)
-        assert present, table
+        check("R10", present > 0, f"{table}: no row to try to change")
         for what, sql, args in (
             ("UPDATE", f"UPDATE {table} SET {column} = NULL WHERE {column} = %s", (value,)),
             ("DELETE", f"DELETE FROM {table} WHERE {column} = %s", (value,)),

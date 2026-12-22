@@ -2971,7 +2971,7 @@ Son convenciones de este diseño, con su razonamiento y su alcance. No son medid
 
 - **La versión** es `v1`, `v2`… y va dentro del conjunto (`version`), así que cuenta en la huella.
 - **Lo que cubre:** los instrumentos de sus mapas por instrumento (§6.11.4) y los pares de familia y versión de `t_max` (§6.11.9). Nada más.
-- **La aprobación:** `config/riesgo/aprobados.json` lista cada versión aprobada con su huella y el commit del dictamen del revisor que la aprueba. Solo se añade una versión con el informe aprobado.
+- **La aprobación:** `config/riesgo/aprobados.json` lista cada versión aprobada con su huella, la huella de su registro (§6.11.2; la añade F5-E5, §7.5.9, para que la F5 recupere la captura de comisiones calibrada) y el commit del dictamen del revisor que la aprueba. Solo se añade una versión con el informe aprobado.
 - **El cargador** (`kbot.risk.params.load_approved`) lee el conjunto, valida `RiskParameters` (§6.9.3), recalcula su huella y la busca en `aprobados.json`. Si no está, o no coincide, **no carga nada**: lanza un error, y sin parámetros no hay entradas.
 - **El cambio de conjunto (F4E4-08):** `RiskParameters.uncovered(snapshot)` da cada posición, reserva de entrada vigente o tenencia de la foto cuyo instrumento, o cuya familia y versión en Futures, no cubre el conjunto. **La F5 solo cambia de conjunto si la lista está vacía.** Si no, sigue con el anterior hasta que esas vidas se cierren o caduquen, y lo anota. A ninguna posición ni reserva se le aplica nunca un horizonte o un parámetro de otra versión.
 - **Una recalibración es una versión nueva,** con su informe y su revisión. La que rige es la que el propietario pone en la configuración de la F5; hasta entonces, ninguna.
@@ -3191,7 +3191,7 @@ Sin cualquiera de ellos en el conjunto no hay simulación (`parametro_ausente`).
 
 **Las dos cronologías** de cada suceso del mercado:
 - **la económica**, $t_{eco}$: cuándo ocurre en el mercado simulado. Una ejecución propia a mercado, en $t_x$; una limitada, en la $\tau$ de la observación que la atraviesa (con vela, en su minuto, §7.2.5); una liquidación, en la $\tau$ del mark; un funding, en $T_k$;
-- **la conocida**, $t_{con} = \max(t_{eco}, t_{lib}) + c$: cuándo lo sabe el sistema. $t_{lib}$ es la liberación de la observación que lo produjo, y en una ejecución propia, $t_x$.
+- **la conocida**, $t_{con} = \max(t_{eco}, t_{lib}) + c$: cuándo lo sabe el sistema. $t_{lib}$ es la liberación de la observación que lo produjo, y en una ejecución propia, $t_x$. El funding de $T_k$ necesita dos observaciones, la tasa y el mark de $T_k$: su $t_{lib}$ es la mayor de las dos liberaciones, como en el motor (precisión de F5E5-18).
 
 **Qué cambia en cada una:**
 - **El estado económico** (si la posición existe, cuánto hay abierto) cambia en $t_{eco}$. De él dependen el funding, la liquidación y el «solo reduce».
@@ -4044,6 +4044,581 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 **Lo que queda para F5-E5 y F5-E7** (casos de §7.4.10 que necesitan tablas, la transacción o datos grabados): la admisión con la autorización y el consumo (la demora antes y después de la última comprobación, la autorización cuyo primer consumo cruza $A(X)$, la reserva que caduca, la respuesta perdida antes y después del primer consumo), las identidades frente a una respuesta perdida y un reinicio entre petición y confirmación, la concurrencia de la gestión con el objetivo y el funding en la base, y la cadena con una señal real de `svc-strategy` sobre datos grabados (F5-E7). La biblioteca da a esos casos sus entradas: las intenciones con su clave, su plazo y su solicitud canónica.
 
 **Mutantes** (`tools/mutantes_puente.py`): quince. P1: la decisión tardía que se ejecuta, la evaluación perdida que se da por tardía, el stop ya atravesado por $P_{ref}$ que no se filtra. P2: el minuto disponible con su fila y no con su estado terminal, la caducidad con el último minuto malo y no con el primero. P3: el registro en el orden de llegada. P4: la liberación aún no conocida que libera el instrumento. P5: la propuesta más lejana aceptada, la reducción con la última vela y no con el nivel más cercano. P6: la vela de gestión mirada dos veces, la vela con un minuto pendiente, el segundo cierre de una vida, el orden canónico con la invalidación antes que el tiempo, el objetivo juzgado solo después del tick, la gestión con una vela posterior al corte. **Medida** (`--repeat 2`): las pruebas fijas cazan los quince, cada uno con su regla. Los modelos de averías cazan siete en las dos repeticiones (la decisión tardía, la evaluación perdida, el registro en orden de llegada, la liberación no conocida, la propuesta más lejana, la vela mirada dos veces y el segundo cierre); los otros ocho necesitan un caso concreto (un $P_{ref}$ que ya pasó el stop, una fila grabada antes que su estado terminal, dos minutos malos, una reducción con niveles en distinto orden, un minuto pendiente, el orden canónico, el tick, una vela posterior al corte) que los casos fijos sí construyen. **Tras la primera revisión**, seis más: la clave del arrastre con el nivel redondeado y el $P_e$ con el contexto del llamador (P6), la gestión que necesita filas para el cierre por tiempo (P6), el recorrido que necesita filas para caducar (P2), y el manifiesto sin los minutos pendientes y sin sus estados (P8). Dos mutantes de P6 tienen el ancla nueva. **Medida** (`--repeat 2`): las pruebas fijas cazan los veintiuno, cada uno con su regla (la cadena de Spot fallaba sin regla con la gestión que necesita filas; ahora traduce el error a P6). Los modelos de averías cazan los mismos siete que antes en las dos repeticiones, y ninguno de los seis nuevos: no generan vidas sin filas, niveles fraccionarios ni contextos decimales.
+
+### 7.5 F5-E5: la capa transaccional del riesgo [diseño del 22 dic 2026, rama `fase-5-e5`. Revisiones en `cda8de1`, `f8589bc`, `5b75a82`, `9bee85e` y `1fa7307`: APROBABLE CON CORRECCIONES DE DISEÑO (F5E5-01 a F5E5-18, todos MEDIO, y F5E5-19, BAJO); sexta versión con el residual 18 y el 19]
+
+#### 7.5.1 Qué es y cómo se entrega
+
+- **La F4 decide; la F5 guarda, aplica y comprueba.** `evaluar` y `decidir` son funciones puras de Python (§6.10.1), y la base no las repite. Lo que hace la base, en una transacción, es guardar lo que deciden y aplicar sus efectos. Comprueba además todo lo que se puede comprobar sin repetir la decisión:
+  - la cadena del estado de riesgo;
+  - la idempotencia;
+  - una sola entrada viva por instrumento, y nunca junto a una posición;
+  - el consumo único de cada autorización, en el orden de su vida;
+  - el dinero, siempre por el ledger;
+  - la identidad de cada efecto, aplicada una vez;
+  - el bloqueo de la cuenta.
+- **El límite declarado del modelo:** protege de fallos, caídas, reintentos y concurrencia. **No protege de un `svc-risk` que mienta:** un proceso con su rol puede registrar una decisión que la F4 no tomó. Lo acota la auditoría: cada decisión guarda su foto y su registro, y `kbot.capa.auditar` (F5-E5b) vuelve a decidir con ellos y compara byte a byte (F4-A11). Una diferencia es un incidente, con la cuenta en `parada_general` (`invariants_ok` falso) hasta que la resuelva el propietario.
+  - **La auditoría contrasta la foto con la decisión. No demuestra que la foto contuviera todo lo confirmado y visible en su instante.** Eso lo cubren el protocolo de lectura (§7.5.2 y §7.5.9) y sus pruebas, no la auditoría.
+- **Un diseño, dos entregas de código:**
+  - **F5-E5a, la base** (migración `0009_riesgo`): las tablas, las funciones `SECURITY DEFINER` con sus comprobaciones, los disparadores diferidos, los permisos, la guarda y la restauración.
+  - **F5-E5b, la capa** (`kbot.capa`, Python): la foto desde la base, las transacciones con sus reintentos, la construcción de las solicitudes, el registro del puente, el consumidor de los eventos persistentes y el contrato operativo de F4-E4.
+- **Las funciones que asientan las ejecuciones** (el paso de la reserva a la posición de C22, las salidas, los stops, el objetivo, la liquidación, el polvo y el funding) se diseñan aquí, porque son las tablas y la transacción de §7.2.11. **El proceso que las llama es de F5-E6.**
+- **Lo que no hace:** los procesos y su cadencia (F5-E6), la instalación (F5-E7) y el panel del propietario (F7).
+- **Referencias, solo como ideas** (nada copiado):
+  - el `RiskEngine` de NautilusTrader tiene los estados `ACTIVE`, `REDUCING` y `HALTED`, y en `REDUCING` solo admite lo que reduce, como nuestras salidas, que nunca se bloquean (§6.10.3);
+  - el `BudgetChecker` de Hummingbot reserva el saldo de las órdenes en vuelo antes de enviarlas, como nuestra reserva consumida, que sigue ocupando hasta asentarse (§7.5.9).
+
+  Los dos viven en memoria. Aquí la reserva y su fin están en la base, que es lo que pide C02.
+
+#### 7.5.2 La transacción tipo y el bloqueo de la cuenta
+
+**Toda función de esta etapa:**
+- solo corre en `READ COMMITTED`, como `ledger.post_event` (§5.8.6). En otro nivel, error;
+- es de `kbot_fn_owner`, `SECURITY DEFINER`, con `search_path` fijo;
+- **empieza tomando la cuenta** con `trading.lock_account`, salvo las de los eventos (§7.5.10).
+
+**La serialización es la de la cuenta, y solo la de la cuenta (F5E5-14).** Toda escritura sobre lo de una cuenta (su ledger, sus reservas, sus posiciones, sus órdenes, su estado, el registro del puente) pasa por una función que antes toma la cuenta. Por eso **ninguna función toma con `FOR UPDATE` una posición, una reserva o una orden:** ya están protegidas por la cuenta. El orden global de §8 queda así: primero la cuenta, y después, en las funciones de los eventos, la fila del evento (§7.5.10). Los barridos de §8 siguen su patrón: buscan sin bloquear, toman la cuenta y vuelven a validar.
+
+**`trading.lock_account(cuenta, clase)` (F5E5-01 y F5E5-02):**
+- **la clase** es `riesgo` (`svc-risk`), `broker` (`svc-broker`) o `barrido` (el temporizador de las reservas). Una transacción tiene una sola clase y una sola cuenta;
+- **la clave del bloqueo consultivo** es la forma de dos enteros de 32 bits, `pg_advisory_xact_lock(alto, bajo)`, con los 32 bits altos y los 32 bajos del `int8` de la cuenta (el bajo, como entero con signo de su mismo patrón de bits). Así se cubre todo el dominio de `paper_account_id`, sin truncar nada.
+  - **La forma de dos enteros queda reservada a las cuentas:** los otros cerrojos del proyecto (9301, 9302 y 9313) usan la forma de un `bigint`, y PostgreSQL no hace coincidir nunca las dos formas.
+  - La guarda (`tools/sql_guard.py`) solo admite la forma de dos enteros dentro de `lock_account`.
+  - El bloqueo es exclusivo. Además se toma la fila de `trading.paper_accounts` con `FOR UPDATE`;
+- **`at`** es `clock_timestamp()`, leído **después** de tener los dos bloqueos. Queda en la transacción como `kbot.lock` = cuenta, clase y `at` (`set_config(…, true)`);
+- **una llamada repetida** en la misma transacción, con la misma cuenta y la misma clase, devuelve el mismo `at`: no lo rejuvenece. Con otra cuenta u otra clase, error;
+- **un `ROLLBACK TO` de un savepoint** anterior a la llamada deshace a la vez el bloqueo y `kbot.lock`: las dos cosas siguen juntas.
+
+`ledger.post_event` sigue tomando la fila con `FOR UPDATE`. Dentro de una transacción que ya la tiene, eso no espera.
+
+**Cada función de registro comprueba, antes de escribir:**
+- que `kbot.lock` es de su cuenta y de su clase;
+- que el `at` que recibe es el de `kbot.lock`, y que no es anterior a `transaction_timestamp()`;
+- que la sesión tiene el bloqueo consultivo de esa cuenta, en `pg_locks` (`locktype` `advisory`, `objsubid` 2, `classid` y `objid` con la misma codificación, `ExclusiveLock`, `granted`, el `pid` de la sesión).
+
+`kbot.lock` es contexto del protocolo, no una credencial: un rol que mintiera podría escribirlo, y eso está fuera del modelo (§7.5.1).
+
+**La transacción de `svc-risk`:**
+1. `trading.lock_account(cuenta, 'riesgo')`, que da `at`;
+2. la foto con el corte `at` (§7.5.9);
+3. `evaluar` o `decidir`, en Python;
+4. la función de registro (§7.5.4 y §7.5.6), que además comprueba el estado de partida;
+5. `COMMIT`.
+
+**Así, ninguna escritura sobre la cuenta se confirma entre la lectura y el registro:** todas toman antes la cuenta. En `READ COMMITTED`, cada sentencia ve lo confirmado antes de empezar, y lo de la cuenta no puede cambiar mientras se tiene el bloqueo.
+
+**Lo de mercado no lo bloquea nadie.** La foto toma de cada tabla de mercado lo confirmado y conocido hasta `at` en el momento de leer (§7.5.9). Una fila conocida antes de `at` que se confirma después de la lectura no entra en esa foto. La evidencia de la decisión es la foto guardada, no una lectura nueva (§7.5.5).
+
+**Los reintentos (F5-E5b):**
+- `40P01` y `40001` repiten la transacción entera, foto incluida, con un `at` nuevo. Nunca reutilizan la foto anterior;
+- el backoff es exponencial con jitter: base 50 ms, tope 2 s, como mucho 5 intentos [R]. Después, error al proceso, que no aprueba nada;
+- `lock_timeout` = 5 s [R]. Al vencer, la operación se deja para la pasada siguiente.
+
+#### 7.5.3 Las tablas (`0009`)
+
+**Todas son solo de inserción,** como las de `0006` a `0008`: un disparador rechaza `UPDATE`, `DELETE` y `TRUNCATE`, también para su dueño. **Lo vigente es la última fila,** por un `seq` (identidad) o por una clave de versión. Los roles de servicio no tienen `INSERT`, `UPDATE` ni `DELETE` directos: solo `EXECUTE` en las funciones y `SELECT` en lo que leen (§7.5.11).
+
+**El riesgo:**
+
+| Tabla | Qué guarda | Clave y únicas |
+|---|---|---|
+| `trading.risk_evaluations` | Cada evaluación confirmada, también la de una decisión: `evaluation_id` (UUID, el de `Health.evaluation_id`, F4E3-20), cuenta, tipo (`evaluar` o `decidir`), `at`, `run_id`, la versión del estado de partida (nula en el primer estado) y la que deja, la huella de la foto y la foto (§7.5.5), el registro (`to_record`) y su huella, y las huellas del conjunto de parámetros y de los límites | `evaluation_id`; `seq` |
+| `trading.risk_states` | Cada versión de `RiskState`, en JCS, con su huella; la evaluación que la produjo; la versión anterior | (cuenta, `version`); `evaluation_id`; la anterior es una clave ajena a (cuenta, `version` − 1), salvo en la primera de la cuenta |
+| `trading.risk_effects` | Cada identidad de efecto (F4E3-03): cuenta, tipo, identidad, datos, la evaluación que la emitió por primera vez | (cuenta, tipo, identidad) |
+| `trading.owner_actions` | Las acciones del propietario (§6.10.6), ya autenticadas y auditadas: `audit_id`, tipo, el estado restablecido si lo hay, y su hora de recepción | `audit_id` |
+| `trading.owner_action_results` | El resultado de cada acción: aplicada o no, su motivo y la evaluación en que se aplicó | `audit_id` |
+| `trading.parameter_sets` | El conjunto de parámetros de F4-E4 que rige la cuenta desde una evaluación: **sus bytes canónicos**, su versión, su huella y el commit del dictamen que lo aprueba (§6.11.8, F5E5-12); y **su calibración de comisiones**: los bytes del registro de la calibración (§6.11.2) y los de cada archivo de la captura de comisiones que el registro nombra (§6.11.7), con sus huellas (§7.5.9, F5E5-11) | (cuenta, `seq`); el último es el vigente |
+
+**Las intenciones y su vida:**
+
+| Tabla | Qué guarda | Clave y únicas |
+|---|---|---|
+| `trading.intents` | Cada intención: `intent_id`, cuenta, tipo, origen (`estrategia` o `propietario`), la clave de idempotencia, la solicitud canónica (JCS) con su huella SHA-256, `created_at`, `correlation_id`, el instrumento, la posición (salvo en las entradas), el plazo de admisión $A(X)$ (solo en las entradas de una estrategia, §7.4.4) y, en una entrada, el alta de su interés (§7.5.6) | `intent_id`; (cuenta, tipo, clave) |
+| `trading.intent_refusals` | La intención que la capa no llega a decidir: `cobertura_imposible`, `sin_cobertura` o `admision_vencida` (§7.5.6), con su hora | `intent_id`; una intención tiene una decisión o un rechazo de la capa, nunca los dos |
+| `trading.risk_decisions` | La decisión de cada intención: resultado (`aprobada`, `reducida` o `rechazada`), motivo, el registro de §6.10.4 y su huella, la evaluación; **`polvo`**: verdadera solo en un `cierre` de Spot rechazado con `nada_que_cerrar` cuya posición, en el `at` de la decisión, tiene una cantidad positiva y **nada negociable** (§7.2.5: el saldo de `spot_qty`, redondeado al paso, por debajo del umbral $u$, con los metadatos y el bid de la foto de la decisión). La calcula `authorize` desde el ledger, los metadatos y la foto guardada; no la recibe. Un `nada_que_cerrar` por otra causa (todo reservado por otro cierre, o una petición por debajo del paso) no es `polvo` y es terminal; y **`consumible`**, generada: verdadera si autoriza (`aprobada` o `reducida`) o si es `polvo` (§7.4.13, F5E5-05) | `intent_id`; `evaluation_id`; (`intent_id`, `consumible`), para las claves compuestas |
+| `trading.risk_reservations` | La reserva de una entrada autorizada: `reservation_id`, la intención, cuenta, mercado, instrumento, familia, versión para el riesgo, la versión del conjunto de parámetros, dirección, $X$, $R^{res}$, el efectivo reservado, `expires_at` y el evento `reserva` del ledger | `reservation_id`; `intent_id`; el evento |
+| `trading.close_reservations` | La reserva de un `cierre` autorizado: la posición, la cantidad y su intención. **No caduca** (§7.5.6) | `close_reservation_id`; `intent_id`; `seq` (identidad): el orden durable de las sueltas |
+| `trading.close_reservation_moves` | Lo que reduce una reserva de cierre (F5E5-06): cada lote que ejecuta parte de ella (`uso`) y cada parte que se suelta porque la posición bajó por otra vía (`suelta`), con su cantidad y su lote | (reserva, lote, tipo); **lo pendiente** es la cantidad menos sus movimientos, y nunca baja de 0; no depende del paso (§7.5.6) |
+| `trading.consumptions` | El resultado del consumo de cada intención consumible (§7.4.4): `consumida`, `vencida` (solo una entrada) o `sin_efecto`, $\tau_c$ y el motivo | `intent_id`; clave ajena compuesta a (`intent_id`, `consumible` = verdadera) |
+| `trading.reservation_ends` | El fin de cada reserva de entrada o de cierre: `ejecutada`, `liberada`, `caducada` o `cancelada`, con su causa, su hora (`clock_timestamp()` tras el bloqueo) y, si devuelve dinero, el evento `liberacion` | La reserva: **una reserva termina una sola vez** |
+
+**Las órdenes, las posiciones y lo que se asienta:**
+
+| Tabla | Qué guarda | Clave y únicas |
+|---|---|---|
+| `trading.sim_orders` | Cada orden del simulador (§7.2.2): `order_id`, cuenta, clase (`entrada`, `salida`, `stop`, `objetivo`, `liquidacion`, `polvo` o `venta_polvo`), la posición (salvo en `venta_polvo`, que lleva el activo), su origen (el consumo, el stop, el efecto del puente o el activo), $t_d$, $t_x$ con su $\lambda$, el nivel si es limitada | `order_id`; (origen, clase): **una orden por origen** |
+| `trading.paper_positions` | Lo fijo de cada posición: `position_id`, cuenta, la reserva de la que sale, mercado, instrumento, familia, versión para el riesgo, la versión del conjunto, dirección, `opened_at`, la tabla de tramos vigente, el `correlation_id` y el alta de su interés | `position_id`; la reserva |
+| `trading.position_states` | El estado económico de la posición tras cada transacción que la cambia: $N_{ab}$, $K^F_{ab}$, `opening_value`, `funding_booked_through`, abierta o cerrada. En Spot, la cantidad y el coste los da el ledger | (`position_id`, `seq`); la última es la vigente; después de `cerrada` no hay más |
+| `trading.position_stops` | Cada stop de la posición: el operativo (con la escala del tick), su fuente exacta, la intención que lo pidió (nula en el inicial) y su $\tau_c$ | (`position_id`, `seq`) |
+| `trading.stop_crossings` | El cruce detectado de un stop: el stop, su `stop_triggered_at` y la observación que lo cruza | (`position_id`, stop): un cruce por stop |
+| `trading.lots` | Cada lote contable asentado (§7.2.5): **(orden, disparador)**, $t_{con}$, el lote canónico y su huella, y sus eventos del ledger | (`order_id`, disparador): **un lote por orden y disparador** (F5E5-08) |
+| `trading.funding_bookings` | Cada $T_k$ liquidado de una posición, con su importe (también 0) y su evento si lo hay; sus dos insumos, la tasa y el mark de $T_k$, cada uno con su valor, su `disponible_en` y su $t_{lib}$; y su $t_{con}$ | (`position_id`, $T_k$) |
+| `trading.life_releases` | La liberación de las dependencias de una vida (F5E5-04): la posición o la reserva cancelada, el alta de su interés, su retención y la clasificación que la permitió | La vida: una liberación |
+| `trading.stop_watermarks` | `procesado_hasta`, la marca de agua del simulador (§7.2.3): hasta qué $W$ está todo procesado y asentado | (cuenta, `seq`); nunca retrocede |
+
+**El puente (§7.5.8):** `trading.bridge_evaluations`, `trading.bridge_signal_states`, `trading.bridge_cursors`, `trading.bridge_readings` y `trading.bridge_effects`.
+
+**Los datos y la operación:**
+
+| Tabla | Qué guarda | Clave y únicas |
+|---|---|---|
+| `trading.fee_observations` | Cada respuesta oficial de comisiones (§6.11.7): fuente, hora de recepción, el texto tal como llegó y su huella, y por par los campos exactos de su identidad de comisión (§7.5.9) | (fuente, recepción); (par, recepción) |
+| `ops.halt_flags` | Las paradas que no son del estado de riesgo (§7.5.9): cada fila pone o quita un tipo, con su causa, su origen y su ámbito | `seq`; un tipo se quita solo si está puesto, y solo lo quita quien puede (§7.5.9) |
+| `ops.events` | Los eventos persistentes (§4.1): `event_id` (UUIDv7), tipo, consumidor, `dedupe_key`, `correlation_id`, la cuenta y el instrumento si los hay, el evento del que nace si lo hay (`origen`), la carga en JCS y si es de riesgo | `event_id`; `dedupe_key`, que empieza siempre por el espacio de su productor (§7.5.10) |
+| `ops.event_claims` | Cada reclamación de un evento: intento, `run_id`, `lease_until` | (`event_id`, intento) |
+| `ops.event_results` | El resultado de cada intento: `completado`, `reintentable` o `fallido`, con el error | (`event_id`, intento); un `completado` o un `fallido` por evento |
+| `ops.heartbeats` | El latido de cada proceso: servicio, `run_id` y hora | particionada por día UTC; se borran las particiones de más de 7 días, como las del alimento (§7.3) |
+| `ops.admin_requests` | Las peticiones al propietario (`peticion_propietario`), con su identidad de efecto | La identidad |
+
+**Lo que ya existe y se reutiliza:** `trading.paper_accounts`, el ledger (§5.8), los resultados y su evidencia (`0007`, §7.2.9), el alimento con su interés y sus retenciones (`0008`, §7.3), `config.risk_limits` y `trading.signals`.
+
+**Una posición no se modifica:** se le añaden filas. Su estado vigente es la última de `position_states`, su stop el último de `position_stops`, y su dinero el saldo de sus cuentas del ledger.
+
+#### 7.5.4 El estado de riesgo y las evaluaciones
+
+**`trading.record_evaluation(cuenta, solicitud)`** (clase `riesgo`) registra una evaluación de `evaluar` y aplica sus efectos. La solicitud trae:
+- la evaluación;
+- el estado que deja, en JCS, con su huella;
+- la versión de partida;
+- los efectos;
+- los resultados de las acciones;
+- un cambio del conjunto de parámetros, si lo hay (§7.5.9);
+- para cada efecto que mueve dinero, la solicitud del ledger que le corresponde.
+
+**Comprueba, en este orden** (la primera que falla da el error):
+1. la transacción tipo (§7.5.2);
+2. **la cadena:** la versión de partida es la última de la cuenta, o nula si la cuenta no tiene ninguna. Si el estado cambia, la nueva es la de partida + 1. Si la versión no sube, el estado es byte a byte el vigente;
+3. **las huellas:** la del estado y la del registro, recalculadas sobre sus bytes;
+4. **los efectos,** uno a uno:
+   - una identidad ya registrada no se vuelve a aplicar, pero se anota que se volvió a emitir;
+   - `caducar_reserva` y `cancelar_reservas` terminan sus reservas como en §7.5.6;
+   - `alerta` y `alerta_liquidacion` crean un evento persistente (§7.5.10) cuya `dedupe_key` es `efecto:` con la cuenta, el tipo y la identidad;
+   - `peticion_propietario` crea su fila en `ops.admin_requests`;
+   - `modo_estrategias` no necesita nada más: el modo va en el estado;
+5. **las acciones del propietario:** cada `audit_id` pendiente, en su orden, tiene su resultado, y solo uno.
+
+**Un estado leído de vuelta** se comprueba con su huella. Si no cuadra, la capa no lo pasa a `evaluar`: le pasa `estado_perdido` (§6.10.2).
+
+**`cuenta_nueva`** solo se acredita si la cuenta no tiene estados, no tiene evaluaciones y su ledger solo tiene el evento `apertura`. Lo comprueba `trading.account_is_new(cuenta)`, y la foto lo lleva en `Health.account_new`. Si el primer estado no sale de `cuenta_nueva`, solo vale uno que venga de `restablecer_estado`.
+
+#### 7.5.5 La foto guardada
+
+**La foto se guarda entera** (JCS, con su huella) cuando la evaluación:
+- es de una decisión;
+- cambia la versión del estado;
+- emite alguna identidad de efecto nueva;
+- aplica una acción del propietario;
+- cambia el conjunto de parámetros;
+- es la primera de su `run_id`;
+- o es la primera de su hora UTC.
+
+**En las demás** se guarda la huella de la foto y el registro de la evaluación, con sus medidas, pero no la foto. Es una convención declarada: lo que ocupa una foto lo deciden los cierres horarios de 30 días de cada instrumento (§6.9.2), y repetirla en cada evaluación no aporta nada.
+
+**Su límite, declarado:** con la huella y las medidas no se puede volver a ejecutar de forma independiente una evaluación cuya foto no se guardó. El ledger y el alimento, mientras no se poden, permiten comprobar sus cifras, pero no reconstruyen qué filas eran visibles en su instante. **Esa comprobación no se presenta como una auditoría completa de todas las fotos.** La auditoría de §7.5.1 se hace sobre las fotos guardadas.
+
+#### 7.5.6 La intención, su cobertura, la decisión, el consumo y el fin
+
+**El orden con el alimento (F5E5-03).** §7.3.3 fija el orden: alta del interés, respuesta de la cobertura publicada por el grabador, y después la decisión y la retención. La respuesta solo puede escribirla el grabador después de ver el alta confirmada. **Por eso el alta y la decisión van en transacciones distintas:**
+1. **El registro de la intención** (`trading.register_intent`, dentro de la transacción del puente de §7.5.8, en la del lote de una entrada para su inicialización (§7.5.7), o sola para una del propietario):
+   - da de alta la intención con su solicitud canónica;
+   - en una entrada, además, da de alta su interés: `market.feed_interest_set` con el motivo `intencion` y el dueño `intencion:<intent_id>`. La intención guarda el id de esa alta;
+   - se confirma.
+2. **La respuesta.** El grabador la escribe en `market.feed_coverage` en cuanto ve el alta: `abierta` o `imposible`.
+3. **La decisión**, en una transacción de `svc-risk` posterior:
+   - **una entrada solo se decide con la respuesta de su alta visible.** Si la respuesta es `imposible`, no se decide: la capa registra la intención en `intent_refusals` con `cobertura_imposible` y baja su interés;
+   - **si no hay respuesta en $A(X)$,** tampoco se decide: queda en `intent_refusals` con `sin_cobertura`, y su interés baja. Una entrada sin cobertura nunca se ejecuta (§7.3.3);
+   - **con la respuesta `abierta`,** se decide. Si se autoriza, `authorize` abre en la misma transacción la retención de la vida sobre esa alta (`market.feed_hold_open(reserva, alta)`), que ya tiene su respuesta confirmada.
+
+   **Ninguna transacción espera una respuesta que necesita su propio commit.** Los dos rechazos de la capa no son decisiones de la F4: no tienen evaluación ni reserva, y el puente los ve como el final de su intención.
+- **Las intenciones de gestión** (`cierre`, `acercar_stop`) no dan de alta un interés: la vida ya tiene el suyo, con su retención.
+
+**Los estados de una intención (F5E5-03)** los da `trading.find_intent(cuenta, tipo, clave, huella)`, con la cuenta tomada:
+
+| Estado | Qué hay | Qué hace la capa |
+|---|---|---|
+| `registrada` | La intención y, en una entrada, su alta; ni respuesta visible, ni decisión, ni rechazo | Con `at` ≤ $A(X)$, nada: la vuelve a mirar en la pasada siguiente. Con `at` > $A(X)$, el rechazo `sin_cobertura` |
+| `cubierta` | En una entrada, la respuesta `abierta` de su alta, visible; ni decisión ni rechazo | Con `at` ≤ $A(X)$, decide una vez (`authorize`). Con `at` > $A(X)$, el rechazo `admision_vencida`, sin pasar por la F4 |
+| `imposible` | En una entrada, la respuesta `imposible` de su alta | El rechazo `cobertura_imposible` |
+| `lista` | Una intención de gestión (`cierre`, `acercar_stop`) sin decisión | Decide una vez |
+| `decidida` | Su decisión y lo que la sigue (la reserva, el consumo, la orden, el fin) | Lo devuelve, sin decidir otra vez |
+| `rechazada_capa` | Su rechazo de la capa | Lo devuelve |
+
+- **Misma clave con otra huella:** `conflicto_idempotencia` (§8).
+- **Ninguna intención con esa clave:** se registra (`register_intent`), y se sigue por la tabla en una transacción posterior.
+- **Una decisión o un rechazo, una vez:** las dos tablas tienen la intención como clave, y un disparador diferido rechaza que una intención tenga los dos. Dos decisores en dos sesiones se ordenan por la cuenta: el segundo ve `decidida` o `rechazada_capa` y lo devuelve.
+- **Los rechazos de la capa** los escribe `trading.refuse_intent(cuenta, intent_id, motivo)` (clase `riesgo`), que comprueba el estado y el motivo con esta tabla.
+
+**`trading.authorize(cuenta, solicitud)`** (clase `riesgo`) registra la evaluación de `decidir` como `record_evaluation`, y además la decisión:
+- **si autoriza una entrada,** crea la reserva con su `expires_at` = `at` + `reservation_ttl` y la versión del conjunto vigente. El efectivo reservado y $R^{res}$ salen del registro de la decisión. En la misma transacción:
+  - asienta el evento `reserva` del ledger, cuya solicitud debe nombrar esa reserva como orden y ese importe;
+  - da de alta el resultado de la posición con `trading.record_result` (§7.2.9);
+  - abre la retención, como arriba;
+- **si autoriza un `cierre`,** crea la reserva de cierre con la cantidad de la decisión;
+- **si autoriza un `acercar_stop`,** no crea reserva: el nuevo stop se aplica al consumirlo;
+- **si rechaza,** queda la decisión. **En una entrada, la misma transacción baja su interés** (`market.feed_interest_set` con `p_on` falso): no tiene reserva ni posición que pasen por `release_life`. Un `cierre` de Spot rechazado que `authorize` marca `polvo` queda `consumible` (§7.5.3): es el camino del polvo (abajo).
+
+**Cada final sin vida económica cierra su interés una vez** (F5E5-03): el rechazo de la F4 de una entrada y los tres rechazos de la capa, en la transacción que los escribe; una reserva de entrada que termina sin posición, con `release_life` (§7.5.7). La baja de `0008` es idempotente: si el interés ya está bajado, devuelve la misma baja. Una entrada que nunca llega a decidirse no queda abandonada: pasado $A(X)$, la pasada siguiente la rechaza.
+
+**El disparador diferido de la exclusión** (al confirmar, con la cuenta tomada): en cada instrumento de la cuenta hay, como mucho, **una entrada viva** y **ninguna posición abierta junto a ella**. Una reserva de entrada está viva si no tiene fin y:
+- **no está consumida y `expires_at` > `clock_timestamp()`;**
+- **o está consumida:** su orden está en vuelo hasta que su asiento la termine (§7.5.7).
+
+Es la red bajo la regla `ocupado` de la F4 (§6.10.3). Si salta, la transacción no se confirma.
+
+**`trading.consume(cuenta, intent_id)`** (clase `broker`, F5-E6) lo llama quien actúa:
+- toma la cuenta, lee la decisión consumible y **después** toma $\tau_c$ = `clock_timestamp()`;
+- **la decisión está confirmada por otra transacción** (F5E5-02): una transacción de clase `broker` no puede escribir decisiones, porque `authorize` exige la clase `riesgo`. En `READ COMMITTED`, una fila visible que no escribió la propia transacción ni ninguna de sus subtransacciones está confirmada. Así $\tau_c$ es siempre posterior a la confirmación de la autorización, también con savepoints;
+- **si ya hay consumo,** lo devuelve tal cual: una respuesta perdida no da un segundo consumo;
+- **el orden de la vida** (F5E5-09): si la intención es un efecto del puente, todos los efectos anteriores de la misma posición (§7.5.8) tienen ya su consumo o su final. Si no, error, y el consumidor lo intenta después;
+- **una entrada:**
+  - **`consumida`** si $\tau_c \le A(X)$, `expires_at` > $\tau_c$ y la reserva no tiene fin. Crea su orden (`sim_orders`, clase `entrada`);
+  - **`vencida`** si no. Si la reserva aún no tenía fin, termina `liberada` (`admision_vencida` o `reserva_caducada`) con su evento `liberacion`. **Si ya lo tenía** (caducada por el barrido, o cancelada), queda `vencida` (`reserva_terminada`), sin otro fin ni otra liberación. Convergen así el consumo, el barrido y la cancelación;
+- **un `cierre` autorizado:** `consumida`, con su orden de salida, si la posición sigue abierta. Si ya está cerrada, `sin_efecto`, y lo pendiente de su reserva de cierre se suelta. **Una salida nunca vence:** su reserva no caduca, porque con la misma clave (§7.4.7) un cierre vencido no se podría volver a pedir;
+- **un `cierre` de polvo** (la decisión marcada `polvo`; F5E5-05): **`consume` lo vuelve a comprobar con lo de $\tau_c$**: el saldo de `spot_qty`, los metadatos vigentes y el último bid válido conocido (con la selección de §7.5.9). Si la posición de Spot sigue abierta y sin nada negociable, `consumida`, con una orden de clase `polvo` de cantidad 0. Si ya está cerrada, `sin_efecto`. **Si ahora hay algo negociable** (otro paso, otro mínimo u otro bid), `sin_efecto` con el motivo `negociable` y un evento `alerta`, y no nace ninguna orden `polvo`: la posición sigue con su stop, su objetivo y sus demás salidas. La misma causa no se puede volver a pedir (§7.4.7); es una limitación declarada. Al asentar, `settle_lot` lo comprueba otra vez (§7.5.7). **Ninguna otra decisión rechazada es consumible,** y ninguna de Futures;
+- **un `acercar_stop`:** `consumida`, con una fila nueva en `position_stops` con su $\tau_c$, si sigue acercando el stop vigente en ese momento. Si no, `sin_efecto`: otro stop más cercano se aplicó antes, o la posición ya está cerrada;
+- **la orden** guarda $t_d$ = $\tau_c$ y $t_x$ = $\tau_c$ + $\lambda$, con la $\lambda$ del simulador (D26).
+
+**El fin de una reserva** (`reservation_ends`) es único:
+- **`ejecutada`:**
+  - una reserva de entrada, la deja el asiento de su único intento, si ejecuta algo (§7.5.7);
+  - una de cierre, el lote de su orden que deja en 0 lo pendiente o cierra la posición, también el `cierre_polvo`;
+- **`liberada`:**
+  - un consumo vencido;
+  - una entrada cuyo intento no ejecuta nada;
+  - lo que no ejecuta una entrada de ejecución inmediata o cancelación, en el mismo asiento;
+  - lo pendiente de una reserva de cierre cuando la posición se cierra por otra vía, o la suelta que lo deja en 0;
+- **`caducada`:** `trading.expire_reservation(cuenta, reserva)`, de clase `barrido` o `riesgo` (el barrido de §8). Busca sin bloquear; toma la cuenta; vuelve a comprobar que la reserva no está consumida, que no tiene fin y que `expires_at` ≤ `clock_timestamp()`; libera el dinero y el riesgo. El efecto `caducar_reserva` usa la misma función. **Si ya tiene fin, no hace nada;**
+- **`cancelada`:** el efecto `cancelar_reservas` termina las reservas de entrada **preparadas** de la cuenta. Las consumidas no se cancelan: su orden ya salió en $\tau_c$ y, como en la realidad, una orden de ejecución inmediata no se retira dentro de su $\lambda$ (declarado).
+
+En una reserva de entrada, las tres que devuelven dinero llevan su evento `liberacion`, con la reserva como orden y el saldo de `cash_reserved` de esa orden como importe. Una reserva de entrada que termina sin posición deja su vida lista para liberarse (§7.5.7).
+
+**Lo pendiente de una reserva de cierre (F5E5-06 y F5E5-17)** es su cantidad menos sus usos y sus sueltas. No depende del paso ni de ningún otro metadato, y es lo que la foto da como `close_reserved` (§7.5.9): la F4 hace sus redondeos sobre lo que queda.
+
+**Un paso nuevo, o un umbral negociable $u$ nuevo (§7.2.5), no es un suceso de la reserva:** no escribe nada, no la termina y no necesita ningún lote. Solo cambia lo que vende el intento siguiente.
+
+**Los movimientos:**
+- **cada lote de su orden de salida** registra un `uso` por lo que vende. **Lo que vende lo decide el simulador aprobado** (§7.2.5): lo negociable de lo abierto, con los metadatos y el bid de su instante económico, y nunca más que lo pendiente;
+- **un intento sin nada negociable**, con la posición abierta, es el lote `cierre_polvo` de §7.2.5: traspasa todo lo abierto a polvo, cierra la posición y termina la reserva `ejecutada`, sin ningún uso. Es la vía contable cuando el intento no puede vender nada, y no es una venta;
+- **un intento que vende algo y termina la salida** no da ningún `cierre_polvo` (F5E5-19): su última `venta_spot` lleva `min_base` = $u$, y el ledger traspasa el residuo a polvo **dentro de ese mismo evento** (`traspaso_polvo`, §7.2.5), que cierra la posición. Un `cierre_polvo` detrás sería un error: la posición ya está cerrada;
+- **un lote de otra vía** (el stop, el objetivo, otra salida o la liquidación) que deja lo abierto por debajo de la suma de lo pendiente **suelta el exceso**, en el mismo asiento, empezando por la reserva de cierre de `seq` más alto;
+- **un reinicio entre dos lotes** no cambia nada: cada movimiento es del lote que lo produjo, con la clave (reserva, lote, tipo). Ninguna parte se usa ni se suelta dos veces.
+
+**Su fin:** `ejecutada`, con el lote de su orden que deja lo pendiente en 0 o que cierra la posición (también el `cierre_polvo`); `liberada`, con el lote de otra vía que cierra la posición o con la suelta que deja lo pendiente en 0; y, si el consumo encuentra la posición ya cerrada, `sin_efecto` y la suelta de lo pendiente. **Ningún fin depende del paso vigente en una transacción:** solo de los lotes, con su instante económico, y del consumo.
+
+**El ciclo de vida con un paso nuevo (F5E5-17):**
+- **una reserva preparada** no cambia. El consumo la consume como cualquier otra, y su orden vende lo negociable de su instante o, sin nada negociable, asienta el `cierre_polvo`. No hace falta volver a pedir la causa ni fabricar otra autorización;
+- **una reserva consumida con su orden en curso:** cada intento usa los metadatos de su propio instante económico. Un lote anterior al cambio, aunque se conozca después, se asienta con el paso que le correspondía (§7.5.7), y el intento siguiente ya usa el nuevo. La orden se resuelve una vez, con su último lote.
+
+#### 7.5.7 Lo que asienta una ejecución
+
+**`trading.settle_lot(cuenta, solicitud)`** (clase `broker`) asienta un lote del simulador en una transacción (C22 y las salidas, §7.2.5). La solicitud trae:
+- el lote canónico, con su orden y su disparador;
+- los eventos del ledger que lo asientan, en su orden;
+- el estado de la posición tras el lote;
+- los enlaces y la revisión de la evidencia del resultado (§7.2.9);
+- la marca de agua nueva si avanza;
+- **su cronología** (§7.2.4): su clase de suceso, su $t_{eco}$, la observación que lo produce con su $\tau$ y su liberación $t_{lib}$ (en una ejecución propia, $t_{lib}$ = $t_x$), el libro que usa si lo usa, con su recepción, y su $t_{con}$.
+
+**Comprueba siempre:**
+1. la transacción tipo (§7.5.2);
+2. **un lote por (orden, disparador):** el mismo con la misma huella devuelve lo asentado; con otra, `conflicto_idempotencia`. Dos órdenes que usan una misma observación como disparador son dos lotes distintos;
+3. **los eventos del lote** son los de la tabla de abajo, cada uno con la clave (orden, disparador, número) como `dedupe_key` (§7.2.5);
+4. **el estado de la posición:** en Futures, el margen del estado es el saldo de `futures_margin` tras asentar los eventos; en Spot, la cantidad y el coste son los saldos de `spot_qty` y `spot_cost`;
+5. **la marca de agua no retrocede;**
+6. **los resultados:** los enlaces con `trading.link_events`, y la revisión de la evidencia con `trading.add_evidence`, del mismo dueño, en la misma transacción, como pide §7.2.9;
+7. **la cronología (F5E5-18),** por clase de suceso, con los campos del lote y sin volver a decidir la ficha (§7.2.4):
+
+   | Clase | $t_{eco}$ | Su relación con la orden | $t_{lib}$ |
+   |---|---|---|---|
+   | Ejecución propia a mercado (entrada, salida, stop disparado, `cierre_polvo`, `venta_polvo`), cada intento | el $t_x$ del intento | no es anterior al $t_x$ de su orden ni, en un stop, a su `stop_triggered_at`. **El libro que usa es el admisible vigente en ese instante** (§7.2.5): su recepción no es posterior a $t_{eco}$, y normalmente es anterior | $t_x$ |
+   | Limitada (el objetivo) | la $\tau$ de la operación que la atraviesa, o el minuto $m$ de su vela | $\tau \ge t_{act}$; con velas, $m \ge t_{act}$, así que la vela del minuto de la colocación no la ejecuta nunca | la liberación de esa operación o de esa vela |
+   | Liquidación | la $\tau$ del mark que cumple la condición de §5.3 | la posición está abierta en $t_{eco}$ | la liberación de ese mark |
+   | Funding | $T_k$ | la posición está abierta en $T_k$, y $T_k$ es el siguiente al ya asentado | $\max(t_{lib}^{tasa},\ t_{lib}^{mark})$: la mayor de las liberaciones de la tasa de $T_k$ y del mark de $T_k$ (abajo) |
+
+   - **el conocimiento:** $t_{con} = \max(t_{eco}, t_{lib}) + c$, con la $c$ del conjunto, y no posterior al `at` de la transacción;
+   - **la fecha contable,** aparte: la hora de cada evento del ledger del lote es su $t_{con}$ (§7.2.4 y §5.8.1);
+   - **el orden:** los lotes de una posición se asientan en el orden de $t_{eco}$, y los metadatos de cada uno son los vigentes en su $t_{eco}$.
+
+   - **el funding tiene dos insumos (F5E5-18).** La solicitud de `book_funding` identifica los dos, la tasa de $T_k$ y el mark de $T_k$, cada uno con su valor, su `disponible_en` y su $t_{lib}$. La función:
+     - comprueba que los dos existen en lo grabado, con ese valor y esa disponibilidad, y que ninguna liberación es anterior a su `disponible_en`;
+     - calcula ella $t_{con} = \max(T_k,\ t_{lib}^{tasa},\ t_{lib}^{mark}) + c$, y rechaza la solicitud si trae otro o si es posterior al `at`;
+     - **si falta un insumo, no escribe nada:** el funding sigue pendiente y la posición, en suspenso (§7.2.8). Su disponibilidad no se sustituye nunca por $T_k$ ni por la del otro insumo;
+     - **con importe 0 la regla es la misma:** la fila de `funding_bookings` y el avance de `funding_booked_through` esperan igual a su $t_{con}$, aunque no haya evento contable.
+
+   **Un $t_{con}$ posterior no legitima nunca un cruce anterior a la activación,** y un libro anterior al intento no invalida una ejecución a mercado.
+
+**Cada clase de transición (F5E5-08):**
+
+| Transición | Requisitos | Identidad | Escribe | Fin de reserva | Resultado y evento |
+|---|---|---|---|---|---|
+| **Entrada ejecutada** | La orden de entrada, consumida; su reserva sin fin; **ninguna posición previa**: la crea este lote | (orden, `entrada`) | La posición, su primer estado y su stop inicial (el operativo de la decisión); `compra_spot` o `margen_futures` por nivel y la `liberacion` de lo no gastado; **su inicialización** (abajo) | `ejecutada` | Enlaza los eventos; `fill_recorded` |
+| **Entrada cancelada sin ejecución** | Lo mismo, con un intento que no ejecuta nada (sin libro, sin financiación, sin mínimo) | (orden, `entrada`) | Ninguna posición; la `liberacion` entera | `liberada` | El resultado queda como ciclo sin ejecución (§7.2.7); la vida, lista para liberarse |
+| **Salida (cierre), cada intento** | La orden de salida, de un consumo `consumida`; la posición abierta; lo que vende, lo negociable de lo abierto en su instante económico (§7.2.5), sin pasar de lo pendiente | (orden, `libro:` y su `C`) | `venta_spot` o `cierre_futures` por nivel; el estado; el `uso` de su reserva de cierre | `ejecutada` cuando lo pendiente llega a 0 o la posición se cierra | Enlaza; `fill_recorded`; `position_closed` si cierra |
+| **Objetivo (limitada)** | La orden `objetivo` de la posición, de su inicialización; la posición abierta; **su cruce respeta su activación en la cronología económica** (punto 7) | (orden, `op:` y su secuencia, o `vela:` y su minuto) | Lo mismo que una salida, al nivel de la orden; las sueltas de las reservas de cierre | Las de cierre, por suelta | Igual |
+| **Stop** | Un cruce en `stop_crossings` del stop vigente en su instante; la posición abierta | (orden `stop`, `libro:` y su `C`) | Igual, a mercado; las sueltas | Las de cierre, por suelta | Igual |
+| **Liquidación** | Futures; la condición de §5.3 en su instante; la posición abierta | (orden `liquidacion`, su instante) | `liquidacion`; el estado `cerrada` | Las de cierre, por suelta | Igual |
+| **Cierre de polvo** | La orden `polvo` de un consumo `consumida`, **o un intento de una orden de salida**; Spot; **nada negociable** en su instante económico (§7.2.5: lo abierto, redondeado al paso, por debajo de $u$) | (orden, `libro:` y su `C`) | Un solo `cierre_polvo`; el estado `cerrada` | La de su salida, `ejecutada`; las demás, por suelta | Igual; ningún caso con algo negociable ni ningún Futures usa esta clase |
+| **Venta residual** | La orden `venta_polvo` del activo; **sin posición** | (orden, `libro:` y su `C`) | `venta_polvo` | — | El resultado residual del activo: se da de alta en su primera venta (`trading.record_result`, clase `residual`, §7.2.9) |
+| **Funding de $T_k$** | Futures; $T_k$ posterior al ya asentado (C25, F4E2-11); la posición abierta en $T_k$; **la tasa y el mark de $T_k$, los dos liberados, y su $t_{con}$ no posterior al `at`** (punto 7) | (posición, $T_k$) | `trading.book_funding`: el evento `funding` si el importe no es 0; **con importe 0, ningún evento** (§7.2.5); siempre la fila de `funding_bookings` y el estado con `funding_booked_through` = $T_k$ | — | Enlaza el evento si lo hay; la evidencia guarda el importe, también 0 |
+| **Corrección** | `trading.apply_correction` de `0007` (§7.2.8), con su revisión y su base | La de `0007` | La de `0007` | — | La de `0007`, en la misma transacción que su bloqueo |
+
+**La inicialización de la vida** (§7.4.6, F5E5-09) va en la misma transacción que el lote de su entrada, sin esperar a ninguna evaluación del puente. La capa llama a la función pura del puente con la entrada de ese lote y su $t_{con}$, y `settle_lot` guarda lo que devuelve:
+- **con objetivo:** su efecto en `bridge_effects` (origen `inicializacion`, clave (`objetivo`, posición), con su solicitud) y su orden `objetivo` en `sim_orders`, con $t_d$ = $t_{con}$ y $t_x$ = $t_{con}$ + $\lambda$. **La activación no se desplaza:** sale del lote, no de la hora de la transacción;
+- **con `objetivo_pasado` u `objetivo_no_representable`:** su efecto y el registro de su intención de `cierre` (`register_intent`; en la clase `broker` solo se admiten estas dos causas, con origen en la inicialización). `svc-risk` la decide como cualquier otra;
+- **con el stop ya cruzado** ($d(P_e - P_s) \le 0$): su cruce, con `record_crossing`.
+
+No hay ningún instante con la posición y sin su inicialización: una caída antes del commit no deja ni la posición ni el objetivo, y el lote se vuelve a asentar con la misma identidad. Con el mismo lote, la inicialización da los mismos bytes (§7.4.6); un reintento con otros es `conflicto_idempotencia`. Un objetivo que se cruza antes de la evaluación siguiente se asienta igual: su orden ya existe.
+
+**Un lote que deja la posición en 0** escribe el estado `cerrada`. **No cierra su interés ni su retención:** el cierre económico no resuelve el resultado (F5E5-04).
+
+**`trading.record_crossing(cuenta, posición, stop, instante, observación)`** (clase `broker`): el cruce de un stop vigente, una vez por stop. Da `stop_triggered_at` a la foto (§6.10.3).
+
+**`trading.release_life(cuenta, vida)`** (clase `broker`) **libera las dependencias de una vida** (F5E5-04). Una vida es una posición, o una reserva de entrada que terminó sin posición. La función baja el interés de su alta, cierra su retención y escribe `life_releases`, una sola vez, **solo si:**
+- la posición está `cerrada`, o la reserva terminó sin posición;
+- su resultado tiene una clasificación con su revisión vigente, sin revisión pendiente;
+- y ninguna alternativa sin cota (§7.2.6 y §7.3.7).
+
+Hasta entonces la vida retiene su alimento, aunque su cantidad sea 0.
+
+**Las funciones del PBP de §8,** con su nombre en esta etapa:
+
+| §8 | Aquí |
+|---|---|
+| `reserve_close` | `authorize`, con un `cierre` autorizado |
+| `execute_close`, `execute_stop` | `settle_lot` |
+| `move_stop` | `consume`, con un `acercar_stop` |
+| `release_reservation` | `consume` vencido, `settle_lot` y las sueltas |
+| `expire_reservation` | `expire_reservation` |
+| `book_funding` | `book_funding` |
+| `amplify` | **no existe:** la ampliación siempre se rechaza (P-F4-5) |
+
+**Los disparadores diferidos de los invariantes,** al confirmar:
+- la exclusión de §7.5.6;
+- **una posición abierta tiene stop;**
+- **lo pendiente de las reservas de cierre no supera lo abierto:** la suma de lo pendiente en bruto de las vivas de una posición no pasa de su cantidad vigente. No depende del paso, así que un paso nuevo no lo rompe nunca;
+- **una reserva de cierre viva tiene algo pendiente y su posición abierta:** si no, ya tiene su fin;
+- **una reserva terminada no se consume después:** un consumo `consumida` posterior al fin es un error;
+- **una vida liberada no tiene nada vivo:** ni reserva sin fin, ni posición abierta, ni orden sin asentar.
+
+#### 7.5.8 El registro del puente (F5E5-09)
+
+**El estado del puente** (§7.4.8) se guarda en la base, en tablas solo de inserción. Lo confirma una sola transacción por evaluación del puente, junto con sus solicitudes nuevas:
+
+| Tabla | Qué guarda | Clave |
+|---|---|---|
+| `trading.bridge_evaluations` | El registro de cada evaluación del puente (§7.4.2): $E_n$, $\rho_n$, $c_n$, lo leído con sus claves y su `recorded_at`, las resoluciones negativas y los conjuntos elegibles, en JCS con su huella | (cuenta, $E_n$); `seq` |
+| `trading.bridge_signal_states` | El paso de cada señal a `pendiente` y a su resultado terminal (§7.4.3 y §7.4.4), con su evaluación | (`signal_id`, estado): **un terminal por señal** |
+| `trading.bridge_cursors` | Las velas de invalidación y de arrastre ya procesadas de cada posición, por apertura (§7.4.7) | (posición, tipo, apertura) |
+| `trading.bridge_readings` | El manifiesto de lo leído por la gestión de cada posición (`Gestion.lectura`, §7.4.14), por evaluación | (posición, evaluación) |
+| `trading.bridge_effects` | **Cada efecto emitido, con su orden:** la posición (o la señal, en una entrada); su origen, que es una evaluación del puente con su lugar en el orden canónico (§7.4.7) o **la inicialización** en el lote de la entrada (§7.4.6 y §7.5.7); el tipo (`entrada`, `objetivo`, `cierre` o `acercar_stop`), su clave y **la solicitud original en JCS**, con su huella | (cuenta, tipo, clave); `seq` (identidad): el orden de la vida (§7.5.8) |
+
+**`trading.record_bridge(cuenta, solicitud)`** (clase `riesgo`) confirma, en una transacción con la cuenta tomada:
+- el registro de la evaluación;
+- los estados de las señales;
+- los cursores y los manifiestos;
+- los efectos nuevos con su orden;
+- para cada `entrada`, `cierre` y `acercar_stop`, el registro de su intención (§7.5.6), con la misma solicitud;
+- ningún `objetivo`: solo nace en la inicialización (§7.5.7). Una evaluación que lo emitiera otra vez, con su misma clave, recibe lo registrado.
+
+**Reglas:**
+- **Una evaluación ya registrada** con la misma huella devuelve lo registrado; con otra, `conflicto_idempotencia`. Una caída entre la evaluación y su registro no deja nada: la evaluación se repite o queda perdida, como dice §7.4.2.
+- **El reintento es byte a byte:** un efecto ya registrado se vuelve a pedir con su solicitud guardada, nunca con una regenerada con el $\rho$ nuevo (§7.4.7).
+- **El orden de la vida** es el `seq` de `bridge_effects` entre los efectos de una misma posición. Se asigna con la cuenta tomada, y `record_bridge` exige que su $E_n$ sea posterior al último registrado de la cuenta, así que coincide con el orden canónico de §7.4.7. La inicialización va siempre primero: es del lote que crea la posición.
+- **Qué cuenta como aplicado (F5E5-09):** una intención, con su consumo o con su final (su rechazo de la capa, o una decisión no consumible); **el objetivo, con la existencia de su orden `objetivo`**, que nace con su efecto en la misma transacción. Su ejecución o su cancelación al cerrarse la posición no cuentan: colocarlo es aplicarlo. Un objetivo activo no frena nunca a un `acercar_stop` posterior.
+- **El orden de consumo:** `consume` exige que todos los efectos anteriores de la misma posición estén aplicados (§7.5.6). Dos consumidores no pueden invertir dos acercamientos: el segundo espera al primero.
+- **La recuperación:** tras un reinicio, el puente rehace su estado con estas tablas, las decisiones, los consumos, las órdenes y los lotes. Con el mismo registro reproduce el mismo recorrido (§7.4.8).
+
+#### 7.5.9 La foto desde la base (F5-E5b)
+
+**`kbot.capa.foto.leer(conexión, cuenta, at, parámetros, límites)`** construye el `Snapshot` de §6.9.2. Lo hace con la cuenta tomada y en la transacción tipo, y solo con lo confirmado y conocido hasta `at`:
+
+| Campo | De dónde |
+|---|---|
+| `account` | El ledger: `cash_free` y `deficit_simulado` |
+| `spot_positions`, `futures_positions` | `paper_positions` abiertas, con su último `position_states`, su último stop, su cruce si lo hay y sus saldos del ledger. `close_reserved` es la suma de lo pendiente de sus reservas de cierre vivas (§7.5.6) |
+| `dust` | Las cuentas `dust` y `dust_cost` del ledger |
+| `reservations` | Las reservas de entrada vivas y las de cierre con algo pendiente, con su $X$, su $R^{res}$ y su efectivo (abajo, su `expires_at`) |
+| `instruments` | Los instrumentos con posición, reserva o intención, más los del universo vigente: los metadatos de `market.instruments` vigentes en `at`, los tramos de `market.risk_tiers`, las comisiones (abajo), el libro y las cotizaciones (abajo), el ATR de 1 minuto de las velas `last` y los cierres horarios de las velas de 1 minuto (el cierre del último minuto de cada hora con vela cerrada) |
+| `funding` | `market.funding_rates` y el calendario guardado, con la historia que pide §6.9.2 |
+| `health` | Abajo |
+
+**El `expires_at` de una reserva en la foto (F5E5-07).** La F4 cuenta una reserva para el riesgo, la exposición, la ocupación y `uncovered` solo si su `expires_at` es posterior a `at` (§6.9.10, §6.11.8). Por eso:
+- **una reserva de entrada preparada** lleva su `expires_at` real: al pasar, deja de ocupar, y ya no se puede consumir;
+- **una reserva de entrada consumida y sin fin, y una de cierre con algo pendiente,** no caducan. En cada foto llevan `expires_at` = `at` + `reservation_ttl`: siguen vivas para todos los cálculos de la F4 mientras no tengan fin. **No es una caducidad real.** Así, un cambio de conjunto que no cubra esa reserva no se hace hasta resolverla (§6.11.8);
+- **el plazo de asiento es otra cosa:** si una orden consumida no se asienta en $t_x$ + $\tau_{ejec}$, `reconciled` es falso (`orden_sin_asentar`) hasta que F5-E6 la resuelve. La reserva sigue contando todo ese tiempo.
+
+**El libro y las cotizaciones (F5E5-10).** La selección es causal y nunca retrocede:
+- **el libro, en dos pasos (F5E5-15):**
+  1. **lo que la foto puede usar** es el prefijo publicado: las filas de `market.feed_books` del instrumento, de la profundidad que promete su cobertura, cuyo lote estaba confirmado y conocido en `at` (su `recorded_at` ≤ `at`);
+  2. **dentro de ese prefijo, el último recibido:** el de mayor `recibido` ≤ `at`, y entre las filas de una misma lectura del reloj, el de mayor `orden`. El lote no ordena: un lote trae varios segundos, y uno posterior puede publicar filas antiguas del anillo, que por llegar después no son más recientes.
+
+  **Se elige primero y se juzga después:** si ese último es inválido, la foto lleva el libro `valid` = falso, sin niveles, y **no se usa ningún libro válido anterior**;
+- **bid y ask** salen de ese libro si es válido, con su `published_at` como instante. Si no lo es, van ausentes;
+- **last** es la última operación conocida hasta `at`, y **mark** la última marca, cada una con su instante. Nunca se sustituyen por otra fuente;
+- con el libro A válido, el B inválido y el C válido, entre B y C no hay bid ni ask, y la profundidad no es utilizable. La F4 decide con eso (`profundidad_insuficiente`, `datos_antiguos`).
+
+**Las comisiones (F5E5-11).**
+- **La identidad de comisión de un par** es, en Spot, su clase (`feeCategory`), su `takerFeeCoefficient`, su `takerCoefficient`, su `takerFeeRate` básica y la tasa de VIP 0 de su clase; en Futures, su `takerFeeRate`. Todos exactos, desde su texto (§6.11.7).
+- **La observación vigente** de un par es la de la última `fee_observations` con recepción ≤ `at` y de menos de 36 h [R].
+- **La identidad calibrada (F5E5-11).** `RiskParameters` no la guarda entera (`PairFee` solo lleva la tasa y el coeficiente, y no hay tabla de Futures), y el conjunto no cambia. La da **la captura de la calibración**, por esta cadena:
+  - **la aprobación nombra el registro.** Cada versión de `config/riesgo/aprobados.json` lleva, además de su huella y su commit, **la huella SHA-256 de su registro** (`registro_<versión>.json`, §6.11.2). Es una ampliación del contrato de §6.11.8, que se revisa con este diseño: todavía no hay ningún conjunto aprobado, y `load_approved` solo pasa a aceptar ese campo, sin cambiar lo que comprueba del conjunto;
+  - **el registro nombra la captura:** guarda la huella del conjunto y la de cada archivo de la captura de comisiones (§6.11.2 y §6.11.7);
+  - **la base guarda los bytes:** al adoptar un conjunto, `parameter_sets` guarda los del conjunto, los del registro y los de esos archivos (§7.5.3);
+  - **la carga** (`kbot.capa.parametros`) comprueba la cadena entera: el conjunto con `load_approved`; la huella del registro con la de su versión en `aprobados.json`; la huella del conjunto dentro del registro; y la de cada archivo con la del registro. Después saca la identidad calibrada de cada par de esos archivos, con el mismo lector de la captura (§6.11.7). **Nunca toma una captura actual en su lugar.** Tras un reinicio o una restauración, todo sale de la base, sin los archivos locales.
+- **La comparación:** la capa compara, par a par, la identidad observada con la calibrada:
+  - si coinciden, la foto lleva la comisión;
+  - **si alguna parte difiere** (solo la clase, solo un coeficiente o solo la tasa), la foto lleva ese par sin comisión, y la F4 bloquea sus entradas (`comision_no_verificada`). La evaluación anota el cambio, con un evento `alerta`;
+  - **sin observación vigente** (la captura diaria perdida), todos los pares van sin comisión, y no hay entradas;
+  - **sin identidad calibrada** (sus bytes no están en la base o no cuadran con la cadena): ningún par tiene comisión, con una alerta crítica. El conjunto sigue rigiendo la gestión, sin entradas. Un conjunto nuevo con la calibración incompleta no se adopta: es una propuesta inválida.
+- **El ámbito:** el bloqueo es del par. Los demás pares siguen. Un par afectado no hereda cobertura por llevar el mismo nombre de estrategia, porque la cobertura de comisión va por par, no por familia.
+- **La recuperación:** vuelve a tener comisión cuando la observación vigente coincide otra vez con la calibrada, o cuando rige un conjunto nuevo, calibrado con la captura nueva y aprobado (§6.11.8).
+
+**`health`:**
+- `ledger_consistent`: la reconciliación de §5.8.7;
+- `invariants_ok`: los invariantes de §7.5.7, comprobados también al leer, y la auditoría de §7.5.1;
+- **`reconciled`**, verdadero solo si se cumplen todas:
+  - la reconciliación de arranque de §4.2, hecha por este `run_id`;
+  - ninguna `ops.halt_flags` puesta;
+  - ninguna orden sin asentar después de su $t_x$ + $\tau_{ejec}$;
+  - **ninguna incertidumbre sin cota** en la última revisión de la evidencia de ningún resultado de la cuenta (§7.2.6, F5E5-04). Se calcula en cada foto: aparece y desaparece con la evidencia, sin parada persistente;
+- `account_new` (§7.5.4);
+- `run_id`;
+- `evaluation_id`: un UUID nuevo por evaluación;
+- `watchdog_heartbeat_at`: el último latido de `svc-watchdog`;
+- `stops_watermark_at`: la última marca;
+- `limits_fingerprint`: la de `config.risk_limits`;
+- `failed_risk_events`: los instrumentos con un evento de riesgo `fallido` (§7.5.10).
+
+**Las paradas de `ops.halt_flags`:**
+
+| Tipo | La pone | Ámbito | La quita |
+|---|---|---|---|
+| `watchdog` | `svc-watchdog`, al actuar con `svc-risk` parado (F5-AL-08) | Las entradas de la cuenta | `svc-risk`, cuando su reconciliación de arranque ha integrado la actuación del watchdog (F5-E6) |
+| `pausa_propietario` | El propietario | Las entradas de la cuenta | Solo el propietario |
+| `parametros` | La capa, cuando no puede recuperar el conjunto vigente (abajo) | Toda la cuenta: `svc-risk` no evalúa | La capa, al recuperarlo |
+
+Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la liquidación y el funding siguen en `svc-broker`.
+
+**El contrato operativo de F4-E4 (F5-AL-03 y F5E5-12):**
+- **El conjunto vigente está en la base.** `trading.parameter_sets` guarda sus bytes canónicos. Al arrancar, la capa lo lee de ahí, valida `RiskParameters`, recalcula la huella y comprueba que está en el `aprobados.json` del código instalado. **No depende de que el archivo de la configuración siga en su sitio.**
+- **La configuración solo propone un cambio.** Si nombra otro conjunto, la capa lo carga con `load_approved` (§6.11.8). En cada evaluación calcula `uncovered(foto)` con él. **Solo cambia si la lista está vacía.** El cambio es una fila nueva de `parameter_sets`, en la transacción de esa evaluación. Mientras la lista no esté vacía, sigue con el vigente, y la evaluación lo anota con la lista.
+- **Las versiones en cada vida.** Cada reserva y cada posición guardan la versión del conjunto con que se autorizaron, y cada evaluación la huella del que usó.
+- **Los casos de recuperación:**
+  - **propuesta inválida** (archivo ausente, huella alterada, conjunto no aprobado): sigue el vigente, con una incidencia (`alerta`). Las vidas abiertas siguen gestionándose con él;
+  - **vigente irrecuperable** (sus bytes no validan, o su huella ya no está en el `aprobados.json` instalado): no hay parámetros. **Nunca se cargan unos por defecto.** La capa pone la parada `parametros`, con una alerta crítica, y `svc-risk` no evalúa ni decide. Las vidas abiertas siguen protegidas por lo que no pasa por la puerta (los stops, el objetivo y la liquidación, en `svc-broker`). Las salidas del puente y del propietario esperan, con sus solicitudes y sus identidades guardadas (§7.5.8), y se deciden cuando vuelve el conjunto. Es una pérdida de servicio declarada. La recupera el propietario reinstalando el código con su `aprobados.json`;
+  - **cuenta nueva sin conjunto:** sin entradas, hasta que la primera evaluación adopta el conjunto configurado y aprobado. `uncovered` está vacía, porque no hay vidas.
+
+**La foto no tiene valores por defecto.** Un dato que falta va como ausente, y la F4 decide (`SnapshotError`, bloqueos). Nunca se rellena con un valor anterior a su corte.
+
+#### 7.5.10 Los eventos persistentes (§4.1, F5E5-13)
+
+- **El productor** escribe el evento en la misma transacción que su efecto, con su `dedupe_key` y su consumidor: el mismo efecto no da dos eventos. **Cada `dedupe_key` empieza por el espacio de su productor** (`efecto:` con la cuenta, el tipo y la identidad del efecto; `fallido:` con el evento; y así cada uno), así que dos productores no comparten nunca una clave.
+- **El cerrojo común es la fila del evento.** `claim_events` y `finish_event` la toman con `FOR UPDATE`: la reclamación con `SKIP LOCKED`, la finalización esperando. Así una reclamación y una finalización del mismo evento nunca se cruzan. **En el orden global, la fila del evento va después de la cuenta:** el consumidor toma la cuenta para su efecto y, al final de esa misma transacción, el evento para finalizarlo. La reclamación no toma ninguna cuenta.
+- **`ops.claim_events(consumidor, run_id, n)`** toma los eventos de su consumidor sin `completado` ni `fallido`, cuyo último intento no tiene una concesión viva (`lease_until` > `clock_timestamp()`) y cuya espera de reintento ha pasado. Por cada uno:
+  - **si ya lleva 8 intentos** (terminados o abandonados), no abre un noveno: escribe `fallido` en la misma transacción (abajo);
+  - si no, inserta el intento siguiente con `lease_until` = ahora + 30 s [R].
+- **`ops.finish_event(evento, intento, resultado)`** va en la misma transacción que el efecto del consumidor. Toma la fila del evento y comprueba que el intento es **el último** y que **su concesión sigue viva** (`lease_until` > `clock_timestamp()`, leído con la fila tomada). Si no, error: **el efecto y la finalización se abortan juntos**, porque el intento perdió su derecho a actuar.
+  - Tras un `reintentable`, el siguiente intento espera $2^n$ s, con un tope de 5 min [R].
+  - **Los intentos abandonados cuentan:** una caída que deja vencer la concesión sin resultado es un intento más. Ocho caídas seguidas llevan a `fallido` en la reclamación siguiente.
+- **`fallido`** pasa a la cola de fallidos, con un evento `alerta` propio (F5E5-16): su `dedupe_key` es `fallido:` seguido del `event_id` del fallido, y su `origen` es ese evento. Es distinta de la del original, que sigue en la tabla, y determinista: si la reclamación que escribe el `fallido` se repite, da la misma clave, y no hay una segunda alerta. Si el evento es de riesgo, su instrumento queda en `failed_risk_events`, y la entrada en él se bloquea (§6.10.3) hasta que el propietario lo resuelve.
+- **`NOTIFY`** solo despierta. Cada consumidor consulta además cada 2 s (§1.2).
+
+#### 7.5.11 Los permisos (F5E5-14)
+
+- **`kbot_fn_owner`:**
+  - `SELECT` e `INSERT` en las tablas de `0009`;
+  - **`UPDATE (event_id)` en `ops.events`**, solo para poder tomar su fila con `FOR UPDATE`, como `UPDATE (name)` en `trading.paper_accounts` en `0006`. El disparador de solo inserción rechaza igualmente cualquier `UPDATE` efectivo, también del dueño. Ninguna otra tabla de `0009` se bloquea por filas (§7.5.2), así que no necesita más;
+  - `EXECUTE` en `ledger.post_event`, en las funciones de `0007` y en las del interés y la retención de `0008`.
+- **`kbot_risk` (`svc-risk`):**
+  - `EXECUTE` en `lock_account`, `find_intent`, `register_intent`, `refuse_intent`, `authorize`, `record_evaluation`, `record_bridge`, `expire_reservation` y `account_is_new`;
+  - `SELECT` en lo que lee la foto: el ledger, las tablas de `0009`, el alimento, `market.instruments`, `market.risk_tiers`, `market.candles`, `market.funding_rates`, `config.risk_limits` y `ops.heartbeats`.
+- **`kbot_broker` (`svc-broker`):** `EXECUTE` en `lock_account`, `register_intent` (solo las dos causas de la inicialización, §7.5.7), `consume`, `settle_lot`, `record_crossing`, `book_funding`, `release_life` y `expire_reservation`, y `SELECT` en lo que lee el simulador.
+- **El temporizador del barrido:** su rol, con `EXECUTE` en `lock_account` y `expire_reservation`.
+- **El consumidor de eventos de cada servicio:** `EXECUTE` en `claim_events`, `finish_event` y en su latido.
+- **Ningún rol de servicio** tiene `INSERT`, `UPDATE`, `DELETE` ni `TRUNCATE` en ninguna tabla. `tools/grant_policy.py` y `tests/db/test_privileges.py` recogen la lista exacta, columna incluida, como en `0006` a `0008`.
+- **Las pruebas con los roles reales** comprueban dos cosas por separado: que cada función consigue sus bloqueos con su rol, y que un `UPDATE` efectivo sigue rechazado, para el dueño y para cada servicio.
+
+#### 7.5.12 La guarda, la restauración y lo que cambia en las etapas anteriores
+
+- **`tools/sql_guard.py`:**
+  - las tablas de `0009` en la lista de solo inserción, de disparadores y de inserciones de las funciones;
+  - `trading` y `ops` en los ajustes de las funciones `SECURITY DEFINER`;
+  - la forma de dos enteros de los bloqueos consultivos, solo en `lock_account` (§7.5.2);
+  - `UPDATE (event_id)` en `ops.events` como única concesión de `UPDATE` nueva.
+- **La restauración:** `CURRENT = "0009"` y `"0008"` en `HISTORICAL`. La copia `0009` de la prueba lleva:
+  - un estado con dos versiones y un conjunto de parámetros con su calibración de comisiones;
+  - una decisión rechazada, otra autorizada y un rechazo de la capa;
+  - una reserva consumida y ejecutada, otra caducada y una de cierre usada en dos lotes;
+  - una posición con su stop movido y otra cerrada por polvo;
+  - un lote, un funding con importe y otro de 0, una evaluación del puente con sus efectos, una vida liberada, y un evento completado y otro fallido.
+
+  Tras restaurar, se reconcilian el ledger, la cadena de estados, el fin único de cada reserva, lo pendiente de las de cierre, la exclusión y el orden de los efectos.
+- **El ledger, el simulador, el puente y la F4 no cambian.** La capa construye sus solicitudes con `kbot.ledger`, `kbot.sim` y `kbot.puente`, y les pasa sus tipos.
+
+#### 7.5.13 Las reglas comprobables, el modelo de averías y los mutantes
+
+**Las reglas** (las etiquetas que usan las pruebas y los mutantes):
+- **R1, la cadena:** cada versión del estado sale de la anterior; ninguna se salta ni se repite; la foto y el registro de cada evaluación cuadran con sus huellas.
+- **R2, la idempotencia:** la misma clave con la misma huella devuelve lo mismo, en cualquier estado; con otra, `conflicto_idempotencia`; una respuesta perdida, en cualquier punto, no duplica nada.
+- **R3, la exclusión:** como mucho una entrada viva por instrumento, nunca junto a una posición, también con dos sesiones a la vez.
+- **R4, el consumo:** una intención consumible se consume una sola vez, después de la confirmación de su decisión (también con savepoints) y en el orden de su vida; nunca después de su $A(X)$, de su `expires_at` ni de su fin; solo una decisión marcada `polvo`, sin nada negociable también en $\tau_c$, consume un rechazo.
+- **R5, el fin:** cada reserva termina una vez, y su dinero vuelve una vez y por el ledger. El barrido, el efecto, la cancelación y el consumo concurrentes convergen sin un segundo fin ni una segunda liberación.
+- **R6, los efectos:** cada identidad se aplica una vez, aunque se vuelva a emitir.
+- **R7, el asiento:** un lote por (orden, disparador); cada transición con sus requisitos de §7.5.7; ninguna posición sin stop; lo pendiente no supera lo abierto y no depende del paso; cada parte se usa o se suelta una vez; un paso nuevo no escribe nada ni termina ninguna reserva, y cada lote se asienta con los metadatos de su instante económico; un cruce anterior a la activación no se asienta aunque se conozca después, y un libro anterior al intento no invalida una ejecución a mercado; el funding en orden y nunca antes de conocer su tasa y su mark, también el de 0; la marca no retrocede.
+- **R8, el bloqueo:** una función de registro sin la cuenta tomada en la transacción, con un `at` ajeno, con otra cuenta o con otra clase no confirma nada; las cuentas a los dos lados del límite de `int4` se bloquean sin colisión.
+- **R9, los eventos:** un evento se completa una vez; un intento con la concesión vencida no confirma, y su efecto se aborta con él; los abandonos cuentan; el octavo fallo da una alerta, con su propia clave, y bloquea el instrumento si es de riesgo.
+- **R10, los permisos:** ningún rol de servicio escribe en una tabla; cada función consigue sus bloqueos con su rol.
+- **R11, la cobertura y la vida:** ninguna entrada se decide sin la respuesta `abierta` de su alta; ninguna transacción espera su propia respuesta; cada intención llega a una decisión o a un rechazo de la capa, una sola vez, y cada final sin vida económica baja su interés; una vida retiene su alimento hasta su liberación, y se libera una vez, solo con su resultado resuelto.
+- **R12, el puente:** el registro de una evaluación y sus solicitudes se confirman juntos; un reintento reenvía la solicitud guardada byte a byte; la inicialización va con el lote de su entrada, y el objetivo cuenta como aplicado al colocarse; el estado recuperado reproduce el recorrido.
+- **R13, la foto:** el libro es el último recibido del prefijo publicado, se elige antes de juzgarlo y nunca retrocede; una reserva consumida o de cierre cuenta en cada foto hasta su fin; una comisión cambiada bloquea solo su par, y la identidad calibrada sale de la base con su cadena de huellas; sin conjunto recuperable no hay evaluación ni parámetros por defecto.
+
+**El modelo de averías (F5-E5a, en la CI con PostgreSQL):**
+- un modelo de referencia puro, en Python, de las intenciones, las reservas, los consumos, los fines, lo pendiente de las de cierre, la exclusión, los efectos y el orden de la vida;
+- Hypothesis genera secuencias de operaciones de dos sesiones (registrar, decidir, consumir, caducar, cancelar, asentar, liberar, reintentar), con respuestas perdidas, transacciones abortadas a mitad, savepoints liberados y deshechos, reintentos tras `40P01` y relojes que avanzan entre operaciones;
+- las corre contra la base y compara cada resultado con el modelo, y las reglas tras cada paso;
+- **las carreras,** con dos conexiones reales y puntos de espera (un bloqueo consultivo de prueba):
+  - el consumo contra el barrido en el mismo `expires_at`;
+  - dos autorizaciones del mismo instrumento;
+  - `cancelar_reservas` contra un consumo;
+  - una reclamación contra una finalización con la concesión a punto de vencer;
+  - dos consumidores con dos acercamientos de la misma posición.
+
+**Los casos fijos que piden los hallazgos:**
+- cuentas a los dos lados del límite de `int4`, una llamada repetida de `lock_account` y un registro con el contexto de otra cuenta (F5E5-01);
+- una autorización dentro de un savepoint liberado, con un consumo desde la misma transacción y desde otro savepoint: ninguno antes del commit; después, uno desde una transacción nueva (F5E5-02);
+- la respuesta `abierta`, la `imposible`, la tardía, una caída entre pasos y el reintento (F5E5-03);
+- una posición cerrada con dos ramas residuales distintas, su cota posterior y una corrección: hasta la cota, la cuenta bloqueada y el alimento retenido; después, una liberación única (F5E5-04);
+- la cadena de 0,00999 con su respuesta perdida y su reintento; un caso por encima del paso y por debajo de $u$ (por `minBaseOrderSize` y por `minFunds`), que no tiene nada negociable y va por la vía del polvo, tanto con la decisión `polvo` como con una salida autorizada cuyo intento no puede vender; y, aparte, un caso con algo negociable y uno de Futures, rechazados como `polvo` (F5E5-05, F5E5-19);
+- dos libros que ejecutan 1 + 1 de una reserva de 2, un reinicio entre ellos y un cierre concurrente por el stop (F5E5-06);
+- una reserva consumida antes, en y después de $t_x$ + $\tau_{ejec}$, con una propuesta de conjunto que no la cubre (F5E5-07);
+- cada fila de la tabla de transiciones, con dos órdenes que comparten observación (F5E5-08);
+- una caída entre la evaluación del puente y la autorización, una vela tardía, dos acercamientos de evaluaciones distintas y dos consumidores que intentan invertirlos (F5E5-09);
+- los libros A válido, B inválido y C válido (F5E5-10);
+- un cambio de solo la clase, solo un coeficiente y solo la tasa, y la pérdida de la captura diaria, con un par ajeno que sigue (F5E5-11);
+- un reinicio con posición abierta y una configuración nueva inválida, el archivo ausente, la huella alterada, el vigente irrecuperable y la cuenta nueva sin conjunto (F5E5-12);
+- una concesión vencida sin sucesor, una reclamación concurrente con una finalización y ocho caídas sin finalizar, con un efecto y una alerta únicos (F5E5-13);
+- cada función con su rol real, sus bloqueos conseguidos y un `UPDATE` efectivo rechazado (F5E5-14);
+- una respuesta perdida del registro, la autorización posterior, dos decisores, el reintento de un rechazo de la F4 y una entrada sin respuesta pasado $A(X)$, sin interés abandonado ni segunda decisión (F5E5-03);
+- una posición con todo reservado por otro cierre, una petición por debajo del paso y el polvo real de 0,00999, con un cambio del paso entre la decisión y el consumo (F5E5-05);
+- una caída entre el lote de la entrada y su inicialización, el cruce del objetivo antes de la evaluación siguiente y un acercamiento posterior con la limitada activa (F5E5-09);
+- la carga tras un reinicio y tras una restauración sin los archivos locales, un cambio aislado de clase y otro de la tasa de Futures, y la captura calibrada ausente o alterada (F5E5-11);
+- varios segundos en un lote, dos filas de una misma lectura y un libro antiguo del anillo publicado en un lote posterior (F5E5-15);
+- ocho abandonos, ocho resultados reintentables y reclamaciones concurrentes, con un fallo terminal y una alerta, sin colisión con el original (F5E5-16);
+- el ejemplo de 0,09 con el paso de 0,01 a 0,1: con una evaluación de riesgo confirmada antes del consumo, con el cambio entre el consumo y el intento, y con una ejecución anterior al cambio conocida después; y el de 1,05, antes del consumo y entre dos intentos por profundidad, con una respuesta perdida y su reintento. El de 0,09 termina en un solo `cierre_polvo` y ninguna venta, con su reserva `ejecutada`. El de 1,05, con profundidad suficiente, da una sola `venta_spot` de 1,0, que traspasa los 0,05 a `dust` dentro del mismo evento: la posición cerrada, la reserva terminada una vez y ningún `cierre_polvo` (F5E5-19). Ningún fin ni ninguna liberación dos veces (F5E5-17);
+- una entrada y una salida con un libro anterior al intento, y un reintento con un libro nuevo; cruces justo antes, en y después de la activación del objetivo, con liberaciones tardías, y la vela del minuto de la colocación; una liquidación por mark. Los lotes que produce el simulador aprobado pasan todos (F5E5-18);
+- el funding con la tasa liberada antes que el mark, con el mark antes que la tasa, sin uno de los dos y con importe 0. Con $T_k$ a las 12:01:00, la tasa liberada a las 12:01:02, el mark a las 12:01:15 y $c$ = 0,5 s, un paso a las 12:01:10 no asienta nada ni avanza `funding_booked_through`; el funding se conoce a las 12:01:15,5, y una solicitud con 12:01:02,5 se rechaza. En cada caso, el avance del estado y la fecha del evento, si lo hay, son los del motor (F5E5-18).
+
+**Los mutantes** (`tools/mutantes_riesgo_db.py`, en la CI) quitan cada comprobación de §7.5.4 a §7.5.11: la cadena, la huella, la exclusión, la consumida tras $A(X)$, el fin doble, la identidad repetida, el lote repetido, lo pendiente que supera lo abierto, la suelta doble, la marca que retrocede, el bloqueo no comprobado, la clase no comprobada, la autorización consumida en su transacción, el polvo con cantidad vendible, el orden de la vida, la liberación antes de la cota, el libro válido anterior, la concesión vencida que confirma, el abandono que no cuenta, el polvo sin volver a comprobar lo vendible, la intención decidida dos veces, el interés que no baja, el libro ordenado por lote, la identidad calibrada sin su cadena de huellas, la alerta con la clave del original, la reserva terminada por un paso nuevo sin ningún lote, el lote asentado con el paso de la transacción en lugar del de su instante, el libro anterior al intento rechazado, el cruce anterior a la activación aceptado por su $t_{con}$, el funding conocido con solo la tasa, el funding conocido con solo el mark, el de importe 0 que avanza antes de su $t_{con}$, y el `cierre_polvo` añadido detrás de la venta que ya traspasa el residuo. Cada uno lo tiene que cazar una prueba fija con su regla. La medida dice cuáles caza también el modelo de averías.
+
+**F5-E5b** tendrá su propio modelo: la foto contra una base preparada, con cada campo comprobado contra su fuente; los reintentos; el registro del puente; y la auditoría que vuelve a decidir.
+
+#### 7.5.14 Qué no hace F5-E5
+
+- Los procesos `svc-risk`, `svc-broker` y `svc-watchdog`, su cadencia y su arranque (F5-E6).
+- La recuperación cronológica de stops, liquidaciones y funding al volver (C25, F5-E6), que usa `settle_lot`, `record_crossing` y `book_funding`.
+- La captura diaria de comisiones como servicio (F5-E6). Aquí solo están su tabla y su lectura; la primera captura es la de F4-E4.
+- La instalación y la ventana de punta a punta (F5-E7).
+- La entrada de las acciones del propietario desde el panel (F7). Hasta entonces, una función solo para `kbot_owner`, con el procedimiento del manual de operación. Con ella se pone y se quita también `pausa_propietario`.
 
 ## 8. Concurrencia
 
@@ -7895,3 +8470,9 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 16 dic 2026 | **El motor de F5-E2a, quinta revisión** (`89363c9`): **APROBADO.** F5E2A-20 resuelto: la protección deja sin cota las versiones propias que dejan la posición abierta, incluso con el residual de la línea, y la documentación y las pruebas precisan la equivalencia de la firma. Sin hallazgos nuevos ni residuales del motor. Con la primera entrega (APROBADA en `e5ec431`), F5-E2a queda completa. La tanda completa de mutantes sobre `89363c9` (`tools/mutantes_sim.py --repeat 2`) terminó el 16 dic con salida 0: los 100 mutantes cazados. Las pruebas fijas cazan 98 con su regla; los otros dos (3, la salida parcial que pasa el resto a polvo, y 14, la salida de Futures que ejecuta más de lo abierto) los cazan con otra regla y los caza la búsqueda al azar en las dos repeticiones. |
 | 18 dic 2026 | **El código de F5-E4a** (el simulador con lo que consume el puente, §7.4.13): **APROBADO en `e8a80f7`** tras tres rondas. F5E4A-01 a 05 (los cierres enteros, el prefijo con el arbitraje por lo primero conocido, las alternativas con los niveles y los cierres, la ventana del stop y la igualdad causal) y F5E4A-06 y 07 con el residual de 03 (el disparo recuerda su nivel, la cola sigue el orden de emisión y la memoria del disparo va justo después de su propio nivel). |
 | 22 dic 2026 | **El código de F5-E4b** (la biblioteca del puente, §7.4.14): **APROBADO en `66f97a4`** tras tres rondas. F5E4B-01 a 06 cerrados: la clave de acercar con el texto exacto del nivel, P_e exacto con fracciones, los caminos sin filas, el manifiesto de lo leído (`Gestion.lectura`, `registrar`, `segun`), y en el simulador el cierre de Spot por lo vendible (abierto redondeado hacia abajo al paso, el resto polvo; cierre de 0 solo con nada que vender) calculado en el contexto exacto. Los casos de la puerta pasan a F5-E5 y la cadena real de señales a F5-E7. Con esto F5-E4 queda completa. |
+| 22 dic 2026 | **El diseño de F5-E5** (la capa transaccional del riesgo, §7.5), primera versión en la rama `fase-5-e5`: la F4 decide y la base guarda y comprueba; la transacción tipo con la cuenta tomada (bloqueo consultivo y `FOR UPDATE`) y `at` leído después; las tablas de `0009`, todas solo de inserción; el estado y las evaluaciones con su cadena; la decisión, la reserva, el consumo en dos pasos y el fin único; las salidas que nunca vencen; el asiento de los lotes, el funding y los cruces; la foto desde la base; los eventos persistentes; los permisos; las reglas R1 a R10, el modelo de averías y los mutantes. Dos entregas de código: F5-E5a (la base) y F5-E5b (la capa). |
+| 22 dic 2026 | **El diseño de F5-E5, segunda versión** (§7.5), con los catorce hallazgos de la primera revisión (F5E5-01 a F5E5-14): el bloqueo de la cuenta con la clave de dos enteros y su clase de transacción; el alta del interés en una transacción anterior a la decisión; la liberación de la vida separada del cierre económico; el polvo de Spot como cierre consumible; lo pendiente de las reservas de cierre por usos y sueltas; la reserva consumida viva en la foto; la tabla de órdenes y la matriz de transiciones; el registro del puente; el libro elegido antes de juzgarlo; la identidad de comisión por par; el conjunto vigente guardado en la base; los eventos con la fila como cerrojo y los abandonos contados; y la serialización solo por la cuenta |
+| 22 dic 2026 | **El diseño de F5-E5, tercera versión** (§7.5), con lo que dejó la segunda revisión (F5E5-03, 05, 09, 11, 15 y 16): los estados de una intención y la baja de su interés en cada final sin vida económica; el polvo marcado por `authorize` y comprobado otra vez al consumir; la inicialización de la vida en el lote de la entrada, con el objetivo aplicado al colocarse; la cadena de huellas de la calibración de comisiones, con la huella del registro en `aprobados.json`; el libro último recibido del prefijo publicado; y la alerta de un evento fallido con su propia clave |
+| 22 dic 2026 | **El diseño de F5-E5, cuarta versión** (§7.5), con los dos hallazgos de la tercera revisión: lo pendiente de una reserva de cierre en bruto y con el paso vigente, sin guardar ajustes, con el invariante sobre lo abierto y el fin por paso sin esperar a un lote (F5E5-17); y la cronología económica del asiento, con el cruce de la limitada respecto a su activación y el conocimiento aparte (F5E5-18) |
+| 22 dic 2026 | **El diseño de F5-E5, quinta versión** (§7.5), con los residuales de la cuarta revisión: lo pendiente de una reserva de cierre sin ninguna dependencia del paso, sin fin por paso y con el resto sin vender por la vía del `cierre_polvo` del simulador, con «negociable» de §7.2.5 en lugar de «vendible» (F5E5-17); y la cronología del asiento por clase de suceso, con $t_{eco}$, $t_{lib}$ y $t_{con}$ de §7.2.4 y el libro anterior al intento admitido (F5E5-18) |
+| 22 dic 2026 | **El diseño de F5-E5, sexta versión** (§7.5), con lo que dejó la quinta revisión: el conocimiento del funding espera a la mayor de las liberaciones de su tasa y del mark de $T_k$, también con importe 0, con la misma precisión en §7.2.4 (F5E5-18); y las aceptaciones del polvo distinguen el `cierre_polvo`, sin ninguna venta, del traspaso dentro de la última venta (F5E5-19) |

@@ -262,7 +262,7 @@ class Layer:
 
     def applied(self, event: Event, keep: bool = True) -> Any:
         """The event booked by the library; without ``keep``, its book does not move."""
-        event = replace_id(event, event.dedupe_key)
+        event = replace_id(event, event.key)
         record, after_it = aplicar(self.libro.book, event)
         if keep:
             self.libro.book = after_it
@@ -954,7 +954,7 @@ def test_two_sessions_end_a_reservation_once(
                 thread, out = in_thread(lambda: layer.consume(entry, other))
             check("R8", waits_from(connect, other, thread), "the second session does not wait")
         thread.join(15)
-    assert "error" not in out, out
+    check("R8", "error" not in out, f"the second session fails: {out}")
     if first == "consume":
         check("R4", out["value"] is False, "a consumed reservation expires")
         check("R4", layer.releases(reservation) == [], "a consumed reservation is released")
@@ -1412,7 +1412,7 @@ def test_every_table_of_the_lives_is_insert_only(layer: Layer) -> None:
         present = call(
             conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", layer.paper
         )
-        assert present, table
+        check("R10", present > 0, f"{table}: no row to try to change")
         where = "WHERE paper_account_id = %s"
         for what, sql, args in (
             ("UPDATE", f"UPDATE {table} SET paper_account_id = 0 {where}", (layer.paper,)),

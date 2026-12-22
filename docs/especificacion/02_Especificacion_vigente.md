@@ -4641,9 +4641,28 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
   - el fallo que declara la reclamación va con el octavo intento, que puede tener ya su `reintentable`; por eso la clave de los resultados es (evento, intento, resultado), con un solo final por evento;
   - el fallo de la alerta de un fallo no da otra alerta;
   - `claim_events` vuelve a comprobar cada evento después de tomar su fila, porque su consulta pudo leer antes de que se confirmara la última reclamación.
-- **Mientras no exista la parte 2,** un efecto `caducar_reserva` da error y `cancelar_reservas` solo guarda su identidad.
 
 **Las pruebas:** `tests/db/test_riesgo_db.py`, con las reglas R1, R2, R6, R8, R9 y R10, y de R13 solo el conjunto en vigor y las paradas. La copia de la prueba de restauración lleva dos estados, un conjunto con su captura, una acción, una parada y un evento completado y otro fallido, y la cadena sigue después de restaurarla. **Los mutantes** (`tools/mutantes_riesgo_db.py`): 60. **Lo que ningún mutante mide** es la segunda comprobación de `claim_events`: sin ella solo falla una carrera, y una carrera no falla siempre.
+
+**Precisiones de la parte 2 al diseño aprobado:**
+- **Las tablas de las posiciones, las órdenes, los stops, los lotes y los movimientos de cierre nacen aquí,** porque las decisiones y los consumos las nombran, pero las posiciones y los lotes los escribe la parte 3. Hasta entonces no hay posiciones, así que solo se puede registrar, decidir y consumir una entrada.
+- **`intent_id` es la clave de §7.4.7 tal cual,** y es única en toda la base, no solo en su cuenta. Con otra cuenta da `conflicto_idempotencia`. Basta mientras haya una cuenta; con varias habría que ponerla en la clave.
+- **El mercado no lo dice la solicitud:** sale del símbolo en una entrada, y de la posición en una gestión. Si la gestión trae símbolo, tiene que ser el suyo.
+- **`authorize` recibe la solicitud de una evaluación con la decisión dentro,** así que su huella las cubre juntas, y repetirla devuelve lo registrado. `record_evaluation` rechaza una solicitud con decisión. La función comprueba lo que recibe:
+  - el registro de la decisión es de la intención registrada, y su huella es la suya. Un rechazo puede no llevar intención (la F4 no pudo leerla);
+  - la caducidad es la del instante más `reservation_ttl_seconds` del conjunto en vigor;
+  - el evento `reserva` es de esa reserva, de esa posición y de su importe exacto: $X \cdot P_e \cdot (1 + f_e + s_e)$ del registro (§6.9.8), hacia arriba a 18 decimales, calculado aquí;
+  - el resultado abierto (§7.2.7) es de esa posición y de su mercado.
+- **`alejar_stop` y `ampliacion` se pueden registrar y rechazar,** pero autorizarlos da error (§6.10).
+- **`refuse_intent` solo admite el motivo que toca** según el estado y el límite: `cobertura_imposible`, `sin_cobertura` o `admision_vencida`. Una entrada que no va a tener vida baja su interés en la misma transacción.
+- **La marca de polvo la calcula `authorize`** con los metadatos y el bid de la foto, y solo si el rechazo es `nada_que_cerrar` de Spot. Sin bid en la foto no hay marca. En el consumo, sin un libro válido no se sabe: da error y el consumidor lo intenta después. Las cuentas son productos exactos, sin ninguna división.
+- **El último bid (§7.5.9) se elige antes de juzgarlo:** el último libro recibido, de la profundidad que promete la cobertura. Si no es válido, no hay bid; nunca se usa uno anterior.
+- **La base construye el evento `liberacion`,** sin que nadie se lo mande. Una prueba lo compara byte a byte con el de `kbot.ledger`.
+- **La $\lambda$ la da quien consume,** en microsegundos enteros, y queda en la orden: es de los tiempos del simulador (D26), no del conjunto de parámetros de la F4.
+- **El consumo de un cierre con la posición ya cerrada solo escribe `sin_efecto`:** lo pendiente de su reserva lo soltó el lote que cerró la posición (§7.5.7).
+- **El orden de la vida (F5E5-09), al consumir un efecto del puente,** lo añade la parte 3, con las tablas del puente.
+
+**Las pruebas de la parte 2:** `tests/db/test_intenciones_db.py`, con las reglas R2, R3, R4, R5, R7, R8 y R10. Las posiciones las inserta la prueba con su compra en el ledger. Incluyen las carreras de dos sesiones entre el consumo, la caducidad y la cancelación, y secuencias al azar contra un modelo del dinero reservado. **Los mutantes:** 66, en tres trabajos de la CI.
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 

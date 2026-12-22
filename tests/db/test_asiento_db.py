@@ -159,6 +159,7 @@ class Desk(Layer):
         economic: datetime,
         events: Events,
         position: str | None,
+        /,  # ``parts`` may bring the ``order`` that is born with the lot
         released: datetime | None = None,
         book: tuple[datetime, int] | None = None,
         **parts: Any,
@@ -374,11 +375,8 @@ def deny(desk: Desk, data: dict[str, Any], what: str, why: str, rule: str = "R7"
 # R7: the entry ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("market", ["FUTURES", "SPOT"])
-@pytest.mark.parametrize("direction", [1, -1])
+@pytest.mark.parametrize(("market", "direction"), [("FUTURES", 1), ("FUTURES", -1), ("SPOT", 1)])
 def test_an_entry_leaves_its_position_whole(desk: Desk, market: str, direction: int) -> None:
-    if market == "SPOT" and direction == -1:
-        pytest.skip("Spot has no short")
     symbol = spot_symbol() if market == "SPOT" else future_symbol()
     built, reservation, position = desk.entered(symbol, direction)
     view = desk.settle(built)
@@ -1008,14 +1006,22 @@ def test_a_lot_does_not_hide_a_funding_not_booked(desk: Desk) -> None:
 
 
 def classified(desk: Desk, position: str, f1: str = "pasa") -> None:
-    """The last revision of its result, classified as final."""
+    """The last revision of its result, classified as final, with what the ledger of the results
+    retains of the ones before it."""
     row = one(
         desk.conn,
         "SELECT revision, evidence_sha256 FROM trading.sim_evidence WHERE result_id = %s"
         " ORDER BY revision DESC LIMIT 1",
         desk.results[position],
     )
+    before = desk.conn.execute(
+        "SELECT retained_state, retained_worst FROM trading.sim_classifications"
+        " WHERE result_id = %s ORDER BY seq DESC LIMIT 1",
+        (desk.results[position],),
+    ).fetchone()
     ok = f1 == "pasa"
+    good = ok and (before is None or before[0] == "final_modelo")
+    worst = ok or (before is not None and before[1] is not None)
     res = {"id": "e", "res": "1"}
     c = {
         "evidence_sha256": row[1],
@@ -1023,11 +1029,11 @@ def classified(desk: Desk, position: str, f1: str = "pasa") -> None:
         "f2v": "pasa",
         "f2m": "pasa",
         "f3": "pasa",
-        "state": "verificado" if ok else "no_verificable",
+        "state": "final_modelo" if ok else "no_verificable",
         "range": ["1", "1"] if ok else None,
         "branch": res,
-        "retained_state": "verificado" if ok else "no_verificable",
-        "retained_worst": "1" if ok else None,
+        "retained_state": "final_modelo" if good else "no_verificable",
+        "retained_worst": "1" if worst else None,
         "retained_branch": res,
         "classifier_version": "f5e2a",
     }
@@ -1160,7 +1166,7 @@ def test_an_evaluation_of_the_bridge_is_whole(desk: Desk) -> None:
         untouched(desk, "R12", path, lambda d=given: send(d), why)
     check("R12", accepted("R12", "it", lambda: send(data))["recorded"] is True, "not recorded")
     states = [desk.state(i) for i in (entry, first, then)]
-    check("R12", states == ["en_espera", "lista", "lista"], f"its intents: {states}")
+    check("R12", states == ["registrada", "lista", "lista"], f"its intents: {states}")
     effects = desk.conn.execute(
         "SELECT key FROM trading.bridge_effects WHERE paper_account_id = %s ORDER BY seq",
         (desk.paper,),

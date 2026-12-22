@@ -285,7 +285,7 @@ RISK_STATE_TABLES = (
     "trading.parameter_sets",
     "trading.parameter_captures",
 )
-# Part 2: intents, decisions, reservations, consumption and ends; and what part 3 writes.
+# Part 2: intents, decisions, reservations, consumption and ends, positions and orders.
 RISK_LIFE_TABLES = (
     "trading.intents",
     "trading.intent_refusals",
@@ -297,9 +297,12 @@ RISK_LIFE_TABLES = (
     "trading.position_stops",
     "trading.sim_orders",
     "trading.close_reservations",
+    "trading.reservation_ends",
+)
+# Part 3: the settlement and the bridge of an account, and the observations of the fees.
+RISK_BOOKING_TABLES = (
     "trading.lots",
     "trading.close_reservation_moves",
-    "trading.reservation_ends",
     "trading.lot_events",
     "trading.stop_crossings",
     "trading.funding_bookings",
@@ -310,10 +313,9 @@ RISK_LIFE_TABLES = (
     "trading.bridge_cursors",
     "trading.bridge_readings",
     "trading.bridge_effects",
-    "trading.fee_observations",
-    "trading.fee_observation_pairs",
 )
-RISK_TABLES = (*RISK_STATE_TABLES, *RISK_LIFE_TABLES)
+RISK_FEE_TABLES = ("trading.fee_observations", "trading.fee_observation_pairs")
+RISK_TABLES = (*RISK_STATE_TABLES, *RISK_LIFE_TABLES, *RISK_BOOKING_TABLES, *RISK_FEE_TABLES)
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
 RECORD_EVALUATION = "trading.record_evaluation(bigint,jsonb)"
@@ -440,6 +442,8 @@ SERVICE_READS = (
     *LEDGER_WRITTEN,
     *SIM_TABLES,
     *RISK_LIFE_TABLES,
+    *RISK_BOOKING_TABLES,
+    *RISK_FEE_TABLES,
     *FEED_TABLES,
     "market.instruments",
     "market.risk_tiers",

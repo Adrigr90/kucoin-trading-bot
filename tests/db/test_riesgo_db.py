@@ -40,6 +40,7 @@ Connect = Callable[..., psycopg.Connection]
 TABLES = grant_policy.RISK_TABLES
 # Part 2: they are tested in test_intenciones_db.py, which writes a row in each one.
 LIFE_TABLES = grant_policy.RISK_LIFE_TABLES
+BOOKING_TABLES = grant_policy.RISK_BOOKING_TABLES
 RECORD = "SELECT trading.record_evaluation(%s, %s)"
 LOCK = "SELECT trading.lock_account(%s, %s)"
 

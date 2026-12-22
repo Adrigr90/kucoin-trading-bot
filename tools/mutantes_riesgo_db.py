@@ -42,7 +42,13 @@ from typing import Any
 import psycopg
 
 from tools import mutantes_riesgo as base
-from tools.grant_policy import RISK_LIFE_TABLES, RISK_STATE_TABLES, RISK_TABLES
+from tools.grant_policy import (
+    RISK_BOOKING_TABLES,
+    RISK_FEE_TABLES,
+    RISK_LIFE_TABLES,
+    RISK_STATE_TABLES,
+    RISK_TABLES,
+)
 from tools.mutantes_alimento_db import _part
 from tools.mutantes_ledger_db import DATABASE, PYTEST, _connect, _function
 from tools.mutantes_resultados_db import Run, classify
@@ -81,6 +87,24 @@ CONSUME = "trading.consume(int8, text, int8)"
 EXCLUSION = "trading.check_exclusion()"
 ONE_ANSWER = "trading.check_one_answer()"
 PENDING = "trading.check_pending_close()"
+CHECK_KNOWN = "trading.check_known(timestamptz, timestamptz, timestamptz, int8, timestamptz)"
+ADD_TO_RESULT = "trading.add_to_result(int8, text, text[], jsonb)"
+WATERMARK = "trading.advance_watermark(int8, timestamptz)"
+SETTLE_CLOSES = "trading.settle_closes(int8, text, uuid, text, text, numeric, numeric, timestamptz)"
+WRITE_CROSSING = "trading.write_crossing(int8, timestamptz, jsonb)"
+CROSSING = "trading.record_crossing(int8, jsonb)"
+START_LIFE = "trading.start_life(int8, timestamptz, text, timestamptz, bool, jsonb)"
+SETTLE = "trading.settle_lot(int8, jsonb)"
+FUNDING = "trading.book_funding(int8, jsonb)"
+RELEASE_LIFE = "trading.release_life(int8, uuid)"
+BRIDGE = "trading.record_bridge(int8, jsonb)"
+FEES = "trading.record_fees(jsonb)"
+BALANCE = "trading.position_balance(int8, text, text)"
+LAST_ECONOMIC = "trading.last_economic(int8, text)"
+LOT_VIEW = "trading.lot_view(uuid, text)"
+POSITION_STOP = "trading.check_position_stop()"
+CONSUMED_ALIVE = "trading.check_consumed_alive()"
+RELEASED = "trading.check_released()"
 FUNCTIONS = (
     LOCK,
     ASSERT_LOCK,
@@ -113,6 +137,24 @@ FUNCTIONS = (
     EXCLUSION,
     ONE_ANSWER,
     PENDING,
+    CHECK_KNOWN,
+    ADD_TO_RESULT,
+    WATERMARK,
+    SETTLE_CLOSES,
+    WRITE_CROSSING,
+    CROSSING,
+    START_LIFE,
+    SETTLE,
+    FUNDING,
+    RELEASE_LIFE,
+    BRIDGE,
+    FEES,
+    BALANCE,
+    LAST_ECONOMIC,
+    LOT_VIEW,
+    POSITION_STOP,
+    CONSUMED_ALIVE,
+    RELEASED,
 )
 
 
@@ -124,18 +166,27 @@ ROW_TRIGGERS = _named(RISK_STATE_TABLES, "solo_insercion")
 TRUNCATE_TRIGGERS = _named(RISK_STATE_TABLES, "sin_vaciado")
 LIFE_ROW_TRIGGERS = _named(RISK_LIFE_TABLES, "solo_insercion")
 LIFE_TRUNCATE_TRIGGERS = _named(RISK_LIFE_TABLES, "sin_vaciado")
+_BOOKING = (*RISK_BOOKING_TABLES, *RISK_FEE_TABLES)
+BOOKING_ROW_TRIGGERS = _named(_BOOKING, "solo_insercion")
+BOOKING_TRUNCATE_TRIGGERS = _named(_BOOKING, "sin_vaciado")
 DEFERRED = (
     "risk_reservations_exclusion",
     "paper_positions_exclusion",
     "risk_decisions_una_respuesta",
     "intent_refusals_una_respuesta",
     "close_reservations_pendiente",
+    "position_states_pendiente",
+    "paper_positions_stop",
+    "consumptions_viva",
+    "life_releases_sin_vida",
 )
 TRIGGERS = (
     *ROW_TRIGGERS,
     *TRUNCATE_TRIGGERS,
     *LIFE_ROW_TRIGGERS,
     *LIFE_TRUNCATE_TRIGGERS,
+    *BOOKING_ROW_TRIGGERS,
+    *BOOKING_TRUNCATE_TRIGGERS,
     *DEFERRED,
 )
 

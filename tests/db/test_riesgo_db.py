@@ -102,7 +102,7 @@ class Risk:
         self.set_sha256 = ""
         self.run = "run-1"
 
-    def request(self, at: datetime, **changes: Any) -> dict[str, Any]:
+    def request(self, at: datetime, /, **changes: Any) -> dict[str, Any]:
         """An evaluation that changes nothing, or what ``changes`` say."""
         text = changes.pop("text", self.state)
         chosen = changes.pop("parameter_set", None)

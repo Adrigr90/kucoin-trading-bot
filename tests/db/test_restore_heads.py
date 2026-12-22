@@ -67,6 +67,7 @@ BASE = "16ba003"
 BASE_0005 = "2694da6"
 BASE_0006 = "72eed8f"
 BASE_0007 = "30b68df"
+BASE_0008 = "f06c8fa"
 NOW = datetime(2026, 12, 1, 10, 40, tzinfo=UTC)
 # The hold of the feed open in the copy of the current head, closed once the copy is made.
 FEED_HOLD = uuid.UUID("5a1e0000-0000-4000-8000-000000000008")
@@ -267,6 +268,11 @@ def then_0006(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
 @pytest.fixture(scope="module")
 def then_0007(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
     yield from _then(tmp_path_factory, BASE_0007, "0007", 5493)
+
+
+@pytest.fixture(scope="module")
+def then_0008(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Then]:
+    yield from _then(tmp_path_factory, BASE_0008, "0008", 5496)
 
 
 @pytest.fixture(scope="module")
@@ -643,6 +649,18 @@ def test_a_hot_copy_of_0007_restores_with_the_global_objects_installed(
     then_0007: Then, installed_globals: Path, tmp_path: Path
 ) -> None:
     _complete(_restore(tmp_path, 5495, then_0007.hot, installed_globals))
+
+
+def test_a_hot_copy_of_0008_restores_with_its_own_global_objects(
+    then_0008: Then, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5497, then_0008.hot, then_0008.globals_sql))
+
+
+def test_a_hot_copy_of_0008_restores_with_the_global_objects_installed(
+    then_0008: Then, installed_globals: Path, tmp_path: Path
+) -> None:
+    _complete(_restore(tmp_path, 5498, then_0008.hot, installed_globals))
 
 
 def test_global_objects_older_than_the_hot_copy_are_said_as_such(

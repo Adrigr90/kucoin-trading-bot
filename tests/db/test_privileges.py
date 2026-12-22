@@ -16,7 +16,7 @@ import pytest
 
 from kbot.db.roles import BACKUP, DATABASE, FUNCTION_OWNER, LOGIN_ROLES, OWNER, SCHEMAS
 from kbot.ops import privileges
-from tools.grant_policy import ALLOWED_GRANTS, LOCK_COLUMN
+from tools.grant_policy import ALLOWED_GRANTS, EVENT_LOCK_COLUMN, LOCK_COLUMN
 from tools.grant_policy import SCHEMA as SCHEMA_KIND
 from tools.grant_policy import TABLE as TABLE_KIND
 
@@ -112,7 +112,10 @@ def test_effective_column_privileges(admin: psycopg.Connection) -> None:
         """,
         (NON_OWNERS, CHECKED_SCHEMAS),
     ).fetchall()
-    assert set(granted) == {(FUNCTION_OWNER, LOCK_COLUMN, "UPDATE")}
+    assert set(granted) == {
+        (FUNCTION_OWNER, LOCK_COLUMN, "UPDATE"),
+        (FUNCTION_OWNER, EVENT_LOCK_COLUMN, "UPDATE"),
+    }
     assert privileges.column_problems(admin, []) != []
     assert (
         privileges.column_problems(

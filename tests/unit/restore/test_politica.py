@@ -25,7 +25,13 @@ REPO = Path(__file__).resolve().parents[3]
 SNAPSHOT = REPO / "sql" / "historico" / "0004"
 BASE = "16ba003"
 # Each older head with the commit where it was the last one.
-BASES = {"0004": "16ba003", "0005": "2694da6", "0006": "72eed8f", "0007": "30b68df"}
+BASES = {
+    "0004": "16ba003",
+    "0005": "2694da6",
+    "0006": "72eed8f",
+    "0007": "30b68df",
+    "0008": "f06c8fa",
+}
 
 
 def _git(*args: str) -> bytes:

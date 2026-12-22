@@ -500,16 +500,6 @@
     "body_sha256": "3a0de42d15300decb93ca671e159b09e69b4f46ac217341ca4a54ff65359d521"
   },
   {
-    "signature": "trading.consume(bigint,text,interval)",
-    "owner": "kbot_fn_owner",
-    "config": [
-      "search_path=trading, ledger, pg_temp",
-      "TimeZone=UTC",
-      "lock_timeout=5s"
-    ],
-    "body_sha256": "c3f59eab1225f5be639bcd69fd896e4afe8f6323d9f9fe262f5c766eadbbeba3"
-  },
-  {
     "signature": "trading.expire_reservation(bigint,uuid)",
     "owner": "kbot_fn_owner",
     "config": [

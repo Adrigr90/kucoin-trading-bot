@@ -1,0 +1,13 @@
+# kbot: the statistics of the partitioned tables, every day at 05:20 UTC, after the retirement
+# of 05:10 and far from minutes 40 to 55 (the hot copy and the upload) and from 00:20 to 00:35
+# (the daily archive).
+[Unit]
+Description=kbot: statistics of the partitioned tables, every day
+
+[Timer]
+OnCalendar=*-*-* 05:20:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

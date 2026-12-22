@@ -4625,7 +4625,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 **La migración `0009` se entrega en tres partes, cada una con su revisión.** Las tres escriben en el mismo archivo, que no se instala en el servidor hasta F5-E7, así que ninguna base llega a tener una parte sin las otras:
 1. **el estado:** el bloqueo de la cuenta, las evaluaciones con sus estados y efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes;
 2. **la intención:** intenciones, cobertura, decisiones, reservas, consumo y fines;
-3. **el asiento:** los lotes, el funding, los cruces, la liberación de vidas, el registro del puente, las observaciones de comisiones, los latidos y las lecturas de los servicios.
+3. **el asiento:** los lotes, el funding, los cruces, la liberación de vidas, el registro del puente, las observaciones de comisiones y las lecturas de los servicios.
 
 **Precisiones de la parte 1 al diseño aprobado:**
 - **La cadena de estados lleva su propio número, `seq`** (hallazgo propio al programarla). El diseño encadenaba por `version`, pero la versión de la F4 vuelve a 0 tras un estado perdido y salta con uno restaurado (F4E3-20), así que (cuenta, `version`) se puede repetir y no sirve de clave. `seq` va de uno en uno. La versión se comprueba aparte:
@@ -4663,6 +4663,24 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - **El orden de la vida (F5E5-09), al consumir un efecto del puente,** lo añade la parte 3, con las tablas del puente.
 
 **Las pruebas de la parte 2:** `tests/db/test_intenciones_db.py`, con las reglas R2, R3, R4, R5, R7, R8 y R10. Las posiciones las inserta la prueba con su compra en el ledger. Incluyen las carreras de dos sesiones entre el consumo, la caducidad y la cancelación, y secuencias al azar contra un modelo del dinero reservado. **Los mutantes:** 66, en tres trabajos de la CI.
+
+**Precisiones de la parte 3 al diseño aprobado:**
+- **`ops.heartbeats` pasa a F5-E6** (cambia §7.5.3 y §7.5.11): allí nacen los servicios que escriben y purgan los latidos. Aquí sería una tabla sin nadie que la use ni la pruebe de verdad.
+- **La identidad de un lote** es la huella de su solicitud sin la evidencia del resultado ni la marca de agua, que crecen entre dos intentos. La de un funding, sin la evidencia. Repetir con el resto igual devuelve lo asentado; con algo distinto, `conflicto_idempotencia`.
+- **La orden de una liquidación y la de una venta de polvo nacen con su lote,** porque nadie las envía. Su $\lambda$ es 0 y actúan en su instante económico.
+- **El libro de una ejecución propia** tiene que estar en `market.feed_books`, ser válido, tener esa secuencia y haberse recibido en el instante económico o antes.
+- **Los sucesos de un lote los fija su orden:** clase, lugar, clave, instante conocido, posición y reserva. La base los asienta con `ledger.post_event`, y el estado que manda el simulador tiene que ser el que deja el ledger.
+- **Un stop o una salida sin nada negociable asientan también `cierre_polvo`,** no solo la orden de clase `polvo`: es lo que ya hace el simulador. La base comprueba que es polvo con los metadatos y el bid de ese instante.
+- **La hora de la orden de un stop** ($t_d$) es la de la transacción que registra su cruce, y su $\lambda$ viene en la solicitud. La del objetivo cuenta desde que se conoce el lote de la entrada.
+- **La confirmación $c$ y la $\lambda$ vienen en la solicitud y se guardan:** son de los tiempos del simulador (D26).
+- **`funding_booked_through` empieza en el instante económico de la entrada** y solo lo mueve un funding asentado. Un lote posterior no lo adelanta, así que no puede esconder un funding anterior sin asentar.
+- **El importe del funding lo calcula la base,** a 18 decimales y siempre contra la cuenta, y rechaza un evento con otro importe. Con importe 0 no hay evento, pero sí registro.
+- **«Sin cota» (F5E5-04) va dicho en la evidencia,** con el campo `sin_cota` de cada revisión. Una vida se libera solo si la última revisión está clasificada, no falla y dice `sin_cota: false`. Una evidencia sin el campo no libera nada.
+- **Un objetivo nace solo con el lote de su entrada.** Una evaluación del puente que traiga uno nuevo se rechaza.
+- **Las comprobaciones al confirmar** son cuatro más: una posición nace con stop y con estado; una posición cerrada no deja cierres vivos; nada se consume después de su fin; una vida liberada no deja nada vivo.
+- **Las lecturas de los servicios:** `kbot_risk` y `kbot_broker` leen el ledger, los resultados, las vidas, el alimento, los instrumentos, los tramos de riesgo, las velas y las tasas de funding. Solo `kbot_risk` lee los estados del riesgo y los eventos.
+
+**Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento. **Los mutantes:** 72, en cuatro trabajos de la CI.
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 

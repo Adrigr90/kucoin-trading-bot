@@ -134,10 +134,15 @@ class Risk:
     def send(self, data: dict[str, Any]) -> Any:
         return call(self.conn, RECORD, self.paper, Jsonb(data))
 
-    def evaluate(self, **changes: Any) -> dict[str, Any]:
-        with locked(self.conn, self.paper) as at:
-            data = self.request(at, **changes)
-            answer = self.send(data)
+    def evaluate(self, rule: str = "R1", **changes: Any) -> dict[str, Any]:
+        """An evaluation that must be recorded: a refusal is a failure of ``rule``."""
+
+        def run() -> tuple[dict[str, Any], Any]:
+            with locked(self.conn, self.paper) as at:
+                data = self.request(at, **changes)
+                return data, self.send(data)
+
+        data, answer = accepted(rule, "an evaluation", run)
         self.seq = answer["state_seq"]
         self.state = data["state"]["text"]
         self.set_sha256 = data["parameters_sha256"]
@@ -178,9 +183,7 @@ def written(conn: psycopg.Connection, paper: int) -> list[int]:
     for table in TABLES:
         if table in ("ops.event_claims", "ops.event_results", "ops.event_resolutions"):
             continue
-        out.append(
-            call(conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", paper)  # type: ignore[arg-type]
-        )
+        out.append(call(conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", paper))
     return out
 
 
@@ -486,13 +489,14 @@ def test_each_effect_is_applied_once(risk: Risk) -> None:
     alert = effect("alerta", "pico:1", "primera")
     ask = effect("peticion_propietario", "reanudar:1", "primera")
     mode = effect("modo_estrategias", "modo:1")
-    first = risk.evaluate(effects=[alert, ask, mode])
+    first = risk.evaluate("R6", effects=[alert, ask, mode])
     again = risk.evaluate(
+        "R6",
         effects=[
             effect("alerta", "pico:1", "segunda"),
             effect("peticion_propietario", "reanudar:1", "segunda"),
             effect("alerta", "pico:2"),
-        ]
+        ],
     )
     rows = risk.conn.execute(
         "SELECT kind, identity, data, evaluation_id::text FROM trading.risk_effects"
@@ -565,7 +569,7 @@ def test_an_evaluation_uses_the_set_in_force(admin: psycopg.Connection) -> None:
     service.begin()
     service.refused("R13", "with another set", "conjunto", parameters_sha256=sha("otro"))
     new = parameter_set("v2")
-    service.evaluate(parameter_set=new)
+    service.evaluate("R13", parameter_set=new)
     check("R13", snapshots(service)[-1], "a new set without its snapshot")
     service.refused(
         "R13", "with the previous set", "conjunto", parameters_sha256=parameter_set()["body_sha256"]
@@ -701,7 +705,7 @@ def test_nothing_is_recorded_without_the_lock(risk: Risk) -> None:
         with locked(conn, other) as at:
             risk.send(risk.request(at))
 
-    refused("R8", "with another account", another_account, because="sin_bloqueo")
+    refused("R8", "with another account", another_account, because="is not locked by this")
     for kind in ("broker", "barrido", "watchdog", "propietario"):
 
         def another_class(k: str = kind) -> None:
@@ -855,7 +859,6 @@ def test_the_accounts_on_both_sides_of_int4(admin: psycopg.Connection, connect: 
     sessions = [connect("postgres", autocommit=False) for _ in papers]
     try:
         for conn, paper in zip(sessions, papers, strict=True):
-            conn.execute("SET LOCAL lock_timeout = '1s'")
             accepted(
                 "R8", f"the lock of {paper}", lambda c=conn, p=paper: call(c, LOCK, p, "riesgo")
             )
@@ -908,7 +911,11 @@ def emit(
 
 
 def claim(conn: psycopg.Connection, to: str, limit: int = 10) -> list[tuple[uuid.UUID, int]]:
-    rows = call(conn, "SELECT ops.claim_events(%s, 'run', %s)", to, limit)
+    rows = accepted(
+        "R9",
+        "a claim",
+        lambda: call(conn, "SELECT ops.claim_events(%s, 'run', %s)", to, limit),
+    )
     return [(uuid.UUID(r["event_id"]), r["attempt"]) for r in rows]
 
 
@@ -916,6 +923,12 @@ def finish(
     conn: psycopg.Connection, event: uuid.UUID, attempt: int, outcome: str, error: str | None = None
 ) -> Any:
     return call(conn, "SELECT ops.finish_event(%s, %s, %s, %s)", event, attempt, outcome, error)
+
+
+def ended(
+    conn: psycopg.Connection, event: uuid.UUID, attempt: int, outcome: str, error: str | None = None
+) -> None:
+    accepted("R9", f"an end as {outcome}", lambda: finish(conn, event, attempt, outcome, error))
 
 
 def results(conn: psycopg.Connection, event: uuid.UUID) -> list[tuple[int, str]]:
@@ -958,7 +971,7 @@ def test_an_event_is_completed_once(admin: psycopg.Connection) -> None:
     first, second = emit(admin, to), emit(admin, to)
     check("R9", claim(admin, to, 1) == [(first, 1)], "the first one is not claimed first")
     check("R9", claim(admin, to) == [(second, 1)], "a live lease is claimed again")
-    finish(admin, first, 1, "completado")
+    ended(admin, first, 1, "completado")
     check("R9", results(admin, first) == [(1, "completado")], "no result")
     refused(
         "R9",
@@ -985,7 +998,7 @@ def test_a_completed_event_is_not_claimed_again(admin: psycopg.Connection) -> No
     event = emit(admin, to)
     abandoned(admin, event, range(1, 2))
     check("R9", claim(admin, to) == [(event, 2)], "an abandoned attempt is not claimed again")
-    finish(admin, event, 2, "completado")
+    ended(admin, event, 2, "completado")
     check("R9", claim(admin, to) == [], "a completed event is claimed")
 
 
@@ -1028,7 +1041,7 @@ def test_a_reintentable_ends_its_lease(admin: psycopg.Connection) -> None:
     to = consumer()
     event = emit(admin, to)
     claim(admin, to)
-    finish(admin, event, 1, "reintentable", "x")
+    ended(admin, event, 1, "reintentable", "x")
     check("R9", claim(admin, to) == [], "a retry without its wait")
     refused(
         "R9",
@@ -1064,7 +1077,7 @@ def test_a_failure_gives_one_alert_and_its_own_none(admin: psycopg.Connection) -
     to = consumer()
     event = emit(admin, to)
     claim(admin, to)
-    finish(admin, event, 1, "fallido", "definitivo")
+    ended(admin, event, 1, "fallido", "definitivo")
     check("R9", results(admin, event) == [(1, "fallido")], "no result")
     [(key, *_)] = alerts(admin, event)
     alert = call(admin, "SELECT event_id FROM ops.events WHERE dedupe_key = %s", key)
@@ -1072,7 +1085,7 @@ def test_a_failure_gives_one_alert_and_its_own_none(admin: psycopg.Connection) -
         "INSERT INTO ops.event_claims VALUES (%s, 1, 'run', now(), now() + interval '30 seconds')",
         (alert,),
     )
-    finish(admin, alert, 1, "fallido", "tampoco")
+    ended(admin, alert, 1, "fallido", "tampoco")
     check("R9", alerts(admin, alert) == [], "the failure of an alert gives another alert")
 
 
@@ -1085,7 +1098,7 @@ def test_the_owner_resolves_a_failed_event(admin: psycopg.Connection) -> None:
 
     refused("R9", "an event that did not fail", resolve, because="did not fail")
     claim(admin, to)
-    finish(admin, event, 1, "fallido", "x")
+    ended(admin, event, 1, "fallido", "x")
     check("R9", [resolve(), resolve()] == [True, False], "resolved twice, or never")
 
 
@@ -1115,8 +1128,7 @@ def test_a_claim_is_of_one_session(admin: psycopg.Connection, connect: Connect) 
     with connect("postgres") as other:
         with admin.transaction():
             check("R9", claim(admin, to, 1) == [(first, 1)], "the first claim")
-            other.execute("SET lock_timeout = '1s'")
-            got = accepted("R9", "a claim beside another one", lambda: claim(other, to))
+            got = claim(other, to)
             check("R9", got == [(second, 1)], f"the second session took {got}")
         check("R9", claim(other, to) == [], "a live lease is claimed by another session")
 
@@ -1254,12 +1266,12 @@ def test_every_table_is_insert_only(risk: Risk) -> None:
     halt(conn, risk.paper, "riesgo", "parametros", True)
     event = emit(conn, to, paper=risk.paper)
     claim(conn, to)
-    finish(conn, event, 1, "fallido", "x")
+    ended(conn, event, 1, "fallido", "x")
     call(conn, "SELECT ops.resolve_event(%s, 'visto')", event)
     for table in TABLES:
         column = "event_id" if table.startswith("ops.event") else "paper_account_id"
         value: Any = event if column == "event_id" else risk.paper
-        present = call(conn, f"SELECT count(*) FROM {table} WHERE {column} = %s", value)  # type: ignore[arg-type]
+        present = call(conn, f"SELECT count(*) FROM {table} WHERE {column} = %s", value)
         assert present, table
         for what, sql, args in (
             ("UPDATE", f"UPDATE {table} SET {column} = {column} WHERE {column} = %s", (value,)),
@@ -1269,7 +1281,7 @@ def test_every_table_is_insert_only(risk: Risk) -> None:
 
             def run(statement: str = sql, given: Any = args) -> None:
                 with conn.transaction(force_rollback=True):
-                    conn.execute(statement, given)  # type: ignore[arg-type]
+                    conn.execute(statement, given)
 
             refused("R10", f"{what} of {table}", run, because=f"{table}: insert-only, {what}")
 

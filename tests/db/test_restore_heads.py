@@ -46,6 +46,7 @@ from kbot.restore import executor, politica, steps
 from kbot.restore.cluster import BINDIR, Cluster
 from kbot.sim.clasificador import Rama, clasificar
 from tests.db import test_alimento as alimento
+from tests.db import test_riesgo_db as riesgo
 from tests.db.test_ledger import POSTINGS, book, counts
 from tests.db.test_restore import _identity, _tool
 from tests.db.test_resultados import (
@@ -324,6 +325,7 @@ def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
         batch.coverage = [("FUTURES", symbol, "abierta", alta, when, None, None)]
         alimento.write(conn, batch)
         alimento.hold_open(conn, FEED_HOLD, alta)
+        _the_layer_of_the_risk(conn)
     copies = root / "copias"
     copies.mkdir()
     copy = local.hot_copy(
@@ -410,7 +412,61 @@ def _the_feed_control_survives(conn: psycopg.Connection) -> None:
     assert alimento.write(conn, alimento.now_batch(conn)) == last + 1
 
 
+# 02 §7.5.12: what the copy of 0009 carries, and what must be the same after it is restored.
+RISK_NAME = f"copia-riesgo-{os.getpid()}"
+
+
+def _the_layer_of_the_risk(conn: psycopg.Connection) -> None:
+    """Two states and a parameter set with its captures, an action of the owner, a halt, and
+    two events, one completed and one that failed."""
+    service = riesgo.Risk(conn)
+    service.run = RISK_NAME
+    service.begin()
+    riesgo.act(conn, service.paper, audit_id=RISK_NAME, kind="reiniciar_pico")
+    service.evaluate(
+        text=riesgo.state_text(1, "a"),
+        actions=[riesgo.result(RISK_NAME, "reiniciar_pico")],
+        effects=[riesgo.effect("alerta", "a"), riesgo.effect("peticion_propietario", "p")],
+    )
+    riesgo.halt(conn, service.paper, "watchdog", "watchdog", True)
+    to = riesgo.consumer()
+    done = riesgo.emit(conn, to, f"{to}:bien", paper=service.paper)
+    failed = riesgo.emit(conn, to, f"{to}:mal", paper=service.paper, risk=True)
+    riesgo.claim(conn, to)
+    riesgo.ended(conn, done, 1, "completado")
+    riesgo.ended(conn, failed, 1, "fallido", "x")
+
+
+def _the_risk_survives(conn: psycopg.Connection) -> None:
+    [(paper,)] = conn.execute(
+        "SELECT DISTINCT paper_account_id FROM trading.risk_evaluations WHERE run_id = %s",
+        (RISK_NAME,),
+    ).fetchall()
+    rows = riesgo.states(conn, paper)
+    assert [r[:4] for r in rows] == [(1, None, "cuenta_nueva", 0), (2, 1, "guardado", 1)]
+    outcomes = conn.execute(
+        "SELECT r.outcome FROM ops.event_results r JOIN ops.events e USING (event_id)"
+        " WHERE e.paper_account_id = %s ORDER BY r.outcome",
+        (paper,),
+    ).fetchall()
+    assert outcomes == [("completado",), ("fallido",)]
+    assert riesgo.flags(conn, paper) == [("watchdog", True, "entradas")]
+    # the chain goes on from what was restored, with its set and without repeating its effects
+    service = riesgo.Risk(conn, paper)
+    service.seq, service.state = rows[-1][0], rows[-1][4]
+    service.set_sha256 = riesgo.parameter_set()["body_sha256"]
+    service.evaluate(
+        text=riesgo.state_text(2, "b"), effects=[riesgo.effect("alerta", "a", "otra vez")]
+    )
+    alerts = conn.execute(
+        "SELECT count(*) FROM ops.events WHERE dedupe_key = %s", (f"efecto:{paper}:alerta:a",)
+    ).fetchone()
+    assert alerts == (1,)
+    assert riesgo.states(conn, paper)[-1][3] == 2
+
+
 def _the_head_survives(conn: psycopg.Connection) -> None:
+    _the_risk_survives(conn)
     _the_ledger_survives(conn)
     _the_feed_control_survives(conn)
 

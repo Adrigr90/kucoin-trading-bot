@@ -4620,6 +4620,33 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - La instalación y la ventana de punta a punta (F5-E7).
 - La entrada de las acciones del propietario desde el panel (F7). Hasta entonces, una función solo para `kbot_owner`, con el procedimiento del manual de operación. Con ella se pone y se quita también `pausa_propietario`.
 
+#### 7.5.15 El código de F5-E5a: tres partes y sus precisiones [22 dic 2026, rama `fase-5-e5a`]
+
+**La migración `0009` se entrega en tres partes, cada una con su revisión.** Las tres escriben en el mismo archivo, que no se instala en el servidor hasta F5-E7, así que ninguna base llega a tener una parte sin las otras:
+1. **el estado:** el bloqueo de la cuenta, las evaluaciones con sus estados y efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes;
+2. **la intención:** intenciones, cobertura, decisiones, reservas, consumo y fines;
+3. **el asiento:** los lotes, el funding, los cruces, la liberación de vidas, el registro del puente, las observaciones de comisiones, los latidos y las lecturas de los servicios.
+
+**Precisiones de la parte 1 al diseño aprobado:**
+- **La cadena de estados lleva su propio número, `seq`** (hallazgo propio al programarla). El diseño encadenaba por `version`, pero la versión de la F4 vuelve a 0 tras un estado perdido y salta con uno restaurado (F4E3-20), así que (cuenta, `version`) se puede repetir y no sirve de clave. `seq` va de uno en uno. La versión se comprueba aparte:
+  - con un estado guardado: la mayor entre la de partida y la restaurada, más 1, y solo si el estado cambia;
+  - con una cuenta nueva o un estado perdido: 0 o 1, o la restaurada más 1.
+- **El origen se guarda con el estado:** `guardado`, `cuenta_nueva` o `estado_perdido`. Tras uno perdido solo se admite un estado no fiable o uno restaurado por el propietario. Un estado guardado con otra huella no sirve de partida.
+- **Dos clases más de bloqueo:** `watchdog`, para poner su parada, y `propietario`, para sus acciones y su pausa.
+- **La foto se manda siempre, y la función decide si la guarda** (§7.5.5). «La primera de un proceso o de una hora» se juzga contra la evaluación anterior de la cuenta. La huella se guarda siempre.
+- **Toda evaluación usa el conjunto de parámetros en vigor:** su huella tiene que ser la suya, y la primera evaluación trae el conjunto.
+- **Tablas que el diseño no nombraba:** `ops.event_resolutions`, lo que resuelve el propietario de un evento fallido, y `trading.parameter_captures`, los archivos de la captura de comisiones con su huella.
+- **Funciones solo del propietario,** sin `EXECUTE` para ningún servicio: `trading.record_owner_action`, `ops.owner_halt` y `ops.resolve_event`.
+- **Los eventos persistentes:**
+  - el fallo que declara la reclamación va con el octavo intento, que puede tener ya su `reintentable`; por eso la clave de los resultados es (evento, intento, resultado), con un solo final por evento;
+  - el fallo de la alerta de un fallo no da otra alerta;
+  - `claim_events` vuelve a comprobar cada evento después de tomar su fila, porque su consulta pudo leer antes de que se confirmara la última reclamación.
+- **Mientras no exista la parte 2,** un efecto `caducar_reserva` da error y `cancelar_reservas` solo guarda su identidad.
+
+**Las pruebas:** `tests/db/test_riesgo_db.py`, con las reglas R1, R2, R6, R8, R9 y R10, y de R13 solo el conjunto en vigor y las paradas. La copia de la prueba de restauración lleva dos estados, un conjunto con su captura, una acción, una parada y un evento completado y otro fallido, y la cadena sigue después de restaurarla. **Los mutantes** (`tools/mutantes_riesgo_db.py`): 60. **Lo que ningún mutante mide** es la segunda comprobación de `claim_events`: sin ella solo falla una carrera, y una carrera no falla siempre.
+
+**La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.
@@ -8477,3 +8504,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 22 dic 2026 | **El diseño de F5-E5, quinta versión** (§7.5), con los residuales de la cuarta revisión: lo pendiente de una reserva de cierre sin ninguna dependencia del paso, sin fin por paso y con el resto sin vender por la vía del `cierre_polvo` del simulador, con «negociable» de §7.2.5 en lugar de «vendible» (F5E5-17); y la cronología del asiento por clase de suceso, con $t_{eco}$, $t_{lib}$ y $t_{con}$ de §7.2.4 y el libro anterior al intento admitido (F5E5-18) |
 | 22 dic 2026 | **El diseño de F5-E5, sexta versión** (§7.5), con lo que dejó la quinta revisión: el conocimiento del funding espera a la mayor de las liberaciones de su tasa y del mark de $T_k$, también con importe 0, con la misma precisión en §7.2.4 (F5E5-18); y las aceptaciones del polvo distinguen el `cierre_polvo`, sin ninguna venta, del traspaso dentro de la última venta (F5E5-19) |
 | 22 dic 2026 | **El diseño de F5-E5** (la capa transaccional del riesgo, §7.5): **APROBADO en `98170f5`** tras seis revisiones, con F5E5-01 a F5E5-19 cerrados y la precisión de §7.2.4 conforme. La aprobación es del diseño: las comprobaciones, la atomicidad, la concurrencia, los permisos, la restauración y las aceptaciones de §7.5.13 las acredita el código |
+| 22 dic 2026 | **F5-E5a, parte 1** (§7.5.15): la migración `0009` se entrega en tres partes. La primera lleva el bloqueo de la cuenta, el estado del riesgo con su cadena propia, los efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes. La CI mide los mutantes de PostgreSQL en paralelo |

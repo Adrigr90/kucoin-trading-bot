@@ -1285,7 +1285,7 @@ def test_every_table_is_insert_only(risk: Risk) -> None:
         column = "event_id" if table.startswith("ops.event") else "paper_account_id"
         value: Any = event if column == "event_id" else risk.paper
         present = call(conn, f"SELECT count(*) FROM {table} WHERE {column} = %s", value)
-        assert present, table
+        check("R10", present > 0, f"{table}: no row to try to change")
         for what, sql, args in (
             ("UPDATE", f"UPDATE {table} SET {column} = {column} WHERE {column} = %s", (value,)),
             ("DELETE", f"DELETE FROM {table} WHERE {column} = %s", (value,)),

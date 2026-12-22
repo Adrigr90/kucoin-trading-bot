@@ -337,6 +337,10 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
             ("risk_decisions", "una_respuesta", grant_policy.CHECK_ONE_ANSWER),
             ("intent_refusals", "una_respuesta", grant_policy.CHECK_ONE_ANSWER),
             ("close_reservations", "pendiente", grant_policy.CHECK_PENDING_CLOSE),
+            ("position_states", "pendiente", grant_policy.CHECK_PENDING_CLOSE),
+            ("paper_positions", "stop", grant_policy.CHECK_POSITION_STOP),
+            ("consumptions", "viva", grant_policy.CHECK_CONSUMED_ALIVE),
+            ("life_releases", "sin_vida", grant_policy.CHECK_RELEASED),
         )
     },
 }

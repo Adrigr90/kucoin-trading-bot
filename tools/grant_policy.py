@@ -300,6 +300,18 @@ RISK_LIFE_TABLES = (
     "trading.lots",
     "trading.close_reservation_moves",
     "trading.reservation_ends",
+    "trading.lot_events",
+    "trading.stop_crossings",
+    "trading.funding_bookings",
+    "trading.stop_watermarks",
+    "trading.life_releases",
+    "trading.bridge_evaluations",
+    "trading.bridge_signal_states",
+    "trading.bridge_cursors",
+    "trading.bridge_readings",
+    "trading.bridge_effects",
+    "trading.fee_observations",
+    "trading.fee_observation_pairs",
 )
 RISK_TABLES = (*RISK_STATE_TABLES, *RISK_LIFE_TABLES)
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
@@ -315,6 +327,14 @@ EXPIRE_RESERVATION = "trading.expire_reservation(bigint,uuid)"
 CHECK_EXCLUSION = "trading.check_exclusion()"
 CHECK_ONE_ANSWER = "trading.check_one_answer()"
 CHECK_PENDING_CLOSE = "trading.check_pending_close()"
+SETTLE_LOT = "trading.settle_lot(bigint,jsonb)"
+RECORD_CROSSING = "trading.record_crossing(bigint,jsonb)"
+BOOK_FUNDING = "trading.book_funding(bigint,jsonb)"
+RELEASE_LIFE = "trading.release_life(bigint,uuid)"
+RECORD_BRIDGE = "trading.record_bridge(bigint,jsonb)"
+CHECK_POSITION_STOP = "trading.check_position_stop()"
+CHECK_CONSUMED_ALIVE = "trading.check_consumed_alive()"
+CHECK_RELEASED = "trading.check_released()"
 RISK_OWNED = (
     LOCK_ACCOUNT,
     "trading.assert_lock(bigint,text[])",
@@ -347,6 +367,27 @@ RISK_OWNED = (
     CHECK_EXCLUSION,
     CHECK_ONE_ANSWER,
     CHECK_PENDING_CLOSE,
+    # part 3: the settlement, the bridge and the fees
+    "trading.position_balance(bigint,text,text)",
+    "trading.last_economic(bigint,text)",
+    "trading.check_known(timestamp with time zone,timestamp with time zone,"
+    "timestamp with time zone,bigint,timestamp with time zone)",
+    "trading.add_to_result(bigint,text,text[],jsonb)",
+    "trading.advance_watermark(bigint,timestamp with time zone)",
+    "trading.settle_closes(bigint,text,uuid,text,text,numeric,numeric,timestamp with time zone)",
+    "trading.write_crossing(bigint,timestamp with time zone,jsonb)",
+    RECORD_CROSSING,
+    "trading.start_life(bigint,timestamp with time zone,text,timestamp with time zone,"
+    "boolean,jsonb)",
+    "trading.lot_view(uuid,text)",
+    SETTLE_LOT,
+    BOOK_FUNDING,
+    RELEASE_LIFE,
+    RECORD_BRIDGE,
+    "trading.record_fees(jsonb)",
+    CHECK_POSITION_STOP,
+    CHECK_CONSUMED_ALIVE,
+    CHECK_RELEASED,
 )
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *RISK_OWNED)
 FUNCTION_OWNED |= {name: "migrations/versions/0009_riesgo.sql" for name in RISK_OWNED}
@@ -361,6 +402,7 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         # what a consumption reads of the market (§7.5.9)
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.instruments"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_batches"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.funding_rates"),
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
     }
 )
@@ -375,10 +417,37 @@ RISK_EXECUTABLE = frozenset(
         REFUSE_INTENT,
         AUTHORIZE,
         EXPIRE_RESERVATION,
+        RECORD_BRIDGE,
     }
 )
-BROKER_EXECUTABLE = frozenset({LOCK_ACCOUNT, REGISTER_INTENT, CONSUME, EXPIRE_RESERVATION})
+BROKER_EXECUTABLE = frozenset(
+    {
+        LOCK_ACCOUNT,
+        REGISTER_INTENT,
+        CONSUME,
+        EXPIRE_RESERVATION,
+        SETTLE_LOT,
+        RECORD_CROSSING,
+        BOOK_FUNDING,
+        RELEASE_LIFE,
+    }
+)
 WATCHDOG_EXECUTABLE = frozenset({LOCK_ACCOUNT, SET_HALT})
+# What the services read (§7.5.11): the photo of the risk, and what the simulator needs. The
+# broker reads neither the outbox nor the states of the risk.
+SERVICE_READS = (
+    "trading.paper_accounts",
+    *LEDGER_WRITTEN,
+    *SIM_TABLES,
+    *RISK_LIFE_TABLES,
+    *FEED_TABLES,
+    "market.instruments",
+    "market.risk_tiers",
+    "market.candles",
+    "market.funding_rates",
+)
+RISK_READS = (*SERVICE_READS, *RISK_STATE_TABLES)
+BROKER_READS = SERVICE_READS
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
 DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
@@ -434,6 +503,13 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_watchdog", "execute", FUNCTION, name) for name in WATCHDOG_EXECUTABLE),
         Grant("kbot_broker", "usage", SCHEMA, "trading"),
         *(Grant("kbot_broker", "execute", FUNCTION, name) for name in BROKER_EXECUTABLE),
+        *(
+            Grant(role, "usage", SCHEMA, schema)
+            for role in ("kbot_risk", "kbot_broker")
+            for schema in ("ledger", "market")
+        ),
+        *(Grant("kbot_risk", "select", TABLE, table) for table in RISK_READS),
+        *(Grant("kbot_broker", "select", TABLE, table) for table in BROKER_READS),
         # svc-ingest records market data: SELECT and INSERT only, never UPDATE or DELETE.
         Grant("kbot_ingest", "usage", SCHEMA, "market"),
         *(Grant("kbot_ingest", "select", TABLE, table) for table in MARKET_TABLES),

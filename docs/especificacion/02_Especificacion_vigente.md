@@ -4063,6 +4063,7 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
   - **F5-E5b, la capa** (`kbot.capa`, Python): la foto desde la base, las transacciones con sus reintentos, la construcción de las solicitudes, el consumidor de los eventos persistentes y el contrato operativo de F4-E4.
 - **Las funciones que asientan las ejecuciones** (el paso de la reserva a la posición de C22, las salidas, los stops y el funding) se diseñan aquí, porque son las tablas y la transacción de §7.2.11. **El proceso que las llama es de F5-E6.**
 - **Lo que no hace:** los procesos y su cadencia (F5-E6), la instalación (F5-E7) y el panel del propietario (F7).
+- **Referencias, solo como ideas** (nada copiado): el `RiskEngine` de NautilusTrader tiene estados `ACTIVE`, `REDUCING` y `HALTED`, y en `REDUCING` solo admite lo que reduce, como nuestras salidas, que nunca se bloquean (§6.10.3). El `BudgetChecker` de Hummingbot reserva el saldo de las órdenes en vuelo antes de enviarlas, como nuestra reserva consumida que sigue ocupando hasta asentarse (§7.5.8). Los dos viven en memoria; aquí la reserva y su fin están en la base, que es lo que pide C02.
 
 #### 7.5.2 La transacción tipo y el orden de bloqueo
 

@@ -3063,12 +3063,65 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
   - el commit de la extracción es un argumento (`--commit-extraccion`): el de la versión instalada en el servidor.
 - **Los recuentos del lector son lecturas,** no minutos distintos: el motor lee dos veces los minutos de un calentamiento que se solapa con el tramo anterior.
 - **Cada fila de libros pasa el lector antes de elegir su canal** (F4E4-16, segunda ronda): de los dos canales y de cualquier instrumento, también de uno fuera del universo. La elección del canal es estadística y va después del control. Un libro en C o antes del comienzo detiene la herramienta sin escribir nada, también si es del canal descartado. Los recuentos del lector incluyen las filas del canal descartado; las muestras de cada instrumento, en las cifras, solo las del elegido.
+- **De la captura solo se leen los contratos y los pares del universo** (F4E4-19, hallazgo propio en la primera ejecución con la captura del 22 dic 2026). KuCoin publica en la misma lista contratos inversos, con el multiplicador −1, y la herramienta los rechazaba aunque no son del universo.
+  - **Lo que está fuera se omite antes de leer sus campos**, así que ningún valor suyo detiene la calibración ni entra en el conjunto.
+  - **Un miembro no se omite nunca:** con un multiplicador que no sea finito y mayor que cero, la herramienta se detiene con error.
 - **Sin ningún instrumento dentro, no hay conjunto:** se escriben el registro y las cifras, y la herramienta termina con un error. Nunca escribe sobre un archivo que ya existe: una versión se escribe una sola vez.
 - **El orden de lectura:** primero el motor de $T_{max}$, después el grabador, después el desarrollo de cada instrumento. No cambia ningún resultado: el minuto que detiene la herramienta la detiene antes.
 - **Los mismos cálculos exactos, por un camino más rápido.** Las pruebas los comparan con el cálculo directo:
   - para ordenar las muestras, primero por su valor en coma flotante, que nunca invierte dos valores (el redondeo correcto es monótono), y exacto dentro de cada grupo de iguales;
   - los máximos y mínimos móviles de $g(\tau)$, sobre enteros con un denominador común;
   - cada lado del libro se lee hasta el nivel que cubre $X_{ref}$, y cada nivel leído se comprueba igual.
+
+#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [propuesta del 23 dic 2026, sin aprobar]
+
+**Lo que pasó.** La primera calibración con datos reales (conjunto v1, huella `39b0e6c6…52f`, sin publicar) dejó dentro **un solo instrumento de 40**, ETH-USDT. Las reglas se aplicaron bien. Lo que no era cierto es lo que suponían: que un minuto sin vela es un minuto que no conocemos.
+
+**Lo medido:**
+- **El grabador no perdió ninguna vela.** Del 5 al 14 de diciembre, los 981 minutos sin vela de SOL-USDT, XRP-USDT, BNB-USDT, DOT-USDT, LTC-USDT, HYPEUSDTM y XRPUSDTM son, en la API pública de KuCoin, minutos con volumen 0 (Spot, 828) o ausentes (Futures, 153). Ninguno tiene volumen.
+- **El servidor ya lo sabía:** su `minute_status` (§3.5) los guarda como `sin_operaciones_probable`, que exige el flujo en S1 todo el minuto. En la ventana entera: 40 de 40 en XBTUSDTM, 148 de 148 en HYPEUSDTM, 158 de 159 en SOL-USDT y 1.008 de 1.013 en DOT-USDT. El resto son `hueco`.
+- **Las dos fuentes no dicen lo mismo de lo mismo.** En el desarrollo, el histórico de Spot trae esos minutos como velas de volumen 0, y ya cuentan como presentes. El de Futures los omite, y el grabador también.
+- **Las `discrepante`** son del 0,4 % al 0,8 % de los minutos de los cuatro contratos mayores (177 a 359). Con una cada pocas horas, la mitad de las ventanas de 4 h se quedan sin muestra: la cobertura de ETHUSDTM a 4 h es del 52 %. La diferencia entre las dos velas no pasa del 0,2004 % en el máximo o el mínimo, ni del 0,193 % en el cierre.
+- **El canal de 50 niveles** se exige en toda la ventana. XRPUSDTM lo tuvo el 96,7 % y se midió con el de 5, que en el 98 % de sus minutos no cubre $X_{ref}$.
+
+**Las reglas nuevas.** Solo cambian qué cuenta como muestra. No cambian los cuantiles, ni la cobertura mínima del 80 %, ni los horizontes, ni $X_{ref}$, ni la ventana.
+
+- **A. Un minuto `sin_operaciones_probable` del grabador** es, para $g$ y $g(\tau)$, un minuto sin movimiento: máximo, mínimo y cierre iguales al último cierre conocido. Es lo que ya hace el histórico de Spot.
+  - Un `hueco` o un `sin_explicar` siguen sin muestra.
+  - Si no hay un cierre anterior en la ventana, tampoco hay muestra.
+- **B. En el desarrollo de Futures,** lo mismo para una racha de **5 minutos o menos** en estado `ausente`, con vela presente justo antes y justo después.
+  - `ausente` es que se pidió y KuCoin no lo devolvió. `no_descargado` y `en_conflicto` no entran, y Spot tampoco, porque su histórico sí trae los minutos sin operaciones.
+  - **Es una inferencia:** en el desarrollo no hay flujo que la pruebe. La apoyan los 153 minutos de arriba, todos sin operaciones.
+  - **Lo que se perdería si fuera falsa:** un pico que va y vuelve entero dentro de la racha. Un movimiento que no vuelve aparece en la vela siguiente, que se compara con el cierre de antes de la racha.
+  - **Por qué 5:** cubre 3.197 de las 3.199 rachas de XBTUSDTM que caben en el histórico descargado. Las largas son otra cosa: el 15 abr 2025 a las 07:41–07:42, los cuatro contratos mirados pierden entre 23 y 31 minutos a la vez, y siguen siendo huecos.
+- **C. Un minuto `discrepante` del grabador** da muestra con la **envolvente** de sus dos velas, la oficial y la del WebSocket: el máximo mayor y el mínimo menor.
+  - Cuando es el minuto de referencia ($t-1$), se calcula la excursión con cada uno de los dos cierres y se toma la mayor.
+  - Así el valor nunca es menor que el que daría cualquiera de las dos fuentes. Sin vela del WebSocket no hay muestra.
+- **D. El canal de libros** es el de 50 niveles si tiene un estado en al menos el 80 % de los intervalos de la ventana, y si no, el de 5.
+  - Sigue siendo uno solo, y la elección no mira ningún libro.
+  - Un minuto sin el canal elegido sigue en la población, sin muestra, así que la cobertura de $s_{min}$, $\kappa$ y $k_{ATR}$ lo cuenta.
+
+**Lo que no cambia:** $b_d$ exige vela de last y de mark. El $ATR_t$ de $k_{ATR}$ usa solo velas, como la foto de la F5, y su cobertura ya se cumple sin esto.
+
+**La extracción** añade dos consultas en la misma transacción: `minute_status` de los minutos sin vela, y `ws_candles` de los minutos `discrepante`. Sus filas pasan el lector como las demás.
+
+**Lo que se espera,** con las medidas de arriba y antes de escribir el código: entran ETHUSDTM, SOLUSDTM, XBTUSDTM, XRPUSDTM, ETH-USDT, SOL-USDT y XRP-USDT. Siguen fuera:
+- **BTC-USDT:** ni sus 50 niveles cubren $X_{ref}$ en el 10 % de los minutos;
+- **ZECUSDTM:** su desarrollo tiene un 57 % de cobertura;
+- **los que tienen el canal de 5** o llevan poco en el universo.
+
+**Cuándo se decidió.** Estas reglas se escriben después de ver las coberturas de la v1, y así consta. No se eligen por los valores de los parámetros, y tres de las cuatro solo reconocen un dato que ya estaba guardado. La v1 es un ensayo y no se publica ni entra en el repositorio. El conjunto que se publique llevará otra versión.
+
+**Se descartó:**
+- **bajar la cobertura mínima:** admitiría huecos de verdad;
+- **bajar $X_{ref}$:** con 1.000 USDT, el canal de 5 sigue sin cubrirlo en más del 1 % de los libros en 17 de los 18 contratos y en 16 de los 19 pares que aparecen en una muestra de seis días;
+- **grabar 50 niveles para todo el universo:** es lo que haría entrar a más instrumentos, pero cambia el grabador y su consumo de disco. Se decide aparte, para una calibración posterior.
+
+**Las pruebas:**
+- cada regla con su caso y su contrario: una racha de 5 y una de 6; una racha sin vela a un lado; `hueco` frente a `sin_operaciones_probable`; `no_descargado` y `en_conflicto` dentro de una racha corta; una `discrepante` con y sin vela del WebSocket, también como minuto de referencia; el canal en el 80 % exacto y justo debajo;
+- **el caso de F4E4-04 sigue fuera:** un instrumento con un `hueco` cada seis horas no llega al 80 % en 4 h, y el mismo con minutos `sin_operaciones_probable`, sí;
+- un oráculo aparte de $g(\tau)$ con la envolvente, sobre series al azar;
+- mutantes de cada regla.
 
 ## 7. Simulador
 
@@ -7895,3 +7948,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 16 dic 2026 | **El motor de F5-E2a, quinta revisión** (`89363c9`): **APROBADO.** F5E2A-20 resuelto: la protección deja sin cota las versiones propias que dejan la posición abierta, incluso con el residual de la línea, y la documentación y las pruebas precisan la equivalencia de la firma. Sin hallazgos nuevos ni residuales del motor. Con la primera entrega (APROBADA en `e5ec431`), F5-E2a queda completa. La tanda completa de mutantes sobre `89363c9` (`tools/mutantes_sim.py --repeat 2`) terminó el 16 dic con salida 0: los 100 mutantes cazados. Las pruebas fijas cazan 98 con su regla; los otros dos (3, la salida parcial que pasa el resto a polvo, y 14, la salida de Futures que ejecuta más de lo abierto) los cazan con otra regla y los caza la búsqueda al azar en las dos repeticiones. |
 | 18 dic 2026 | **El código de F5-E4a** (el simulador con lo que consume el puente, §7.4.13): **APROBADO en `e8a80f7`** tras tres rondas. F5E4A-01 a 05 (los cierres enteros, el prefijo con el arbitraje por lo primero conocido, las alternativas con los niveles y los cierres, la ventana del stop y la igualdad causal) y F5E4A-06 y 07 con el residual de 03 (el disparo recuerda su nivel, la cola sigue el orden de emisión y la memoria del disparo va justo después de su propio nivel). |
 | 22 dic 2026 | **El código de F5-E4b** (la biblioteca del puente, §7.4.14): **APROBADO en `66f97a4`** tras tres rondas. F5E4B-01 a 06 cerrados: la clave de acercar con el texto exacto del nivel, P_e exacto con fracciones, los caminos sin filas, el manifiesto de lo leído (`Gestion.lectura`, `registrar`, `segun`), y en el simulador el cierre de Spot por lo vendible (abierto redondeado hacia abajo al paso, el resto polvo; cierre de 0 solo con nada que vender) calculado en el contexto exacto. Los casos de la puerta pasan a F5-E5 y la cadena real de señales a F5-E7. Con esto F5-E4 queda completa. |
+| 22 dic 2026 | **F4E4-19** (hallazgo propio, §6.11.12): la calibración se detenía con los contratos inversos de KuCoin (multiplicador −1), que no son del universo. La herramienta lee primero el universo y omite lo demás antes de leer sus campos; un miembro con un multiplicador no positivo o no finito sigue deteniéndola. |
+| 23 dic 2026 | **F4E4-20** (propuesta, §6.11.13): los minutos sin operaciones, las velas discrepantes y el canal de libros en la calibración. La v1 dejó dentro un solo instrumento de 40, y los minutos que faltaban eran minutos sin operaciones. Sin aprobar. |

@@ -144,7 +144,7 @@ def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
         {"versiones": {"alembic": []}},
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
-        {"versiones": {"alembic": ["0009"]}},
+        {"versiones": {"alembic": ["0010"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )

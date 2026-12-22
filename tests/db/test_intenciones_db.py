@@ -295,9 +295,9 @@ class Layer:
             )
         return {"request": data, **answer}
 
-    def allowed(self, intent: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    def allowed(self, intent: dict[str, Any], rule: str = "R3", **changes: Any) -> dict[str, Any]:
         given: dict[str, Any] = accepted(
-            "R3", "an authorization", lambda: self.authorize(intent, **changes)
+            rule, "an authorization", lambda: self.authorize(intent, **changes)
         )
         return given
 
@@ -701,6 +701,21 @@ def test_an_intent_has_one_answer(layer: Layer) -> None:
             )
 
     refused("R3", "a refusal beside a decision", run, because="una_respuesta")
+    other = layer.entry("ETHUSDTM")
+    layer.register(other)
+    layer.cover(other, kind="imposible")
+    with locked(layer.conn, layer.paper):
+        call(layer.conn, REFUSE, layer.paper, other["intent_id"], "cobertura_imposible")
+    evaluation = layer.risk.evaluate()["evaluation_id"]
+
+    def decide() -> None:
+        layer.conn.execute(
+            "INSERT INTO trading.risk_decisions VALUES (%s, %s, %s, 'rechazada', 'x', '{}', %s,"
+            " false, false)",
+            (other["intent_id"], layer.paper, evaluation, sha("{}")),
+        )
+
+    refused("R3", "a decision beside a refusal", decide, because="una_respuesta")
 
 
 # R2: the retries --------------------------------------------------------------------------
@@ -838,6 +853,17 @@ def test_a_late_consumption_releases_the_reservation(admin: psycopg.Connection) 
         check("R4", not layer.expire(reservation), "a released reservation expires")
 
 
+def test_the_instant_of_a_consumption_is_after_its_decision(brief: Layer) -> None:
+    """Not the one of the lock: a reservation that expires while its transaction waits."""
+    entry = brief.entry()
+    brief.ready(entry)
+    brief.allowed(entry)
+    with locked(brief.conn, brief.paper, "broker"):
+        after(brief.now() + timedelta(seconds=1))
+        view = call(brief.conn, CONSUME, brief.paper, entry["intent_id"], LATENCY)
+    check("R4", view["consumption"]["cause"] == "reserva_caducada", f"{view['consumption']}")
+
+
 def test_the_sweep_and_the_consumption_meet(brief: Layer) -> None:
     entry, used = brief.entry("BTC-USDT"), brief.entry("ETH-USDT")
     brief.ready(entry, used)
@@ -960,7 +986,14 @@ def test_an_instrument_has_one_live_entry(admin: psycopg.Connection) -> None:
     )
     layer.allowed(beside)
     after(layer.now() + timedelta(seconds=2))
-    layer.allowed(two)  # the first one expired without its end
+    layer.allowed(two, "R5")  # the first one expired without its end
+    nothing_changes(
+        layer,
+        "R5",
+        "a position beside a live entry",
+        lambda: layer.open(one_),
+        "exclusion: 1 live entries and 1 open",
+    )
     layer.consume(two)
     after(layer.now() + timedelta(seconds=2))
     nothing_changes(
@@ -979,7 +1012,7 @@ def test_an_instrument_has_one_live_entry(admin: psycopg.Connection) -> None:
         "exclusion: 1 live entries and 1 open",
     )
     layer.become(position, "cerrada", 0)
-    layer.allowed(three)
+    layer.allowed(three, "R5")
 
 
 # R7: the closes, the stops and the dust ---------------------------------------------------

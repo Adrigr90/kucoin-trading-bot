@@ -270,7 +270,7 @@ FUNCTION_OWNER_GRANTS |= frozenset(
 # Phase 5, stage F5-E5a (02 §7.5): the transactional layer of the risk. Insert-only, written only
 # by its functions, all of kbot_fn_owner; the services have EXECUTE on theirs and nobody on the
 # common parts nor on those of the owner.
-RISK_TABLES = (
+RISK_STATE_TABLES = (
     "ops.events",
     "ops.event_claims",
     "ops.event_results",
@@ -284,7 +284,9 @@ RISK_TABLES = (
     "trading.owner_action_results",
     "trading.parameter_sets",
     "trading.parameter_captures",
-    # part 2: intents, decisions, reservations, consumption and ends; and what part 3 writes
+)
+# Part 2: intents, decisions, reservations, consumption and ends; and what part 3 writes.
+RISK_LIFE_TABLES = (
     "trading.intents",
     "trading.intent_refusals",
     "trading.risk_decisions",
@@ -299,6 +301,7 @@ RISK_TABLES = (
     "trading.close_reservation_moves",
     "trading.reservation_ends",
 )
+RISK_TABLES = (*RISK_STATE_TABLES, *RISK_LIFE_TABLES)
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
 RECORD_EVALUATION = "trading.record_evaluation(bigint,jsonb)"
@@ -411,8 +414,8 @@ STRATEGY_READS = (
     "market.universe_snapshots",
     "config.strategy_versions",
 )
-# §9: kbot_strategy inserts signals and intents (the intents arrive with the phase 4).
-STRATEGY_WRITABLE = frozenset({"trading.signals", "trading.intents"})
+# §9: kbot_strategy inserts signals. The intents are written by the functions of 02 §7.5.6.
+STRATEGY_WRITABLE = frozenset({"trading.signals"})
 
 ALLOWED_GRANTS: frozenset[Grant] = frozenset(
     {

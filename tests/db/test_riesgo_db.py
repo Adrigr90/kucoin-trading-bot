@@ -39,24 +39,7 @@ pytestmark = pytest.mark.db
 Connect = Callable[..., psycopg.Connection]
 TABLES = grant_policy.RISK_TABLES
 # Part 2: they are tested in test_intenciones_db.py, which writes a row in each one.
-LIFE_TABLES = tuple(
-    f"trading.{name}"
-    for name in (
-        "intents",
-        "intent_refusals",
-        "risk_decisions",
-        "risk_reservations",
-        "paper_positions",
-        "position_states",
-        "consumptions",
-        "position_stops",
-        "sim_orders",
-        "close_reservations",
-        "lots",
-        "close_reservation_moves",
-        "reservation_ends",
-    )
-)
+LIFE_TABLES = grant_policy.RISK_LIFE_TABLES
 RECORD = "SELECT trading.record_evaluation(%s, %s)"
 LOCK = "SELECT trading.lock_account(%s, %s)"
 
@@ -1298,7 +1281,7 @@ def test_every_table_is_insert_only(risk: Risk) -> None:
     claim(conn, to)
     ended(conn, event, 1, "fallido", "x")
     call(conn, "SELECT ops.resolve_event(%s, 'visto')", event)
-    for table in set(TABLES) - set(LIFE_TABLES):
+    for table in grant_policy.RISK_STATE_TABLES:
         column = "event_id" if table.startswith("ops.event") else "paper_account_id"
         value: Any = event if column == "event_id" else risk.paper
         present = call(conn, f"SELECT count(*) FROM {table} WHERE {column} = %s", value)

@@ -1,8 +1,8 @@
 """Mutation testing of the layer of the risk in PostgreSQL (02 §7.5.13; F5-E5a).
 
 Each mutant changes what the ``0009`` installed in the database of the tests (one of its
-functions, by one or more replacements, or drops some of its triggers), runs
-``tests/db/test_riesgo_db.py`` with the plugin ``tools/mutantes_causas.py``, and puts back what
+functions, by one or more replacements, or drops some of its triggers), runs the tests of its
+group with the plugin ``tools/mutantes_causas.py``, and puts back what
 it changed, also when the run fails or is stopped; then it checks that every definition it
 touched is the original again.
 
@@ -15,11 +15,15 @@ What no mutant measures: ``claim_events`` checks each event again after taking i
 its query may have read before the last claim was committed. Without that second check only a
 race fails, and a race does not fail every time.
 
+The groups: ``estado`` (part 1, ``tests/db/test_riesgo_db.py``) and ``vidas`` (part 2,
+``tests/db/test_intenciones_db.py``); ``--parte i/n`` measures one of n parts of a group.
+
 It runs only against a database said to be the one of the tests: ``KBOT_TEST_DB=1`` and the
 host given with ``--destino``; it never takes a host by default. Usage, in the CI (never while
 other tests use that database)::
 
-    KBOT_TEST_DB=1 python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+    KBOT_TEST_DB=1 python -m tools.mutantes_riesgo_db --destino /var/run/postgresql \\
+        --grupo vidas --parte 1/3
 """
 
 from __future__ import annotations
@@ -31,19 +35,21 @@ import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import psycopg
 
 from tools import mutantes_riesgo as base
-from tools.grant_policy import RISK_TABLES
+from tools.grant_policy import RISK_LIFE_TABLES, RISK_STATE_TABLES, RISK_TABLES
+from tools.mutantes_alimento_db import _part
 from tools.mutantes_ledger_db import DATABASE, PYTEST, _connect, _function
 from tools.mutantes_resultados_db import Run, classify
 
 REPO = Path(__file__).resolve().parents[1]
 MIGRATION = REPO / "migrations" / "versions" / "0009_riesgo.sql"
-TESTS = "tests/db/test_riesgo_db.py"
+TESTS = {"estado": "tests/db/test_riesgo_db.py", "vidas": "tests/db/test_intenciones_db.py"}
 LOCK = "trading.lock_account(int8, text)"
 ASSERT_LOCK = "trading.assert_lock(int8, text[])"
 EMIT = "ops.emit_event(int8, text, text, text, text, text, text, uuid, text, bool)"
@@ -58,6 +64,23 @@ FAIL = "ops.fail_event(uuid, int4, text)"
 CLAIM = "ops.claim_events(text, text, int4)"
 FINISH = "ops.finish_event(uuid, int4, text, text)"
 RESOLVE = "ops.resolve_event(uuid, text)"
+IS_DUST = "trading.is_dust(numeric, numeric, numeric, numeric, numeric)"
+LAST_BID = "trading.last_bid(text, int8, timestamptz)"
+OPEN_QUANTITY = "trading.open_quantity(int8, text)"
+PENDING_CLOSE = "trading.pending_close(uuid)"
+RESERVED_CASH = "trading.reserved_cash(int8, text)"
+INTENT_STATE = "trading.intent_state(text)"
+INTENT_VIEW = "trading.intent_view(text)"
+RELEASE = "trading.release_reservation(int8, uuid, text, text)"
+EXPIRE = "trading.expire_reservation(int8, uuid)"
+REGISTER = "trading.register_intent(int8, jsonb)"
+FIND = "trading.find_intent(int8, text, text, text)"
+REFUSE = "trading.refuse_intent(int8, text, text)"
+AUTHORIZE = "trading.authorize(int8, jsonb)"
+CONSUME = "trading.consume(int8, text, int8)"
+EXCLUSION = "trading.check_exclusion()"
+ONE_ANSWER = "trading.check_one_answer()"
+PENDING = "trading.check_pending_close()"
 FUNCTIONS = (
     LOCK,
     ASSERT_LOCK,
@@ -73,10 +96,48 @@ FUNCTIONS = (
     CLAIM,
     FINISH,
     RESOLVE,
+    IS_DUST,
+    LAST_BID,
+    OPEN_QUANTITY,
+    PENDING_CLOSE,
+    RESERVED_CASH,
+    INTENT_STATE,
+    INTENT_VIEW,
+    RELEASE,
+    EXPIRE,
+    REGISTER,
+    FIND,
+    REFUSE,
+    AUTHORIZE,
+    CONSUME,
+    EXCLUSION,
+    ONE_ANSWER,
+    PENDING,
 )
-ROW_TRIGGERS = tuple(f"{t.split('.')[1]}_solo_insercion" for t in RISK_TABLES)
-TRUNCATE_TRIGGERS = tuple(f"{t.split('.')[1]}_sin_vaciado" for t in RISK_TABLES)
-TRIGGERS = (*ROW_TRIGGERS, *TRUNCATE_TRIGGERS)
+
+
+def _named(tables: tuple[str, ...], suffix: str) -> tuple[str, ...]:
+    return tuple(f"{table.split('.')[1]}_{suffix}" for table in tables)
+
+
+ROW_TRIGGERS = _named(RISK_STATE_TABLES, "solo_insercion")
+TRUNCATE_TRIGGERS = _named(RISK_STATE_TABLES, "sin_vaciado")
+LIFE_ROW_TRIGGERS = _named(RISK_LIFE_TABLES, "solo_insercion")
+LIFE_TRUNCATE_TRIGGERS = _named(RISK_LIFE_TABLES, "sin_vaciado")
+DEFERRED = (
+    "risk_reservations_exclusion",
+    "paper_positions_exclusion",
+    "risk_decisions_una_respuesta",
+    "intent_refusals_una_respuesta",
+    "close_reservations_pendiente",
+)
+TRIGGERS = (
+    *ROW_TRIGGERS,
+    *TRUNCATE_TRIGGERS,
+    *LIFE_ROW_TRIGGERS,
+    *LIFE_TRUNCATE_TRIGGERS,
+    *DEFERRED,
+)
 
 # what the base looks like to the tool: the functions, and each trigger with its table
 State = tuple[tuple[str, ...], dict[str, tuple[str, str]]]
@@ -602,6 +663,522 @@ MUTANTS = (
 )
 
 
+# Part 2: the lives (test_intenciones_db.py)
+LIFE_MUTANTS = (
+    _one(
+        "L01",
+        "los decimales del mínimo de cantidad, sin mirar",
+        "R7",
+        IS_DUST,
+        "    IF v_rounded = 0 OR v_rounded < p_min_base THEN",
+        "    IF v_rounded = 0 THEN",
+    ),
+    _one(
+        "L02",
+        "lo que llega justo al mínimo de fondos es polvo",
+        "R7",
+        IS_DUST,
+        "* p_bid < p_min_funds",
+        "* p_bid <= p_min_funds",
+    ),
+    _one(
+        "L03",
+        "los fondos con la cantidad sin redondear",
+        "R7",
+        IS_DUST,
+        "    RETURN v_rounded * p_bid",
+        "    RETURN p_quantity * p_bid",
+    ),
+    _one(
+        "L04",
+        "el bid de un libro más antiguo que el último",
+        "R7",
+        LAST_BID,
+        "    WHERE b.market = 'SPOT' AND",
+        "    WHERE b.valid AND b.market = 'SPOT' AND",
+    ),
+    _one(
+        "L05",
+        "el bid de otra profundidad",
+        "R7",
+        LAST_BID,
+        " AND b.depth = v_depth",
+        "",
+    ),
+    _one(
+        "L06",
+        "una cobertura imposible, como si cubriera",
+        "R3",
+        INTENT_STATE,
+        "WHEN 'imposible' THEN 'imposible'",
+        "WHEN 'imposible' THEN 'cubierta'",
+    ),
+    _one(
+        "L07",
+        "una liberación que no es final",
+        "R4",
+        RELEASE,
+        '"final":true',
+        '"final":false',
+    ),
+    _one(
+        "L08",
+        "la caducidad de una reserva terminada",
+        "R4",
+        EXPIRE,
+        "    IF EXISTS (SELECT 1 FROM trading.reservation_ends",
+        "    IF false AND EXISTS (SELECT 1 FROM trading.reservation_ends",
+    ),
+    _one(
+        "L09",
+        "la caducidad de una reserva consumida",
+        "R4",
+        EXPIRE,
+        "WHERE c.intent_id = v_reservation.intent_id",
+        "WHERE false AND c.intent_id = v_reservation.intent_id",
+    ),
+    _one(
+        "L10",
+        "la caducidad antes de su hora",
+        "R4",
+        EXPIRE,
+        "        OR v_reservation.expires_at > clock_timestamp()",
+        "        OR false",
+    ),
+    _one(
+        "L11",
+        "la huella de la solicitud sin comprobar",
+        "R2",
+        REGISTER,
+        "    IF v_text IS NULL OR v_sha256",
+        "    IF v_text IS NULL OR false AND v_sha256",
+    ),
+    _one(
+        "L12",
+        "la misma clave con otra solicitud",
+        "R2",
+        REGISTER,
+        "            OR v_existing.request_sha256 <> v_sha256\n",
+        "",
+    ),
+    _one(
+        "L13",
+        "la misma clave con otro límite",
+        "R2",
+        REGISTER,
+        "            OR v_existing.deadline IS DISTINCT FROM v_deadline\n",
+        "",
+    ),
+    _one(
+        "L14",
+        "la misma clave en otra cuenta",
+        "R2",
+        REGISTER,
+        "        IF v_existing.paper_account_id <> p_paper_account\n",
+        "        IF false\n",
+    ),
+    _one(
+        "L15",
+        "cualquier intención desde el broker",
+        "R10",
+        REGISTER,
+        "= 'broker' AND (",
+        "= 'broker' AND false AND (",
+    ),
+    _one(
+        "L16",
+        "registrar con otra clase",
+        "R8",
+        REGISTER,
+        "ARRAY['riesgo', 'broker']",
+        "ARRAY['riesgo', 'broker', 'barrido']",
+    ),
+    _one(
+        "L17",
+        "una gestión de otro instrumento",
+        "R7",
+        REGISTER,
+        "        IF NOT FOUND OR v_symbol",
+        "        IF NOT FOUND OR false AND v_symbol",
+    ),
+    _one(
+        "L18",
+        "buscar en otra cuenta",
+        "R2",
+        FIND,
+        "    IF v_existing.paper_account_id <> p_paper_account OR",
+        "    IF",
+    ),
+    _one(
+        "L19",
+        "buscar con otro tipo",
+        "R2",
+        FIND,
+        " OR v_existing.kind <> p_kind",
+        "",
+    ),
+    _one(
+        "L20",
+        "buscar con otra huella",
+        "R2",
+        FIND,
+        "        OR v_existing.request_sha256 IS DISTINCT FROM p_sha256\n",
+        "",
+    ),
+    _one(
+        "L21",
+        "un rechazo de la capa con cualquier motivo",
+        "R3",
+        REFUSE,
+        "    IF v_reason IS DISTINCT FROM p_reason OR p_reason IS NULL THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "L22",
+        "un rechazo de la capa que deja el interés",
+        "R3",
+        REFUSE,
+        "'intencion:' || p_intent, false",
+        "'intencion:' || p_intent, true",
+    ),
+    _one(
+        "L23",
+        "una decisión sin su cobertura",
+        "R3",
+        AUTHORIZE,
+        "    IF v_state <> (CASE",
+        "    IF false AND v_state <> (CASE",
+    ),
+    _one(
+        "L24",
+        "una decisión después de su límite",
+        "R3",
+        AUTHORIZE,
+        "    IF v_at > v_intent.deadline THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "L25",
+        "la huella de la decisión sin comprobar",
+        "R3",
+        AUTHORIZE,
+        "    IF v_given ->> 'record_sha256' IS",
+        "    IF false AND v_given ->> 'record_sha256' IS",
+    ),
+    _one(
+        "L26",
+        "la decisión de otra intención",
+        "R3",
+        AUTHORIZE,
+        "    IF v_record -> 'intent' IS",
+        "    IF false AND v_record -> 'intent' IS",
+    ),
+    _one(
+        "L27",
+        "polvo por cualquier rechazo",
+        "R3",
+        AUTHORIZE,
+        "        AND v_reason = 'nada_que_cerrar'\n",
+        "",
+    ),
+    _one(
+        "L28",
+        "polvo sin conocer el bid",
+        "R7",
+        AUTHORIZE,
+        "        ), false);",
+        "        ), true);",
+    ),
+    _one(
+        "L29",
+        "una entrada rechazada que deja su interés",
+        "R3",
+        AUTHORIZE,
+        "'intencion:' || v_id, false",
+        "'intencion:' || v_id, true",
+    ),
+    _one(
+        "L30",
+        "el dinero sin la comisión",
+        "R3",
+        AUTHORIZE,
+        "            * (1 + (v_sizing ->> 'fee')::numeric",
+        "            * (1 + 0 * (v_sizing ->> 'fee')::numeric",
+    ),
+    _one(
+        "L31",
+        "el dinero redondeado hacia abajo",
+        "R3",
+        AUTHORIZE,
+        "        v_cash := ceil(",
+        "        v_cash := floor(",
+    ),
+    _one(
+        "L32",
+        "otra caducidad de la reserva",
+        "R3",
+        AUTHORIZE,
+        "        IF v_expires IS DISTINCT FROM v_at",
+        "        IF false AND v_expires IS DISTINCT FROM v_at",
+    ),
+    _one(
+        "L33",
+        "la reserva del ledger de otra vida",
+        "R3",
+        AUTHORIZE,
+        "            OR v_event -> 'context' ->> 'position' IS DISTINCT FROM v_position\n",
+        "",
+    ),
+    _one(
+        "L34",
+        "el resultado de otra posición",
+        "R3",
+        AUTHORIZE,
+        "        IF v_given -> 'result' -> 'request' ->> 'position' IS DISTINCT FROM v_position\n            OR",
+        "        IF",
+    ),
+    _one(
+        "L35",
+        "el resultado de otro mercado",
+        "R3",
+        AUTHORIZE,
+        "            OR v_given -> 'result' -> 'request' ->> 'market' IS DISTINCT FROM",
+        "            OR false AND v_given -> 'result' -> 'request' ->> 'market' IS DISTINCT FROM",
+    ),
+    _one(
+        "L36",
+        "una vida sin la retención de su alimento",
+        "R3",
+        AUTHORIZE,
+        "        v_since := market.feed_hold_open(v_reservation, v_intent.interest_id);",
+        "        v_since := v_at;",
+    ),
+    _one(
+        "L37",
+        "un stop que se aleja, autorizado",
+        "R3",
+        AUTHORIZE,
+        "    ELSIF v_intent.kind <> 'acercar_stop' THEN",
+        "    ELSIF false THEN",
+    ),
+    _one(
+        "L38",
+        "decidir con otra clase",
+        "R8",
+        AUTHORIZE,
+        "ARRAY['riesgo']",
+        "ARRAY['riesgo', 'broker']",
+    ),
+    _one(
+        "L39",
+        "un segundo consumo",
+        "R4",
+        CONSUME,
+        "    IF EXISTS (SELECT 1 FROM trading.consumptions c",
+        "    IF false AND EXISTS (SELECT 1 FROM trading.consumptions c",
+    ),
+    _one(
+        "L40",
+        "consumir lo que no es consumible",
+        "R4",
+        CONSUME,
+        "    IF NOT FOUND OR NOT v_decision.consumable THEN",
+        "    IF NOT FOUND THEN",
+    ),
+    _one(
+        "L41",
+        "el instante del bloqueo, no el de después de leer",
+        "R4",
+        CONSUME,
+        "    v_now := clock_timestamp();",
+        "    v_now := v_at;",
+    ),
+    _one(
+        "L42",
+        "consumir una reserva terminada",
+        "R4",
+        CONSUME,
+        "            WHEN v_ended THEN 'reserva_terminada'\n",
+        "",
+    ),
+    _one(
+        "L43",
+        "consumir después del límite",
+        "R4",
+        CONSUME,
+        "            WHEN v_now > v_intent.deadline THEN 'admision_vencida'\n",
+        "",
+    ),
+    _one(
+        "L44",
+        "consumir una reserva caducada",
+        "R4",
+        CONSUME,
+        "            WHEN v_now >= v_reservation.expires_at THEN 'reserva_caducada'\n",
+        "",
+    ),
+    _one(
+        "L45",
+        "un consumo vencido que no libera",
+        "R4",
+        CONSUME,
+        "    IF v_outcome = 'vencida' AND NOT v_ended THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "L46",
+        "la orden sin su latencia",
+        "R4",
+        CONSUME,
+        "v_now + p_latency_us",
+        "v_now + 0 * p_latency_us",
+    ),
+    _one(
+        "L47",
+        "un cierre de una posición cerrada",
+        "R7",
+        CONSUME,
+        "        IF v_open = 0 THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "L48",
+        "el polvo sin volver a mirar",
+        "R7",
+        CONSUME,
+        "            IF v_dust THEN",
+        "            IF true THEN",
+    ),
+    _one(
+        "L49",
+        "el polvo sin libro, como negociable",
+        "R7",
+        CONSUME,
+        "            IF v_dust IS NULL THEN",
+        "            IF false THEN",
+    ),
+    _one(
+        "L50",
+        "un stop igual al vigente",
+        "R7",
+        CONSUME,
+        "(v_stop - v_current) <= 0",
+        "(v_stop - v_current) < 0",
+    ),
+    _one(
+        "L51",
+        "un stop sin mirar la dirección",
+        "R7",
+        CONSUME,
+        "v_position.direction * (v_stop",
+        "1 * (v_stop",
+    ),
+    _one(
+        "L52",
+        "una orden en vuelo que no ocupa",
+        "R5",
+        EXCLUSION,
+        "(c.outcome = 'consumida' OR ",
+        "(",
+    ),
+    _one(
+        "L53",
+        "una entrada caducada que ocupa",
+        "R5",
+        EXCLUSION,
+        "r.expires_at > clock_timestamp())",
+        "true)",
+    ),
+    _one(
+        "L54",
+        "una entrada junto a una posición abierta",
+        "R5",
+        EXCLUSION,
+        "    IF v_live + v_open > 1 THEN",
+        "    IF v_live > 1 THEN",
+    ),
+    _one(
+        "L55",
+        "una decisión por record_evaluation",
+        "R3",
+        RECORD,
+        "    IF p_request -> 'decision' IS NOT NULL THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "L56",
+        "el efecto caducar_reserva, sin aplicar",
+        "R4",
+        WRITE,
+        "        ELSIF v_item ->> 'kind' = 'caducar_reserva' THEN",
+        "        ELSIF false THEN",
+    ),
+    _one(
+        "L57",
+        "el efecto cancelar_reservas, sin aplicar",
+        "R4",
+        WRITE,
+        "        ELSIF v_item ->> 'kind' = 'cancelar_reservas' THEN",
+        "        ELSIF false THEN",
+    ),
+    _one(
+        "L58",
+        "cancelar una orden que ya salió",
+        "R4",
+        WRITE,
+        "WHERE c.intent_id = r.intent_id",
+        "WHERE false AND c.intent_id = r.intent_id",
+    ),
+    Mutant(
+        "L59",
+        "la reserva del ledger de otra orden",
+        "R3",
+        function=AUTHORIZE,
+        changes=(
+            (
+                "            OR v_event -> 'context' ->> 'order' IS DISTINCT FROM v_reservation::text\n",
+                "",
+            ),
+            (
+                "            OR trading.reserved_cash(p_paper_account, v_reservation::text) <> v_cash\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "L60",
+        "la reserva del ledger por otro importe",
+        "R3",
+        function=AUTHORIZE,
+        changes=(
+            (
+                "            OR (v_event -> 'request' ->> 'amount')::numeric IS DISTINCT FROM v_cash\n",
+                "",
+            ),
+            (
+                "            OR trading.reserved_cash(p_paper_account, v_reservation::text) <> v_cash\n",
+                "",
+            ),
+        ),
+    ),
+    Mutant("L61", "dos entradas vivas", "R5", drop=("risk_reservations_exclusion",)),
+    Mutant(
+        "L62", "una posición junto a una entrada viva", "R5", drop=("paper_positions_exclusion",)
+    ),
+    Mutant("L63", "una decisión junto a un rechazo", "R3", drop=("risk_decisions_una_respuesta",)),
+    Mutant("L64", "un rechazo junto a una decisión", "R3", drop=("intent_refusals_una_respuesta",)),
+    Mutant("L65", "cerrar más de lo abierto", "R7", drop=("close_reservations_pendiente",)),
+    Mutant("L66", "las tablas de las vidas sin su solo inserción", "R10", drop=LIFE_ROW_TRIGGERS),
+    Mutant(
+        "L67",
+        "las tablas de las vidas sin su protección del vaciado",
+        "R10",
+        drop=LIFE_TRUNCATE_TRIGGERS,
+    ),
+)
+GROUPS = {"estado": MUTANTS, "vidas": LIFE_MUTANTS}
+
+
 def _triggers(conn: Any) -> dict[str, tuple[str, str]]:
     rows = conn.execute(
         "SELECT t.tgname, n.nspname || '.' || c.relname, pg_get_triggerdef(t.oid)"
@@ -642,8 +1219,8 @@ def _restore(conn: Any, original: State) -> None:
         raise RuntimeError("la base no ha vuelto a su definición original")
 
 
-def _run(destino: str) -> Run:
-    """pytest on the tests of the layer, against ``destino``, with the plugin of the causes."""
+def _run(destino: str, tests: str = TESTS["estado"]) -> Run:
+    """pytest on the tests of a group, against ``destino``, with the plugin of the causes."""
     handle, name = tempfile.mkstemp(prefix="kbot-causas-", suffix=".jsonl")
     os.close(handle)
     written = Path(name)
@@ -656,7 +1233,7 @@ def _run(destino: str) -> Run:
     )
     try:
         done = subprocess.run(
-            [*PYTEST, "-p", base.PLUGIN, TESTS],
+            [*PYTEST, "-p", base.PLUGIN, tests],
             cwd=REPO,
             capture_output=True,
             text=True,
@@ -705,6 +1282,10 @@ def measure(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--destino", default="", help="the host of the database of the tests")
+    parser.add_argument("--grupo", choices=sorted(GROUPS), default="estado")
+    parser.add_argument(
+        "--parte", type=_part, default=(1, 1), help="i/n: the i-th of n parts of the group"
+    )
     args = parser.parse_args(argv)
     if os.environ.get("KBOT_TEST_DB") != "1":
         print("NO SE MIDE  falta KBOT_TEST_DB=1: no es la base de las pruebas")
@@ -714,7 +1295,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"destino: host={args.destino} base={DATABASE}")
     try:
-        lines = measure(args.destino)
+        i, n = args.parte
+        mutants = GROUPS[args.grupo][i - 1 :: n]
+        lines = measure(args.destino, mutants, partial(_run, tests=TESTS[args.grupo]))
     except (psycopg.Error, RuntimeError) as error:
         print(f"ERROR   {type(error).__name__}: {error}")
         return 2

@@ -1,0 +1,178 @@
+"""The capture of the fees (``02`` §6.11.7 and §7.5.9): its reader and the fee identities.
+
+The capture is a set of official answers kept as they came, by name, with an index that gives
+the SHA-256 of each one. This module reads it from its bytes, without folders, network or clock:
+the calibration (``tools/calibracion/comisiones.py``) and the F5 use the same reader.
+
+**The fee identity of a pair** is everything that decides its fee, exact from its text: in Spot,
+its class, its ``takerFeeCoefficient``, its ``takerCoefficient``, its basic ``takerFeeRate`` and
+the VIP 0 rate of its class; in Futures, its ``takerFeeRate``. Two equal numbers written with
+other zeros are the same identity."""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Final
+
+from kbot.risk.costs import FEE_CLASSES
+
+INDEX: Final = "captura.json"
+VIP_TABLE: Final = "tabla_vip.html"
+TICKERS: Final = "todos_los_tickers.json"
+CONTRACTS: Final = "contratos_futures.json"
+SPOT_PREFIX: Final = "instrumento_spot_"
+HEADER: Final = "Level Spot Class A Maker/Taker Spot Class B Maker/Taker Spot Class C Maker/Taker"
+_PCT = r"(\d+(?:\.\d+)?)%"
+_ROW = re.compile(rf"VIP 0 {_PCT}/{_PCT} {_PCT}/{_PCT} {_PCT}/{_PCT} ")
+
+Archivos = Mapping[str, bytes]
+Par = tuple[str, str]  # (market, symbol)
+
+
+class CapturaNoValida(Exception):
+    """The capture does not give what it is read for: nothing is guessed."""
+
+
+def _text(page: bytes) -> str:
+    text = page.decode("utf-8")
+    text = re.sub(r"<script\b.*?</script>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<style\b.*?</style>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", html.unescape(text))
+
+
+def vip0_taker_rates(page: bytes) -> dict[str, Decimal]:
+    """The VIP 0 taker rate of each Spot class, exact: «0.1%» is 0.001."""
+    text = _text(page)
+    if text.count(HEADER) != 1:
+        raise CapturaNoValida("la tabla VIP no tiene una sola cabecera de las clases de Spot")
+    rows = _ROW.findall(text[text.index(HEADER) :])
+    if len(rows) != 1:
+        raise CapturaNoValida(f"la tabla VIP tiene {len(rows)} filas «VIP 0», no una")
+    takers = rows[0][1::2]
+    return {
+        name: Decimal(f"{value}E-2") for name, value in zip(("A", "B", "C"), takers, strict=True)
+    }
+
+
+@dataclass(frozen=True)
+class Respuesta:
+    archivo: str
+    url: str
+    recibido: datetime
+    sha256: str
+
+
+def index(files: Archivos) -> dict[str, Respuesta]:
+    """The answers of a capture, checked against their SHA-256."""
+    if INDEX not in files:
+        raise CapturaNoValida(f"falta {INDEX}")
+    out = {}
+    for entry in json.loads(files[INDEX].decode("utf-8"))["respuestas"]:
+        name = entry["archivo"]
+        if name not in files or hashlib.sha256(files[name]).hexdigest() != entry["sha256"]:
+            raise CapturaNoValida(f"{name}: no es el archivo capturado")
+        out[name] = Respuesta(
+            name, entry["url"], datetime.fromisoformat(entry["recibido"]), entry["sha256"]
+        )
+    return out
+
+
+def data(files: Archivos, name: str) -> Any:
+    """The ``data`` of one answer of KuCoin, its numbers as ``Decimal`` from their text."""
+    body = json.loads(files[name].decode("utf-8"), parse_float=Decimal)
+    if not isinstance(body, dict) or body.get("code") != "200000":
+        raise CapturaNoValida(f"{name}: no es una respuesta correcta de KuCoin")
+    return body["data"]
+
+
+def decimal(value: object, what: str) -> Decimal:
+    if not isinstance(value, str):
+        raise CapturaNoValida(f"{what}: no es un número en texto: {value!r}")
+    try:
+        number = Decimal(value)
+    except ArithmeticError as error:
+        raise CapturaNoValida(f"{what}: no es un número: {value!r}") from error
+    if not number.is_finite() or number < 0:
+        raise CapturaNoValida(f"{what}: fuera de dominio: {value!r}")
+    return number
+
+
+def _plain(number: Decimal) -> str:
+    """The number in full, without the zeros that do not count and without rounding it."""
+    text = f"{number:f}"
+    return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
+
+
+def _spot_identity(
+    pair: Mapping[str, Any], ticker: Mapping[str, Any], rates: Mapping[str, Decimal]
+) -> str:
+    category = pair.get("feeCategory")
+    if category not in FEE_CLASSES:
+        raise CapturaNoValida(f"clase desconocida: {category!r}")
+    parts = (
+        decimal(pair.get("takerFeeCoefficient"), "takerFeeCoefficient"),
+        decimal(ticker.get("takerCoefficient"), "takerCoefficient"),
+        decimal(ticker.get("takerFeeRate"), "takerFeeRate"),
+        rates[FEE_CLASSES[category]],
+    )
+    return "|".join((category, *map(_plain, parts)))
+
+
+def identidades(files: Archivos) -> dict[Par, str]:
+    """The fee identity of every pair that the capture gives whole.
+
+    A capture that is not the one of its index, or without its table, its tickers or its
+    contracts, gives nothing (``CapturaNoValida``). A pair with a missing, unreadable or repeated
+    field stays out alone: it has no fee, and the rest go on."""
+    try:
+        answers = index(files)
+        if missing := {VIP_TABLE, TICKERS, CONTRACTS} - set(answers):
+            raise CapturaNoValida(f"faltan en la captura: {', '.join(sorted(missing))}")
+        rates = vip0_taker_rates(files[VIP_TABLE])
+        tickers = _by_symbol(data(files, TICKERS)["ticker"])
+        contracts = _by_symbol(data(files, CONTRACTS))
+        pairs = _by_symbol(
+            [
+                pair
+                for name in sorted(answers)
+                if name.startswith(SPOT_PREFIX)
+                for pair in data(files, name)["list"]
+            ]
+        )
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise CapturaNoValida(f"una respuesta sin su forma: {error!r}") from error
+    out: dict[Par, str] = {}
+    for symbol, pair in pairs.items():
+        ticker = tickers.get(symbol)
+        if pair is None or ticker is None:
+            continue
+        try:
+            out[("SPOT", symbol)] = _spot_identity(pair, ticker, rates)
+        except CapturaNoValida:
+            continue
+    for symbol, contract in contracts.items():
+        if contract is None:
+            continue
+        try:
+            rate = decimal(str(contract.get("takerFeeRate")), "takerFeeRate")
+        except CapturaNoValida:
+            continue
+        out[("FUTURES", symbol)] = _plain(rate)
+    return out
+
+
+def _by_symbol(items: list[Mapping[str, Any]]) -> dict[str, Mapping[str, Any] | None]:
+    """Each symbol with its item; ``None`` if it comes twice."""
+    out: dict[str, Mapping[str, Any] | None] = {}
+    for item in items:
+        symbol = item["symbol"]
+        out[symbol] = None if symbol in out else item
+    return out

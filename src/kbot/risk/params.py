@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
@@ -217,26 +218,31 @@ class NotApproved(Exception):
     """The set is not one of the approved versions: nothing is loaded (§6.11.8)."""
 
 
-def load_approved(set_path: Path, approved_path: Path) -> RiskParameters:
-    """The parameter set of ``set_path`` if, and only if, it is approved (§6.11.8).
+@dataclass(frozen=True)
+class Approval:
+    """One version of ``aprobados.json``: the commit of the verdict and, since F5-E5, the
+    fingerprint of the record of its calibration (§6.11.8, §7.5.9)."""
 
-    The file must be exactly the canonical JSON of a valid ``RiskParameters`` (RFC 8785), and
-    its fingerprint must be listed in ``approved_path`` (``config/riesgo/aprobados.json``) for
-    its version, with the commit of the reviewer's verdict. Anything else raises
-    ``NotApproved``: without parameters there are no entries, never a default set.
-    """
-    raw = set_path.read_bytes()
+    commit: str
+    record_sha256: str | None
+
+
+def approved_set(raw: bytes, listing: bytes) -> tuple[RiskParameters, Approval]:
+    """The set whose canonical JSON is ``raw`` and its approval in ``listing``, the content of
+    ``aprobados.json``; anything else raises ``NotApproved`` (§6.11.8)."""
     try:
         params = RiskParameters.model_validate_json(raw)
     except ValueError as error:
-        raise NotApproved(f"{set_path.name}: not a valid parameter set: {error}") from error
+        raise NotApproved(f"not a valid parameter set: {error}") from error
     if canonicalize(params.model_dump()) != raw:
-        raise NotApproved(f"{set_path.name}: not the canonical JSON of its set")
+        raise NotApproved("not the canonical JSON of its set")
     fingerprint = params.fingerprint()
     try:
-        listed = json.loads(approved_path.read_text(encoding="utf-8"))["aprobados"]
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise NotApproved(f"{approved_path.name}: unreadable list of approvals") from error
+        listed = json.loads(listing.decode("utf-8"))["aprobados"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise NotApproved("unreadable list of approvals") from error
+    if not isinstance(listed, list):
+        raise NotApproved("unreadable list of approvals")
     matches = [
         entry
         for entry in listed
@@ -248,7 +254,26 @@ def load_approved(set_path: Path, approved_path: Path) -> RiskParameters:
     ]
     if len(matches) != 1:
         raise NotApproved(
-            f"{set_path.name}: version {params.version} with fingerprint {fingerprint} is not"
-            " approved exactly once"
+            f"version {params.version} with fingerprint {fingerprint} is not approved exactly once"
         )
-    return params
+    record = matches[0].get("huella_registro")
+    return params, Approval(matches[0]["dictamen"], record if isinstance(record, str) else None)
+
+
+def load_approved(set_path: Path, approved_path: Path) -> RiskParameters:
+    """The parameter set of ``set_path`` if, and only if, it is approved (§6.11.8).
+
+    The file must be exactly the canonical JSON of a valid ``RiskParameters`` (RFC 8785), and
+    its fingerprint must be listed in ``approved_path`` (``config/riesgo/aprobados.json``) for
+    its version, with the commit of the reviewer's verdict. Anything else raises
+    ``NotApproved``: without parameters there are no entries, never a default set.
+    """
+    raw = set_path.read_bytes()
+    try:
+        listing = approved_path.read_bytes()
+    except OSError as error:
+        raise NotApproved(f"{approved_path.name}: unreadable list of approvals") from error
+    try:
+        return approved_set(raw, listing)[0]
+    except NotApproved as error:
+        raise NotApproved(f"{set_path.name}: {error}") from error

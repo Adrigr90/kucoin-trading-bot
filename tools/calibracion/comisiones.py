@@ -1,7 +1,8 @@
 """The fee table and the instruments of the capture (``02`` §6.11.7, B29, F4E4-01, -02, -14).
 
 The capture keeps the official answers as they came; this module reads them, without network
-and without the clock, into the exact values of the set:
+and without the clock, into the exact values of the set. The reader of the answers is the one of
+the F5 (``kbot.capa.captura``):
 
 * **The VIP 0 taker rate of the classes A, B and C** from the readable VIP table (S7): the row
   «VIP 0» under the header of the three Spot classes. Anything else, a second row, a missing
@@ -15,93 +16,34 @@ and without the clock, into the exact values of the set:
 
 from __future__ import annotations
 
-import hashlib
-import html
 import json
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
+from kbot.capa import captura
+from kbot.capa.captura import INDEX, CapturaNoValida, Respuesta, decimal, vip0_taker_rates
 from kbot.risk.params import PairFee, SpotFeeTable
 
-INDEX: Final = "captura.json"
 FEE_PAGE: Final = "https://www.kucoin.com/support/48142946141635"
-HEADER: Final = "Level Spot Class A Maker/Taker Spot Class B Maker/Taker Spot Class C Maker/Taker"
-_PCT = r"(\d+(?:\.\d+)?)%"
-_ROW = re.compile(rf"VIP 0 {_PCT}/{_PCT} {_PCT}/{_PCT} {_PCT}/{_PCT} ")
 
 
-class CapturaNoValida(Exception):
-    """The capture does not give what the calibration needs: it stops, nothing is guessed."""
-
-
-def _text(page: bytes) -> str:
-    text = page.decode("utf-8")
-    text = re.sub(r"<script\b.*?</script>", " ", text, flags=re.S | re.I)
-    text = re.sub(r"<style\b.*?</style>", " ", text, flags=re.S | re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    return re.sub(r"\s+", " ", html.unescape(text))
-
-
-def vip0_taker_rates(page: bytes) -> dict[str, Decimal]:
-    """The VIP 0 taker rate of each Spot class, exact: «0.1%» is 0.001."""
-    text = _text(page)
-    if text.count(HEADER) != 1:
-        raise CapturaNoValida("la tabla VIP no tiene una sola cabecera de las clases de Spot")
-    rows = _ROW.findall(text[text.index(HEADER) :])
-    if len(rows) != 1:
-        raise CapturaNoValida(f"la tabla VIP tiene {len(rows)} filas «VIP 0», no una")
-    takers = rows[0][1::2]
-    return {
-        name: Decimal(f"{value}E-2") for name, value in zip(("A", "B", "C"), takers, strict=True)
-    }
-
-
-@dataclass(frozen=True)
-class Respuesta:
-    archivo: str
-    url: str
-    recibido: datetime
-    sha256: str
+def files(folder: Path) -> dict[str, bytes]:
+    """The bytes of the capture kept in ``folder``: its index and the answers it names."""
+    body = (folder / INDEX).read_bytes()
+    names = [entry["archivo"] for entry in json.loads(body)["respuestas"]]
+    return {INDEX: body} | {name: (folder / name).read_bytes() for name in names}
 
 
 def index(folder: Path) -> dict[str, Respuesta]:
     """The answers of a capture, checked against their SHA-256."""
-    entries = json.loads((folder / INDEX).read_text(encoding="utf-8"))
-    out = {}
-    for entry in entries["respuestas"]:
-        path = folder / entry["archivo"]
-        if hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
-            raise CapturaNoValida(f"{entry['archivo']}: no es el archivo capturado")
-        out[entry["archivo"]] = Respuesta(
-            entry["archivo"],
-            entry["url"],
-            datetime.fromisoformat(entry["recibido"]),
-            entry["sha256"],
-        )
-    return out
+    return captura.index(files(folder))
 
 
 def _data(folder: Path, name: str) -> Any:
-    body = json.loads((folder / name).read_text(encoding="utf-8"), parse_float=Decimal)
-    if not isinstance(body, dict) or body.get("code") != "200000":
-        raise CapturaNoValida(f"{name}: no es una respuesta correcta de KuCoin")
-    return body["data"]
-
-
-def _decimal(value: object, what: str) -> Decimal:
-    if not isinstance(value, str):
-        raise CapturaNoValida(f"{what}: no es un número en texto: {value!r}")
-    try:
-        number = Decimal(value)
-    except ArithmeticError as error:
-        raise CapturaNoValida(f"{what}: no es un número: {value!r}") from error
-    if not number.is_finite() or number < 0:
-        raise CapturaNoValida(f"{what}: fuera de dominio: {value!r}")
-    return number
+    return captura.data({name: (folder / name).read_bytes()}, name)
 
 
 def spot_fee_table(folder: Path, symbols: list[str]) -> SpotFeeTable:
@@ -122,8 +64,8 @@ def spot_fee_table(folder: Path, symbols: list[str]) -> SpotFeeTable:
             if symbol in listed:
                 raise CapturaNoValida(f"«Get All Tickers» repite {symbol}")
             listed[symbol] = PairFee(
-                taker_fee_rate=_decimal(ticker.get("takerFeeRate"), f"{symbol} takerFeeRate"),
-                taker_coefficient=_decimal(
+                taker_fee_rate=decimal(ticker.get("takerFeeRate"), f"{symbol} takerFeeRate"),
+                taker_coefficient=decimal(
                     ticker.get("takerCoefficient"), f"{symbol} takerCoefficient"
                 ),
             )
@@ -161,11 +103,11 @@ def instruments(folder: Path) -> list[Instrumento]:
                         "FUTURES",
                         contract["symbol"],
                         answer.recibido,
-                        _decimal(str(contract["multiplier"]), f"{contract['symbol']} multiplier"),
+                        decimal(str(contract["multiplier"]), f"{contract['symbol']} multiplier"),
                         first_open=None
                         if opened is None
                         else datetime.fromtimestamp(int(opened) / 1000, UTC),
-                        taker_fee_rate=_decimal(
+                        taker_fee_rate=decimal(
                             str(contract["takerFeeRate"]), f"{contract['symbol']} takerFeeRate"
                         ),
                     )
@@ -180,7 +122,7 @@ def instruments(folder: Path) -> list[Instrumento]:
                         answer.recibido,
                         Decimal(1),
                         fee_category=pair.get("feeCategory"),
-                        taker_fee_coefficient=_decimal(
+                        taker_fee_coefficient=decimal(
                             pair.get("takerFeeCoefficient"), f"{pair['symbol']} takerFeeCoefficient"
                         ),
                     )

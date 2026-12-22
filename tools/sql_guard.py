@@ -326,6 +326,19 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
         )
         for name in grant_policy.LEDGER_GROUP_PARTS
     },
+    # F5-E5a (02 §7.5.6 and §7.5.7): what a transaction must leave true at its commit.
+    **{
+        ("trading", table, f"{table}_{suffix}"): TriggerSpec(
+            function, AFTER, INSERT, row=True, deferred=True
+        )
+        for table, suffix, function in (
+            ("risk_reservations", "exclusion", grant_policy.CHECK_EXCLUSION),
+            ("paper_positions", "exclusion", grant_policy.CHECK_EXCLUSION),
+            ("risk_decisions", "una_respuesta", grant_policy.CHECK_ONE_ANSWER),
+            ("intent_refusals", "una_respuesta", grant_policy.CHECK_ONE_ANSWER),
+            ("close_reservations", "pendiente", grant_policy.CHECK_PENDING_CLOSE),
+        )
+    },
 }
 # Column types of the regprocedure signature, as PostgreSQL writes them.
 SIGNATURE_TYPES = {

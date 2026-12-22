@@ -284,11 +284,34 @@ RISK_TABLES = (
     "trading.owner_action_results",
     "trading.parameter_sets",
     "trading.parameter_captures",
+    # part 2: intents, decisions, reservations, consumption and ends; and what part 3 writes
+    "trading.intents",
+    "trading.intent_refusals",
+    "trading.risk_decisions",
+    "trading.risk_reservations",
+    "trading.paper_positions",
+    "trading.position_states",
+    "trading.consumptions",
+    "trading.position_stops",
+    "trading.sim_orders",
+    "trading.close_reservations",
+    "trading.lots",
+    "trading.close_reservation_moves",
+    "trading.reservation_ends",
 )
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
 RECORD_EVALUATION = "trading.record_evaluation(bigint,jsonb)"
 SET_HALT = "ops.set_halt(bigint,text,boolean,text)"
+REGISTER_INTENT = "trading.register_intent(bigint,jsonb)"
+FIND_INTENT = "trading.find_intent(bigint,text,text,text)"
+REFUSE_INTENT = "trading.refuse_intent(bigint,text,text)"
+AUTHORIZE = "trading.authorize(bigint,jsonb)"
+CONSUME = "trading.consume(bigint,text,bigint)"
+EXPIRE_RESERVATION = "trading.expire_reservation(bigint,uuid)"
+CHECK_EXCLUSION = "trading.check_exclusion()"
+CHECK_ONE_ANSWER = "trading.check_one_answer()"
+CHECK_PENDING_CLOSE = "trading.check_pending_close()"
 RISK_OWNED = (
     LOCK_ACCOUNT,
     "trading.assert_lock(bigint,text[])",
@@ -304,6 +327,23 @@ RISK_OWNED = (
     "ops.claim_events(text,text,integer)",
     "ops.finish_event(uuid,integer,text,text)",
     "ops.resolve_event(uuid,text)",
+    "trading.is_dust(numeric,numeric,numeric,numeric,numeric)",
+    "trading.last_bid(text,bigint,timestamp with time zone)",
+    "trading.open_quantity(bigint,text)",
+    "trading.pending_close(uuid)",
+    "trading.reserved_cash(bigint,text)",
+    "trading.intent_state(text)",
+    "trading.intent_view(text)",
+    "trading.release_reservation(bigint,uuid,text,text)",
+    EXPIRE_RESERVATION,
+    REGISTER_INTENT,
+    FIND_INTENT,
+    REFUSE_INTENT,
+    AUTHORIZE,
+    CONSUME,
+    CHECK_EXCLUSION,
+    CHECK_ONE_ANSWER,
+    CHECK_PENDING_CLOSE,
 )
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *RISK_OWNED)
 FUNCTION_OWNED |= {name: "migrations/versions/0009_riesgo.sql" for name in RISK_OWNED}
@@ -315,10 +355,26 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in RISK_TABLES),
         *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in RISK_TABLES),
         Grant(roles.FUNCTION_OWNER, "update", COLUMN, EVENT_LOCK_COLUMN),
+        # what a consumption reads of the market (§7.5.9)
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.instruments"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_batches"),
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
     }
 )
-RISK_EXECUTABLE = frozenset({LOCK_ACCOUNT, ACCOUNT_IS_NEW, RECORD_EVALUATION, SET_HALT})
+RISK_EXECUTABLE = frozenset(
+    {
+        LOCK_ACCOUNT,
+        ACCOUNT_IS_NEW,
+        RECORD_EVALUATION,
+        SET_HALT,
+        REGISTER_INTENT,
+        FIND_INTENT,
+        REFUSE_INTENT,
+        AUTHORIZE,
+        EXPIRE_RESERVATION,
+    }
+)
+BROKER_EXECUTABLE = frozenset({LOCK_ACCOUNT, REGISTER_INTENT, CONSUME, EXPIRE_RESERVATION})
 WATCHDOG_EXECUTABLE = frozenset({LOCK_ACCOUNT, SET_HALT})
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
@@ -345,6 +401,7 @@ EXECUTABLE = {
     roles.BACKUP: BACKUP_EXECUTABLE,
     "kbot_risk": RISK_EXECUTABLE,
     "kbot_watchdog": WATCHDOG_EXECUTABLE,
+    "kbot_broker": BROKER_EXECUTABLE,
 }
 # Phase 3, stage F3-E5b (02 §12.6.3; F3-A10): svc-strategy reads the recorded candles, the
 # instruments, the universe and the approved versions, and inserts signals. Nothing else.
@@ -372,6 +429,8 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         ),
         *(Grant("kbot_risk", "execute", FUNCTION, name) for name in RISK_EXECUTABLE),
         *(Grant("kbot_watchdog", "execute", FUNCTION, name) for name in WATCHDOG_EXECUTABLE),
+        Grant("kbot_broker", "usage", SCHEMA, "trading"),
+        *(Grant("kbot_broker", "execute", FUNCTION, name) for name in BROKER_EXECUTABLE),
         # svc-ingest records market data: SELECT and INSERT only, never UPDATE or DELETE.
         Grant("kbot_ingest", "usage", SCHEMA, "market"),
         *(Grant("kbot_ingest", "select", TABLE, table) for table in MARKET_TABLES),

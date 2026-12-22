@@ -740,8 +740,8 @@ def test_a_liquidation_is_born_with_its_lot(desk: Desk) -> None:
     check("R7", desk.ends(position) == [(3, "liberada", 0)], f"{desk.ends(position)}")
 
 
-def test_the_dust_of_spot(desk: Desk) -> None:
-    symbol = spot_symbol()
+def dust_of(desk: Desk, symbol: str) -> tuple[str, Callable[[Events], tuple[dict[str, Any], Book]]]:
+    """A Spot position that cannot be sold, with its order of dust: its lot, by its events."""
     spot_metadata(desk, symbol, "0.01", "0.01", "400")
     position = desk.position(symbol)
     intent = desk.close(position, "3", "polvo")
@@ -762,9 +762,20 @@ def test_the_dust_of_spot(desk: Desk) -> None:
             order, f"libro:{book[1]}", "propia", max(acts, book[0]), events, position, book=book
         )
 
-    def dust(known: datetime, key: str) -> list[Event]:
+    return position, lot
+
+
+def as_dust(position: str, symbol: str) -> Events:
+    def events(known: datetime, key: str) -> list[Event]:
         return [CierrePolvo(known, f"{key}:1", position, symbol[:-5], D("100.4"))]
 
+    return events
+
+
+def test_the_dust_of_spot(desk: Desk) -> None:
+    symbol = spot_symbol()
+    position, lot = dust_of(desk, symbol)
+    dust = as_dust(position, symbol)
     deny(desk, lot(desk.sold(position, 3))[0], "a sale of the dust", "only books its")
     # what can be sold at its instant is not dust
     spot_metadata(desk, symbol, "0.01", "0.01", "300")

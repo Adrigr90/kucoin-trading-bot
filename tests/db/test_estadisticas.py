@@ -81,6 +81,35 @@ def test_a_locked_table_fails_alone_and_the_rest_goes_on(
     assert "market.candles" in fresh and partitioned not in fresh
 
 
+def test_a_table_dropped_after_the_list_fails_alone_and_the_rest_goes_on(
+    admin: psycopg.Connection, partitioned: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E4D-06: UndefinedTable is not an OperationalError."""
+    listed = estadisticas.tables(admin)
+    gone = (SCHEMA, "ya_no_esta", None, listed[0][3])
+    monkeypatch.setattr(estadisticas, "tables", lambda _: [gone, *listed])
+    failures = estadisticas.refresh(admin)
+    monkeypatch.undo()
+    assert [f.split(":")[0] for f in failures] == [f"{SCHEMA}.ya_no_esta"]
+    assert all(last is not None for _, _, last, _ in estadisticas.tables(admin))
+
+
+def test_a_lost_connection_stops_the_pass(
+    connect: Connect, admin: psycopg.Connection, partitioned: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with connect("postgres") as conn:
+        listed = estadisticas.tables(conn)
+
+        def tables(_: psycopg.Connection) -> list[tuple[str, str, object, object]]:
+            admin.execute("SELECT pg_terminate_backend(%s, 5000)", (conn.info.backend_pid,))
+            return list(listed)
+
+        monkeypatch.setattr(estadisticas, "tables", tables)
+        with pytest.raises(psycopg.Error):
+            estadisticas.refresh(conn)
+        assert conn.closed
+
+
 def test_refresh_needs_autocommit(connect: Connect) -> None:
     with (
         connect("postgres", autocommit=False) as conn,

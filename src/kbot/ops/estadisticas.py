@@ -55,7 +55,7 @@ def refresh(conn: psycopg.Connection) -> list[str]:
         started = time.monotonic()
         try:
             conn.execute(sql.SQL("ANALYZE ONLY {}").format(sql.Identifier(schema, table)))
-        except psycopg.OperationalError as error:  # a lock or a statement timeout
+        except psycopg.Error as error:  # of this table, also one dropped since the list (E4D-06)
             if conn.closed:
                 raise
             failures.append(f"{schema}.{table}: {str(error).strip()}")

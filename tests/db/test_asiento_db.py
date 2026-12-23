@@ -454,7 +454,7 @@ def test_an_entry_without_execution_gives_all_back(desk: Desk) -> None:
         return [Liberacion(known, f"{key}:1", reservation, position, D("300.3"), True)]
 
     built = desk.lot(order, "entrada", "propia", acts, events, position)
-    desk.settle(built)
+    desk.settle(built, rule="R5")  # the lot is only the end of the reservation
     end = one(
         desk.conn,
         "SELECT outcome, cause, event_id FROM trading.reservation_ends WHERE reservation_id = %s",
@@ -1449,7 +1449,8 @@ def test_the_services_settle_with_their_own_roles(
         )
 
 
-def test_every_table_of_the_settlement_is_insert_only(desk: Desk) -> None:
+def settled_life(desk: Desk) -> None:
+    """A life from its entry to its release, that leaves a row in every table."""
     conn, symbol = desk.conn, future_symbol()
     future_metadata(desk, symbol)
     built, reservation, position = desk.entered(symbol)
@@ -1482,6 +1483,11 @@ def test_every_table_of_the_settlement_is_insert_only(desk: Desk) -> None:
         "pairs": [{"market": "SPOT", "symbol": "BTC-USDT", "identity": "0.001|1"}],
     }
     call(conn, FEES, Jsonb(fees))
+
+
+def test_every_table_of_the_settlement_is_insert_only(desk: Desk) -> None:
+    conn = desk.conn
+    accepted("R7", "a whole life", lambda: settled_life(desk))
     for table in (*BOOKING_TABLES, "trading.fee_observations", "trading.fee_observation_pairs"):
         column = "source" if "fee_" in table else "paper_account_id"
         value: Any = "trade_fees" if "fee_" in table else desk.paper

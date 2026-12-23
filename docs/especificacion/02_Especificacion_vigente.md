@@ -4689,9 +4689,10 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - **«Sin cota» (F5E5-04) va dicho en la evidencia,** con el campo `sin_cota` de cada revisión. Una vida se libera solo si la última revisión está clasificada, no falla y dice `sin_cota: false`. Una evidencia sin el campo no libera nada.
 - **Un objetivo nace solo con el lote de su entrada.** Una evaluación del puente que traiga uno nuevo se rechaza.
 - **Las comprobaciones al confirmar** son cuatro más: una posición nace con stop y con estado; una posición cerrada no deja cierres vivos; nada se consume después de su fin; una vida liberada no deja nada vivo.
+- **La parada `parametros` deja su alerta crítica** (§7.5.9), con la clave `parada:<seq>`, en la transacción que la pone. La escribe `ops.set_halt`, porque ningún servicio puede escribir eventos por su cuenta. La parte 1 no la dejaba: es otro hallazgo propio, al preparar la F5-E5b.
 - **Las lecturas de los servicios:** `kbot_risk` y `kbot_broker` leen el ledger, los resultados, las vidas, el alimento, los instrumentos, los tramos de riesgo, las velas y las tasas de funding. Solo `kbot_risk` lee los estados del riesgo y los eventos.
 
-**Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento. **Los mutantes:** 79, en cuatro trabajos de la CI.
+**Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento. **Los mutantes:** 79, en cuatro trabajos de la CI, y uno más en el grupo de la parte 1 (la parada sin su alerta).
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 

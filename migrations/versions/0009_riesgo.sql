@@ -1480,6 +1480,8 @@ AS $$
 DECLARE
     v_at timestamptz;
     v_last bool;
+    v_seq int8;
+    v_alert uuid;
 BEGIN
     -- §7.5.9: who raises and who clears each one
     v_at := trading.assert_lock(p_paper_account, CASE
@@ -1504,6 +1506,19 @@ BEGIN
         CASE WHEN p_kind = 'parametros' THEN 'cuenta' ELSE 'entradas' END, p_cause,
         session_user::text, v_at
     );
+    -- §7.5.9: without its parameters nobody evaluates the account, and the owner has to know
+    IF p_kind = 'parametros' AND p_raised THEN
+        SELECT max(f.seq) INTO v_seq
+        FROM ops.halt_flags f
+        WHERE f.paper_account_id = p_paper_account AND f.kind = p_kind;
+        v_alert := ops.emit_event(
+            p_paper_account, NULL, NULL, 'alerta', 'alertas', 'parada:' || v_seq,
+            'parada:' || v_seq, NULL,
+            '{"causa":' || to_json(p_cause)::text
+                || ',"gravedad":"critica","parada":"parametros"}',
+            false
+        );
+    END IF;
     RETURN true;
 END
 $$;

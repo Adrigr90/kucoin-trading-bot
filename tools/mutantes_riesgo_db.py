@@ -806,6 +806,14 @@ MUTANTS = (
         "    IF current_setting('transaction_isolation') <> 'read committed' THEN",
         "    IF false THEN",
     ),
+    _one(
+        "K72",
+        "la cuenta sin parámetros que no avisa",
+        "R13",
+        WRITE_HALT,
+        "    IF p_kind = 'parametros' AND p_raised THEN",
+        "    IF false THEN",
+    ),
 )
 
 

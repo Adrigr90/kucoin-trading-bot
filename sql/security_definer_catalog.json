@@ -317,7 +317,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "be76db6aca84ffe2b853de4b0c00abf275b6757007067bf79a4f400f5eb02caf"
+    "body_sha256": "6bbdc10896a07bca47ac52e5ab67a5ba957e95f60b7032c262c2254ed41ccec7"
   },
   {
     "signature": "trading.account_is_new(bigint)",

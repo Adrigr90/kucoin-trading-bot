@@ -755,6 +755,28 @@ def test_a_halt_already_raised_is_not_raised_again(admin: psycopg.Connection) ->
     )
 
 
+def test_an_account_without_parameters_leaves_its_alert(admin: psycopg.Connection) -> None:
+    """§7.5.9: raising the halt writes its critical alert, once, in the same transaction."""
+    paper = opened(admin)
+
+    def alerts() -> list[tuple[Any, ...]]:
+        return admin.execute(
+            "SELECT e.kind, e.consumer, e.payload::jsonb ->> 'gravedad',"
+            " e.payload::jsonb ->> 'parada', e.payload::jsonb ->> 'causa',"
+            " e.dedupe_key = 'parada:' || f.seq"
+            " FROM ops.events e JOIN ops.halt_flags f ON e.dedupe_key = 'parada:' || f.seq"
+            " WHERE e.paper_account_id = %s ORDER BY e.seq",
+            (paper,),
+        ).fetchall()
+
+    one = ("alerta", "alertas", "critica", "parametros", "prueba", True)
+    for raised, expected in ((True, 1), (True, 1), (False, 1), (True, 2)):
+        halt(admin, paper, "riesgo", "parametros", raised)
+        check("R13", alerts() == [one] * expected, f"raised={raised}: {alerts()}")
+    halt(admin, paper, "watchdog", "watchdog", True)
+    check("R13", len(alerts()) == 2, "the halt of the watchdog leaves the alert of another")
+
+
 # R8: the lock -----------------------------------------------------------------------------
 
 

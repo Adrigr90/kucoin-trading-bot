@@ -7,8 +7,9 @@
 #   sudo bash /opt/kbot/deploy/install/08_operacion.sh
 #
 # It is idempotent. It installs the units of the consumption (every 5 minutes, a dynamic user,
-# no network) and of Oracle's metrics (every day, as kbot_upload), takes one sample and one
-# reading, and shows both. It changes neither the metadata guard nor the database.
+# no network), of Oracle's metrics (every day, as kbot_upload) and of the statistics of the
+# partitioned tables (every day, as postgres). It takes one sample and one reading, refreshes
+# the statistics once, and shows the three. It changes neither the metadata guard nor any data.
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
@@ -19,7 +20,8 @@ repo=/opt/kbot
 python="$repo/.venv/bin/python"
 # From the clone, which every user here can read, as in 03_postgresql.sh and 04_verificar.sh.
 cd "$repo"
-units=(kbot-consumo.service kbot-consumo.timer kbot-metricas.service kbot-metricas.timer)
+units=(kbot-consumo.service kbot-consumo.timer kbot-metricas.service kbot-metricas.timer
+  kbot-estadisticas.service kbot-estadisticas.timer)
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -35,6 +37,10 @@ systemctl start kbot-consumo.service
 "$python" -m kbot.ops.consumo --dir /var/log/kbot comprobar
 ls -l /var/log/kbot/
 
+step "the statistics of the partitioned tables"
+systemctl start kbot-estadisticas.service
+sudo -u postgres "$python" -m kbot.ops.estadisticas comprobar
+
 step "one reading of Oracle's metrics (it needs the statement of the policy)"
 read_ok=0
 since="$(date +%s)"
@@ -48,7 +54,7 @@ fi
 "$python" -m kbot.ops.metricas --dir /var/lib/kbot-metricas comprobar || true
 
 step "the timers"
-systemctl enable --now kbot-consumo.timer kbot-metricas.timer
-systemctl list-timers kbot-consumo.timer kbot-metricas.timer --no-pager
+systemctl enable --now kbot-consumo.timer kbot-metricas.timer kbot-estadisticas.timer
+systemctl list-timers kbot-consumo.timer kbot-metricas.timer kbot-estadisticas.timer --no-pager
 
 step "done: the measures of E4d run on their own; the latency is measured by hand"

@@ -323,6 +323,15 @@ class Layer:
 
         return bool(accepted("R4", "an expiry", run))
 
+    def refuse(self, intent: dict[str, Any], reason: str) -> Any:
+        """The layer refuses the intent for a reason that has to be the right one."""
+
+        def run() -> Any:
+            with locked(self.conn, self.paper):
+                return call(self.conn, REFUSE, self.paper, intent["intent_id"], reason)
+
+        return accepted("R3", f"the refusal for {reason}", run)
+
     # what is written
 
     def reservation(self, intent: dict[str, Any]) -> tuple[str, str]:
@@ -721,12 +730,7 @@ def test_an_intent_has_one_answer(layer: Layer) -> None:
     other = layer.entry("ETHUSDTM")
     layer.register(other)
     layer.cover(other, kind="imposible")
-
-    def refuse() -> None:
-        with locked(layer.conn, layer.paper):
-            call(layer.conn, REFUSE, layer.paper, other["intent_id"], "cobertura_imposible")
-
-    accepted("R3", "the refusal of an impossible coverage", refuse)
+    layer.refuse(other, "cobertura_imposible")
     evaluation = layer.risk.evaluate()["evaluation_id"]
 
     def decide() -> None:
@@ -1416,8 +1420,7 @@ def test_every_table_of_the_lives_is_insert_only(layer: Layer) -> None:
     late = layer.entry("ETHUSDTM")
     layer.register(late)
     layer.cover(late, kind="imposible")
-    with locked(conn, layer.paper):
-        call(conn, REFUSE, layer.paper, late["intent_id"], "cobertura_imposible")
+    layer.refuse(late, "cobertura_imposible")
     for table in LIFE_TABLES:
         present = call(
             conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", layer.paper

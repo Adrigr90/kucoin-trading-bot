@@ -1094,12 +1094,12 @@ def test_a_life_is_released_with_its_result(desk: Desk) -> None:
     check("R11", call(desk.conn, held, reservation) == 1, "its hold is open")
     low = one(
         desk.conn,
-        "SELECT i.symbol, i.active FROM trading.life_releases l"
+        "SELECT i.symbol, i.kind FROM trading.life_releases l"
         " JOIN market.feed_interest i ON i.interest_id = l.interest_low"
         " WHERE l.reservation_id = %s",
         reservation,
     )
-    check("R11", low == (symbol, False), f"its interest: {low}")
+    check("R11", low == (symbol, "baja"), f"its interest: {low}")
     before = rows(desk)
     again = accepted("R11", "a second release", lambda: desk.send(RELEASE, reservation))
     check("R11", again is False and rows(desk) == before, "it is released twice")

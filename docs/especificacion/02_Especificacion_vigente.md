@@ -4679,7 +4679,8 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - **Los sucesos de un lote los fija su orden:** clase, lugar, clave, instante conocido, posición y reserva. La base los asienta con `ledger.post_event`, y el estado que manda el simulador tiene que ser el que deja el ledger.
 - **En Futures, el estado lleva también algo que no es un saldo:** el nocional de lo que queda abierto, $K^F_{ab}$ (§5.5.1), que es a la vez su valor de apertura, $X\bar P$ (§6.3). La base comprueba los dos:
   - en una entrada, es el de sus eventos; en un cierre, su parte del nocional anterior; al cerrar del todo, 0. Se admite un cuanto de $10^{-18}$ por evento, el redondeo de cada cierre parcial;
-  - un estado sin ellos se rechaza. Es un hallazgo propio al leer la foto de la F5-E5b contra PostgreSQL: antes se guardaba, y la F4 no habría podido evaluar la cuenta.
+  - un estado sin ellos se rechaza. Es un hallazgo propio al leer la foto de la F5-E5b contra PostgreSQL: antes se guardaba, y la F4 no habría podido evaluar la cuenta;
+  - por lo mismo, una posición de Futures no nace sin la tabla de sus tramos, con su identificador y al menos un tramo.
 - **Un stop o una salida sin nada negociable asientan también `cierre_polvo`,** no solo la orden de clase `polvo`: es lo que ya hace el simulador. La base comprueba que es polvo con los metadatos y el bid de ese instante.
 - **La hora de la orden de un stop** ($t_d$) es la de la transacción que registra su cruce, y su $\lambda$ viene en la solicitud. La del objetivo cuenta desde que se conoce el lote de la entrada.
 - **La confirmación $c$ y la $\lambda$ vienen en la solicitud y se guardan:** son de los tiempos del simulador (D26).
@@ -4690,7 +4691,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - **Las comprobaciones al confirmar** son cuatro más: una posición nace con stop y con estado; una posición cerrada no deja cierres vivos; nada se consume después de su fin; una vida liberada no deja nada vivo.
 - **Las lecturas de los servicios:** `kbot_risk` y `kbot_broker` leen el ledger, los resultados, las vidas, el alimento, los instrumentos, los tramos de riesgo, las velas y las tasas de funding. Solo `kbot_risk` lee los estados del riesgo y los eventos.
 
-**Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento. **Los mutantes:** 77, en cuatro trabajos de la CI.
+**Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento. **Los mutantes:** 79, en cuatro trabajos de la CI.
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 

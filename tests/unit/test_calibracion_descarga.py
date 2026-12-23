@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -103,6 +104,11 @@ UNREADABLE: dict[str, Callable[[], bytes]] = {
     "una fila corta": lambda: packed([trade(0), f"9,{OPENING},100.5,3"]),
     "una hora que no lo es": lambda: packed([f"1,{OPENING}.5,100.5,3,buy"]),
     "sin hora": lambda: packed(["1,,100.5,3,buy"]),
+    "sin identificador": lambda: packed([f",{OPENING},100.5,3,buy"]),
+    "una sin identificador entre otras": lambda: packed(
+        [trade(0), f",{OPENING + 1},100,1,BUY", trade(2)]
+    ),
+    "un identificador en blanco": lambda: packed([trade(0), f"  ,{OPENING + 1},100,1,buy"]),
     "sin precio": lambda: packed([trade(0), trade(1, price="")]),
     "un precio que no lo es": lambda: packed([trade(0), trade(1, price="x")]),
     "un precio de 0": lambda: packed([trade(0), trade(1, price="0")]),
@@ -241,27 +247,60 @@ def test_the_download_is_one_file_that_reads_whole(tmp_path: Path) -> None:
     assert set(kucoin.asked.values()) == {1}
 
 
+def test_every_outcome_of_a_file_is_written_and_read(tmp_path: Path) -> None:
+    """The size and the sums that it leaves are those the reader asks for (F4E4-28)."""
+    good, alien = packed([trade(0)]), packed([trade(-1)])
+    files: list[tuple[bytes | None, str | None, str | None]] = [
+        (good, "", None),
+        (packed([]), "", None),  # a day without a single trade
+        (None, None, "sin_archivo"),
+        (good, None, "sin_suma"),
+        (b"", None, "sin_suma"),
+        (good, "0" * 32, "suma_distinta"),
+        (b"", "0" * 32, "suma_distinta"),
+        (packed([f",{OPENING},100.5,3,buy"]), "", "fila_ilegible"),
+        (b"", "", "fila_ilegible"),
+        (alien, "", "de_otro_dia"),
+    ]
+    days = [DAY + timedelta(days=n) for n in range(len(files))]
+    kucoin = KuCoin()
+    for day, (body, sum_, _) in zip(days, files, strict=True):
+        moved = body
+        if body in (good, alien) and body is not None:  # its trade, in the day of its file
+            shift = (day - DAY).days * 86_400_000
+            moved = packed([trade(shift if body == good else shift - 1)])
+        if moved is not None:
+            kucoin.put("SOLUSDTM", day, moved, sum_)
+    out = run(kucoin, tmp_path / "cinta.json", aperturas={"SOLUSDTM": None}, dias=lambda _: days)
+    found = cinta.leer(out).dias["SOLUSDTM"]
+    assert [found[day].causa for day in days] == [causa for _, _, causa in files]
+
+
 def test_the_same_files_give_the_same_bytes(tmp_path: Path) -> None:
     first, again = (run(world(), tmp_path / f"{n}.json") for n in range(2))
     assert first.read_bytes() == again.read_bytes()
 
 
 def test_it_goes_on_where_it_stopped(tmp_path: Path) -> None:
-    out = tmp_path / "cinta.json"
+    out, notes = tmp_path / "cinta.json", tmp_path / "cinta.parcial.jsonl"
     kucoin = world()
     broken = cinta.direccion("XBTUSDTM", DAYS[1])
 
     def without(url: str) -> bytes | None:
-        if url == broken:
-            raise SinRed(url)
-        return kucoin(url)
+        if url != broken:
+            return kucoin(url)
+        until = time.monotonic() + 10  # the last one to fail: the other three are noted by then
+        while time.monotonic() < until and len(notes.read_text("utf-8").splitlines()) < 4:
+            time.sleep(0.01)
+        raise SinRed(url)
 
     with pytest.raises(SinRed):  # that KuCoin does not answer is not that there is no file
         run(without, out)
-    notes = tmp_path / "cinta.parcial.jsonl"
-    assert not out.exists() and notes.exists()
+    assert not out.exists()
     noted = [tuple(json.loads(line)[:2]) for line in notes.read_text("utf-8").splitlines()[1:]]
-    assert ("XBTUSDTM", DAYS[1].isoformat()) not in noted
+    others = [(contract, day.isoformat()) for contract in CONTRACTS for day in DAYS]
+    others.remove(("XBTUSDTM", DAYS[1].isoformat()))
+    assert sorted(noted) == sorted(others)
     before = kucoin.asked.copy()
     run(kucoin, out)
     for contract, day in noted:  # what was noted is not asked for again

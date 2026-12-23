@@ -93,23 +93,40 @@ class Cinta:
     dias: Mapping[str, Mapping[date, Dia]]
 
 
+def _con_su_archivo(entry: Mapping[str, Any]) -> bool:
+    """Whether the size and the two sums are those that the download leaves with that outcome
+    (F4E4-28). Without a file, none. With one, its size, its own sum, and the published one:
+    missing, another or the same. Only a file that did not read may be empty."""
+    size, own, published = entry["bytes"], entry["md5"], entry["md5_publicado"]
+    causa = entry["causa"]
+    if causa == "sin_archivo":
+        return size is None and own is None and published is None
+    least = 1 if causa in (None, "de_otro_dia") else 0
+    if type(size) is not int or size < least or own is None:
+        return False
+    if causa == "sin_suma":
+        return published is None
+    if causa == "suma_distinta":
+        return published is not None and published != own
+    return bool(published == own)
+
+
 def _dia(contrato: str, dia: date, entry: Any) -> Dia:
     where = f"{contrato} {dia.isoformat()}"
     if not isinstance(entry, dict) or set(entry) != _DIA:
         raise CintaNoValida(f"{where}: sin sus campos")
     if entry["url"] != direccion(contrato, dia):
         raise CintaNoValida(f"{where}: es de otra dirección: {entry['url']}")
-    published, own, causa = entry["md5_publicado"], entry["md5"], entry["causa"]
-    for digest in (published, own):
+    causa, text, trades = entry["causa"], entry["mapa"], entry["operaciones"]
+    for digest in (entry["md5_publicado"], entry["md5"]):
         if digest is not None and not (isinstance(digest, str) and MD5.fullmatch(digest)):
             raise CintaNoValida(f"{where}: no es una suma MD5: {digest!r}")
+    if causa is not None and (causa not in CAUSAS or text is not None or trades is not None):
+        raise CintaNoValida(f"{where}: una causa desconocida, o con su mapa: {causa!r}")
+    if not _con_su_archivo(entry):
+        raise CintaNoValida(f"{where}: un tamaño o unas sumas que no son de {causa or 'un mapa'}")
     if causa is not None:
-        if causa not in CAUSAS or entry["mapa"] is not None or entry["operaciones"] is not None:
-            raise CintaNoValida(f"{where}: una causa desconocida, o con su mapa: {causa!r}")
         return Dia(None, causa)
-    text, trades = entry["mapa"], entry["operaciones"]
-    if own is None or own != published:
-        raise CintaNoValida(f"{where}: un mapa cuya suma no es la publicada")
     if not isinstance(text, str) or not _MAPA.fullmatch(text) or type(trades) is not int:
         raise CintaNoValida(f"{where}: un mapa sin su forma")
     found = marcas(text)

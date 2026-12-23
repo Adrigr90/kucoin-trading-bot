@@ -491,6 +491,7 @@ TAPE = (
 )
 
 REFUSED = "test_a_summary_that_does_not_say_what_it_should_is_refused"
+FILE = "test_the_size_and_the_sums_are_those_of_the_outcome"
 SUMMARY = (
     _one(
         CINTA,
@@ -569,8 +570,8 @@ SUMMARY = (
         CINTA,
         "R11 un mapa cuya suma no es la publicada",
         REFUSED,
-        "    if own is None or own != published:\n",
-        "    if False:\n",
+        "    return bool(published == own)\n",
+        "    return True\n",
     ),
     _one(
         CINTA,
@@ -583,22 +584,71 @@ SUMMARY = (
         CINTA,
         "R13 una causa desconocida",
         REFUSED,
-        "        if causa not in CAUSAS or entry",
-        "        if entry",
+        "(causa not in CAUSAS or text is not None or",
+        "(text is not None or",
     ),
     _one(
         CINTA,
         "R14 una causa con su mapa",
         REFUSED,
-        'causa not in CAUSAS or entry["mapa"] is not None or',
+        "causa not in CAUSAS or text is not None or",
         "causa not in CAUSAS or",
     ),
     _one(
         CINTA,
         "R15 una causa con sus operaciones",
         REFUSED,
-        ' or entry["operaciones"] is not None:\n',
-        ":\n",
+        " or trades is not None):\n",
+        "):\n",
+    ),
+    _one(
+        CINTA,
+        "R16 el tamaño del archivo no se mira",
+        FILE,
+        "    if type(size) is not int or size < least or own is None:\n",
+        "    if own is None:\n",
+    ),
+    _one(
+        CINTA,
+        "R17 un tamaño que es un sí o un no",
+        FILE,
+        "    if type(size) is not int or size",
+        "    if not isinstance(size, int) or size",
+    ),
+    _one(
+        CINTA,
+        "R18 un día leído de un archivo vacío",
+        FILE,
+        '    least = 1 if causa in (None, "de_otro_dia") else 0\n',
+        "    least = 0\n",
+    ),
+    _one(
+        CINTA,
+        "R19 un archivo vacío que no se pudo leer se rechaza",
+        FILE,
+        '    least = 1 if causa in (None, "de_otro_dia") else 0\n',
+        "    least = 1\n",
+    ),
+    _one(
+        CINTA,
+        "R20 un día sin archivo con su tamaño",
+        FILE,
+        "        return size is None and own is None and published is None\n",
+        "        return own is None and published is None\n",
+    ),
+    _one(
+        CINTA,
+        "R21 sin suma publicada, con ella",
+        FILE,
+        "        return published is None\n",
+        "        return True\n",
+    ),
+    _one(
+        CINTA,
+        "R22 dos sumas distintas que son la misma",
+        FILE,
+        "        return published is not None and published != own\n",
+        "        return published is not None\n",
     ),
 )
 
@@ -659,8 +709,8 @@ DOWNLOAD = (
         DESCARGA,
         "V08 el lado no se mira",
         UNREADABLE,
-        "for good in (sides, *numbers)):",
-        "for good in numbers):",
+        "for good in (named, sides, *numbers)):",
+        "for good in (named, *numbers)):",
     ),
     _one(
         DESCARGA,
@@ -703,6 +753,13 @@ DOWNLOAD = (
         "test_the_side_may_come_in_capitals",
         'pc.is_in(pc.utf8_lower(table["side"]), value_set',
         'pc.is_in(table["side"], value_set',
+    ),
+    _one(
+        DESCARGA,
+        "V15 una operación sin su identificador",
+        UNREADABLE,
+        "for good in (named, sides, *numbers)):",
+        "for good in (sides, *numbers)):",
     ),
 )
 

@@ -102,8 +102,9 @@ def minutos(body: bytes, dia: date) -> tuple[int, set[int]]:
     numbers = [
         pc.and_(pc.is_finite(table[name]), pc.greater(table[name], 0)) for name in ("price", "size")
     ]
-    if not all(pc.all(good).as_py() for good in (sides, *numbers)):
-        raise ValueError("a trade without its price, its size or its side")
+    named = pc.not_equal(pc.utf8_trim_whitespace(table["trade_id"]), "")  # F4E4-27
+    if not all(pc.all(good).as_py() for good in (named, sides, *numbers)):
+        raise ValueError("a trade without its identifier, its price, its size or its side")
     opening = int(datetime.combine(dia, clock(), UTC).timestamp() * 1000)
     since = pc.subtract(table["trade_time"], opening)
     if pc.min(since).as_py() < 0 or pc.max(since).as_py() >= cinta.DIA * 60_000:

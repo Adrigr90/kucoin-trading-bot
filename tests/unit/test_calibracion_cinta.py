@@ -136,7 +136,9 @@ def summary() -> dict[str, Any]:
         "dias": {
             "ETHUSDTM": {
                 "2024-11-19": entry("ETHUSDTM", "2024-11-19", [0, 7]),
-                "2025-05-01": entry("ETHUSDTM", "2025-05-01", [], causa="sin_suma", **NOTHING),
+                "2025-05-01": entry(
+                    "ETHUSDTM", "2025-05-01", [], causa="sin_suma", md5_publicado=None, **NOTHING
+                ),
             },
             "XBTUSDTM": {"2026-01-31": entry("XBTUSDTM", "2026-01-31", [])},
         },
@@ -212,8 +214,8 @@ REFUSED: dict[str, Callable[[dict[str, Any]], object]] = {
     "operaciones sin minutos": of_a_day(mapa="0" * 360),
     "minutos sin operaciones": of_a_day(operaciones=0),
     "una causa desconocida": of_a_day(causa="otra", **NOTHING),
-    "una causa con su mapa": of_a_day(causa="sin_suma", operaciones=None),
-    "una causa con operaciones": of_a_day(causa="sin_suma", mapa=None),
+    "una causa con su mapa": of_a_day(causa="fila_ilegible", operaciones=None),
+    "una causa con operaciones": of_a_day(causa="fila_ilegible", mapa=None),
 }
 
 
@@ -221,6 +223,41 @@ REFUSED: dict[str, Callable[[dict[str, Any]], object]] = {
 def test_a_summary_that_does_not_say_what_it_should_is_refused(tmp_path: Path, case: str) -> None:
     with pytest.raises(CintaNoValida):
         cinta.leer(written(tmp_path, edited(REFUSED[case])))
+
+
+#: What the download leaves of a file with each outcome: its sizes, its sum and the published.
+A, B = "a" * 32, "b" * 32
+OF_A_FILE: dict[str | None, tuple[tuple[int | None, ...], str | None, str | None]] = {
+    None: ((1, 10), A, A),
+    "sin_archivo": ((None,), None, None),
+    "sin_suma": ((0, 1, 10), A, None),
+    "suma_distinta": ((0, 1, 10), A, B),
+    "fila_ilegible": ((0, 1, 10), A, A),
+    "de_otro_dia": ((1, 10), A, A),
+}
+
+
+def reads(tmp_path: Path, causa: str | None, **file: Any) -> bool:
+    change = of_a_day(causa=causa, **file, **(NOTHING if causa else {}))
+    try:
+        cinta.leer(written(tmp_path, edited(change)))
+    except CintaNoValida:
+        return False
+    return True
+
+
+def test_the_size_and_the_sums_are_those_of_the_outcome(tmp_path: Path) -> None:
+    """F4E4-28: every size, own sum and published sum, with every outcome."""
+    assert set(OF_A_FILE) == {None, *cinta.CAUSAS}
+    for causa, (sizes, own, published) in OF_A_FILE.items():
+        kinds = {(type(size), size) for size in sizes}
+        for size in (None, -1, 0, 1, 10, True, False, 1.0, "10", [10], {"bytes": 10}):
+            right = not isinstance(size, list | dict) and (type(size), size) in kinds
+            for one in (None, A):
+                for other in (None, A, B):
+                    expected = right and (one, other) == (own, published)
+                    found = reads(tmp_path, causa, bytes=size, md5=one, md5_publicado=other)
+                    assert found == expected, (causa, size, one, other)
 
 
 def test_what_is_not_a_summary_is_refused(tmp_path: Path) -> None:

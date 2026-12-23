@@ -19,11 +19,13 @@ from psycopg.types.json import Jsonb
 
 from kbot.capa.captura import Par
 from kbot.capa.mercado import EPOCA, HORA, MINUTO, VIGENCIA_COMISION, Mercado, leer
+from kbot.market.store import write_instruments
 from kbot.risk.snapshot import FuturesMetadata, Instrument, SnapshotError, SpotMetadata
 from tests.db.test_alimento import Batch, after, batch_after, interest, just_before, second, write
 from tests.db.test_asiento_db import future_symbol, spot_symbol
 from tests.db.test_resultados import call, check
 from tests.db.test_riesgo_db import sha
+from tests.unit.market.test_reference import recorded
 
 pytestmark = pytest.mark.db
 
@@ -483,3 +485,25 @@ def test_the_last_trade_and_mark(admin: psycopg.Connection) -> None:
 
     same("the first ones", quotes(first), (D(101), D("100.5"), kept))
     same("the last ones", quotes(second_)[:2], (D(105), D(104)))
+
+
+def test_a_new_largest_order_is_recorded(admin: psycopg.Connection) -> None:
+    """The recorder writes the instrument again, so that the risk never sizes with an old one."""
+    symbol = future_symbol()
+
+    def record(**changes: Any) -> int:
+        row = recorded("FUTURES", symbol=symbol, **changes)
+        return write_instruments(admin, [row], call(admin, "SELECT clock_timestamp()"))
+
+    def largest() -> int:
+        now = call(admin, "SELECT clock_timestamp()")
+        metadata = only(market(admin, now, [("FUTURES", symbol)])).metadata
+        assert isinstance(metadata, FuturesMetadata)
+        return metadata.max_order_qty
+
+    same("the first row", record(maxMarketOrderSize="900"), 1)
+    same("the same answer", record(maxMarketOrderSize="900"), 0)
+    same("another price limit", record(maxMarketOrderSize="900", buyLimit="1"), 0)
+    before = largest()
+    same("a smaller largest order", record(maxMarketOrderSize="7"), 1)
+    same("the largest orders", (before, largest()), (900, 7))

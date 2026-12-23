@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 _ZERO = timedelta(0)
+_MEDIO_MINUTO = timedelta(seconds=30)
 
 
 class ParametroAusente(ValueError):
@@ -47,6 +48,10 @@ class Tiempos:
                 raise ValueError(f"{item.name} must be >= 0")
         if self.V <= _ZERO:
             raise ValueError("V must be > 0: with no window, no channel is ever healthy")
+        if self.delta >= _MEDIO_MINUTO:
+            # the middle of a minute stands for its candle (§7.2.5), and what competes is booked
+            # together only with less (§7.5.7)
+            raise ValueError("delta must be < 30 s: a candle would touch other minutes")
 
     @property
     def tau_ejec(self) -> timedelta:

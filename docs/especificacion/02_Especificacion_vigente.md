@@ -3185,7 +3185,7 @@ Así, con la alimentación viva y el bróker parado, `procesado_hasta` no avanza
 | $q$ | las colas propias: de la liberación de una observación a la decisión que provoca | lo mide F5-E6 en cada paso; en reproducción, el registrado |
 | $\lambda$ | la latencia del modelo de orden: de la decisión a que la orden actúa en el mercado simulado | parámetro versionado; lo define F5-E2 y lo mide F5-E6 |
 | $c$ | la espera de confirmación: de un suceso del mercado a que el sistema lo conoce | parámetro versionado, definido y medido aparte (F5-A16) |
-| $\delta$ | la ampliación de los instantes al comparar canales (D26) | el conjunto de parámetros |
+| $\delta$ | la ampliación de los instantes al comparar canales (D26); **menor que medio minuto** (F5E5A-14) | el conjunto de parámetros; `kbot.sim.tiempos` rechaza otra |
 
 Sin cualquiera de ellos en el conjunto no hay simulación (`parametro_ausente`). Ninguno se convierte en 0.
 
@@ -4155,6 +4155,8 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 | `trading.stop_crossings` | El cruce detectado de un stop: el stop, su `stop_triggered_at` y la observación que lo cruza | (`position_id`, stop): un cruce por stop |
 | `trading.lots` | Cada lote contable asentado (§7.2.5): **(orden, disparador)**, $t_{con}$, el lote canónico y su huella, y sus eventos del ledger | (`order_id`, disparador): **un lote por orden y disparador** (F5E5-08) |
 | `trading.funding_bookings` | Cada $T_k$ liquidado de una posición, con su importe (también 0) y su evento si lo hay; sus dos insumos, la tasa y el mark de $T_k$, cada uno con su valor, su `disponible_en` y su $t_{lib}$; y su $t_{con}$ | (`position_id`, $T_k$) |
+| `trading.components` | Cada componente asentada de una posición (§7.2.6; F5E5A-13): su nombre, que es el de sus sucesos, la $\delta$ y la confirmación $c$ con que se asentó, y la huella de su petición | `component_id`; (posición, nombre) |
+| `trading.component_events` | Los sucesos de cada componente, en el orden de su rama: su nombre, su $t_{eco}$, su $t_{lib}$ y lo que deja (`lote`, `funding`, `funding_sin_efecto` o `sin_efecto`). Se escriben antes que los lotes y los fundings, con **claves ajenas diferidas** a ellos: al confirmar están todos o no queda nada | (componente, lugar); (componente, nombre); el lote; (posición, $T_k$) |
 | `trading.life_releases` | La liberación de las dependencias de una vida (F5E5-04): la posición o la reserva cancelada, el alta de su interés, su retención y la clasificación que la permitió | La vida: una liberación |
 | `trading.stop_watermarks` | `procesado_hasta`, la marca de agua del simulador (§7.2.3): hasta qué $W$ está todo procesado y asentado | (cuenta, `seq`); nunca retrocede |
 
@@ -4327,7 +4329,7 @@ En una reserva de entrada, las tres que devuelven dinero llevan su evento `liber
 3. **los eventos del lote** son los de la tabla de abajo, cada uno con la clave (orden, disparador, número) como `dedupe_key` (§7.2.5);
 4. **el estado de la posición:** en Futures, el margen del estado es el saldo de `futures_margin` tras asentar los eventos; en Spot, la cantidad y el coste son los saldos de `spot_qty` y `spot_cost`;
 5. **la marca de agua no retrocede;**
-6. **los resultados:** los enlaces con `trading.link_events`, y la revisión de la evidencia con `trading.add_evidence`, del mismo dueño, en la misma transacción, como pide §7.2.9;
+6. **los resultados:** los enlaces con `trading.link_events`, y la revisión de la evidencia con `trading.add_evidence`, del mismo dueño, en la misma transacción, como pide §7.2.9. **La evidencia nombra en `componentes` las componentes asentadas de la posición, todas y ninguna más** (F5E5A-13, abajo);
 7. **la cronología (F5E5-18),** por clase de suceso, con los campos del lote y sin volver a decidir la ficha (§7.2.4):
 
    | Clase | $t_{eco}$ | Su relación con la orden | $t_{lib}$ |
@@ -4339,8 +4341,8 @@ En una reserva de entrada, las tres que devuelven dinero llevan su evento `liber
 
    - **el conocimiento:** $t_{con} = \max(t_{eco}, t_{lib}) + c$, con la $c$ del conjunto, y no posterior al `at` de la transacción;
    - **la fecha contable,** aparte: la hora de cada evento del ledger del lote es su $t_{con}$ (§7.2.4 y §5.8.1);
-   - **el orden:** los lotes y los fundings de una posición se asientan en el orden de $t_{eco}$, y los metadatos de cada uno son los vigentes en su $t_{eco}$. **La única excepción es una componente** (§7.2.6), cuyo orden no sabe nadie: sus sucesos se asientan en el de la rama elegida, y todos dicen el mismo instante más tardío, el de la componente (enmienda propia de la parte 3, §7.5.15);
-   - **ningún lote deja atrás un $T_k$ esperado** (F5E5A-09): con uno sin asentar hasta su $t_{eco}$ se rechaza, `funding_pendiente`, porque el importe de ese funding es de los contratos de $T_k$, y tras el lote son otros o ninguno. Solo la rama de una componente puede poner un lote antes que el $T_k$ con el que compite, y entonces lo nombra.
+   - **el orden:** los lotes y los fundings de una posición se asientan en el orden de $t_{eco}$, y los metadatos de cada uno son los vigentes en su $t_{eco}$. **La única excepción es una componente** (§7.2.6), cuyo orden no sabe nadie: se asienta entera, con `trading.settle_component` (abajo), en el orden de la rama elegida y con un solo $t_{con}$;
+   - **ningún lote deja atrás un $T_k$ esperado** (F5E5A-09): con uno sin asentar hasta su $t_{eco}$ se rechaza, `funding_pendiente`, porque el importe de ese funding es de los contratos de $T_k$, y tras el lote son otros o ninguno. Solo la rama de una componente puede poner un lote antes que los $T_k$ con los que compite, uno o varios (F5E5A-14), y entonces la componente los lleva detrás.
 
    - **el funding tiene dos insumos (F5E5-18).** La solicitud de `book_funding` identifica los dos, la tasa de $T_k$ y el mark de $T_k$, cada uno con su valor, su `disponible_en` y su $t_{lib}$. La función:
      - comprueba que los dos existen en lo grabado, con ese valor y esa disponibilidad, y que ninguna liberación es anterior a su `disponible_en`;
@@ -4363,7 +4365,26 @@ En una reserva de entrada, las tres que devuelven dinero llevan su evento `liber
 | **Cierre de polvo** | La orden `polvo` de un consumo `consumida`, **o un intento de una orden de salida**; Spot; **nada negociable** en su instante económico (§7.2.5: lo abierto, redondeado al paso, por debajo de $u$) | (orden, `libro:` y su `C`) | Un solo `cierre_polvo`; el estado `cerrada` | La de su salida, `ejecutada`; las demás, por suelta | Igual; ningún caso con algo negociable ni ningún Futures usa esta clase |
 | **Venta residual** | La orden `venta_polvo` del activo; **sin posición** | (orden, `libro:` y su `C`) | `venta_polvo` | — | El resultado residual del activo: se da de alta en su primera venta (`trading.record_result`, clase `residual`, §7.2.9) |
 | **Funding de $T_k$** | Futures; $T_k$ posterior al ya asentado (C25, F4E2-11); la posición abierta en $T_k$; **la tasa y el mark de $T_k$, los dos liberados, y su $t_{con}$ no posterior al `at`** (punto 7) | (posición, $T_k$) | `trading.book_funding`: el evento `funding` si el importe no es 0; **con importe 0, ningún evento** (§7.2.5); siempre la fila de `funding_bookings` y el estado con `funding_booked_through` = $T_k$ | — | Enlaza el evento si lo hay; la evidencia guarda el importe, también 0 |
+| **Componente** (F5E5A-13) | Dos o más sucesos de una posición cuyo orden no se conoce, todos liberados, en el orden de una rama; al menos uno deja un lote o un funding | (posición, los nombres de sus sucesos) | `trading.settle_component`: lo que escribiría cada lote y cada funding, en ese orden y en una sola llamada; la componente y todos sus sucesos, también los que no dejan nada | Los de cada lote | Enlaza todos los eventos con una sola revisión de la evidencia; `fill_recorded` y `position_closed`, los de cada lote |
 | **Corrección** | `trading.apply_correction` de `0007` (§7.2.8), con su revisión y su base | La de `0007` | La de `0007` | — | La de `0007`, en la misma transacción que su bloqueo |
+
+**`trading.settle_component(cuenta, solicitud)`** (clase `broker`) **asienta una componente entera o nada** (F5E5A-13 y F5E5A-14). El simulador resuelve juntos los sucesos cuyo orden no se conoce (§7.2.6): por ejemplo, una salida y el $T_k$ de su mismo minuto. Son un solo resultado, con la rama elegida y un solo $t_{con}$, así que asentar una parte sería publicar un estado que el simulador nunca ha tenido.
+- **La solicitud** trae la posición, la $\delta$, la confirmación $c$, los sucesos en el orden de la rama, una sola revisión de la evidencia y la marca de agua. Cada suceso lleva el nombre que le da el motor y lo que deja:
+  - `lote` o `funding`, con la misma petición que llevaría solo, sin su evidencia;
+  - `funding_sin_efecto`: un $T_k$ al que la rama llega con la posición ya cerrada;
+  - `sin_efecto`: una cancelación, o una orden que no encontró nada que hacer. Estos dos traen solo su instante y su liberación.
+- **La identidad** es la posición con los nombres de sus sucesos, en cualquier orden. La misma petición devuelve lo asentado; con otra rama, otra $\delta$ o cualquier otro cambio, `conflicto_idempotencia`. No admite un suceso ya asentado, por su cuenta o en otra componente.
+- **Todo o nada.** Primero se escribe de qué está hecha, con claves ajenas diferidas a cada lote y a cada funding; después, cada uno en su lugar. Si falta alguno al confirmar, la transacción entera se deshace. Un fallo o una caída entre dos sucesos no deja ninguno, y otra sesión nunca ve una parte.
+- **La rama** respeta lo que se conoce: el orden de los minutos con los instantes ampliados en $\pm\delta$, y el causal entre los $T_k$ y entre los intentos de una misma orden. Y los pares sin orden conocido unen todos los sucesos. Si no, `rama`.
+- **Un lote puede ir delante de todos los $T_k$ con los que compite** (F5E5A-14). Cada uno se asienta detrás, con los contratos que quedan; si la posición ya está cerrada, es un `funding_sin_efecto`, y la base comprueba que está cerrada y que ese $T_k$ es de su calendario. Uno cuyo orden se conoce no se puede dejar atrás.
+- **El conocimiento** es uno para todos: $c$ después de la liberación más tardía, también si es la de una cancelación.
+
+**Qué sucesos forman una componente lo decide el motor,** y la base lo comprueba contra la evidencia. La base no puede volver a decidirlo con los instantes: dos sucesos sin orden conocido que no cambian nada no compiten (§7.2.6), y el motor los asienta por separado con razón. Por eso **cada revisión de la evidencia dice en `componentes` los nombres de las que el motor ha asentado como tales,** y tienen que ser las de la base, todas y ninguna más:
+- `settle_lot` y `book_funding` rechazan un suceso suelto si la evidencia dice que se resolvió junto con otro, y `settle_component`, una componente que la evidencia no nombra;
+- `release_life` no libera una vida si su última revisión no las nombra;
+- una evidencia sin el campo no vale en ningún caso. La cartera residual no tiene posición ni componentes, y no se comprueba.
+
+Una componente que solo aparece después, porque un competidor se liberó tarde, no es de estas: lo asentado se queda, y la diferencia entra con su corrección (§7.2.6, consulta C1).
 
 **La inicialización de la vida** (§7.4.6, F5E5-09) va en la misma transacción que el lote de su entrada, sin esperar a ninguna evaluación del puente. La capa llama a la función pura del puente con la entrada de ese lote y su $t_{con}$, y `settle_lot` guarda lo que devuelve:
 - **con objetivo:** su efecto en `bridge_effects` (origen `inicializacion`, clave (`objetivo`, posición), con su solicitud) y su orden `objetivo` en `sim_orders`, con $t_d$ = $t_{con}$ y $t_x$ = $t_{con}$ + $\lambda$. **La activación no se desplaza:** sale del lote, no de la hora de la transacción;
@@ -4378,7 +4399,7 @@ No hay ningún instante con la posición y sin su inicialización: una caída an
 
 **`trading.release_life(cuenta, vida)`** (clase `broker`) **libera las dependencias de una vida** (F5E5-04). Una vida es una posición, o una reserva de entrada que terminó sin posición. La función baja el interés de su alta, cierra su retención y escribe `life_releases`, una sola vez, **solo si:**
 - la posición está `cerrada`, o la reserva terminó sin posición;
-- su resultado tiene una clasificación con su revisión vigente, sin revisión pendiente;
+- su resultado tiene una clasificación con su revisión vigente, sin revisión pendiente, y su evidencia nombra las componentes asentadas (F5E5A-13);
 - y ninguna alternativa sin cota (§7.2.6 y §7.3.7).
 
 Hasta entonces la vida retiene su alimento, aunque su cantidad sea 0.
@@ -4388,11 +4409,11 @@ Hasta entonces la vida retiene su alimento, aunque su cantidad sea 0.
 | §8 | Aquí |
 |---|---|
 | `reserve_close` | `authorize`, con un `cierre` autorizado |
-| `execute_close`, `execute_stop` | `settle_lot` |
+| `execute_close`, `execute_stop` | `settle_lot`; en una componente, `settle_component` |
 | `move_stop` | `consume`, con un `acercar_stop` |
-| `release_reservation` | `consume` vencido, `settle_lot` y las sueltas |
+| `release_reservation` | `consume` vencido, `settle_lot`, `settle_component` y las sueltas |
 | `expire_reservation` | `expire_reservation` |
-| `book_funding` | `book_funding` |
+| `book_funding` | `book_funding`; en una componente, `settle_component` |
 | `amplify` | **no existe:** la ampliación siempre se rechaza (P-F4-5) |
 
 **Los disparadores diferidos de los invariantes,** al confirmar:
@@ -4535,7 +4556,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - **`kbot_risk` (`svc-risk`):**
   - `EXECUTE` en `lock_account`, `find_intent`, `register_intent`, `refuse_intent`, `authorize`, `record_evaluation`, `record_bridge`, `expire_reservation` y `account_is_new`;
   - `SELECT` en lo que lee la foto: el ledger, las tablas de `0009`, el alimento, `market.instruments`, `market.risk_tiers`, `market.candles`, `market.funding_rates`, `config.risk_limits` y `ops.heartbeats`.
-- **`kbot_broker` (`svc-broker`):** `EXECUTE` en `lock_account`, `register_intent` (solo las dos causas de la inicialización, §7.5.7), `consume`, `settle_lot`, `record_crossing`, `book_funding`, `release_life` y `expire_reservation`, y `SELECT` en lo que lee el simulador.
+- **`kbot_broker` (`svc-broker`):** `EXECUTE` en `lock_account`, `register_intent` (solo las dos causas de la inicialización, §7.5.7), `consume`, `settle_lot`, `record_crossing`, `book_funding`, `settle_component`, `release_life` y `expire_reservation`, y `SELECT` en lo que lee el simulador.
 - **El temporizador del barrido:** su rol, con `EXECUTE` en `lock_account` y `expire_reservation`.
 - **El consumidor de eventos de cada servicio:** `EXECUTE` en `claim_events`, `finish_event` y en su latido.
 - **Ningún rol de servicio** tiene `INSERT`, `UPDATE`, `DELETE` ni `TRUNCATE` en ninguna tabla. `tools/grant_policy.py` y `tests/db/test_privileges.py` recogen la lista exacta, columna incluida, como en `0006` a `0008`.
@@ -4618,7 +4639,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 #### 7.5.14 Qué no hace F5-E5
 
 - Los procesos `svc-risk`, `svc-broker` y `svc-watchdog`, su cadencia y su arranque (F5-E6).
-- La recuperación cronológica de stops, liquidaciones y funding al volver (C25, F5-E6), que usa `settle_lot`, `record_crossing` y `book_funding`.
+- La recuperación cronológica de stops, liquidaciones y funding al volver (C25, F5-E6), que usa `settle_lot`, `record_crossing`, `book_funding` y `settle_component`.
 - La captura diaria de comisiones como servicio (F5-E6). Aquí solo están su tabla y su lectura; la primera captura es la de F4-E4.
 - La instalación y la ventana de punta a punta (F5-E7).
 - La entrada de las acciones del propietario desde el panel (F7). Hasta entonces, una función solo para `kbot_owner`, con el procedimiento del manual de operación. Con ella se pone y se quita también `pausa_propietario`.
@@ -4677,7 +4698,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 
 **Precisiones de la parte 3 al diseño aprobado:**
 - **`ops.heartbeats` pasa a F5-E6** (cambia §7.5.3 y §7.5.11): allí nacen los servicios que escriben y purgan los latidos. Aquí sería una tabla sin nadie que la use ni la pruebe de verdad.
-- **La identidad de un lote** es la huella de su solicitud sin la evidencia del resultado ni la marca de agua, que crecen entre dos intentos. La de un funding, sin la evidencia. Repetir con el resto igual devuelve lo asentado; con algo distinto, `conflicto_idempotencia`.
+- **La identidad de un lote** es la huella de su solicitud sin la evidencia del resultado ni la marca de agua, que crecen entre dos intentos. La de un funding, sin la evidencia. La de una componente, como la de un lote, con todos sus sucesos. Repetir con el resto igual devuelve lo asentado; con algo distinto, `conflicto_idempotencia`.
 - **La orden de una liquidación y la de una venta de polvo nacen con su lote,** porque nadie las envía. Su $\lambda$ es 0 y actúan en su instante económico.
 - **El libro de una ejecución propia es el vigente en su instante** (F5E5A-08), con la regla de `libro_admisible` (§7.2.5). La base elige primero y juzga después (`trading.book_in_force`):
   - el canal es el de la cobertura de su vida: 50 niveles si su `abierta` los promete, y si no, 5. Una venta de polvo no tiene vida: usa las coberturas de su par abiertas en ese instante;
@@ -4693,11 +4714,14 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
   - **Contrastado con los datos del servidor** (102.880 anuncios de 83 contratos, del 17 de noviembre al 23 de diciembre): en los 3.089 intervalos entre dos cobros seguidos sin huecos en los anuncios, da el cobro guardado y ningún otro.
   - **Lo que no puede saber:** un $T_k$ que nadie anunció y cuya tasa aún no se ha guardado. Si aparece después de un lote posterior, su funding ya no se asienta (`orden_del_funding`): queda a la vista como una diferencia, y no con otros contratos.
   - `kbot_broker` también la ejecuta: es la lista de $T_k$ que el servicio dará al simulador (F5-E6), así que los dos usan la misma.
-- **Las componentes** (enmienda propia a §7.5.7). El simulador asienta de una vez los sucesos cuyo orden no se sabe, en el orden de la rama elegida y con el $t_{con}$ de la componente entera (§7.2.4 y §7.2.6). La base lo rechazaba: una salida y un $T_k$ del mismo minuto, por ejemplo, podían quedar sin asentar. Ahora la cronología de un lote o de un funding puede traer su `rama`: el instante más tardío de la componente y, en un lote, la $\delta$ de su orden y el $T_k$ que su rama deja para después. La base comprueba:
-  - que ese instante no es anterior a su liberación, y que su $t_{con}$ sale de él;
-  - que lo ya asentado con un instante posterior es de la misma componente y compite de verdad con él, con la regla de `orden_directo`: ensanchados en $\delta$, sus instantes comparten minuto (`trading.compete`);
-  - que el $T_k$ que deja es el único que falta y también compite con él. Su funding va después, en la misma componente y con los contratos que quedan. Si el lote cerró la posición, no se asienta: ya no tiene efecto, como en el simulador;
-  - que $\delta$ es menor que medio minuto, lo que el simulador ya da por hecho. Así dos $T_k$ nunca compiten con un mismo lote. Una entrada y una venta de polvo no llevan rama.
+- **Las componentes** (enmienda propia a §7.5.7, donde está la regla; F5E5A-13 y F5E5A-14). El diseño aprobado solo asentaba en el orden de $t_{eco}$, y con eso la base rechazaba lo que el simulador resuelve junto. La primera enmienda las asentaba lote a lote, cada uno con el instante de la componente, y una caída entre dos podía dejar un trozo confirmado. Ahora van enteras, con `settle_component`:
+  - **las funciones de dentro** (`write_lot` y `write_funding`) son las mismas para un suceso suelto y para uno de una componente; `settle_lot` y `book_funding` las llaman sin componente. Nadie más las ejecuta;
+  - **la regla de la rama** (`trading.is_branch`) es la de `orden_directo` y `ramas` del simulador (§7.2.6), con los mismos resultados en casos al azar;
+  - **la traza de tres sucesos de la revisión:** $T_0$ a las 12:00:00, $T_1$ a las 12:01:00 y un lote a las 12:01:01. Con $\delta$ = 2 s el lote compite con los dos, y con 1 s solo con $T_1$. La base la asienta con el lote delante de los dos, en medio o detrás, las tres ramas del simulador, y rechaza cualquier otro orden. Esta sección decía que con $\delta$ < 30 s un lote solo compite con un $T_k$, y era falso;
+  - **$\delta$ < 30 s** lo suponía el simulador, porque una vela se toma en el medio de su minuto (§7.2.5), pero no lo comprobaba. Ahora lo exigen los dos: `Tiempos`, al leer el conjunto, y la tabla de las componentes;
+  - **que la evidencia nombra lo asentado** es un hallazgo propio al corregir F5E5A-13: con `settle_component` solo, un servicio aún podía asentar por separado dos sucesos que el motor había resuelto juntos, y nada lo decía;
+  - **la guarda del SQL no miraba las claves diferidas de una tabla** (otro hallazgo propio). Ahora rechaza cualquiera que no esté en su lista, y las dos únicas son las de `component_events`;
+  - **lo que la base no comprueba:** entre dos lotes de una misma orden en el mismo instante, cuál va antes por su secuencia. Lo dice el motor.
 - **Una vela representa su minuto entero,** aunque su instante sea el del medio: la orden tiene que actuar desde que empieza, su liberación no es anterior a su final (F5E5A-12) y su disparador es `vela:` y ese minuto. Una confirmación posterior no arregla una liberación imposible.
 - **La $\lambda$ del cruce de un stop** (F5E5A-10) es obligatoria, no negativa y parte de la petición. Repetir el cruce con otra es `conflicto_idempotencia`, también cuando su orden ya tiene lotes.
 - **Una observación de comisiones es su respuesta y sus pares** (F5E5A-11). La huella es de los bytes, y no dice qué pares se guardaron. Repetirla con otros, de más, de menos o repetidos es `conflicto_idempotencia`; su orden no importa. Sin pares se rechaza.
@@ -4719,22 +4743,29 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
   - `test_a_hold_reads_the_same_as_over_the_whole_retention` compara 240 alimentos al azar, alrededor de una medianoche, con la definición: el máximo sobre toda la retención. Cada dependencia decide al menos 10 de ellos.
   - Tres mutantes nuevos, A40 a A42: una sola profundidad, el primer libro del segundo y una prueba de vida posterior al alta.
 - **El importe del funding lo calcula la base,** a 18 decimales y siempre contra la cuenta, y rechaza un evento con otro importe. Con importe 0 no hay evento, pero sí registro.
-- **«Sin cota» (F5E5-04) va dicho en la evidencia,** con el campo `sin_cota` de cada revisión. Una vida se libera solo si la última revisión está clasificada, no falla y dice `sin_cota: false`. Una evidencia sin el campo no libera nada.
+- **«Sin cota» (F5E5-04) va dicho en la evidencia,** con el campo `sin_cota` de cada revisión. Una vida se libera solo si la última revisión está clasificada, no falla, nombra las componentes asentadas y dice `sin_cota: false`. Una evidencia sin el campo no libera nada.
 - **Un objetivo nace solo con el lote de su entrada.** Una evaluación del puente que traiga uno nuevo se rechaza.
 - **Las comprobaciones al confirmar** son cuatro más: una posición nace con stop y con estado; una posición cerrada no deja cierres vivos; nada se consume después de su fin; una vida liberada no deja nada vivo.
 - **La parada `parametros` deja su alerta crítica** (§7.5.9), con la clave `parada:<seq>`, en la transacción que la pone. La escribe `ops.set_halt`, porque ningún servicio puede escribir eventos por su cuenta. La parte 1 no la dejaba: es otro hallazgo propio, al preparar la F5-E5b.
 - **Las lecturas de los servicios:** `kbot_risk` y `kbot_broker` leen el ledger, los resultados, las vidas, el alimento, los instrumentos, los tramos de riesgo, las velas y las tasas de funding. Solo `kbot_risk` lee los estados del riesgo y los eventos.
 
-**Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La traza de F5E5A-07 va aquí con el lote real de un stop: vende 1 de 3 con dos cierres autorizados, y ninguno vende después más de lo que le queda. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento.
+**Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La traza de F5E5A-07 va aquí con el lote real de un stop: vende 1 de 3 con dos cierres autorizados, y ninguno vende después más de lo que le queda. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento. Una de sus vidas lleva una componente.
 
 Las reglas nuevas de la primera revisión tienen su archivo, `tests/db/test_asiento_reglas_db.py`. Tres se comparan con otra implementación en casos al azar, con semilla fija:
 - el funding esperado, con un oráculo que recorre 250 calendarios instante por instante, y además con siete trazas reales de KuCoin;
 - qué sucesos compiten, con `orden_directo` del simulador en 3.000 pares;
 - el libro vigente, con `libro_admisible` del simulador en 160 alimentos.
 
-Las demás son trazas con los lotes, los cruces y los fundings de verdad: un lote antes, en y después de cada instante imposible, un $T_k$ sin tasa, sin mark o sin ninguna de las dos, y las componentes en los dos órdenes.
+Las demás son trazas con los lotes, los cruces y los fundings de verdad: un lote antes, en y después de cada instante imposible, y un $T_k$ sin tasa, sin mark o sin ninguna de las dos.
 
-**Los mutantes:** 87 del asiento, en cinco trabajos de la CI; 53 de las reglas nuevas, en dos; y uno más en el grupo de la parte 1 (la parada sin su alerta).
+**Las componentes tienen el suyo** (F5E5A-13 y F5E5A-14), `tests/db/test_componentes_db.py`. Los fallos, las caídas y las lecturas concurrentes van con los roles de los servicios:
+- **las ramas,** contra `componentes` y `ramas` del simulador: 400 casos al azar de dos a cinco sucesos, con todas sus ordenaciones, y la traza de la revisión con $\delta$ justo a los dos lados de su límite;
+- **lo que deja cada rama:** el estado, el dinero, los contratos de cada funding, la marca de agua y los eventos del resultado. Con uno y dos $T_k$, con dos lotes, con una liquidación y con un $T_k$ sin efecto;
+- **un fallo en cada suceso después del primero,** también si el servicio sigue con su transacción y la confirma; **la muerte del servicio entre dos sucesos,** con otra sesión leyendo; y **la confirmación de una componente a la que le falta algo**;
+- **la respuesta perdida,** la misma identidad con otra petición, y un suceso ya asentado;
+- **lo que el simulador resolvió junto, enviado por separado:** dos lotes, y un lote con el funding que lo sigue.
+
+**Los mutantes:** 86 del asiento, en cinco trabajos de la CI; 39 de las reglas nuevas, en dos; 41 de las componentes, en tres; uno más en el grupo de la parte 1 (la parada sin su alerta); y uno en los del simulador (la $\delta$ de medio minuto). Dos de las componentes quitan una clave ajena diferida, y la herramienta la repone después igual que estaba.
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 
@@ -8617,3 +8648,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 2: APROBABLE CON CORRECCIONES** (F5E5A-05 a F5E5A-07, las tres de gravedad media). Corregido (§7.5.15): sin bid nada es polvo, tampoco por debajo del paso o del mínimo; la $\lambda$ es parte de la petición de un consumo; y un cierre se consume con lo que le queda pendiente, o sin efecto si su reserva ya terminó. Tres mutantes más. |
 | 23 dic 2026 | **F5-E5a, parte 3** (§7.5.15): los lotes, los cruces, el funding, la liberación de vidas, el registro del puente, las comisiones observadas y las lecturas de los servicios, con lo que se cierra la migración `0009`. Tres hallazgos propios al preparar la F5-E5b, ya corregidos: el nocional y el valor de apertura de Futures, la tabla de tramos y la alerta de la parada `parametros`. Pruebas en `tests/db/test_asiento_db.py` y 79 mutantes, más uno de la parte 1. Sin instalar. |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES** (F5E5A-08 a F5E5A-12, las cinco de gravedad media). Corregido (§7.5.7 y §7.5.15): una ejecución propia usa el libro vigente en su instante, con la regla del simulador; ningún lote deja atrás un funding esperado, aunque aún no tenga tasa; la $\lambda$ de un cruce es obligatoria y parte de su petición; una observación de comisiones es su respuesta y sus pares; y ninguna liberación es anterior a su suceso. Con ello, una enmienda propia: la base admite el orden y el instante con que el simulador asienta una componente. Y tras medir una evaluación y una decisión con volúmenes como los del servidor, dos índices para la foto y la apertura de una retención sin recorrer los 14 días. Pruebas en `tests/db/test_asiento_reglas_db.py` y 64 mutantes más. |
+| 23 dic 2026 | **Segunda revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES.** F5E5A-08 a F5E5A-12, cerrados. Dos hallazgos nuevos en la enmienda de las componentes, de gravedad media: se podía confirmar una componente a medias (F5E5A-13), y un lote puede competir con más de un $T_k$ (F5E5A-14). Corregido (§7.5.7 y §7.5.15): `trading.settle_component` asienta la componente entera en una transacción, con una comprobación diferida de que no le falta nada, y con todos los $T_k$ que su rama deja detrás. Hallazgos propios, corregidos: la evidencia nombra las componentes asentadas y la base lo comprueba, así que ningún servicio puede asentar por separado lo que el motor resolvió junto; el simulador comprueba que $\delta$ es menor que medio minuto, que ya suponía; y la guarda del SQL mira las claves diferidas. Pruebas en `tests/db/test_componentes_db.py` y 41 mutantes. |

@@ -30,13 +30,17 @@ def test_each_mutant_changes_the_migration(mutant: tool.Mutant) -> None:
             assert text.count(old) == 1 and new != old, old
             text = text.replace(old, new)
     else:
-        assert mutant.drop and set(mutant.drop) <= set(tool.TRIGGERS)
+        assert mutant.drop or mutant.keys
+        assert set(mutant.drop) <= set(tool.TRIGGERS) and set(mutant.keys) <= set(tool.KEYS)
 
 
 def test_every_function_and_trigger_of_the_0009_is_known() -> None:
     created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops)\.\w+)\(", SQL))
     assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
     assert set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
+    deferred = r"REFERENCES ([\w.]+) \([\w, ]+\)\s+DEFERRABLE INITIALLY DEFERRED"
+    assert re.findall(deferred, SQL) == ["trading.lots", "trading.funding_bookings"]
+    assert set(tool.KEYS) == {"trading.lots", "trading.funding_bookings"}
     assert len({m.number for m in ALL}) == len(ALL)
 
 

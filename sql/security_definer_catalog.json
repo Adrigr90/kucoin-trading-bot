@@ -857,7 +857,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "21e2626462433deafff3d14f8c0719ed61d4ea7552d8f5ab760a64b4d12aa427"
+    "body_sha256": "c1aef338a43a7134bc37ea37378e96d80f1fc6539d8691eb2e14b4a13d6380ea"
   },
   {
     "signature": "trading.settle_lot(bigint,jsonb)",

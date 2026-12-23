@@ -114,7 +114,7 @@ class Trace:
     hours."""
 
     TRADES = (-25, -5, -1.5, -1, -0.5, 1, 59, 60.5, 61, 61, 62)
-    MARKS = (-1, -0.5, 0, 1, 59, 60, 61, 62)
+    MARKS = (-1.5, -1, -0.5, 0, 1, 59, 60, 61, 62)
 
     def __init__(
         self, desk: Desk, at: datetime | None = None, rates: tuple[str, str] = ("0.0001",) * 2
@@ -413,11 +413,12 @@ def check_branch(
 
 
 def test_a_liquidation_competes_with_a_funding(desk: Desk) -> None:
+    # half a second: with more, T_1 competes with the liquidation too, and it has to be in it
     trace = Trace(desk)
     lot = trace.liquidation(trace.zero.at - SECOND)
-    last = trace.zero.released
-    first = desk.component(trace.position, last, lot, trace.zero.nothing())
-    after_it = desk.component(trace.position, last, trace.zero.paid(trace.position, 3), lot)
+    last, paid = trace.zero.released, trace.zero.paid(trace.position, 3)
+    first = desk.component(trace.position, last, lot, trace.zero.nothing(), delta_us=HALF)
+    after_it = desk.component(trace.position, last, paid, lot, delta_us=HALF)
     with desk.conn.transaction(force_rollback=True):
         accepted("R7", "the liquidation, and then T_k", lambda: sent(desk, first[0]))
         check("R7", desk.last(trace.position)[1:] == ("cerrada", 0), "it is still open")
@@ -949,7 +950,8 @@ def test_each_component_is_of_its_position(desk: Desk) -> None:
     at = trace.zero.at - SECOND
     stranger = trace.liquidation(at, of=other.position)
     steps = stranger, trace.zero.paid(trace.position, 3)
-    wrong = desk.component(trace.position, trace.zero.released, *steps)[0]
+    # with half a second of delta, the liquidation does not compete with T_1
+    wrong = desk.component(trace.position, trace.zero.released, *steps, delta_us=HALF)[0]
     bad(desk, wrong, "a component with the liquidation of another", "is not of its position")
     first = changed(good[0], "events.0.request", foreign["events"][0]["request"])
     bad(desk, first, "a component with the funding of another", "is not of its position")

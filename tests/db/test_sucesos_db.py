@@ -13,6 +13,7 @@ from __future__ import annotations
 import itertools
 import uuid
 from datetime import datetime
+from decimal import Decimal as D
 from typing import Any
 
 import pytest
@@ -136,6 +137,55 @@ def test_a_funding_that_no_execution_competes_with_is_not_asked(desk: Desk) -> N
     booked(desk, build(desk.cancelled(trace.position, order)), "one that T_1 follows")
     data = trace.one.alone(trace.position, 2)[0]
     accepted("R7", "T_1 by itself, after it", lambda: desk.send(FUNDING, data))
+
+
+def test_a_funding_that_competes_with_a_liquidation_is_asked(desk: Desk) -> None:
+    # F5E5A-16: a mark a second before T_1 liquidates, and another a second after it finds the
+    # position closed. Both go by the name of a mark, and only the first one executes
+    trace = Trace(desk)
+    data, desk.libro.book = trace.zero.alone(trace.position, 3)
+    accepted("R7", "T_0 by itself", lambda: desk.send(FUNDING, data))
+    one = trace.one
+    first, second_mark = trace.liquidation(one.at - SECOND), trace.mark(one.at + SECOND)
+
+    def build(*steps: Step, **parts: Any) -> tuple[dict[str, Any], Any]:
+        return desk.component(trace.position, trace.latest, *steps, **{**CLOSE, **parts})
+
+    def outcomes() -> list[tuple[str, str]]:
+        return [(name, outcome) for name, outcome, *_ in known(desk, trace.position)]
+
+    bad(desk, build(first, second_mark)[0], "a liquidation without T_1", "funding_pendiente")
+    with rehearsed(desk, build(first, one.nothing(), second_mark)[0], "T_1 after the liquidation"):
+        want = [
+            (first[0], "lote"),
+            (one.name, "funding_sin_efecto"),
+            (second_mark[0], "sin_efecto"),
+        ]
+        check("R7", outcomes() == want, f"the base has {outcomes()}, and not {want}")
+    whole = build(one.paid(trace.position, 3), first, second_mark)
+    booked(desk, whole, "T_1 before the liquidation, over the 3 contracts")
+    want = [(one.name, "funding"), (first[0], "lote"), (second_mark[0], "sin_efecto")]
+    check("R7", outcomes() == want, f"the base has {outcomes()}, and not {want}")
+    paid = known(desk, trace.position)[0][3]
+    check("R7", D(paid) == D(one.amount(3) or 0), f"T_1 paid {paid}")
+
+
+def test_a_liquidation_does_not_ask_for_a_funding_that_changes_nothing(desk: Desk) -> None:
+    # a T_1 of 0, or one known to come after the liquidation, although a mark competes with it
+    free = Trace(desk, rates=("0.0001", "0"))
+    data, desk.libro.book = free.zero.alone(free.position, 3)
+    accepted("R7", "T_0 by itself", lambda: desk.send(FUNDING, data))
+    steps = free.liquidation(free.one.at - SECOND), free.mark(free.one.at + SECOND)
+    built = desk.component(free.position, free.known, *steps, **CLOSE)
+    booked(desk, built, "a liquidation without a T_1 of 0")
+    trace = Trace(desk)
+    steps = (
+        trace.liquidation(trace.zero.at - 1.5 * SECOND),
+        trace.mark(trace.zero.at - SECOND / 2),
+        trace.zero.nothing(),
+    )
+    built = desk.component(trace.position, trace.zero.released, *steps, delta_us=1_000_000)
+    booked(desk, built, "a liquidation that T_1 follows")
 
 
 def test_a_funding_due_before_its_component_is_known_is_asked(desk: Desk) -> None:

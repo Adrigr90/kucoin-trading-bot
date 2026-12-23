@@ -4351,8 +4351,10 @@ BEGIN
         RAISE EXCEPTION 'componente: % books nothing', v_name;
     END IF;
     -- a T_k due when the component is known is one of its events, unless it is known to come after
-    -- every execution of it: its funding is of other contracts before and after each. Only one
-    -- whose rate is 0 changes nothing
+    -- every execution of it: its funding is of other contracts before and after each. Every lot is
+    -- one, the liquidation too (F5E5A-16), and so are an attempt and a crossing with nothing left
+    -- to sell; a mark that liquidates nothing and a cancellation are not. Only a T_k whose rate is
+    -- 0 changes nothing
     SELECT p.symbol INTO v_symbol
     FROM trading.paper_positions p
     WHERE p.paper_account_id = p_paper_account AND p.position_id = v_position
@@ -4367,7 +4369,8 @@ BEGIN
         FROM unnest(trading.funding_instants(v_symbol, v_through, v_known)) AS d (due)
         WHERE EXISTS (
             SELECT 1 FROM trading.component_events e
-            WHERE e.component_id = v_id AND e.name !~ '^(funding|mark|cancelacion):'
+            WHERE e.component_id = v_id
+              AND (e.outcome = 'lote' OR e.name !~ '^(funding|mark|cancelacion):')
               AND trading.compete(e.economic_at, d.due, v_delta)
         ) AND NOT EXISTS (
             SELECT 1 FROM trading.component_events e

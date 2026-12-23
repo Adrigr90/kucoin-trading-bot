@@ -3195,6 +3195,14 @@ EVENT_MUTANTS = (
         "NOT trading.compete(o.acts_at, v_event.economic_at, v_delta)",
         "false",
     ),
+    _one(
+        "E60",
+        "la liquidación, fuera de las ejecuciones por su nombre",
+        "R7",
+        COMPONENT,
+        "(e.outcome = 'lote' OR e.name !~ '^(funding|mark|cancelacion):')",
+        "e.name !~ '^(funding|mark|cancelacion):'",
+    ),
 )
 GROUPS = {
     "estado": MUTANTS,

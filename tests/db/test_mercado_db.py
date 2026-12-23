@@ -7,6 +7,7 @@ The candles, the metadata, the tiers, the funding and the fees are of a fixed da
 
 from __future__ import annotations
 
+import random
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -18,13 +19,24 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.capa.captura import Par
-from kbot.capa.mercado import EPOCA, HORA, MINUTO, VIGENCIA_COMISION, Mercado, leer
+from kbot.capa.mercado import (
+    ANNOUNCED,
+    EPOCA,
+    HORA,
+    MINUTO,
+    VIGENCIA_COMISION,
+    Mercado,
+    calendario,
+    leer,
+)
 from kbot.market.store import write_instruments
+from kbot.risk.funding import instants as expected
 from kbot.risk.snapshot import Book, FuturesMetadata, Instrument, SnapshotError, SpotMetadata
 from tests.db.test_alimento import Batch, after, batch_after, interest, just_before, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import future_symbol, spot_symbol
-from tests.db.test_resultados import call, check
+from tests.db.test_asiento_reglas_db import DAY, GRID, Said, announced, instants, scratch
+from tests.db.test_resultados import call, check, refused
 from tests.db.test_riesgo_db import sha
 from tests.unit.market.test_reference import recorded
 
@@ -345,6 +357,37 @@ def test_the_funding(admin: psycopg.Connection, futures: Plaza) -> None:
     assert isinstance(metadata, FuturesMetadata)
     caps = (metadata.funding_rate_cap, metadata.funding_rate_floor)
     same("its limits", caps, (D("0.002"), D("-0.002")))
+
+
+def test_the_calendar_is_the_one_the_lots_are_judged_with(admin: psycopg.Connection) -> None:
+    """§7.5.15: the T_k that the snapshot expects are those of ``trading.funding_instants``, in
+    the same announcements and whatever they say; and neither knows what comes before them."""
+    known = 0
+    for case in range(400):
+        rng = random.Random(case)
+        read = DAY + rng.randrange(6) * timedelta(seconds=10)
+        said: list[Said] = []
+        for _ in range(rng.randint(1, 8)):
+            following = DAY + GRID * ((read - DAY) // GRID + rng.randint(0, 12))
+            said.append((read, following, GRID * rng.choice((2, 3, 4, 8, 16))))
+            read += rng.choice((1, 3, 6, 7, 12, 30)) * timedelta(seconds=10)
+        since = DAY + GRID * rng.randrange(14)
+        until = since + GRID * rng.randrange(1, 30)
+        text = f"{case}: {said}, from {since} to {until}"
+        with scratch(admin):
+            announced(admin, "ORACULO", said, "previsto")
+            given = {"symbol": "ORACULO", "desde": since, "at": datetime.now(UTC) + HORA}
+            calendar = calendario(admin.execute(ANNOUNCED, given).fetchall())
+            assert calendar is not None, text
+            if calendar.history_from > since:
+                refused("R13", text, lambda s=since, u=until: instants(admin, "ORACULO", s, u),
+                        because="calendario_desconocido")  # fmt: skip
+                continue
+            of_the_base = instants(admin, "ORACULO", since, until)
+        same(text, [t for t in expected(calendar, since, until + GRID) if since < t <= until],
+             of_the_base)  # fmt: skip
+        known += 1
+    check("R13", 200 < known < 400, f"{known} of the 400 calendars are known")
 
 
 def test_the_funding_goes_back_to_what_is_booked(admin: psycopg.Connection, futures: Plaza) -> None:

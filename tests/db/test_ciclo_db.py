@@ -39,7 +39,7 @@ from kbot.core.jcs import canonicalize
 from kbot.ledger.events import Event, Fee, Liberacion, MargenFutures
 from kbot.risk.params import RiskParameters, SideValues
 from kbot.risk.snapshot import Snapshot, SnapshotError
-from tests.db.test_alimento import Connect, after, batch_after, just_before, second
+from tests.db.test_alimento import Connect, after, batch_after, just_before, proof, second
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import TIERS, Desk, future_symbol
 from tests.db.test_intenciones_db import LONG
@@ -94,6 +94,7 @@ def deep_book(feed: Feed, bid: str = "99.9", ask: str = "100") -> tuple[datetime
     )
     said = (feed.sequence, t, Jsonb(bids), Jsonb(asks), None)
     b.books = [(second(t), t, "FUTURES", feed.symbol, 50, True, *said)]
+    b.proofs = [proof(t)]
     nanos = str(millis(t) * 1_000_000)
     b.trades = [(t, "FUTURES", feed.symbol, nanos, str(feed.sequence), ask, "1", "buy")]
     b.marks = [(t, feed.symbol, str(millis(t)), ask)]

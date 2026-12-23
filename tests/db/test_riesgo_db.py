@@ -1472,6 +1472,7 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.REGISTER_INTENT,
             grant_policy.CONSUME,
             grant_policy.EXPIRE_RESERVATION,
+            grant_policy.FUNDING_INSTANTS,
             grant_policy.SETTLE_LOT,
             grant_policy.RECORD_CROSSING,
             grant_policy.BOOK_FUNDING,

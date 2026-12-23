@@ -111,22 +111,34 @@ jobs:
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
               --grupo vidas --parte 3/3
-          - nombre: asiento 1/4
+          - nombre: asiento 1/5
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 1/4
-          - nombre: asiento 2/4
+              --grupo asiento --parte 1/5
+          - nombre: asiento 2/5
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 2/4
-          - nombre: asiento 3/4
+              --grupo asiento --parte 2/5
+          - nombre: asiento 3/5
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 3/4
-          - nombre: asiento 4/4
+              --grupo asiento --parte 3/5
+          - nombre: asiento 4/5
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 4/4
+              --grupo asiento --parte 4/5
+          - nombre: asiento 5/5
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo asiento --parte 5/5
+          - nombre: reglas 1/2
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo reglas --parte 1/2
+          - nombre: reglas 2/2
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo reglas --parte 2/2
     env:
       KBOT_CI: "1"
     steps:

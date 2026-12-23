@@ -37,7 +37,7 @@ from kbot.ledger.events import (
     VentaPolvo,
     VentaSpot,
 )
-from tests.db.test_alimento import after, batch_after, just_before, second, write
+from tests.db.test_alimento import after, batch_after, just_before, proof, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_intenciones_db import (
     Connect,
@@ -62,6 +62,7 @@ D = Decimal
 SECOND = timedelta(seconds=1)
 CONFIRMATION = 1_000  # the c, in microseconds
 C = timedelta(microseconds=CONFIRMATION)
+SILENCE = 20_000_000  # the V, in microseconds
 # the table of the tiers that a position of Futures keeps
 TIER = {"level": 1, "min_risk_limit": "0", "max_risk_limit": "1000", "maintain_margin": "0.005"}
 TABLE = {"table_id": "t-1", "tiers": [TIER]}
@@ -69,6 +70,7 @@ TIERS = canonical(TABLE)
 SETTLE = "SELECT trading.settle_lot(%s, %s)"
 CROSSING = "SELECT trading.record_crossing(%s, %s)"
 FUNDING = "SELECT trading.book_funding(%s, %s)"
+INSTANTS = "SELECT trading.funding_instants(%s, %s, %s)"
 RELEASE = "SELECT trading.release_life(%s, %s)"
 BRIDGE = "SELECT trading.record_bridge(%s, %s)"
 FEES = "SELECT trading.record_fees(%s)"
@@ -103,7 +105,9 @@ class Desk(Layer):
         )
         return row[0], row[1]
 
-    def quote(self, symbol: str, bid: str = "100.4", valid: bool = True) -> tuple[datetime, int]:
+    def quote(
+        self, symbol: str, bid: str = "100.4", valid: bool = True, depth: int = 50
+    ) -> tuple[datetime, int]:
         """A book of this symbol, received and recorded: its reception and its sequence."""
         b = batch_after(self.conn, self.now())
         t, sequence = just_before(b), next(self.sequence)
@@ -111,9 +115,20 @@ class Desk(Layer):
         market = "SPOT" if "-" in symbol else "FUTURES"
         levels = (sequence, t, Jsonb([[bid, "9"]]), Jsonb([["100.6", "9"]]), None)
         bad = (None, None, None, None, "secuencia_retrocede")
-        b.books = [(second(t), t, market, symbol, 50, valid, *(levels if valid else bad))]
+        b.books = [(second(t), t, market, symbol, depth, valid, *(levels if valid else bad))]
+        b.proofs = [proof(t, market)]
         write(self.conn, b)
         return t, sequence
+
+    def announce(
+        self, symbol: str, following: datetime, observed: datetime | None = None, hours: float = 8
+    ) -> None:
+        """What KuCoin says of the next funding of a contract, and of the time between two."""
+        self.conn.execute(
+            "INSERT INTO market.funding_rates (market, symbol, kind, funding_time, observed_at,"
+            " rate, granularity_ms) VALUES ('FUTURES', %s, 'previsto', %s, %s, 0.0001, %s)",
+            (symbol, following, observed or self.now(), int(hours * 3_600_000)),
+        )
 
     # what it sends
 
@@ -168,11 +183,13 @@ class Desk(Layer):
         /,  # ``parts`` may bring the ``order`` that is born with the lot
         released: datetime | None = None,
         book: tuple[datetime, int] | None = None,
+        branch: dict[str, Any] | None = None,
         **parts: Any,
     ) -> tuple[dict[str, Any], Book]:
         """The request of a lot, and the book of the library after it."""
         released = released or economic
-        known = max(economic, released) + C
+        latest = datetime.fromisoformat(branch["latest_at"]) if branch else released
+        known = max(economic, released, latest) + C
         records, left = self.booked(events(known, f"{order}:{trigger}"))
         text = canonical({"orden": order, "disparador": trigger})
         after(known)
@@ -189,6 +206,8 @@ class Desk(Layer):
                 "confirmation_us": CONFIRMATION,
                 "book_received_at": moment(book[0]) if book else None,
                 "book_sequence": book[1] if book else None,
+                "max_silence_us": SILENCE if book else None,
+                "branch": branch,
             },
             "events": records,
             "state": None if position is None else self.state(position, left),
@@ -218,7 +237,11 @@ class Desk(Layer):
         return answer
 
     def consumed(self, symbol: str, direction: int = 1) -> tuple[dict[str, Any], str, str]:
-        """An entry with its order: the intent, its reservation and its position."""
+        """An entry with its order: the intent, its reservation and its position. The funding of a
+        contract is known since ten minutes before, and is hours away."""
+        if "-" not in symbol:
+            t = second(self.now())
+            self.announce(symbol, t + timedelta(hours=7), t - timedelta(minutes=10))
         entry = self.entry(symbol, direction=direction, stop="95" if direction == 1 else "105")
         self.ready(entry)
         stop = "95.1" if direction == 1 else "104.9"
@@ -232,8 +255,8 @@ class Desk(Layer):
         """The lot of an entry of 3, ready to be sent; its reservation and its position."""
         entry, reservation, position = self.consumed(symbol, direction)
         order, acts = self.order(entry["intent_id"], "entrada")
-        book = self.quote(symbol)
         spot, p = "-" in symbol, D(price)
+        book = self.quote(symbol)
 
         def events(known: datetime, key: str) -> list[Event]:
             fee = Fee(D("0.18"), "USDT", D("0.0006"), "prueba", known)
@@ -268,6 +291,27 @@ class Desk(Layer):
         built, _, position = self.entered(symbol or future_symbol(), direction)
         self.settle(built)
         return position
+
+    def back(self, position: str, by: timedelta = timedelta(minutes=5)) -> None:
+        """Takes the entry of a position to some time before: what happens after it can be
+        written without waiting for it."""
+        shifts = (
+            ("trading.paper_positions", "position_id = %(p)s", ("opened_at",)),
+            ("trading.position_states", "position_id = %(p)s", ("funding_booked_through",)),
+            ("trading.position_stops", "position_id = %(p)s", ("in_force_at",)),
+            ("trading.lots", "order_id IN (SELECT order_id FROM trading.sim_orders"
+             " WHERE position_id = %(p)s)",
+             ("economic_at", "released_at", "known_at", "book_received_at")),
+            ("trading.sim_orders", "position_id = %(p)s", ("decided_at", "acts_at")),
+        )  # fmt: skip
+        with self.conn.transaction():
+            self.conn.execute("SET LOCAL session_replication_role = replica")
+            for table, which, columns in shifts:
+                moved = ", ".join(f"{c} = {c} - %(by)s" for c in columns)
+                self.conn.execute(
+                    f"UPDATE {table} SET {moved} WHERE {which}",
+                    {"p": position, "by": by},
+                )
 
     def closing(self, position: str, quantity: str, cause: str = "stop_temporal") -> str:
         """A close decided and consumed: its order."""
@@ -487,9 +531,11 @@ def test_what_a_lot_of_an_entry_must_say(desk: Desk) -> None:
         ("chronology.confirmation_us", -1, "cronologia"),
         ("chronology.kind", "limitada", "cronologia"),
         ("chronology.released_at", early, "own execution is released"),
-        ("chronology.book_received_at", moment(desk.now()), "libro: no valid"),
-        ("chronology.book_sequence", 7, "libro: no valid"),
+        ("chronology.book_received_at", moment(desk.now()), "not the one in force"),
+        ("chronology.book_sequence", 7, "not the one in force"),
         ("chronology.book_received_at", None, "libro: an own"),
+        ("chronology.max_silence_us", None, "no proof of life"),
+        ("chronology.branch", {"latest_at": times["economic_at"], "delta_us": 0}, "rama"),
         ("trigger", "libro:7", "reserva_terminada"),
         ("events", [], "eventos: a lot without"),
         ("events", data["events"][:1], "reserva: the lot leaves"),
@@ -578,8 +624,12 @@ def test_the_notional_of_a_state_is_the_one_of_its_events(desk: Desk) -> None:
 def test_a_lot_is_booked_once(desk: Desk) -> None:
     built, _, position = desk.entered(future_symbol())
     view = desk.settle(built)
+    # what comes between two tries does not change it: another book, nor what grows, which is
+    # not of its identity
+    desk.quote(str(call(
+        desk.conn, "SELECT symbol FROM trading.paper_positions WHERE position_id = %s", position
+    )), "99")  # fmt: skip
     before = rows(desk)
-    # what grows between two tries is not of its identity
     again = built[0] | {"evidence": desk.evidence(position), "watermark": moment(desk.now())}
     got = accepted("R2", "the same lot", lambda: desk.send(SETTLE, again))
     check("R2", got == view, f"another answer: {got}")
@@ -601,6 +651,9 @@ def test_an_entry_beyond_its_stop_starts_with_its_crossing(desk: Desk) -> None:
     )  # fmt: skip
     other = changed(built[0], "start.crossing", crossing | {"position_id": "otra"})
     deny(desk, other, "the crossing of another position", "the crossing is not of")
+    for latency in (None, -1):
+        other = changed(built[0], "start.crossing", crossing | {"latency_us": latency})
+        deny(desk, other, f"a crossing with the latency {latency}", "with the latency")
     desk.settle((changed(built[0], "start.crossing", crossing), built[1]))
     order, _ = desk.order(f"{position}:1", "stop")
     check("R7", bool(order), "no order of the stop")
@@ -670,20 +723,6 @@ def test_a_lot_goes_after_what_is_booked(desk: Desk) -> None:
     deny(desk, built[0], "a lot before the last one", "before what is booked")
 
 
-def test_a_lot_never_uses_a_later_book(desk: Desk) -> None:
-    symbol = future_symbol()
-    position = desk.position(symbol)
-    order = desk.closing(position, "2")
-    built = desk.exit(order, position, 1, symbol)
-    economic = datetime.fromisoformat(built[0]["chronology"]["economic_at"])
-    book = desk.quote(symbol)
-    later = desk.lot(
-        order, f"libro:{book[1]}", "propia", economic, desk.sold(position, 1), position, book=book
-    )
-    deny(desk, later[0], "a book received after the execution", "libro: no valid")
-    desk.settle(built)
-
-
 def test_the_target_lets_go_the_closes(desk: Desk) -> None:
     symbol = future_symbol()
     position = desk.position(symbol)
@@ -692,7 +731,7 @@ def test_the_target_lets_go_the_closes(desk: Desk) -> None:
     _, acts = desk.order(f"objetivo:{position}", "objetivo")
     early = desk.hit(position, economic=acts - 2 * C, released=acts + 10 * C)
     deny(desk, early[0], "a crossing before the activation, known after it", "before the order")
-    for name in ("libro:5", "entrada", "vela:a:b"):
+    for name in ("libro:5", "entrada", "op:a:b"):
         deny(desk, desk.hit(position, name)[0], f"a target by {name}", "disparador")
     view = desk.settle(desk.hit(position))
     check("R7", view["open"] == "0", f"what is open: {view['open']}")
@@ -750,21 +789,37 @@ def test_a_stop_is_crossed_once(desk: Desk) -> None:
     cross("stop_no_vigente", "a stop that is not in force", stop_seq=2)
     later = moment(desk.now() + timedelta(minutes=1))
     cross("cronologia", "a crossing released in the future", released_at=later)
-    cross("cronologia", "a crossing without latency", latency_us=None)
+    cross("with the latency", "a crossing without latency", latency_us=None)
+    cross("with the latency", "a crossing with less than none", latency_us=-1)
     old = moment(desk.now() - timedelta(minutes=5))
     cross("stop_no_vigente", "a crossing before the stop", released_at=old, triggered_at=old)
     order = accepted("R7", "a crossing", lambda: desk.send(CROSSING, crossing))
     before = rows(desk)
     again = accepted("R2", "the same crossing", lambda: desk.send(CROSSING, crossing))
     check("R2", (again, rows(desk)) == (order, before), "a repeated crossing writes")
-    refused(
-        "R2",
-        "another observation of the same stop",
-        lambda: desk.send(CROSSING, crossing | {"observation": "op:8"}),
-        conflict=True,
-    )
+
+    def again_with(what: str, **said: Any) -> None:
+        # F5E5A-10: the latency is of the request too, as it says when the order acts
+        refused("R2", what, lambda: desk.send(CROSSING, crossing | said), conflict=True)
+        check("R2", rows(desk) == before, f"{what}: something was left")
+
+    def every_other() -> None:
+        again_with("another observation of the same stop", observation="op:8")
+        again_with("another instant", triggered_at=moment(desk.now() - timedelta(hours=1)))
+        again_with("another release", released_at=moment(desk.now()))
+        again_with("without its instant", triggered_at=None)
+        again_with("another latency", latency_us=2 * desk.latency)
+        again_with("a latency of 0", latency_us=0)
+        cross("with the latency", "the same crossing without latency", latency_us=None)
+        cross("with the latency", "the same crossing with less than none", latency_us=-1)
+
+    every_other()
     desk.settle(desk.exit(str(order), position, 3, symbol))
     check("R7", desk.last(position)[1:] == ("cerrada", 0), f"{desk.last(position)}")
+    before = rows(desk)
+    again = accepted("R2", "the crossing of a lot", lambda: desk.send(CROSSING, crossing))
+    check("R2", (again, rows(desk)) == (order, before), "a crossing with its lot writes")
+    every_other()
     other = desk.crossing(position, 2)
     untouched(
         desk, "R7", "a crossing of a closed position", lambda: desk.send(CROSSING, other),
@@ -909,11 +964,21 @@ def test_the_watermark_never_goes_back(desk: Desk) -> None:
 
 
 class Settled:
-    """A settled funding instant of a symbol, with its rate and its mark as recorded."""
+    """A funding instant of a symbol, announced or not, with its rate and its mark as recorded."""
 
-    def __init__(self, desk: Desk, symbol: str, rate: str = "0.0001", mark: str = "100.4") -> None:
+    def __init__(
+        self,
+        desk: Desk,
+        symbol: str,
+        rate: str = "0.0001",
+        mark: str = "100.4",
+        at: datetime | None = None,
+        announced: bool = True,
+    ) -> None:
         self.desk, self.symbol, self.rate, self.mark = desk, symbol, rate, mark
-        self.at = second(desk.now()) + SECOND
+        self.at = at or second(desk.now()) + SECOND
+        if announced:
+            desk.announce(symbol, self.at, min(desk.now(), self.at - timedelta(minutes=1)))
         after(self.at)
 
     def write_rate(self) -> datetime:
@@ -937,9 +1002,14 @@ class Settled:
         return t
 
     def request(
-        self, position: str, paid: str | None, rate_at: datetime, mark_at: datetime
+        self,
+        position: str,
+        paid: str | None,
+        rate_at: datetime,
+        mark_at: datetime,
+        latest: datetime | None = None,
     ) -> tuple[dict[str, Any], Book]:
-        known = max(self.at, rate_at, mark_at) + C
+        known = max(self.at, rate_at, mark_at, latest or mark_at) + C
         key = f"{position}:funding:{self.at:%Y%m%dT%H%M%SZ}"
         events: list[Event] = [] if paid is None else [Funding(known, key, position, D(paid))]
         records, book = self.desk.booked(events)
@@ -957,6 +1027,7 @@ class Settled:
                 "available_at": moment(mark_at),
                 "released_at": moment(mark_at),
             },
+            "branch": {"latest_at": moment(latest)} if latest else None,
             "known_at": moment(known),
             "confirmation_us": CONFIRMATION,
             "event": records[0] if records else None,
@@ -964,13 +1035,13 @@ class Settled:
         }, book
 
 
-def future_metadata(desk: Desk, symbol: str) -> None:
+def future_metadata(desk: Desk, symbol: str, at: datetime | None = None) -> None:
     desk.conn.execute(
         "INSERT INTO market.instruments (market, symbol, observed_at, base_currency,"
         " quote_currency, settle_currency, tick_size, quantity_step, multiplier, trading_status,"
-        " is_trading, raw) VALUES ('FUTURES', %s, clock_timestamp(), 'XBT', 'USDT', 'USDT', 0.1,"
-        " 1, 1, 'Open', true, '{}')",
-        (symbol,),
+        " is_trading, raw) VALUES ('FUTURES', %s, %s, 'XBT', 'USDT', 'USDT', 0.1, 1, 1, 'Open',"
+        " true, '{}')",
+        (symbol, at or desk.now()),
     )
 
 
@@ -1060,30 +1131,15 @@ def test_the_funding_goes_in_order(desk: Desk) -> None:
         data, book = due.request(position, "0.03012", rate_at, mark_at)
         accepted("R7", "a funding in its order", lambda d=data: desk.send(FUNDING, d))
         desk.libro.book = book
-    order = desk.closing(position, "3")
+    still_open = desk.libro.book
+    desk.settle(desk.exit(desk.closing(position, "3"), position, 3, symbol))
     late = Settled(desk, symbol)
     late_rate, late_mark = late.write_rate(), late.write_mark()
+    desk.libro.book = still_open  # what the event needs: the base says it is closed
     data = late.request(position, "0.03012", late_rate, late_mark)[0]
-    desk.settle(desk.exit(order, position, 3, symbol))
     untouched(
         desk, "R7", "the funding of a closed position", lambda: desk.send(FUNDING, data),
         "posicion_cerrada",
-    )  # fmt: skip
-
-
-def test_a_lot_does_not_hide_a_funding_not_booked(desk: Desk) -> None:
-    symbol = future_symbol()
-    future_metadata(desk, symbol)
-    position = desk.position(symbol)
-    skipped = Settled(desk, symbol)
-    skipped.write_rate()
-    order = desk.closing(position, "1")
-    desk.settle(desk.exit(order, position, 1, symbol))
-    then = Settled(desk, symbol)
-    data = then.request(position, "0.02008", then.write_rate(), then.write_mark())[0]
-    untouched(
-        desk, "R7", "a funding after a lot, with another before it not booked",
-        lambda: desk.send(FUNDING, data), "orden_del_funding",
     )  # fmt: skip
 
 
@@ -1322,7 +1378,10 @@ def test_an_answer_about_the_fees_is_kept_once(admin: psycopg.Connection) -> Non
         "received_at": moment(datetime.now(UTC) - SECOND),
         "body": body,
         "body_sha256": sha(body),
-        "pairs": [{"market": "SPOT", "symbol": "BTC-USDT", "identity": "0.001|1"}],
+        "pairs": [
+            {"market": "SPOT", "symbol": "BTC-USDT", "identity": "0.001|1"},
+            {"market": "FUTURES", "symbol": "XBTUSDTM", "identity": "0.0006|1"},
+        ],
     }
 
     def send(given: dict[str, Any]) -> Any:
@@ -1335,7 +1394,31 @@ def test_an_answer_about_the_fees_is_kept_once(admin: psycopg.Connection) -> Non
     refused("R7", "with another hash", lambda: send(wrong), because="huella")
     check("R2", accepted("R2", "an answer", lambda: send(data)) is True, "it is not kept")
     check("R2", accepted("R2", "the same", lambda: send(data)) is False, "it is kept twice")
-    refused("R2", "other bytes", lambda: send(data | {"body": "{}"}), conflict=True)
+    turned = data | {"pairs": data["pairs"][::-1]}
+    check("R2", accepted("R2", "in another order", lambda: send(turned)) is False, "kept twice")
+    # F5E5A-11: the identities of the pairs are what the snapshot reads; the bytes do not say them
+    first, second_one = data["pairs"]
+    more = {"market": "SPOT", "symbol": "ETH-USDT", "identity": "0.001|1"}
+    for what, pairs in (
+        ("another market", [first | {"market": "FUTURES"}, second_one]),
+        ("another symbol", [first | {"symbol": "ETH-USDT"}, second_one]),
+        ("another identity", [first | {"identity": "0.002|1"}, second_one]),
+        ("one more", [first, second_one, more]),
+        ("one less", [first]),
+        ("one of them twice", [first, first]),
+        ("both and one twice", [first, second_one, first]),
+    ):
+        refused("R2", what, lambda given=pairs: send(data | {"pairs": given}), conflict=True)
+    refused("R7", "then without pairs", lambda: send(data | {"pairs": []}), because="without pairs")
+    refused("R7", "without them", lambda: send(data | {"pairs": None}), because="without pairs")
+    other = {"body": "{}", "body_sha256": sha("{}")}
+    refused("R2", "other bytes", lambda: send(data | other), conflict=True)
+    kept = admin.execute(
+        "SELECT market, symbol, identity FROM trading.fee_observation_pairs"
+        " WHERE received_at = %s ORDER BY market",
+        (data["received_at"],),
+    ).fetchall()
+    check("R2", kept == [tuple(p.values()) for p in (second_one, first)], f"what is kept: {kept}")
 
 
 # At the commit ----------------------------------------------------------------------------
@@ -1463,6 +1546,9 @@ def test_the_services_settle_with_their_own_roles(
         data, book = due.request(position, "0.03012", due.write_rate(), due.write_mark())
         accepted("R10", "a funding of kbot_broker", lambda: desk.send(FUNDING, data, conn))
         desk.libro.book = book
+        since = due.at - SECOND
+        said = accepted("R10", "its instants", lambda: call(conn, INSTANTS, symbol, since, due.at))
+        check("R10", said == [due.at], f"the instants that kbot_broker reads: {said}")
         crossing = desk.crossing(position)
         order = accepted("R10", "a crossing", lambda: desk.send(CROSSING, crossing, conn))
         lot, book = desk.exit(str(order), position, 3, symbol)

@@ -5,8 +5,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 import kbot.capa
 from tools.grant_policy import ALLOWED_GRANTS, RISK_READS
+
+pytestmark = pytest.mark.regla("R10")
 
 TABLE = re.compile(
     r"\b(?:FROM|JOIN|INTO|UPDATE)\s+((?:config|ledger|market|ops|trading)\.\w+)(?!\()"

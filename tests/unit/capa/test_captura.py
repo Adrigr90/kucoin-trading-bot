@@ -10,6 +10,8 @@ import pytest
 
 from kbot.capa.captura import CONTRACTS, INDEX, TICKERS, VIP_TABLE, CapturaNoValida, identidades
 
+pytestmark = pytest.mark.regla("R13")
+
 PAGE = (
     "<table><tr><th>Level</th><th>Spot Class A Maker/Taker</th><th>Spot Class B Maker/Taker</th>"
     "<th>Spot Class C Maker/Taker</th><th>x</th></tr><tr><td>VIP 0</td><td>0.1%/0.1%</td>"

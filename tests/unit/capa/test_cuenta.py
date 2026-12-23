@@ -13,6 +13,8 @@ from psycopg.pq import TransactionStatus
 
 from kbot.capa.cuenta import INTENTOS, CuentaOcupada, SinAcuerdo, en_cuenta, espera
 
+pytestmark = pytest.mark.regla("R8")
+
 T0 = datetime(2026, 12, 23, tzinfo=UTC)
 
 
@@ -38,6 +40,14 @@ class Falsa:
         return SimpleNamespace(fetchone=lambda: (at,))
 
 
+def hecho(conn: Falsa, work: Any, **changes: Any) -> Any:
+    """What ``en_cuenta`` gives: an error of concurrency never comes out of it."""
+    try:
+        return en_cuenta(conn, 1, "riesgo", work, **changes)  # type: ignore[arg-type]
+    except psycopg.OperationalError as error:
+        pytest.fail(f"it came out: {error!r}")
+
+
 def test_the_wait_grows_and_stops_at_two_seconds() -> None:
     assert [espera(n, lambda: 1.0) for n in (1, 2, 3, 4)] == [0.05, 0.1, 0.2, 0.4]
     assert espera(30, lambda: 1.0) == 2.0
@@ -56,7 +66,7 @@ def test_a_retry_is_the_whole_work_with_another_instant(error: type[Exception]) 
             raise error("other")
         return "hecho"
 
-    done = en_cuenta(conn, 1, "riesgo", work, azar=lambda: 1.0, dormir=slept.append)  # type: ignore[arg-type]
+    done = hecho(conn, work, azar=lambda: 1.0, dormir=slept.append)
     assert done == "hecho"
     assert seen == [T0 + timedelta(seconds=n) for n in (1, 2, 3)]
     assert slept == [0.05, 0.1]

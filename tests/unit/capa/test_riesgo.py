@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from kbot.capa.libro import Seguidor
 from kbot.capa.parametros import Conjunto
@@ -83,19 +84,38 @@ def whole(atr: float | None = 1.53125) -> Snapshot:
 # the record --------------------------------------------------------------------------------
 
 
+def read_back(text: str) -> Snapshot:
+    try:
+        return Snapshot.model_validate_json(text)
+    except ValidationError as error:
+        raise AssertionError(f"what is stored is not read back: {error}") from error
+
+
+@pytest.mark.regla("R13")
 @given(st.floats(min_value=0, max_value=1e6, allow_nan=False))
 def test_the_snapshot_is_read_back_as_it_was(atr: float) -> None:
     """What the F4 receives is what is stored: the same snapshot, bit for bit, also its ATR."""
     given_, text = whole(atr), canonico(whole(atr))
-    back = Snapshot.model_validate_json(text)
+    back = read_back(text)
     assert (back, canonico(back)) == (given_, text)
     assert [i.atr_1m.value for i in back.instruments if i.atr_1m] == [atr] * 3
 
 
+@pytest.mark.regla("R13")
 def test_the_snapshot_read_back_gives_the_same_evaluation() -> None:
-    back = Snapshot.model_validate_json(canonico(whole()))
+    back = read_back(canonico(whole()))
     before, after = (canonico(evaluar(foto, running(), (), P, LIMITS)) for foto in (whole(), back))
     assert before == after
+
+
+@pytest.mark.regla("R13")
+@pytest.mark.parametrize("text", ["0.1", "1.53125000000000000001", "1e400", "nada"])
+def test_an_atr_that_is_not_its_binary_value_is_not_read(text: str) -> None:
+    """The stored text says the exact value of the binary number; any other is another ATR."""
+    stored_ = canonico(whole())
+    assert stored_.count('"1.53125"') == 3
+    with pytest.raises(ValidationError):
+        Snapshot.model_validate_json(stored_.replace('"1.53125"', f'"{text}"'))
 
 
 # the state from which an evaluation starts --------------------------------------------------
@@ -105,6 +125,7 @@ def stored(text: str, sha256: str | None = None) -> Partidas:
     return 7, text, sha256 or huella(text)
 
 
+@pytest.mark.regla("R1")
 def test_the_state_from_which_an_evaluation_starts() -> None:
     text = canonico(running())
     assert Partida.de(stored(text), False) == Partida(7, text, running())
@@ -114,6 +135,7 @@ def test_the_state_from_which_an_evaluation_starts() -> None:
         assert Partida.de(broken, False) == Partida(7, None, "estado_perdido")
 
 
+@pytest.mark.regla("R1")
 def test_where_the_state_that_the_f4_leaves_comes_from() -> None:
     def origin(**changes: Any) -> str:
         return Partida.de(stored(canonico(running(**changes))), False).origen(AT, P)
@@ -124,6 +146,7 @@ def test_where_the_state_that_the_f4_leaves_comes_from() -> None:
     assert Partida.de(None, False).origen(AT, P) == "estado_perdido"
 
 
+@pytest.mark.regla("R1")
 def test_the_same_state_keeps_its_bytes() -> None:
     """The base knows a state without changes by its bytes: another text of the same numbers would
     be a change without its version."""
@@ -135,6 +158,7 @@ def test_the_same_state_keeps_its_bytes() -> None:
     assert Partida.de(None, True).deja(running()) == canonico(running())
 
 
+@pytest.mark.regla("R1")
 def test_a_state_to_restore_without_its_form_goes_without_it() -> None:
     text = canonico(running())
     assert accion("a-1", "restablecer_estado", text).restored == running()
@@ -146,6 +170,7 @@ def test_a_state_to_restore_without_its_form_goes_without_it() -> None:
 # the intent ---------------------------------------------------------------------------------
 
 
+@pytest.mark.regla("R15")
 def test_only_the_canonical_request_is_an_intent() -> None:
     intent = Intent.model_validate(entry())
     text = canonico(intent)
@@ -162,6 +187,7 @@ def test_only_the_canonical_request_is_an_intent() -> None:
         assert (found.result, found.reason.split(":")[0]) == ("rechazada", "intencion_invalida")
 
 
+@pytest.mark.regla("R15")
 @pytest.mark.parametrize(
     ("state", "after", "reason"),
     [
@@ -194,12 +220,14 @@ def sized(exposure: Any, price: Any, fee: Any, slippage: Any) -> Any:
     return SimpleNamespace(exposure=exposure, entry_price=price, fee=fee, entry_slippage=slip)
 
 
+@pytest.mark.regla("R15")
 @given(amounts, amounts, rates, rates)
 def test_the_cash_is_the_exact_amount_rounded_up(x: D, p: D, f: D, s: D) -> None:
     exact = Fraction(x) * Fraction(p) * (1 + Fraction(f) + Fraction(s))
     assert 0 <= Fraction(efectivo(sized(x, p, f, s))) - exact < Fraction(1, 10**18)
 
 
+@pytest.mark.regla("R15")
 def test_an_entry_without_its_size_reserves_nothing() -> None:
     whole_ = [D(1), D(100), D("0.001"), D("0.001")]
     assert efectivo(sized(*whole_)) == D("100.2")
@@ -208,6 +236,7 @@ def test_an_entry_without_its_size_reserves_nothing() -> None:
             efectivo(sized(*(None if n == m else v for m, v in enumerate(whole_))))
 
 
+@pytest.mark.regla("R15")
 def test_what_is_authorized_has_ids_of_its_intent() -> None:
     """The same decision asks for the same reservation, position and result, and the one of
     another intent or of another account, for others."""
@@ -232,6 +261,7 @@ def test_what_is_authorized_has_ids_of_its_intent() -> None:
     assert first["record"] == canonico(decision)
 
 
+@pytest.mark.regla("R15")
 def test_a_rejection_reserves_nothing() -> None:
     foto = snapshot((futures_instrument(),))
     decision = decidir(foto, running(), (), entry(stop="70000"), P, LIMITS).decision
@@ -250,6 +280,7 @@ def opened(account: int) -> Seguidor:
     return Seguidor(account, aplicar(Book(), event)[1], 1)
 
 
+@pytest.mark.regla("R15")
 def test_an_event_of_the_layer_does_not_move_its_book() -> None:
     follower = opened(1)
     before = follower.libro
@@ -271,6 +302,7 @@ CLEAN = Auditoria(desde=7, hasta=9, completa=True, revisadas=2)
 DIFFERS = replace(CLEAN, diferencias=(Diferencia("e-1", ("registro", "decision")),))
 
 
+@pytest.mark.regla("R13")
 def test_one_alert_for_each_change_of_the_reasons() -> None:
     quiet = motivos(of(), None, None, CLEAN)
     noisy = motivos(of(), None, {"version": "v2", "sin_cubrir": ["una vida"]}, CLEAN)
@@ -284,6 +316,7 @@ def test_one_alert_for_each_change_of_the_reasons() -> None:
         assert json.loads(alert["data"])["gravedad"] == "critica"
 
 
+@pytest.mark.regla("R13")
 def test_the_reasons_are_read_back_as_they_were() -> None:
     """They are compared with the ones of the last record, so they have the form of its JSON."""
     lectura = SimpleNamespace(

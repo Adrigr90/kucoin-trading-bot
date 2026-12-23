@@ -3,12 +3,14 @@ its source. The rule of these tests is R13 of §7.5.13."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal as D
 from typing import Any
 
 import psycopg
 import pytest
+from pydantic import ValidationError
 
 from kbot.capa import foto
 from kbot.capa.foto import Foto, Proceso
@@ -16,7 +18,7 @@ from kbot.capa.libro import Seguidor
 from kbot.capa.parametros import Conjunto
 from kbot.capa.vidas import Vidas, leer
 from kbot.risk.quantize import Trace
-from kbot.risk.snapshot import RiskTier, RiskTierTable
+from kbot.risk.snapshot import RiskTier, RiskTierTable, SnapshotError
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
     CROSSING,
@@ -49,9 +51,17 @@ def desk(admin: psycopg.Connection) -> Desk:
     return Desk(admin)
 
 
+def formed[T](run: Callable[[], T]) -> T:
+    """What is read has its form here: without it the rule fails, and not the test."""
+    try:
+        return run()
+    except (SnapshotError, ValidationError) as error:
+        raise AssertionError(f"R13 | without its form: {error}") from error
+
+
 def read(desk: Desk) -> tuple[Any, Vidas]:
     with locked(desk.conn, desk.paper) as at:
-        return at, leer(desk.conn, desk.paper, at, TTL)
+        return at, formed(lambda: leer(desk.conn, desk.paper, at, TTL))
 
 
 def same(what: str, found: Any, expected: Any) -> None:
@@ -168,7 +178,8 @@ def known(desk: Desk, *symbols: str) -> None:
 
 def whole(desk: Desk, plazo: int = 3600, run: Proceso = RUN, at: Any = None) -> Foto:
     if at is not None:  # with the account already taken
-        return foto.leer(desk.conn, desk.paper, at, in_force(plazo), run, (), Trace())
+        given = in_force(plazo)
+        return formed(lambda: foto.leer(desk.conn, desk.paper, at, given, run, (), Trace()))
     with locked(desk.conn, desk.paper) as taken:
         return whole(desk, plazo, run, taken)
 
@@ -180,7 +191,8 @@ def test_the_whole_snapshot(desk: Desk, connect: Connect) -> None:
     known(desk, future, spot, consumed["symbol"], asked)
     with locked(desk.conn, desk.paper) as at:
         lives = leer(desk.conn, desk.paper, at, TTL)
-        got = foto.leer(desk.conn, desk.paper, at, in_force(), RUN, [("FUTURES", asked)], Trace())
+        asks = [("FUTURES", asked)]
+        got = formed(lambda: foto.leer(desk.conn, desk.paper, at, in_force(), RUN, asks, Trace()))
     snapshot, health = got.snapshot, got.snapshot.health
     same("its instant", snapshot.at, at)
     same("the account", snapshot.account, lives.account)
@@ -208,7 +220,6 @@ def test_the_whole_snapshot(desk: Desk, connect: Connect) -> None:
     same("the limits", health.limits_fingerprint, limits)
     # the same with the role of svc-risk and only its permissions (§7.5.11)
     with connect("kbot_risk") as conn, locked(conn, desk.paper) as later:
-        asks = [("FUTURES", asked)]
         own = accepted(
             "R13",
             "the snapshot of kbot_risk",
@@ -365,13 +376,14 @@ def test_an_invariant_that_is_broken_is_seen_when_reading(desk: Desk) -> None:
     )
     used = (
         "INSERT INTO trading.close_reservation_moves (close_reservation_id, order_id, trigger,"
-        " kind, paper_account_id, quantity) VALUES (%s, %s, 'x', 'uso', %s, 2)"
+        " kind, paper_account_id, quantity) VALUES (%s, %s, 'x', 'uso', %s, %s)"
     )
     early = (
-        "UPDATE trading.reservation_ends SET ended_at = ended_at - interval '1 day'"
-        " WHERE reservation_id = %s"
+        "UPDATE trading.reservation_ends e SET ended_at = c.consumed_at - %s"
+        " FROM trading.risk_reservations r JOIN trading.consumptions c USING (intent_id)"
+        " WHERE r.reservation_id = e.reservation_id AND e.reservation_id = %s"
     )
-    twice, _, _ = desk.consumed(future_symbol())
+    twice, alive, nowhere = desk.consumed(future_symbol())
     other, _, _ = desk.consumed(future_symbol())
     known(desk, twice["symbol"], other["symbol"])
     same_symbol = "UPDATE trading.risk_reservations SET symbol = %s WHERE intent_id = %s"
@@ -381,9 +393,13 @@ def test_an_invariant_that_is_broken_is_seen_when_reading(desk: Desk) -> None:
         ("a released life with its position open", released,
          (reservation, desk.paper, position, desk.results[position]),
          f"vida_liberada:{reservation}"),
-        ("a close with nothing pending", used, (close, order, desk.paper),
+        ("a released life with its reservation alive", released,
+         (alive, desk.paper, nowhere, desk.results[position]), f"vida_liberada:{alive}"),
+        ("a close with nothing pending", used, (close, order, desk.paper, 2),
          f"cierre_sin_pendiente:{close}"),
-        ("an entry consumed after its end", early, (reservation,),
+        ("an entry consumed after its end", early, (timedelta(days=1), reservation),
+         f"consumo_tras_el_fin:{intent}"),
+        ("an entry consumed when it ends", early, (timedelta(0), reservation),
          f"consumo_tras_el_fin:{intent}"),
     ):  # fmt: skip
         with locked(desk.conn, desk.paper) as at:
@@ -391,6 +407,23 @@ def test_an_invariant_that_is_broken_is_seen_when_reading(desk: Desk) -> None:
             desk.conn.execute(sql, args)
             got = whole(desk, at=at)
             same(what, (got.rotos, got.snapshot.health.invariants_ok), ((broken,), False))
+            raise psycopg.Rollback
+    closed = "UPDATE trading.position_states SET status = 'cerrada' WHERE position_id = %s"
+    for what, sql, args, why in (
+        ("a close that used more than it had", used, (close, order, desk.paper, 3),
+         "used more than reserved"),
+        ("half a contract", used, (close, order, desk.paper, D("0.5")), "contracts"),
+        ("a close of a closed position", closed, (position,), "without an open position"),
+    ):  # fmt: skip
+        with locked(desk.conn, desk.paper) as at:
+            desk.conn.execute("SET LOCAL session_replication_role = replica")
+            desk.conn.execute(sql, args)
+            said = "it has its form"
+            try:
+                foto.leer(desk.conn, desk.paper, at, in_force(), RUN, (), Trace())
+            except SnapshotError as error:
+                said = str(error)
+            check("R13", why in said, f"{what}: {said}")
             raise psycopg.Rollback
     same("nothing is left of it", whole(desk).rotos, ())
 

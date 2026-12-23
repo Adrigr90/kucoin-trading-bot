@@ -5,8 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
+import pytest
+
 from kbot.capa.foto import repetidas
 from kbot.risk.snapshot import Reservation
+
+pytestmark = pytest.mark.regla("R13")
 
 AT = datetime(2026, 12, 20, 10, tzinfo=UTC)
 MICRO = timedelta(microseconds=1)

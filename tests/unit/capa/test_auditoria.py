@@ -19,6 +19,8 @@ from kbot.risk.states import InvalidSnapshot, OwnerAction, RiskState, evaluar
 from tests.unit.risk.support import AT, LIMITS, futures_instrument, params, snapshot
 from tests.unit.risk.test_gate_and_states import entry, running
 
+pytestmark = pytest.mark.regla("R14")
+
 P = params()
 ID = "6f1c9a52-0000-4000-8000-000000000001"
 LAYER = {"auditoria": None, "f4": identidad_f4(), "motivos": {"rotos": []}, "redondeos": []}

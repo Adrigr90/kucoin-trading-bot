@@ -20,6 +20,8 @@ from kbot.capa.mercado import (
 )
 from kbot.risk.funding import instants
 
+pytestmark = pytest.mark.regla("R13")
+
 AT = datetime(2026, 12, 23, 10, 30, 20, 123456, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
 MINUTE = timedelta(minutes=1)

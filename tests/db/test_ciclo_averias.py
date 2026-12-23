@@ -345,9 +345,9 @@ class Averias:
                 m.conocido = self.known or not self.lost
                 if ciega and i.clase != "entrada":
                     waits = "foto_invalida"
-        self.same("R3", "what it waits for", found.espera, waits)
+        self.same("R15", "what it waits for", found.espera, waits)
         if not judged or waits is not None:
-            self.same("R3", "what the F4 says", found.resultado, None)
+            self.same("R15", "what the F4 says", found.resultado, None)
             self.seen[waits or reason or "ya decidida"] += 1
             return
         if not ciega:
@@ -375,14 +375,14 @@ class Averias:
                 expected, why = "rechazada", decision.reason.startswith("parametro_ausente")
             else:
                 expected, why = "aprobada", decision.quantity > 0
-            self.same("R3", "the entry", decision.result, expected)
-            check("R3", why, f"why: {decision.blocks} {decision.reason} after {self.steps}")
+            self.same("R15", "the entry", decision.result, expected)
+            check("R15", why, f"why: {decision.blocks} {decision.reason} after {self.steps}")
             if expected == "aprobada":
                 held = found.intencion["reservation"]
                 i.cantidad, i.efectivo = int(decision.quantity), D(held["cash_reserved"])
                 i.caduca = datetime.fromisoformat(held["expires_at"])
                 ttl = SHORT if m.vigente == "corta" else 120
-                self.same("R3", "how long it holds", i.caduca - found.resultado.evaluation.at,
+                self.same("R15", "how long it holds", i.caduca - found.resultado.evaluation.at,
                           timedelta(seconds=ttl))  # fmt: skip
                 m.caja -= i.efectivo
             self.seen[f"entrada {expected}"] += 1
@@ -391,15 +391,15 @@ class Averias:
         if i.clase == "acercar_stop":
             tighter = here and vida is not None and D(i.datos["new_stop"]) > vida.stop
             self.same(
-                "R3", "the stop move", decision.result, "aprobada" if tighter else "rechazada"
+                "R15", "the stop move", decision.result, "aprobada" if tighter else "rechazada"
             )
         else:
             free = vida.contratos - self.cierran() if here and vida is not None else 0
             i.cantidad = min(int(i.datos["quantity"]), free)
-            self.same("R3", "the exit", decision.result, "aprobada" if i.cantidad else "rechazada")
+            self.same("R15", "the exit", decision.result, "aprobada" if i.cantidad else "rechazada")
             if i.cantidad:
                 held = found.intencion["close_reservation"]["quantity"]
-                self.same("R3", "what it closes", held, str(i.cantidad))
+                self.same("R15", "what it closes", held, str(i.cantidad))
         self.seen[f"{i.clase} {decision.result}"] += 1
 
     def cierran(self) -> int:
@@ -425,7 +425,7 @@ class Averias:
             if cause is not None and not i.fin:
                 i.fin.add("liberada")
                 m.caja += i.efectivo
-            self.same("R3", "why it is late", done["cause"], cause)
+            self.same("R15", "why it is late", done["cause"], cause)
             expected = "consumida" if cause is None else "vencida"
         elif i.clase == "acercar_stop":
             assert not here or vida is not None
@@ -435,7 +435,7 @@ class Averias:
                 vida.stop = D(i.datos["new_stop"])
         else:
             expected = "consumida" if i.pendiente and here else "sin_efecto"
-        self.same("R3", f"its consumption ({done['cause']})", i.consumo, expected)
+        self.same("R15", f"its consumption ({done['cause']})", i.consumo, expected)
         i.vista = view
         self.seen[f"{i.clase} {expected}"] += 1
 
@@ -447,7 +447,7 @@ class Averias:
         unit = D("0.1")  # the notional of a contract at 100
         if i.clase == "entrada":
             position, quantity = self.mesa.fills(i.datos, i.vista)
-            self.same("R3", "what it buys", quantity, i.cantidad)
+            self.same("R15", "what it buys", quantity, i.cantidad)
             i.fin.add("ejecutada")
             m.caja += i.efectivo - quantity * unit * (1 + D("0.0006"))
             m.vida = Vida(position, quantity, D(95))
@@ -582,15 +582,17 @@ class Averias:
             intent = i.datos["intent_id"]
             view = call(mesa.conn, "SELECT trading.intent_view(%s)", intent)
             what = self.n(i)
-            self.same("R3", f"{what}: its state", view["state"], i.estado)
-            self.same("R3", f"{what}: its refusal", (view["refusal"] or {}).get("reason"), i.motivo)
-            self.same("R3", f"{what}: its decision", (view["decision"] or {}).get("result"),
+            self.same("R15", f"{what}: its state", view["state"], i.estado)
+            self.same(
+                "R15", f"{what}: its refusal", (view["refusal"] or {}).get("reason"), i.motivo
+            )
+            self.same("R15", f"{what}: its decision", (view["decision"] or {}).get("result"),
                       i.resultado)  # fmt: skip
             held = view["reservation"] or view["close_reservation"]
             if held is not None:
                 ended = held["outcome"]
                 right = ended in i.fin if i.fin else ended is None
-                check("R3", right, f"{what} ended {ended}, not {i.fin}, after {self.steps}")
+                check("R15", right, f"{what} ended {ended}, not {i.fin}, after {self.steps}")
         broken_links = call(
             mesa.conn,
             "SELECT count(*) FROM (SELECT base_seq, lag(state_seq) OVER (ORDER BY seq) AS before"
@@ -625,7 +627,7 @@ class Averias:
                 continue
             told += why != before and (before is not None or any(why.values()))
             before = why
-        self.same("R1", "the alerts of the layer", len(mesa.alerts()), told)
+        self.same("R13", "the alerts of the layer", len(mesa.alerts()), told)
         seq, differs = 0, 0
         while True:
             given = {"cuenta": mesa.paper, "desde": seq, "hasta": 2**62}
@@ -634,7 +636,7 @@ class Averias:
                 break
             seq = row[0]
             differs += bool(revisar(Guardada.de(row), LIMITS))
-        self.same("R1", "what the F4 decides otherwise", differs, self.m.reescritas)
+        self.same("R14", "what the F4 decides otherwise", differs, self.m.reescritas)
 
 
 def test_whatever_happens_each_pass_leaves_what_the_model_says(

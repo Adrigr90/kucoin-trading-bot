@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 from kbot.capa.cuenta import CuentaOcupada, en_cuenta
 from kbot.capa.parametros import Irrecuperable, vigente
 from tests.db.test_alimento import in_thread
-from tests.db.test_resultados import check
+from tests.db.test_resultados import accepted, check
 from tests.db.test_riesgo_db import RECORD, Risk, locked, opened, state_text
 from tests.unit.capa.test_parametros import Carpeta
 
@@ -37,7 +37,7 @@ def test_the_work_runs_with_the_account_taken_and_is_committed(
 
     def work(conn: psycopg.Connection, at: datetime) -> tuple[Any, ...]:
         row = conn.execute(
-            "SELECT current_setting('kbot.lock'), current_setting('transaction_isolation'),"
+            "SELECT current_setting('kbot.lock', true), current_setting('transaction_isolation'),"
             " current_setting('lock_timeout'), transaction_timestamp() <= %s",
             (at,),
         ).fetchone()
@@ -45,8 +45,10 @@ def test_the_work_runs_with_the_account_taken_and_is_committed(
         return row
 
     with connect("kbot_risk") as conn:
-        lock, isolation, timeout, after = en_cuenta(conn, paper, "riesgo", work)
-        check("R8", lock.startswith(f"{paper}|riesgo|"), f"another lock: {lock}")
+        lock, isolation, timeout, after = accepted(
+            "R8", "the work", lambda: en_cuenta(conn, paper, "riesgo", work)
+        )
+        check("R8", (lock or "").startswith(f"{paper}|riesgo|"), f"another lock: {lock}")
         check("R8", (isolation, timeout, after) == ("read committed", "5s", True), "another form")
         idle = conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
         check("R8", idle, "the transaction stays open")

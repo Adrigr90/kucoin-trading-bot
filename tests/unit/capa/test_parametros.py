@@ -16,6 +16,8 @@ from kbot.core.jcs import canonicalize
 from tests.unit.capa.test_captura import BTC, XBT, capture, indexed
 from tests.unit.risk.support import params
 
+pytestmark = pytest.mark.regla("R13")
+
 COMMIT = "a" * 40
 
 

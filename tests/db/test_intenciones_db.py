@@ -705,8 +705,12 @@ def test_an_intent_has_one_answer(layer: Layer) -> None:
     other = layer.entry("ETHUSDTM")
     layer.register(other)
     layer.cover(other, kind="imposible")
-    with locked(layer.conn, layer.paper):
-        call(layer.conn, REFUSE, layer.paper, other["intent_id"], "cobertura_imposible")
+
+    def refuse() -> None:
+        with locked(layer.conn, layer.paper):
+            call(layer.conn, REFUSE, layer.paper, other["intent_id"], "cobertura_imposible")
+
+    accepted("R3", "the refusal of an impossible coverage", refuse)
     evaluation = layer.risk.evaluate()["evaluation_id"]
 
     def decide() -> None:

@@ -110,7 +110,8 @@ ACCESS_EXCLUSIVE = 8  # LockStmt.mode of IN ACCESS EXCLUSIVE MODE
 # answer to each alta (F5E3B-04). The WHERE is one boolean column or, written out, the one
 # condition of the answers.
 FEED_MIGRATION = "migrations/versions/0008_alimento.sql"
-FEED_INDEXES: Mapping[tuple[str, str], tuple[tuple[str, ...], bool, str | None]] = {
+Indexes = Mapping[tuple[str, str], tuple[tuple[str, ...], bool, str | None]]
+FEED_INDEXES: Indexes = {
     ("feed_trades", "feed_trades_lote"): (("batch_id",), False, None),
     ("feed_trades", "feed_trades_adelantadas"): (("market", "symbol"), False, "adelantada"),
     ("feed_marks", "feed_marks_lote"): (("batch_id",), False, None),
@@ -130,6 +131,14 @@ FEED_INDEXES: Mapping[tuple[str, str], tuple[tuple[str, ...], bool, str | None]]
         "kind IN ('abierta', 'imposible')",
     ),
 }
+# F5-E5a (02 §7.5.15): the last trade and the last mark of a contract by their reception, which
+# the snapshot reads at every evaluation.
+RISK_MIGRATION = "migrations/versions/0009_riesgo.sql"
+RISK_INDEXES: Indexes = {
+    ("feed_trades", "feed_trades_recibido"): (("market", "symbol", "recibido"), False, None),
+    ("feed_marks", "feed_marks_recibido"): (("symbol", "recibido"), False, None),
+}
+INDEXES: Mapping[str, Indexes] = {FEED_MIGRATION: FEED_INDEXES, RISK_MIGRATION: RISK_INDEXES}
 # F5-E3b (02 §7.3.4): the rows of a batch enter before the row of their batch, in the same
 # transaction, so their foreign key to it is checked at the commit.
 DEFERRED_REFERENCE = ("market", "feed_batches")
@@ -431,8 +440,8 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
         allowed["DropStmt"] = lambda stmt: _drop_functions(stmt, dropped)
     if source == WIDEN_MIGRATION:
         allowed["AlterTableStmt"] = _widen_check
-    if source == FEED_MIGRATION:
-        allowed["IndexStmt"] = _create_feed_index
+    if source in INDEXES:
+        allowed["IndexStmt"] = lambda stmt: _create_index(stmt, INDEXES[source])
     if source == REBUILD_MIGRATION:
         allowed |= {
             "LockStmt": _lock,
@@ -714,11 +723,12 @@ def _column(column: pg.ColumnDef, table: tuple[str, str] = ("", "")) -> list[str
     return problems
 
 
-def _create_feed_index(stmt: pg.IndexStmt) -> list[str]:
-    """One of FEED_INDEXES, exactly: its table, name, plain columns, uniqueness and WHERE (one
-    boolean column, or the condition written in FEED_INDEXES); a B-tree with no other option."""
+def _create_index(stmt: pg.IndexStmt, indexes: Indexes) -> list[str]:
+    """One of the ``indexes`` of its migration, exactly: its table, name, plain columns,
+    uniqueness and WHERE (one boolean column, or the condition written there); a B-tree with no
+    other option."""
     relation = stmt.relation
-    expected = FEED_INDEXES.get((relation.relname, stmt.idxname or ""))
+    expected = indexes.get((relation.relname, stmt.idxname or ""))
     if relation.schemaname != "market" or expected is None:
         return [f"index not allowed: {relation.relname}.{stmt.idxname}"]
     columns, unique, where = expected

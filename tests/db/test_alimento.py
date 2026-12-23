@@ -919,6 +919,25 @@ def test_a_day_of_the_last_14_is_never_dropped(connect: Connect) -> None:
             refused("A5", f"dropping {day}", lambda day=day: drop_day(conn, day), "14 days")
 
 
+def test_the_last_of_a_contract_is_read_by_its_index(admin: psycopg.Connection) -> None:
+    """The snapshot of the risk reads the last trade and the last mark at every evaluation
+    (§7.5.9): each day has the index of 0009 that takes it straight to them."""
+    for table, columns in (
+        ("feed_trades", "(market, symbol, recibido)"),
+        ("feed_marks", "(symbol, recibido)"),
+    ):
+        days = admin.execute(
+            "SELECT i.inhrelid::regclass::text, coalesce(string_agg(pg_get_indexdef(x.indexrelid),"
+            " ' '), '') FROM pg_catalog.pg_inherits i LEFT JOIN pg_catalog.pg_index x"
+            " ON x.indrelid = i.inhrelid AND x.indisvalid"
+            " WHERE i.inhparent = ('market.' || %s)::regclass GROUP BY 1",
+            (table,),
+        ).fetchall()
+        check("A5", bool(days), f"{table} has no days")
+        for day, found in days:
+            check("A5", columns in found, f"{day} has no index of {columns}")
+
+
 def test_a_table_that_is_not_the_partition_of_a_day_is_never_dropped(
     admin: psycopg.Connection, connect: Connect
 ) -> None:

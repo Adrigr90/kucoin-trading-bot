@@ -440,6 +440,12 @@ CREATE TABLE trading.lots (
     confirmation_us int8 NOT NULL CHECK (confirmation_us >= 0),
     known_at timestamptz NOT NULL,
     book_received_at timestamptz,
+    max_silence_us int8 CHECK (max_silence_us >= 0),  -- the V its book was admitted with
+    -- of an event settled within a component (§7.2.6): the latest instant or release of the
+    -- component, the delta of its order and the T_k that its branch books after this lot
+    branch_latest_at timestamptz,
+    branch_delta_us int8 CHECK (branch_delta_us >= 0 AND branch_delta_us < 30000000),
+    funding_after timestamptz,
     quantity numeric NOT NULL CHECK (quantity >= 0),
     lot text NOT NULL,
     lot_sha256 text NOT NULL CHECK (lot_sha256 ~ '^[0-9a-f]{64}$'),
@@ -448,8 +454,13 @@ CREATE TABLE trading.lots (
     UNIQUE (paper_account_id, order_id, trigger),
     FOREIGN KEY (paper_account_id, order_id)
         REFERENCES trading.sim_orders (paper_account_id, order_id),
+    CHECK (released_at >= economic_at AND (kind <> 'propia' OR released_at = economic_at)),
     CHECK (book_received_at IS NULL OR kind = 'propia'),
-    CHECK (book_received_at <= economic_at)
+    CHECK (book_received_at <= economic_at),
+    CHECK ((book_received_at IS NULL) = (max_silence_us IS NULL)),
+    CHECK ((branch_latest_at IS NULL) = (branch_delta_us IS NULL)),
+    CHECK (branch_latest_at >= released_at),
+    CHECK (funding_after IS NULL OR (branch_latest_at IS NOT NULL AND funding_after <= economic_at))
 );
 
 -- What each lot takes from a reservation of close: used, or let go.
@@ -532,6 +543,7 @@ CREATE TABLE trading.funding_bookings (
     mark numeric NOT NULL CHECK (mark > 0),
     mark_available_at timestamptz NOT NULL,
     mark_released_at timestamptz NOT NULL,
+    branch_latest_at timestamptz,  -- as in trading.lots
     confirmation_us int8 NOT NULL CHECK (confirmation_us >= 0),
     known_at timestamptz NOT NULL,
     request_sha256 text NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
@@ -542,7 +554,9 @@ CREATE TABLE trading.funding_bookings (
         REFERENCES ledger.events (event_id, paper_account_id),
     CHECK ((amount = 0) = (event_id IS NULL)),
     CHECK (rate_released_at >= rate_available_at),
-    CHECK (mark_released_at >= mark_available_at)
+    CHECK (mark_released_at >= mark_available_at),
+    CHECK (branch_latest_at >= funding_time AND branch_latest_at >= rate_released_at
+        AND branch_latest_at >= mark_released_at)
 );
 
 -- How far the simulator has processed and booked everything (§7.2.3). It never goes back.
@@ -2668,9 +2682,31 @@ BEGIN
 END
 $$;
 
--- The last economic instant booked of a position (§7.5.7): what follows goes in its order.
--- Nobody executes it.
-CREATE FUNCTION trading.last_economic(p_paper_account int8, p_position text) RETURNS timestamptz
+-- Whether the order of two events of a position is not known (§7.2.6): their instants, widened
+-- by delta, do not fall in different minutes, one after the other. Without a delta, nothing
+-- says it: NULL. Nobody executes it.
+CREATE FUNCTION trading.compete(
+    p_earlier timestamptz, p_later timestamptz, p_delta_us int8
+) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    RETURN date_trunc('minute', p_earlier + p_delta_us * interval '1 microsecond')
+        >= date_trunc('minute', p_later - p_delta_us * interval '1 microsecond');
+END
+$$;
+
+-- Whether an event goes after what is booked of its position (§7.5.7): nothing booked has a
+-- later economic instant, except what competes with it in its own component, which is settled
+-- whole in the order of its branch and has one latest instant. Nobody executes it.
+CREATE FUNCTION trading.in_order(
+    p_paper_account int8, p_position text, p_economic timestamptz, p_latest timestamptz,
+    p_delta_us int8
+) RETURNS bool
     LANGUAGE plpgsql
     SECURITY DEFINER
     SET search_path = trading, ledger, pg_temp
@@ -2678,17 +2714,167 @@ CREATE FUNCTION trading.last_economic(p_paper_account int8, p_position text) RET
     SET lock_timeout = '5s'
 AS $$
 DECLARE
-    v_lot timestamptz;
-    v_funding timestamptz;
+    v_passed bool;
 BEGIN
-    SELECT max(l.economic_at) INTO v_lot
-    FROM trading.lots l
-    JOIN trading.sim_orders o ON o.order_id = l.order_id
-    WHERE o.paper_account_id = p_paper_account AND o.position_id = p_position;
-    SELECT max(f.funding_time) INTO v_funding
-    FROM trading.funding_bookings f
-    WHERE f.paper_account_id = p_paper_account AND f.position_id = p_position;
-    RETURN greatest(v_lot, v_funding);
+    SELECT EXISTS (
+        SELECT 1
+        FROM (
+            SELECT l.economic_at AS instant, l.branch_latest_at AS latest
+            FROM trading.lots l
+            JOIN trading.sim_orders o ON o.order_id = l.order_id
+            WHERE o.paper_account_id = p_paper_account AND o.position_id = p_position
+            UNION ALL
+            SELECT f.funding_time, f.branch_latest_at
+            FROM trading.funding_bookings f
+            WHERE f.paper_account_id = p_paper_account AND f.position_id = p_position
+        ) AS b
+        WHERE b.instant > p_economic
+          AND (b.latest IS DISTINCT FROM p_latest
+              OR trading.compete(p_economic, b.instant, p_delta_us) IS NOT TRUE)
+    ) INTO v_passed;
+    RETURN NOT v_passed;
+END
+$$;
+
+-- The T_k expected of a contract in (p_after, p_until], in order (F5E5A-09): the settled ones
+-- that are recorded and those announced, with or without their rate. KuCoin announces the next
+-- settlement and the time between them, and each announcement holds from its observation to the
+-- one of the next: the settlement it names and those that follow it. Around a settlement they
+-- overlap a minute, because one read just before it may already name the following one: in the
+-- minute after an announcement, what the one before said still holds, and its own sequence is
+-- also taken backwards. Without an announcement in force at p_after nothing is known of the
+-- calendar, and the lack of a row never says that there is no funding.
+CREATE FUNCTION trading.funding_instants(
+    p_symbol text, p_after timestamptz, p_until timestamptz
+) RETURNS timestamptz[]
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_from timestamptz;
+    v_shortest int8;
+    v_due timestamptz[];
+BEGIN
+    -- the announcements that hold somewhere after p_after: from the last one read a minute
+    -- before it, or all those of that minute
+    SELECT coalesce(
+        max(r.observed_at) FILTER (WHERE r.observed_at <= p_after - interval '1 minute'),
+        min(r.observed_at)
+    ) INTO v_from
+    FROM market.funding_rates r
+    WHERE r.market = 'FUTURES' AND r.symbol = p_symbol AND r.kind = 'previsto'
+      AND r.funding_time >= p_after - interval '2 days' AND r.observed_at <= p_after;
+    SELECT min(coalesce(r.granularity_ms, 0)) INTO v_shortest
+    FROM market.funding_rates r
+    WHERE r.market = 'FUTURES' AND r.symbol = p_symbol AND r.kind = 'previsto'
+      AND r.funding_time >= p_after - interval '2 days' AND r.observed_at >= v_from;
+    IF v_shortest IS NULL OR v_shortest < 60000 THEN
+        RAISE EXCEPTION 'calendario_desconocido: no announcement of % says its funding from %',
+            p_symbol, p_after;
+    END IF;
+    SELECT coalesce(array_agg(DISTINCT d.due ORDER BY d.due), '{}') INTO v_due
+    FROM (
+        SELECT r.funding_time AS due
+        FROM market.funding_rates r
+        WHERE r.market = 'FUTURES' AND r.symbol = p_symbol AND r.kind = 'liquidado'
+          AND r.funding_time > p_after AND r.funding_time <= p_until
+        UNION ALL
+        SELECT s.due
+        FROM (
+            SELECT r.observed_at, r.funding_time AS following,
+                r.granularity_ms * interval '1 millisecond' AS step,
+                lead(r.observed_at) OVER (ORDER BY r.observed_at, r.funding_time)
+                    + interval '1 minute' AS ends_at
+            FROM market.funding_rates r
+            WHERE r.market = 'FUTURES' AND r.symbol = p_symbol AND r.kind = 'previsto'
+              AND r.funding_time >= p_after - interval '2 days' AND r.observed_at >= v_from
+        ) AS a
+        CROSS JOIN LATERAL generate_series(
+            a.following - a.step * ceil(
+                extract(epoch FROM a.following - p_after) / extract(epoch FROM a.step)
+            )::float8,
+            p_until, a.step
+        ) AS s (due)
+        WHERE s.due > greatest(p_after, a.observed_at) AND s.due <= coalesce(a.ends_at, p_until)
+          AND (s.due >= a.following OR s.due <= a.observed_at + interval '1 minute')
+    ) AS d;
+    RETURN v_due;
+END
+$$;
+
+-- The best bid of the book of an own execution, which is the one in force at its instant
+-- (§7.2.5, F5E5A-08): the last one received by then in the channel that the coverage promises,
+-- chosen first and judged after, never an older one that was good. The channel is that of the
+-- coverage of its life; a sale of dust, which has none, takes those open of its pair. By its
+-- instant the feed must be written, or a book could still be missing; and the book is not good
+-- if a cut known by then came after it (a disconnection, or an interval that the recorder lost,
+-- known when it was back), nor without a proof of life in the last p_silence_us. Nobody
+-- executes it.
+CREATE FUNCTION trading.book_in_force(
+    p_market text, p_symbol text, p_interest int8, p_at timestamptz, p_silence_us int8,
+    p_received timestamptz, p_sequence int8
+) RETURNS numeric
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_since timestamptz;
+    v_depth int2;
+    v_book market.feed_books%ROWTYPE;
+    v_lives timestamptz := p_at - p_silence_us * interval '1 microsecond';
+BEGIN
+    SELECT min(c.desde), CASE WHEN bool_or(c.l50) THEN 50 ELSE 5 END INTO v_since, v_depth
+    FROM market.feed_coverage c
+    WHERE c.market = p_market AND c.symbol = p_symbol AND c.kind = 'abierta'
+      AND (c.interest_id = p_interest OR (
+          p_interest IS NULL AND c.desde <= p_at AND NOT EXISTS (
+              SELECT 1 FROM market.feed_coverage e
+              WHERE e.interest_id = c.interest_id AND e.kind = 'cerrada' AND e.hasta <= p_at
+          )
+      ));
+    IF v_since IS NULL THEN
+        RAISE EXCEPTION 'libro: % % is not covered at %', p_market, p_symbol, p_at;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM market.feed_batches l WHERE l.hasta > p_at) THEN
+        RAISE EXCEPTION 'libro: the feed is not written up to %', p_at;
+    END IF;
+    SELECT * INTO v_book
+    FROM market.feed_books b
+    WHERE b.market = p_market AND b.symbol = p_symbol AND b.depth = v_depth
+      AND b.segundo <= p_at AND b.recibido <= p_at AND b.recibido >= v_since
+    ORDER BY b.segundo DESC, b.recibido DESC, b.orden DESC
+    LIMIT 1;
+    IF NOT FOUND OR NOT v_book.valid OR v_book.recibido IS DISTINCT FROM p_received
+        OR v_book.sequence IS DISTINCT FROM p_sequence
+    THEN
+        RAISE EXCEPTION 'libro: % received at % is not the one in force at %', p_sequence,
+            p_received, p_at;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM market.feed_disconnections d
+        WHERE d.market = p_market AND d.recibido <= p_at AND d.started_at >= v_book.recibido
+    ) OR EXISTS (
+        SELECT 1 FROM market.feed_batches l
+        WHERE l.lost_to <= p_at AND l.lost_from >= v_book.recibido
+          AND l.hasta > v_book.recibido  -- always so: it only bounds what is read
+    ) THEN
+        RAISE EXCEPTION 'libro: the feed was cut between % and %', p_received, p_at;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM market.feed_proofs f
+        WHERE f.market = p_market AND f.segundo >= date_trunc('second', v_lives)
+          AND f.segundo <= p_at AND f.recibido >= v_lives AND f.recibido <= p_at
+    ) THEN
+        RAISE EXCEPTION 'libro: no proof of life of % in the % us before %', p_market,
+            p_silence_us, p_at;
+    END IF;
+    RETURN (v_book.bids -> 0 ->> 0)::numeric;
 END
 $$;
 
@@ -2878,29 +3064,34 @@ DECLARE
     v_existing trading.stop_crossings%ROWTYPE;
     v_in_force int4;
     v_order uuid;
+    v_given int8;
 BEGIN
+    IF v_latency IS NULL OR v_latency < 0 THEN
+        RAISE EXCEPTION 'cronologia: the crossing of % with the latency %', v_origin, v_latency;
+    END IF;
     SELECT * INTO v_existing
     FROM trading.stop_crossings c
     WHERE c.paper_account_id = p_paper_account AND c.position_id = v_position
       AND c.stop_seq = v_stop;
     IF FOUND THEN
-        IF v_existing.triggered_at <> v_triggered OR v_existing.released_at <> v_released
-            OR v_existing.observation IS DISTINCT FROM p_crossing ->> 'observation'
-        THEN
-            RAISE EXCEPTION 'conflicto_idempotencia'
-                USING DETAIL = format('the stop %s is crossed by another observation', v_origin);
-        END IF;
-        SELECT o.order_id INTO v_order
+        SELECT o.order_id, o.latency_us INTO v_order, v_given
         FROM trading.sim_orders o
         WHERE o.paper_account_id = p_paper_account AND o.class = 'stop' AND o.origin = v_origin;
+        IF v_existing.triggered_at IS DISTINCT FROM v_triggered
+            OR v_existing.released_at IS DISTINCT FROM v_released
+            OR v_existing.observation IS DISTINCT FROM p_crossing ->> 'observation'
+            OR v_given IS DISTINCT FROM v_latency
+        THEN
+            RAISE EXCEPTION 'conflicto_idempotencia'
+                USING DETAIL = format('the stop %s is crossed by another request', v_origin);
+        END IF;
         RETURN v_order;
     END IF;
     IF trading.open_quantity(p_paper_account, v_position) = 0 THEN
         RAISE EXCEPTION 'posicion_cerrada: % has nothing for its stop to close', v_position;
     END IF;
-    IF v_released > p_at OR v_latency IS NULL THEN
-        RAISE EXCEPTION 'cronologia: a crossing released at %, after %, or without latency',
-            v_released, p_at;
+    IF v_released > p_at THEN
+        RAISE EXCEPTION 'cronologia: a crossing released at %, after %', v_released, p_at;
     END IF;
     SELECT max(s.seq) INTO v_in_force
     FROM trading.position_stops s
@@ -3068,6 +3259,14 @@ DECLARE
     v_known timestamptz := (v_times ->> 'known_at')::timestamptz;
     v_confirmation int8 := (v_times ->> 'confirmation_us')::int8;
     v_book_at timestamptz := (v_times ->> 'book_received_at')::timestamptz;
+    v_silence int8 := (v_times ->> 'max_silence_us')::int8;
+    v_candle bool := v_trigger LIKE 'vela:%';
+    -- of an event settled within a component
+    v_branch jsonb := nullif(v_times -> 'branch', 'null');
+    v_latest timestamptz := (v_branch ->> 'latest_at')::timestamptz;
+    v_delta int8 := (v_branch ->> 'delta_us')::int8;
+    v_after timestamptz := (v_branch ->> 'funding_after')::timestamptz;
+    v_due timestamptz[] := '{}';
     v_start jsonb := p_request -> 'start';
     v_state jsonb := p_request -> 'state';
     v_sha256 text;
@@ -3080,6 +3279,7 @@ DECLARE
     v_metadata market.instruments%ROWTYPE;
     v_market text;
     v_symbol text;
+    v_interest int8;
     v_correlation text;
     v_asset text;
     v_bid numeric;
@@ -3128,7 +3328,10 @@ BEGIN
     THEN
         RAISE EXCEPTION 'huella: the lot is not the one of its hash';
     END IF;
-    v_done := trading.check_known(v_at, v_economic, v_released, v_confirmation, v_known);
+    -- a component is known when the last of its events is (§7.2.4)
+    v_done := trading.check_known(
+        v_at, v_economic, greatest(v_released, v_latest), v_confirmation, v_known
+    );
 
     -- the order: those of the market, which nobody sends, are born with their lot
     v_class := p_request -> 'order' ->> 'class';
@@ -3161,11 +3364,27 @@ BEGIN
     THEN
         RAISE EXCEPTION 'cronologia: an order % is not %', v_class, v_kind;
     END IF;
-    IF v_economic < v_order.acts_at THEN
+    -- a candle stands for its whole minute: it does not execute what was placed within it
+    IF v_economic < v_order.acts_at
+        OR (v_candle AND date_trunc('minute', v_economic) < v_order.acts_at)
+    THEN
         RAISE EXCEPTION 'cronologia: % is before the order acts, %', v_economic, v_order.acts_at;
     END IF;
-    IF v_kind = 'propia' AND v_released <> v_economic THEN
+    IF v_kind = 'propia' AND v_released IS DISTINCT FROM v_economic THEN
         RAISE EXCEPTION 'cronologia: an own execution is released when it happens';
+    END IF;
+    -- F5E5A-12: nothing is released before it happens, nor a candle before its minute ends
+    IF (v_released >= CASE WHEN v_candle
+        THEN date_trunc('minute', v_economic) + interval '1 minute' ELSE v_economic END
+    ) IS NOT TRUE THEN
+        RAISE EXCEPTION 'cronologia: % is released at %, before it can be', v_economic, v_released;
+    END IF;
+    IF v_branch IS NOT NULL THEN
+        IF v_class IN ('entrada', 'venta_polvo') OR (v_latest >= v_released) IS NOT TRUE
+            OR (v_delta >= 0 AND v_delta < 30000000) IS NOT TRUE
+        THEN
+            RAISE EXCEPTION 'rama: % is not the one of an order %', v_branch, v_class;
+        END IF;
     END IF;
 
     -- the position
@@ -3181,7 +3400,7 @@ BEGIN
         END IF;
         v_market := v_reservation.market;
         v_symbol := v_reservation.symbol;
-        SELECT i.correlation_id INTO v_correlation
+        SELECT i.correlation_id, i.interest_id INTO v_correlation, v_interest
         FROM trading.intents i
         WHERE i.intent_id = v_order.intent_id;
     ELSIF v_class = 'venta_polvo' THEN
@@ -3194,6 +3413,7 @@ BEGIN
         WHERE p.paper_account_id = p_paper_account AND p.position_id = v_order.position_id;
         v_market := v_position.market;
         v_symbol := v_position.symbol;
+        v_interest := v_position.interest_id;
         v_correlation := v_position.correlation_id;
         v_before := trading.open_quantity(p_paper_account, v_order.position_id);
         IF v_before = 0 THEN
@@ -3204,29 +3424,40 @@ BEGIN
         WHERE s.paper_account_id = p_paper_account AND s.position_id = v_order.position_id
         ORDER BY s.seq DESC
         LIMIT 1;
-        IF v_economic < trading.last_economic(p_paper_account, v_order.position_id) THEN
+        IF NOT trading.in_order(
+            p_paper_account, v_order.position_id, v_economic, v_latest, v_delta
+        ) THEN
             RAISE EXCEPTION 'cronologia: % is before what is booked of %', v_economic,
                 v_order.position_id;
         END IF;
+        -- F5E5A-09: no T_k due by then is left behind, because its funding is of the contracts
+        -- of T_k and after this lot they are others, or none. Only the branch of a component
+        -- can put one after, and it names it: a single one, as two never compete with a lot
+        IF v_market = 'FUTURES' THEN
+            v_due := trading.funding_instants(
+                v_symbol, v_last.funding_booked_through, v_economic
+            );
+        END IF;
+        IF v_due <> array_remove(ARRAY[v_after], NULL) OR (
+            v_after IS NOT NULL AND trading.compete(v_after, v_economic, v_delta) IS NOT TRUE
+        ) THEN
+            RAISE EXCEPTION 'funding_pendiente: % of % due by %, and % goes after', v_due,
+                v_order.position_id, v_economic, v_after;
+        END IF;
     END IF;
 
-    -- the book of an own execution: received by then, and valid
     IF v_book_at IS NOT NULL THEN
-        SELECT (b.bids -> 0 ->> 0)::numeric INTO v_bid
-        FROM market.feed_books b
-        WHERE b.market = v_market AND b.symbol = v_symbol AND b.recibido = v_book_at
-          AND b.segundo = date_trunc('second', v_book_at) AND b.valid
-          AND b.sequence = (v_times ->> 'book_sequence')::int8
-        ORDER BY b.depth DESC
-        LIMIT 1;
-        IF NOT FOUND OR v_book_at > v_economic THEN
-            RAISE EXCEPTION 'libro: no valid book % received at %, by %',
-                v_times ->> 'book_sequence', v_book_at, v_economic;
-        END IF;
+        v_bid := trading.book_in_force(
+            v_market, v_symbol, v_interest, v_economic, v_silence, v_book_at,
+            (v_times ->> 'book_sequence')::int8
+        );
     END IF;
     IF v_trigger IS NULL OR (v_kind = 'propia' AND v_class <> 'entrada'
         AND v_trigger IS DISTINCT FROM 'libro:' || (v_times ->> 'book_sequence'))
         OR (v_kind = 'limitada' AND v_trigger !~ '^(op|vela):[^:]+$')
+        OR (v_candle AND v_trigger <> 'vela:' || to_char(
+            date_trunc('minute', v_economic), 'YYYYMMDD"T"HH24MISSUS"Z"'
+        ))
     THEN
         RAISE EXCEPTION 'disparador: % is not the one of an order %', v_trigger, v_class;
     END IF;
@@ -3312,11 +3543,13 @@ BEGIN
 
     INSERT INTO trading.lots (
         order_id, trigger, paper_account_id, kind, economic_at, released_at, confirmation_us,
-        known_at, book_received_at, quantity, lot, lot_sha256, request_sha256
+        known_at, book_received_at, max_silence_us, branch_latest_at, branch_delta_us,
+        funding_after, quantity, lot, lot_sha256, request_sha256
     )
     VALUES (
         v_order_id, v_trigger, p_paper_account, v_kind, v_economic, v_released, v_confirmation,
-        v_known, v_book_at, v_quantity, p_request ->> 'lot', p_request ->> 'lot_sha256', v_sha256
+        v_known, v_book_at, CASE WHEN v_book_at IS NOT NULL THEN v_silence END, v_latest,
+        v_delta, v_after, v_quantity, p_request ->> 'lot', p_request ->> 'lot_sha256', v_sha256
     );
     INSERT INTO trading.lot_events (order_id, trigger, number, paper_account_id, event_id)
     SELECT v_order_id, v_trigger, t.n, p_paper_account, t.event_id
@@ -3473,6 +3706,11 @@ DECLARE
     v_known timestamptz := (p_request ->> 'known_at')::timestamptz;
     v_confirmation int8 := (p_request ->> 'confirmation_us')::int8;
     v_event jsonb := nullif(p_request -> 'event', 'null');
+    v_branch jsonb := nullif(p_request -> 'branch', 'null');
+    v_latest timestamptz := (v_branch ->> 'latest_at')::timestamptz;
+    v_released timestamptz := greatest(
+        v_time, (v_rate ->> 'released_at')::timestamptz, (v_mark ->> 'released_at')::timestamptz
+    );
     v_sha256 text;
     v_existing trading.funding_bookings%ROWTYPE;
     v_position trading.paper_positions%ROWTYPE;
@@ -3511,15 +3749,19 @@ BEGIN
     THEN
         RAISE EXCEPTION 'posicion_cerrada: % has no funding', v_id;
     END IF;
-    -- C25: in order, without skipping any settled one
-    IF v_time IS NULL OR v_time <= v_last.funding_booked_through
-        OR v_time < trading.last_economic(p_paper_account, v_id)
-        OR EXISTS (
-            SELECT 1 FROM market.funding_rates r
-            WHERE r.market = 'FUTURES' AND r.symbol = v_position.symbol AND r.kind = 'liquidado'
-              AND r.funding_time > v_last.funding_booked_through AND r.funding_time < v_time
-        )
-    THEN
+    -- C25: the first one due that is not booked; and no lot from its instant on, except those
+    -- of its component that left it for after
+    IF v_time IS NULL OR v_time IS DISTINCT FROM (trading.funding_instants(
+        v_position.symbol, v_last.funding_booked_through, v_time
+    ))[1] OR EXISTS (
+        SELECT 1
+        FROM trading.lots l
+        JOIN trading.sim_orders o ON o.order_id = l.order_id
+        WHERE o.paper_account_id = p_paper_account AND o.position_id = v_id
+          AND l.economic_at >= v_time
+          AND (l.funding_after IS DISTINCT FROM v_time
+              OR l.branch_latest_at IS DISTINCT FROM v_latest)
+    ) THEN
         RAISE EXCEPTION 'orden_del_funding: % does not follow what is booked of %', v_time, v_id;
     END IF;
     -- its two inputs, as recorded, and when each is known
@@ -3542,12 +3784,11 @@ BEGIN
         RAISE EXCEPTION 'insumo_ausente: the mark of % in % is not the recorded one', v_time,
             v_position.symbol;
     END IF;
+    IF v_branch IS NOT NULL AND (v_latest >= v_released) IS NOT TRUE THEN
+        RAISE EXCEPTION 'rama: % is not the one of the funding %', v_branch, v_time;
+    END IF;
     v_done := trading.check_known(
-        v_at, v_time,
-        greatest(
-            (v_rate ->> 'released_at')::timestamptz, (v_mark ->> 'released_at')::timestamptz
-        ),
-        v_confirmation, v_known
+        v_at, v_time, greatest(v_released, v_latest), v_confirmation, v_known
     );
     SELECT m.multiplier INTO v_multiplier
     FROM market.instruments m
@@ -3576,14 +3817,14 @@ BEGIN
     END IF;
     INSERT INTO trading.funding_bookings (
         paper_account_id, position_id, funding_time, amount, event_id, rate, rate_available_at,
-        rate_released_at, mark, mark_available_at, mark_released_at, confirmation_us, known_at,
-        request_sha256
+        rate_released_at, mark, mark_available_at, mark_released_at, branch_latest_at,
+        confirmation_us, known_at, request_sha256
     )
     VALUES (
         p_paper_account, v_id, v_time, v_amount, v_ids[1], (v_rate ->> 'value')::numeric,
         (v_rate ->> 'available_at')::timestamptz, (v_rate ->> 'released_at')::timestamptz,
         (v_mark ->> 'value')::numeric, (v_mark ->> 'available_at')::timestamptz,
-        (v_mark ->> 'released_at')::timestamptz, v_confirmation, v_known, v_sha256
+        (v_mark ->> 'released_at')::timestamptz, v_latest, v_confirmation, v_known, v_sha256
     );
     INSERT INTO trading.position_states (
         paper_account_id, position_id, seq, status, contracts, entry_notional, opening_value,
@@ -3786,7 +4027,8 @@ END
 $$;
 
 -- An official answer about the fees (§7.5.9), as it arrived, with the identity of each pair.
--- The same reception with the same bytes changes nothing. Who asks for them comes with F5-E6.
+-- The same reception with the same bytes and the same pairs, in any order, changes nothing; with
+-- others it is another answer (F5E5A-11). Who asks for them comes with F5-E6.
 CREATE FUNCTION trading.record_fees(p_observation jsonb) RETURNS bool
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -3797,32 +4039,46 @@ AS $$
 DECLARE
     v_source text := p_observation ->> 'source';
     v_received timestamptz := (p_observation ->> 'received_at')::timestamptz;
+    v_pairs jsonb := p_observation -> 'pairs';
     v_sha256 text := encode(sha256(convert_to(p_observation ->> 'body', 'UTF8')), 'hex');
     v_existing text;
+    v_recorded int8;
 BEGIN
+    IF v_sha256 IS NULL OR v_sha256 IS DISTINCT FROM p_observation ->> 'body_sha256' THEN
+        RAISE EXCEPTION 'huella: the fees are not the ones of their hash';
+    END IF;
+    IF v_received IS NULL OR v_received > clock_timestamp()
+        OR jsonb_typeof(v_pairs) IS DISTINCT FROM 'array' OR jsonb_array_length(v_pairs) = 0
+    THEN
+        RAISE EXCEPTION 'trading.record_fees: received at %, or without pairs', v_received;
+    END IF;
     SELECT f.body_sha256 INTO v_existing
     FROM trading.fee_observations f
     WHERE f.source = v_source AND f.received_at = v_received;
     IF FOUND THEN
-        IF v_existing IS DISTINCT FROM v_sha256 THEN
+        SELECT count(*) INTO v_recorded
+        FROM trading.fee_observation_pairs p
+        WHERE p.source = v_source AND p.received_at = v_received;
+        IF v_existing <> v_sha256 OR v_recorded <> jsonb_array_length(v_pairs) OR EXISTS (
+            SELECT p.market, p.symbol, p.identity
+            FROM trading.fee_observation_pairs p
+            WHERE p.source = v_source AND p.received_at = v_received
+            EXCEPT
+            SELECT t.value ->> 'market', t.value ->> 'symbol', t.value ->> 'identity'
+            FROM jsonb_array_elements(v_pairs) AS t (value)
+        ) THEN
             RAISE EXCEPTION 'conflicto_idempotencia'
-                USING DETAIL = format('%s at %s is recorded with other bytes', v_source,
+                USING DETAIL = format('%s at %s is recorded with another answer', v_source,
                     v_received);
         END IF;
         RETURN false;
-    END IF;
-    IF v_sha256 IS DISTINCT FROM p_observation ->> 'body_sha256' THEN
-        RAISE EXCEPTION 'huella: the fees are not the ones of their hash';
-    END IF;
-    IF v_received > clock_timestamp() OR jsonb_array_length(p_observation -> 'pairs') = 0 THEN
-        RAISE EXCEPTION 'trading.record_fees: received at %, or without pairs', v_received;
     END IF;
     INSERT INTO trading.fee_observations (source, received_at, body, body_sha256)
     VALUES (v_source, v_received, p_observation ->> 'body', v_sha256);
     INSERT INTO trading.fee_observation_pairs (source, received_at, market, symbol, identity)
     SELECT v_source, v_received, t.value ->> 'market', t.value ->> 'symbol',
         t.value ->> 'identity'
-    FROM jsonb_array_elements(p_observation -> 'pairs') AS t (value);
+    FROM jsonb_array_elements(v_pairs) AS t (value);
     RETURN true;
 END
 $$;
@@ -4052,7 +4308,11 @@ REVOKE ALL ON FUNCTION trading.refuse_intent(int8, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.authorize(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.consume(int8, text, int8) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.position_balance(int8, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION trading.last_economic(int8, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.compete(timestamptz, timestamptz, int8) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.in_order(int8, text, timestamptz, timestamptz, int8) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.funding_instants(text, timestamptz, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.book_in_force(text, text, int8, timestamptz, int8, timestamptz, int8)
+    FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_known(timestamptz, timestamptz, timestamptz, int8, timestamptz)
     FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.add_to_result(int8, text, text[], jsonb) FROM PUBLIC;
@@ -4093,10 +4353,18 @@ GRANT SELECT, INSERT ON TABLE
     trading.bridge_signal_states, trading.bridge_cursors, trading.bridge_readings,
     trading.bridge_effects, trading.fee_observations, trading.fee_observation_pairs
     TO kbot_fn_owner;
--- the metadata, the batches of the feed and the rates that a consumption or a lot reads
-GRANT SELECT ON TABLE market.instruments, market.feed_batches, market.funding_rates
+-- the metadata, the batches and the cuts of the feed and the rates that a consumption or a lot
+-- reads
+GRANT SELECT ON TABLE
+    market.instruments, market.feed_batches, market.feed_disconnections, market.funding_rates
     TO kbot_fn_owner;
 GRANT UPDATE (event_id) ON TABLE ops.events TO kbot_fn_owner;
+
+-- What the snapshot reads at every evaluation (§7.5.9): the last trade and the last mark of a
+-- contract, by their reception. The keys of these tables go by the sequence and the instant of
+-- KuCoin, so without an index each reading goes through the fourteen days.
+CREATE INDEX feed_trades_recibido ON market.feed_trades (market, symbol, recibido);
+CREATE INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido);
 
 -- The services (§7.5.11): EXECUTE, and SELECT on what they read. None writes a table.
 GRANT USAGE ON SCHEMA trading, ops TO kbot_risk, kbot_watchdog;
@@ -4112,6 +4380,8 @@ GRANT EXECUTE ON FUNCTION trading.refuse_intent(int8, text, text) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION trading.authorize(int8, jsonb) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION trading.consume(int8, text, int8) TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.expire_reservation(int8, uuid) TO kbot_risk, kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.funding_instants(text, timestamptz, timestamptz)
+    TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.settle_lot(int8, jsonb) TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.record_crossing(int8, jsonb) TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.book_funding(int8, jsonb) TO kbot_broker;
@@ -4240,7 +4510,17 @@ RESET ROLE;
 ALTER FUNCTION trading.position_balance(int8, text, text) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
-ALTER FUNCTION trading.last_economic(int8, text) OWNER TO kbot_fn_owner;
+ALTER FUNCTION trading.compete(timestamptz, timestamptz, int8) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.in_order(int8, text, timestamptz, timestamptz, int8) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.funding_instants(text, timestamptz, timestamptz) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.book_in_force(text, text, int8, timestamptz, int8, timestamptz, int8)
+    OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.check_known(timestamptz, timestamptz, timestamptz, int8, timestamptz)

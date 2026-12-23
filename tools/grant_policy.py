@@ -329,6 +329,9 @@ EXPIRE_RESERVATION = "trading.expire_reservation(bigint,uuid)"
 CHECK_EXCLUSION = "trading.check_exclusion()"
 CHECK_ONE_ANSWER = "trading.check_one_answer()"
 CHECK_PENDING_CLOSE = "trading.check_pending_close()"
+FUNDING_INSTANTS = (
+    "trading.funding_instants(text,timestamp with time zone,timestamp with time zone)"
+)
 SETTLE_LOT = "trading.settle_lot(bigint,jsonb)"
 RECORD_CROSSING = "trading.record_crossing(bigint,jsonb)"
 BOOK_FUNDING = "trading.book_funding(bigint,jsonb)"
@@ -375,7 +378,11 @@ RISK_OWNED = (
     CHECK_PENDING_CLOSE,
     # part 3: the settlement, the bridge and the fees
     "trading.position_balance(bigint,text,text)",
-    "trading.last_economic(bigint,text)",
+    "trading.compete(timestamp with time zone,timestamp with time zone,bigint)",
+    "trading.in_order(bigint,text,timestamp with time zone,timestamp with time zone,bigint)",
+    FUNDING_INSTANTS,
+    "trading.book_in_force(text,text,bigint,timestamp with time zone,bigint,"
+    "timestamp with time zone,bigint)",
     "trading.check_known(timestamp with time zone,timestamp with time zone,"
     "timestamp with time zone,bigint,timestamp with time zone)",
     "trading.add_to_result(bigint,text,text[],jsonb)",
@@ -405,9 +412,10 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in RISK_TABLES),
         *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in RISK_TABLES),
         Grant(roles.FUNCTION_OWNER, "update", COLUMN, EVENT_LOCK_COLUMN),
-        # what a consumption reads of the market (§7.5.9)
+        # what a consumption or a lot reads of the market (§7.5.7, §7.5.9)
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.instruments"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_batches"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_disconnections"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.funding_rates"),
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
     }
@@ -432,6 +440,7 @@ BROKER_EXECUTABLE = frozenset(
         REGISTER_INTENT,
         CONSUME,
         EXPIRE_RESERVATION,
+        FUNDING_INSTANTS,
         SETTLE_LOT,
         RECORD_CROSSING,
         BOOK_FUNDING,

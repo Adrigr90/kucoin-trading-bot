@@ -213,8 +213,12 @@ def test_the_whole_snapshot(desk: Desk, connect: Connect) -> None:
             "the snapshot of kbot_risk",
             lambda: foto.leer(conn, desk.paper, later, in_force(), RUN, asks, Trace()),
         )
-    for what in ("account", "spot_positions", "futures_positions", "reservations"):
+    for what in ("account", "spot_positions", "futures_positions"):
         same(f"{what} of kbot_risk", getattr(own.snapshot, what), getattr(snapshot, what))
+    # a consumed entry stays alive in each snapshot
+    left = [[(r.reservation_id, r.expires_at - s.at) for r in s.reservations]
+            for s in (own.snapshot, snapshot)]  # fmt: skip
+    same("the reservations of kbot_risk", left[0], left[1])
     same("the instruments of kbot_risk", {i.symbol for i in own.snapshot.instruments}, symbols)
 
 

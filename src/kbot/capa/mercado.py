@@ -54,6 +54,9 @@ from kbot.risk.snapshot import (
 )
 
 MINUTO: Final = timedelta(minutes=1)
+SEGUNDO: Final = timedelta(seconds=1)
+_TICK: Final = timedelta(microseconds=1)
+RELEVO: Final = MINUTO  # what an announcement of the funding still holds after the next one
 HORA: Final = timedelta(hours=1)
 VENTANA_ATR: Final = timedelta(hours=24)
 # the newest candle of the ATR opens at most this long before the minute of ``at``: one closed
@@ -165,29 +168,33 @@ WHERE market = 'FUTURES' AND symbol = %(symbol)s AND kind = 'liquidado'
   AND funding_time >= %(desde)s AND funding_time <= %(at)s AND recorded_at <= %(at)s
 ORDER BY funding_time
 """
-# the changes of (funding_time, granularity) as they were observed, from the last one known at
-# ``desde``; of several equal in a row, the first
+# the announcements that hold somewhere after ``desde``: from the last one read a minute before it.
+# Of several equal in a row, the first and those read within the minute before a settlement of
+# their own sequence, which is what ``calendario`` needs
 ANNOUNCED: Final = """
 WITH vistas AS (
     SELECT f.observed_at, f.funding_time, f.granularity_ms
     FROM market.funding_rates f
     WHERE f.market = 'FUTURES' AND f.symbol = %(symbol)s AND f.kind = 'previsto'
-      AND f.granularity_ms IS NOT NULL AND f.funding_time >= %(desde)s - interval '2 days'
+      AND f.funding_time >= %(desde)s - interval '2 days'
       AND f.observed_at <= %(at)s AND f.recorded_at <= %(at)s
-), desde_la_ultima AS (
+), en_vigor AS (
     SELECT v.observed_at, v.funding_time, v.granularity_ms,
            (lag(v.funding_time) OVER w, lag(v.granularity_ms) OVER w)
                IS DISTINCT FROM (v.funding_time, v.granularity_ms) AS cambia
     FROM vistas v
     WHERE v.observed_at >= coalesce(
-        (SELECT max(u.observed_at) FROM vistas u WHERE u.observed_at <= %(desde)s),
+        (SELECT max(u.observed_at) FROM vistas u
+         WHERE u.observed_at <= %(desde)s - interval '1 minute'),
         '-infinity'
     )
     WINDOW w AS (ORDER BY v.observed_at, v.funding_time)
 )
 SELECT observed_at, funding_time, granularity_ms
-FROM desde_la_ultima
-WHERE cambia
+FROM en_vigor
+WHERE cambia OR mod(
+    (extract(epoch FROM funding_time - observed_at) * 1000000)::int8 - 1, granularity_ms * 1000
+) BETWEEN 0 AND 59999999
 ORDER BY observed_at, funding_time
 """
 
@@ -314,45 +321,58 @@ def atr(rows: Iterable[Sequence[Any]], at: datetime) -> Atr | None:
     return Atr(value=value, observed_at=last + MINUTO)
 
 
-def _en_secuencia(periods: Sequence[CalendarPeriod], moment: datetime) -> bool:
-    """Whether the calendar has a settlement at ``moment``."""
-    for period in reversed(periods):
-        if period.first <= moment:
-            step = timedelta(seconds=period.granularity_seconds)
-            return (moment - period.first) % step == timedelta(0)
-    return False
+def _primera(following: datetime, step: timedelta, moment: datetime) -> datetime:
+    """The first settlement of the sequence of ``following`` at or after ``moment``."""
+    return following - (following - moment) // step * step
 
 
-def calendario(rows: Iterable[tuple[datetime, datetime, int]]) -> FundingCalendar | None:
-    """The calendar of the announcements (observed, next settlement, granularity in ms).
+def calendario(
+    rows: Iterable[tuple[datetime, datetime, int | None]],
+) -> FundingCalendar | None:
+    """The calendar of the announcements (observed, next settlement, granularity in ms), in the
+    order in which they were read, or None if one of them does not say its granularity.
 
-    The first one gives the sequence from its observation on: there is no settlement between it
-    and the one it announces. A later one that the sequence does not have, or with another
-    granularity, is one more period: from the settlement before the announced one, if the
-    sequence has it, or from the announced one. It replaces whatever was expected after."""
-    periods: list[CalendarPeriod] = []
-    history: datetime | None = None
+    The rule is that of ``trading.funding_instants`` in the base (§7.5.15). An announcement holds
+    from its reading until a minute after the next one, and names the settlement it announces
+    and the ones that follow it. In its first minute it also names the one before: read just
+    before a settlement, KuCoin already announces the next. So one that another announcement
+    takes back in time is not expected, and one that had already passed still is.
+
+    The first settlement of the calendar, before its history, is only where it starts."""
+    said: list[tuple[datetime, datetime, timedelta]] = []
     for observed, following, milliseconds in rows:
-        step = timedelta(milliseconds=milliseconds)
-        if step < timedelta(seconds=1) or milliseconds % 1000:
+        if milliseconds is None or milliseconds < 60_000 or milliseconds % 1000:
             return None
-        seconds = milliseconds // 1000
-        if history is None:
-            first = following
-            if following > observed:
-                first -= -(-(following - observed) // step) * step
-            periods = [CalendarPeriod(first=first, granularity_seconds=seconds)]
-            history = max(observed, first)
-            continue
-        if periods[-1].granularity_seconds == seconds and _en_secuencia(periods, following):
-            continue
-        before = following - step
-        first = before if _en_secuencia(periods, before) else following
-        kept = [p for p in periods if p.first < first]
-        periods = [*kept, CalendarPeriod(first=first, granularity_seconds=seconds)]
-        history = max(history, periods[0].first)
-    if history is None:
+        said.append((observed, following, timedelta(milliseconds=milliseconds)))
+    if not said:
         return None
+    named: set[datetime] = set()
+    history = said[0][0]  # itself included, which the rest leave to the one before
+    for index, (observed, following, step) in enumerate(said):
+        since = observed if observed == history else observed + _TICK
+        moment = _primera(following, step, since)
+        until = said[index + 1][0] + RELEVO if index + 1 < len(said) else observed + RELEVO
+        while moment <= until:
+            if moment >= following or moment <= observed + RELEVO:
+                named.add(moment)
+            moment += step
+    _, following, step = said[0]
+    moments = [_primera(following, step, history) - step, *sorted(named)]
+    # and the last one holds from now on
+    observed, following, step = said[-1]
+    since = max(observed, moments[-1]) + _TICK
+    moments.append(max(following, _primera(following, step, since)))
+    periods: list[CalendarPeriod] = []
+    for index, moment in enumerate(moments):
+        gap = moments[index + 1] - moment if index + 1 < len(moments) else step
+        seconds = -(-gap // SEGUNDO)  # it only has to reach the next one
+        current = periods[-1] if periods else None
+        if (
+            current is None
+            or current.granularity_seconds != seconds
+            or (moment - current.first) % timedelta(seconds=seconds)
+        ):
+            periods.append(CalendarPeriod(first=moment, granularity_seconds=seconds))
     return FundingCalendar(history_from=history, periods=tuple(periods))
 
 

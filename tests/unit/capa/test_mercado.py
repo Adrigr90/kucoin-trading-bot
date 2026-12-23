@@ -3,6 +3,7 @@ instants, the book, the volatility, the calendar of the funding and the fee of a
 
 from __future__ import annotations
 
+import random
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -20,6 +21,7 @@ from kbot.capa.mercado import (
 from kbot.risk.funding import instants
 
 AT = datetime(2026, 12, 23, 10, 30, 20, 123456, tzinfo=UTC)
+SECOND = timedelta(seconds=1)
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
 
@@ -198,9 +200,83 @@ def test_a_change_announced_and_withdrawn() -> None:
     assert expected(rows, at(25)) == [at(16), at(24)]
 
 
+def test_a_settlement_that_had_passed_when_the_change_was_read_is_still_expected() -> None:
+    # as KuCoin announced them: each hour to each four, and one taken back, that of 19:00
+    rows = [
+        (at(16.9), at(17), H1),
+        (at(17.1), at(18), H1),
+        (at(18.07), at(19), H1),
+        (at(18.24), at(20), H4),
+    ]
+    assert expected(rows, at(25)) == [at(17), at(18), at(20), at(24)]
+    # and back: the announcement of a second before 08:00 already gives the next one
+    rows = [(at(7.8), at(8), H4), (at(8) - SECOND, at(12), H4), (at(8.2), at(9), H1)]
+    assert expected(rows, at(12)) == [at(8), at(9), at(10), at(11)]
+
+
+def test_nothing_is_expected_before_the_first_announced() -> None:
+    assert expected([(at(9), at(20), H4)], at(29)) == [at(20), at(24), at(28)]
+    assert expected([(at(9), at(20), H8), (at(17), at(16), H4)], at(29)) == [at(20), at(24), at(28)]
+
+
+GRID = timedelta(seconds=30)
+
+
+def by_instants(rows: list[tuple[datetime, datetime, int]], hi: datetime) -> list[datetime]:
+    """The oracle: instant by instant, whether an announcement that holds then names it, in its
+    sequence or, in its first minute, in the one before."""
+    ends = [read + MINUTE for read, _, _ in rows[1:]] + [hi]
+    since, due = rows[0][0], []
+    moment = at(0)
+    while moment < hi:
+        for (read, following, step), end in zip(rows, ends, strict=True):
+            if (
+                (read < moment or moment == since == read)
+                and moment <= end
+                and (moment - following) % timedelta(milliseconds=step) == timedelta()
+                and (moment >= following or moment <= read + MINUTE)
+            ):
+                due.append(moment)
+                break
+        moment += GRID
+    return due
+
+
+@pytest.mark.parametrize("block", range(4))
+def test_the_calendar_is_what_was_announced_at_each_instant(block: int) -> None:
+    named = 0
+    for case in range(block * 500, (block + 1) * 500):
+        rng = random.Random(case)
+        read = at(0) + rng.randrange(6) * timedelta(seconds=10)
+        rows = []
+        for _ in range(rng.randint(1, 7)):
+            following = at(0) + GRID * ((read - at(0)) // GRID + rng.randint(-2, 14))
+            rows.append((read, following, 30_000 * rng.choice((2, 3, 4, 8, 16))))
+            read += rng.choice((0, 1, 3, 6, 7, 12, 30, 60)) * timedelta(seconds=10)
+        hi = read + rng.randint(0, 30) * GRID
+        want = by_instants(rows, hi)
+        assert expected(rows, hi) == want, (case, rows, hi)
+        named += len(want)
+    assert named > 2000
+
+
+def test_a_steady_sequence_is_one_period() -> None:
+    # read every ten minutes, also when KuCoin gives the next one too soon
+    rows = [
+        (moment, at(8 * ((moment + 2 * SECOND - at(0)) // timedelta(hours=8) + 1)), H8)
+        for moment in (at(1) + n * timedelta(minutes=10) - SECOND for n in range(400))
+    ]
+    calendar = calendario(rows)
+    assert calendar is not None
+    assert [(p.first, p.granularity_seconds) for p in calendar.periods] == [(at(0), 28_800)]
+
+
 def test_without_announcements_there_is_no_calendar() -> None:
     assert calendario([]) is None
-    assert calendario([(at(9), at(16), 1500)]) is None
+    assert calendario([(at(9), at(16), 60_500)]) is None
+    assert calendario([(at(9), at(16), 59_000)]) is None
+    assert calendario([(at(9), at(16), 60_000)]) is not None
+    assert calendario([(at(9), at(16), H8), (at(10), at(16), None)]) is None
 
 
 # the fee

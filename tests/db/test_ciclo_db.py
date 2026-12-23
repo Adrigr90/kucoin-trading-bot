@@ -226,7 +226,9 @@ class Mesa(Desk):
 
     def opens(self, entry: dict[str, Any]) -> tuple[str, int]:
         """The broker consumes an authorized entry and books its lot, whole and at 100."""
-        view = self.consume(entry)
+        return self.fills(entry, self.consume(entry))
+
+    def fills(self, entry: dict[str, Any], view: dict[str, Any]) -> tuple[str, int]:
         held = view["reservation"]
         position, quantity = held["position_id"], int(D(held["quantity"]))
         self.results[position] = one(

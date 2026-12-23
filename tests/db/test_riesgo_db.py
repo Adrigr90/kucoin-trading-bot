@@ -38,6 +38,8 @@ pytestmark = pytest.mark.db
 
 Connect = Callable[..., psycopg.Connection]
 TABLES = grant_policy.RISK_TABLES
+# Part 2: they are tested in test_intenciones_db.py, which writes a row in each one.
+LIFE_TABLES = grant_policy.RISK_LIFE_TABLES
 RECORD = "SELECT trading.record_evaluation(%s, %s)"
 LOCK = "SELECT trading.lock_account(%s, %s)"
 
@@ -547,10 +549,10 @@ def test_an_effect_that_cannot_be_applied_aborts_everything(risk: Risk) -> None:
     before = written(risk.conn, risk.paper)
     risk.refused(
         "R6",
-        "the expiry of a reservation, which part 2 applies",
-        "efectos",
+        "the expiry of a reservation that does not exist",
+        "no reservation",
         text=state_text(1, "a"),
-        effects=[effect("alerta", "z"), effect("caducar_reserva", "r1")],
+        effects=[effect("alerta", "z"), effect("caducar_reserva", f"caducar:{uuid.uuid4()}:x")],
     )
     risk.refused("R6", "an unknown effect", effects=[effect("otro", "z")])
     risk.refused("R6", "the same effect twice", effects=[effect("alerta", "z")] * 2)
@@ -1432,8 +1434,19 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.ACCOUNT_IS_NEW,
             grant_policy.RECORD_EVALUATION,
             grant_policy.SET_HALT,
+            grant_policy.REGISTER_INTENT,
+            grant_policy.FIND_INTENT,
+            grant_policy.REFUSE_INTENT,
+            grant_policy.AUTHORIZE,
+            grant_policy.EXPIRE_RESERVATION,
         },
         "kbot_watchdog": {grant_policy.LOCK_ACCOUNT, grant_policy.SET_HALT},
+        "kbot_broker": {
+            grant_policy.LOCK_ACCOUNT,
+            grant_policy.REGISTER_INTENT,
+            grant_policy.CONSUME,
+            grant_policy.EXPIRE_RESERVATION,
+        },
         "kbot_owner": {
             grant_policy.LOCK_ACCOUNT,
             grant_policy.OWNER_ACTION,
@@ -1477,7 +1490,7 @@ def test_every_table_is_insert_only(risk: Risk) -> None:
     claim(conn, to)
     ended(conn, event, 1, "fallido", "x")
     call(conn, "SELECT ops.resolve_event(%s, 'visto')", event)
-    for table in TABLES:
+    for table in grant_policy.RISK_STATE_TABLES:
         column = "event_id" if table.startswith("ops.event") else "paper_account_id"
         value: Any = event if column == "event_id" else risk.paper
         present = call(conn, f"SELECT count(*) FROM {table} WHERE {column} = %s", value)

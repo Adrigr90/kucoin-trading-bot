@@ -99,6 +99,18 @@ jobs:
           # 02 §7.5.13, F5-E5a
           - nombre: riesgo
             orden: uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+          - nombre: vidas 1/3
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo vidas --parte 1/3
+          - nombre: vidas 2/3
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo vidas --parte 2/3
+          - nombre: vidas 3/3
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo vidas --parte 3/3
     env:
       KBOT_CI: "1"
     steps:

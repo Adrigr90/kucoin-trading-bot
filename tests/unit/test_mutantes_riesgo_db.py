@@ -18,7 +18,10 @@ def _function(signature: str) -> str:
     return SQL[start : SQL.index("$$;", SQL.index("$$", start) + 2)]
 
 
-@pytest.mark.parametrize("mutant", tool.MUTANTS, ids=[m.number for m in tool.MUTANTS])
+ALL = tuple(m for group in tool.GROUPS.values() for m in group)
+
+
+@pytest.mark.parametrize("mutant", ALL, ids=[m.number for m in ALL])
 def test_each_mutant_changes_the_migration(mutant: tool.Mutant) -> None:
     if mutant.function is not None:
         assert mutant.function in tool.FUNCTIONS and mutant.changes
@@ -33,8 +36,8 @@ def test_each_mutant_changes_the_migration(mutant: tool.Mutant) -> None:
 def test_every_function_and_trigger_of_the_0009_is_known() -> None:
     created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops)\.\w+)\(", SQL))
     assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
-    assert set(re.findall(r"CREATE TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
-    assert len({m.number for m in tool.MUTANTS}) == len(tool.MUTANTS)
+    assert set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
+    assert len({m.number for m in ALL}) == len(ALL)
 
 
 def test_without_the_test_context_nothing_is_measured(monkeypatch: pytest.MonkeyPatch) -> None:

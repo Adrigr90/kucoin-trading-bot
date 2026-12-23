@@ -9,6 +9,8 @@
 --
 -- Part 1: the lock of the account, the state of the risk with its evaluations and effects, the
 -- actions of the owner, the parameter sets, the halt flags and the persistent events.
+-- Part 2: the intents with their coverage, the decisions, the reservations, the consumption
+-- and the ends; and the tables of the positions, the orders and the lots, which part 3 writes.
 
 -- The persistent events (§4.1 and §7.5.10). The space before the colon of dedupe_key is of one
 -- producer, so two producers never share a key.
@@ -213,6 +215,271 @@ CREATE TABLE trading.parameter_captures (
     FOREIGN KEY (paper_account_id, seq) REFERENCES trading.parameter_sets (paper_account_id, seq)
 );
 
+-- The intents and their life (§7.5.3 and §7.5.6). The key of an intent is its intent_id, in
+-- its canonical request; deadline is A(X), and interest_id the alta of its feed, both only of
+-- an entry.
+CREATE TABLE trading.intents (
+    intent_id text NOT NULL PRIMARY KEY CHECK (intent_id <> ''),
+    paper_account_id int8 NOT NULL REFERENCES trading.paper_accounts (paper_account_id),
+    kind text NOT NULL CHECK (kind IN (
+        'entrada', 'cierre', 'acercar_stop', 'alejar_stop', 'ampliacion'
+    )),
+    origin text NOT NULL CHECK (origin IN ('estrategia', 'propietario')),
+    request text NOT NULL,
+    request_sha256 text NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
+    created_at timestamptz NOT NULL,
+    correlation_id text NOT NULL CHECK (correlation_id <> ''),
+    market text NOT NULL CHECK (market IN ('SPOT', 'FUTURES')),
+    symbol text NOT NULL,
+    position_id text,
+    deadline timestamptz,
+    interest_id int8 UNIQUE REFERENCES market.feed_interest (interest_id),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (paper_account_id, intent_id),
+    CHECK ((kind = 'entrada') = (position_id IS NULL)),
+    CHECK ((kind = 'entrada') = (deadline IS NOT NULL)),
+    CHECK ((kind = 'entrada') = (interest_id IS NOT NULL)),
+    CHECK (kind <> 'entrada' OR origin = 'estrategia')
+);
+
+-- The intents the layer does not decide, with why.
+CREATE TABLE trading.intent_refusals (
+    intent_id text NOT NULL PRIMARY KEY,
+    paper_account_id int8 NOT NULL,
+    reason text NOT NULL CHECK (reason IN (
+        'cobertura_imposible', 'sin_cobertura', 'admision_vencida'
+    )),
+    refused_at timestamptz NOT NULL,
+    FOREIGN KEY (paper_account_id, intent_id)
+        REFERENCES trading.intents (paper_account_id, intent_id)
+);
+
+-- The one decision of the F4 on an intent. dust: a close of Spot refused because nothing of
+-- its position can be traded (F5E5-05); it is computed here, never received.
+CREATE TABLE trading.risk_decisions (
+    intent_id text NOT NULL PRIMARY KEY,
+    paper_account_id int8 NOT NULL,
+    evaluation_id uuid NOT NULL UNIQUE,
+    result text NOT NULL CHECK (result IN ('aprobada', 'reducida', 'rechazada')),
+    reason text NOT NULL CHECK (reason <> ''),
+    record text NOT NULL,
+    record_sha256 text NOT NULL CHECK (record_sha256 ~ '^[0-9a-f]{64}$'),
+    dust bool NOT NULL,
+    consumable bool NOT NULL,
+    UNIQUE (intent_id, consumable),
+    FOREIGN KEY (paper_account_id, intent_id)
+        REFERENCES trading.intents (paper_account_id, intent_id),
+    FOREIGN KEY (paper_account_id, evaluation_id)
+        REFERENCES trading.risk_evaluations (paper_account_id, evaluation_id),
+    CHECK (NOT dust OR (result = 'rechazada' AND reason = 'nada_que_cerrar')),
+    CHECK (consumable = (dust OR result <> 'rechazada'))
+);
+
+-- The reservation of an authorized entry: the life of its position starts here, so the
+-- identity of the position is of this table. X, R^res and the cash come from the decision.
+CREATE TABLE trading.risk_reservations (
+    reservation_id uuid NOT NULL PRIMARY KEY,
+    intent_id text NOT NULL UNIQUE,
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL CHECK (position_id ~ '^[A-Za-z0-9._-]+$'),
+    market text NOT NULL CHECK (market IN ('SPOT', 'FUTURES')),
+    symbol text NOT NULL,
+    family text NOT NULL CHECK (family <> ''),
+    strategy_version text NOT NULL CHECK (strategy_version <> ''),
+    parameter_seq int4 NOT NULL,
+    direction int2 NOT NULL CHECK (direction IN (1, -1)),
+    quantity numeric NOT NULL CHECK (quantity > 0),
+    exposure numeric NOT NULL CHECK (exposure > 0),
+    stop numeric NOT NULL CHECK (stop > 0),
+    planned_risk numeric NOT NULL CHECK (planned_risk > 0),
+    cash_reserved numeric NOT NULL CHECK (cash_reserved > 0),
+    expires_at timestamptz NOT NULL,
+    event_id text NOT NULL UNIQUE,
+    UNIQUE (paper_account_id, reservation_id),
+    UNIQUE (paper_account_id, position_id),
+    UNIQUE (paper_account_id, position_id, reservation_id),
+    FOREIGN KEY (paper_account_id, intent_id)
+        REFERENCES trading.intents (paper_account_id, intent_id),
+    FOREIGN KEY (paper_account_id, parameter_seq)
+        REFERENCES trading.parameter_sets (paper_account_id, seq),
+    FOREIGN KEY (event_id, paper_account_id)
+        REFERENCES ledger.events (event_id, paper_account_id),
+    CHECK (market = 'FUTURES' OR direction = 1)
+);
+
+-- What is fixed of each position; what changes is in the rows of its states, its stops and
+-- its accounts of the ledger. Part 3 writes them.
+CREATE TABLE trading.paper_positions (
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL,
+    reservation_id uuid NOT NULL UNIQUE,
+    market text NOT NULL CHECK (market IN ('SPOT', 'FUTURES')),
+    symbol text NOT NULL,
+    family text NOT NULL,
+    strategy_version text NOT NULL,
+    parameter_seq int4 NOT NULL,
+    direction int2 NOT NULL CHECK (direction IN (1, -1)),
+    opened_at timestamptz NOT NULL,
+    risk_tiers text,
+    correlation_id text NOT NULL,
+    interest_id int8 NOT NULL REFERENCES market.feed_interest (interest_id),
+    PRIMARY KEY (paper_account_id, position_id),
+    FOREIGN KEY (paper_account_id, position_id, reservation_id)
+        REFERENCES trading.risk_reservations (paper_account_id, position_id, reservation_id),
+    CHECK (market = 'FUTURES' OR direction = 1),
+    CHECK ((market = 'FUTURES') = (risk_tiers IS NOT NULL))
+);
+
+-- The economic state after each transaction that changes it. In Spot, the quantity and the
+-- cost are balances of the ledger.
+CREATE TABLE trading.position_states (
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL,
+    seq int4 NOT NULL CHECK (seq >= 1),
+    status text NOT NULL CHECK (status IN ('abierta', 'cerrada')),
+    contracts int8 CHECK (contracts >= 0),
+    entry_notional numeric,
+    opening_value numeric,
+    funding_booked_through timestamptz,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (paper_account_id, position_id, seq),
+    FOREIGN KEY (paper_account_id, position_id)
+        REFERENCES trading.paper_positions (paper_account_id, position_id)
+);
+
+-- The consumption of an intent (§7.4.4): one, and only of a consumable decision.
+CREATE TABLE trading.consumptions (
+    intent_id text NOT NULL PRIMARY KEY,
+    paper_account_id int8 NOT NULL,
+    consumable bool NOT NULL CHECK (consumable),
+    outcome text NOT NULL CHECK (outcome IN ('consumida', 'vencida', 'sin_efecto')),
+    cause text CHECK (cause IN (
+        'admision_vencida', 'reserva_caducada', 'reserva_terminada', 'posicion_cerrada',
+        'negociable', 'stop_mas_cercano'
+    )),
+    consumed_at timestamptz NOT NULL,
+    latency_us int8 NOT NULL CHECK (latency_us >= 0),
+    UNIQUE (paper_account_id, intent_id),
+    FOREIGN KEY (paper_account_id, intent_id)
+        REFERENCES trading.intents (paper_account_id, intent_id),
+    FOREIGN KEY (intent_id, consumable)
+        REFERENCES trading.risk_decisions (intent_id, consumable),
+    CHECK ((outcome = 'consumida') = (cause IS NULL))
+);
+
+-- Each stop of a position: the operative one, on its tick, and its exact source.
+CREATE TABLE trading.position_stops (
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL,
+    seq int4 NOT NULL CHECK (seq >= 1),
+    stop numeric NOT NULL CHECK (stop > 0),
+    source text NOT NULL CHECK (source <> ''),
+    intent_id text UNIQUE,
+    in_force_at timestamptz NOT NULL,
+    PRIMARY KEY (paper_account_id, position_id, seq),
+    FOREIGN KEY (paper_account_id, position_id)
+        REFERENCES trading.paper_positions (paper_account_id, position_id),
+    FOREIGN KEY (paper_account_id, intent_id)
+        REFERENCES trading.consumptions (paper_account_id, intent_id),
+    CHECK ((seq = 1) = (intent_id IS NULL))
+);
+
+-- The orders of the simulator (§7.2.2): one of each class per origin.
+CREATE TABLE trading.sim_orders (
+    order_id uuid NOT NULL PRIMARY KEY,
+    paper_account_id int8 NOT NULL REFERENCES trading.paper_accounts (paper_account_id),
+    class text NOT NULL CHECK (class IN (
+        'entrada', 'salida', 'stop', 'objetivo', 'liquidacion', 'polvo', 'venta_polvo'
+    )),
+    origin text NOT NULL CHECK (origin <> ''),
+    intent_id text,
+    position_id text,
+    asset text CHECK (asset <> ''),
+    quantity numeric CHECK (quantity >= 0),
+    limit_price numeric CHECK (limit_price > 0),
+    decided_at timestamptz NOT NULL,
+    latency_us int8 NOT NULL CHECK (latency_us >= 0),
+    acts_at timestamptz NOT NULL CHECK (acts_at >= decided_at),
+    UNIQUE (paper_account_id, order_id),
+    UNIQUE (paper_account_id, class, origin),
+    FOREIGN KEY (paper_account_id, intent_id)
+        REFERENCES trading.consumptions (paper_account_id, intent_id),
+    FOREIGN KEY (paper_account_id, position_id)
+        REFERENCES trading.risk_reservations (paper_account_id, position_id),
+    CHECK ((class IN ('entrada', 'salida', 'polvo')) = (intent_id IS NOT NULL)),
+    CHECK ((class = 'venta_polvo') = (position_id IS NULL)),
+    CHECK ((class = 'venta_polvo') = (asset IS NOT NULL)),
+    CHECK ((class = 'objetivo') = (limit_price IS NOT NULL))
+);
+
+-- The reservation of an authorized close. It never expires; seq is the order of its sueltas.
+CREATE TABLE trading.close_reservations (
+    close_reservation_id uuid NOT NULL PRIMARY KEY,
+    seq int8 GENERATED BY DEFAULT AS IDENTITY UNIQUE,
+    intent_id text NOT NULL UNIQUE,
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL,
+    quantity numeric NOT NULL CHECK (quantity > 0),
+    UNIQUE (paper_account_id, close_reservation_id),
+    FOREIGN KEY (paper_account_id, intent_id)
+        REFERENCES trading.intents (paper_account_id, intent_id),
+    FOREIGN KEY (paper_account_id, position_id)
+        REFERENCES trading.paper_positions (paper_account_id, position_id)
+);
+
+-- Each lot of the simulator (§7.2.5): one per order and trigger. Part 3 writes them.
+CREATE TABLE trading.lots (
+    order_id uuid NOT NULL,
+    trigger text NOT NULL CHECK (trigger <> ''),
+    paper_account_id int8 NOT NULL,
+    known_at timestamptz NOT NULL,
+    lot text NOT NULL,
+    lot_sha256 text NOT NULL CHECK (lot_sha256 ~ '^[0-9a-f]{64}$'),
+    PRIMARY KEY (order_id, trigger),
+    UNIQUE (paper_account_id, order_id, trigger),
+    FOREIGN KEY (paper_account_id, order_id)
+        REFERENCES trading.sim_orders (paper_account_id, order_id)
+);
+
+-- What each lot takes from a reservation of close: used, or let go. Part 3 writes them.
+CREATE TABLE trading.close_reservation_moves (
+    close_reservation_id uuid NOT NULL,
+    order_id uuid NOT NULL,
+    trigger text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('uso', 'suelta')),
+    paper_account_id int8 NOT NULL,
+    quantity numeric NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY (close_reservation_id, order_id, trigger, kind),
+    FOREIGN KEY (paper_account_id, close_reservation_id)
+        REFERENCES trading.close_reservations (paper_account_id, close_reservation_id),
+    FOREIGN KEY (paper_account_id, order_id, trigger)
+        REFERENCES trading.lots (paper_account_id, order_id, trigger)
+);
+
+-- The one end of each reservation, of entry or of close; event_id is the liberacion that
+-- gives back the cash of an entry that is not executed.
+CREATE TABLE trading.reservation_ends (
+    seq int8 GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    paper_account_id int8 NOT NULL,
+    reservation_id uuid UNIQUE,
+    close_reservation_id uuid UNIQUE,
+    outcome text NOT NULL CHECK (outcome IN (
+        'ejecutada', 'liberada', 'caducada', 'cancelada'
+    )),
+    cause text NOT NULL CHECK (cause <> ''),
+    ended_at timestamptz NOT NULL,
+    event_id text UNIQUE,
+    FOREIGN KEY (paper_account_id, reservation_id)
+        REFERENCES trading.risk_reservations (paper_account_id, reservation_id),
+    FOREIGN KEY (paper_account_id, close_reservation_id)
+        REFERENCES trading.close_reservations (paper_account_id, close_reservation_id),
+    FOREIGN KEY (event_id, paper_account_id)
+        REFERENCES ledger.events (event_id, paper_account_id),
+    CHECK ((reservation_id IS NULL) <> (close_reservation_id IS NULL)),
+    CHECK (reservation_id IS NOT NULL OR outcome IN ('ejecutada', 'liberada')),
+    CHECK ((event_id IS NOT NULL) = (reservation_id IS NOT NULL AND outcome <> 'ejecutada'))
+);
+
 -- Insert-only (§7.5.3): UPDATE, DELETE and TRUNCATE fail, also for the owner of the tables.
 CREATE TRIGGER events_solo_insercion
     BEFORE UPDATE OR DELETE ON ops.events
@@ -291,6 +558,84 @@ CREATE TRIGGER parameter_captures_solo_insercion
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER parameter_captures_sin_vaciado
     BEFORE TRUNCATE ON trading.parameter_captures
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER intents_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.intents
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER intents_sin_vaciado
+    BEFORE TRUNCATE ON trading.intents
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER intent_refusals_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.intent_refusals
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER intent_refusals_sin_vaciado
+    BEFORE TRUNCATE ON trading.intent_refusals
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER risk_decisions_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.risk_decisions
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER risk_decisions_sin_vaciado
+    BEFORE TRUNCATE ON trading.risk_decisions
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER risk_reservations_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.risk_reservations
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER risk_reservations_sin_vaciado
+    BEFORE TRUNCATE ON trading.risk_reservations
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER paper_positions_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.paper_positions
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER paper_positions_sin_vaciado
+    BEFORE TRUNCATE ON trading.paper_positions
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER position_states_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.position_states
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER position_states_sin_vaciado
+    BEFORE TRUNCATE ON trading.position_states
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER consumptions_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.consumptions
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER consumptions_sin_vaciado
+    BEFORE TRUNCATE ON trading.consumptions
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER position_stops_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.position_stops
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER position_stops_sin_vaciado
+    BEFORE TRUNCATE ON trading.position_stops
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER sim_orders_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.sim_orders
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER sim_orders_sin_vaciado
+    BEFORE TRUNCATE ON trading.sim_orders
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER close_reservations_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.close_reservations
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER close_reservations_sin_vaciado
+    BEFORE TRUNCATE ON trading.close_reservations
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER lots_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.lots
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER lots_sin_vaciado
+    BEFORE TRUNCATE ON trading.lots
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER close_reservation_moves_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.close_reservation_moves
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER close_reservation_moves_sin_vaciado
+    BEFORE TRUNCATE ON trading.close_reservation_moves
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER reservation_ends_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.reservation_ends
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER reservation_ends_sin_vaciado
+    BEFORE TRUNCATE ON trading.reservation_ends
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 
 -- The class of the lock is of its role, not of the request (§7.5.2, F5E5A-02). The role that
@@ -547,6 +892,9 @@ DECLARE
     v_set_sha256 text;
     v_keep bool;
     v_event uuid;
+    v_expired bool;
+    v_reservation uuid;
+    v_released text;
 BEGIN
     v_at := trading.assert_lock(p_paper_account, ARRAY['riesgo']);
     IF jsonb_typeof(p_request) IS DISTINCT FROM 'object'
@@ -778,7 +1126,29 @@ BEGIN
             INSERT INTO ops.admin_requests (paper_account_id, identity, data, evaluation_id)
             VALUES (p_paper_account, v_item ->> 'identity', v_item ->> 'data', v_id);
         ELSIF v_item ->> 'kind' = 'caducar_reserva' THEN
-            RAISE EXCEPTION 'efectos: there is no reservation to expire yet (part 2 of 0009)';
+            -- its identity is caducar:<reservation>:<expires_at> (§6.10.2)
+            v_expired := trading.expire_reservation(
+                p_paper_account, split_part(v_item ->> 'identity', ':', 2)::uuid
+            );
+        ELSIF v_item ->> 'kind' = 'cancelar_reservas' THEN
+            -- the prepared ones: an order already consumed cannot be taken back
+            FOR v_reservation IN
+                SELECT r.reservation_id
+                FROM trading.risk_reservations r
+                WHERE r.paper_account_id = p_paper_account
+                  AND NOT EXISTS (
+                      SELECT 1 FROM trading.consumptions c WHERE c.intent_id = r.intent_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM trading.reservation_ends e
+                      WHERE e.reservation_id = r.reservation_id
+                  )
+                ORDER BY r.reservation_id
+            LOOP
+                v_released := trading.release_reservation(
+                    p_paper_account, v_reservation, 'cancelada', 'cancelar_reservas'
+                );
+            END LOOP;
         END IF;
     END LOOP;
     RETURN jsonb_build_object('evaluation_id', v_id, 'state_seq', v_state_seq,
@@ -795,6 +1165,9 @@ CREATE FUNCTION trading.record_evaluation(p_paper_account int8, p_request jsonb)
     SET lock_timeout = '5s'
 AS $$
 BEGIN
+    IF p_request -> 'decision' IS NOT NULL THEN
+        RAISE EXCEPTION 'trading.record_evaluation: a decision goes through authorize';
+    END IF;
     RETURN trading.write_evaluation(p_paper_account, 'evaluar', p_request);
 END
 $$;
@@ -1113,6 +1486,987 @@ BEGIN
 END
 $$;
 
+-- Whether nothing of a quantity of Spot can be traded (§7.2.5): rounded down to the step, it is
+-- below the threshold u. NULL if that depends on a bid that is not known. The products are exact,
+-- and u needs no division. Nobody executes it.
+CREATE FUNCTION trading.is_dust(
+    p_quantity numeric, p_step numeric, p_min_base numeric, p_min_funds numeric, p_bid numeric
+) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_rounded numeric;
+BEGIN
+    IF p_quantity IS NULL OR p_quantity <= 0 OR p_step IS NULL OR p_step <= 0
+        OR p_min_base IS NULL OR p_min_funds IS NULL OR p_bid IS NULL OR p_bid <= 0
+    THEN
+        RETURN NULL;  -- F5E5A-05: without a bid nothing is known, also below the step
+    END IF;
+    v_rounded := div(p_quantity, p_step) * p_step;
+    IF v_rounded = 0 OR v_rounded < p_min_base THEN
+        RETURN true;
+    END IF;
+    RETURN v_rounded * p_bid < p_min_funds;
+END
+$$;
+
+-- The bid the layer sees at a moment (§7.5.9): of the last book received among those of the
+-- batches already written, of the depth its coverage promises. That book is chosen first and
+-- judged after: if it is not valid there is no bid, and never one of an older book. Nobody
+-- executes it.
+CREATE FUNCTION trading.last_bid(p_symbol text, p_interest int8, p_at timestamptz) RETURNS numeric
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_depth int2;
+    v_valid bool;
+    v_bids jsonb;
+BEGIN
+    SELECT CASE WHEN c.l50 THEN 50 ELSE 5 END INTO v_depth
+    FROM market.feed_coverage c
+    WHERE c.interest_id = p_interest AND c.kind = 'abierta';
+    SELECT b.valid, b.bids INTO v_valid, v_bids
+    FROM market.feed_books b
+    JOIN market.feed_batches l ON l.batch_id = b.batch_id
+    WHERE b.market = 'SPOT' AND b.symbol = p_symbol AND b.depth = v_depth
+      AND b.recibido <= p_at AND l.recorded_at <= p_at
+    ORDER BY b.segundo DESC, b.recibido DESC, b.orden DESC
+    LIMIT 1;
+    IF v_valid THEN
+        RETURN (v_bids -> 0 ->> 0)::numeric;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- What is open of a position: the balance of spot_qty in Spot, its contracts in Futures; 0
+-- once closed. Nobody executes it.
+CREATE FUNCTION trading.open_quantity(p_paper_account int8, p_position text) RETURNS numeric
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_market text;
+    v_status text;
+    v_contracts int8;
+    v_quantity numeric;
+BEGIN
+    SELECT p.market INTO v_market
+    FROM trading.paper_positions p
+    WHERE p.paper_account_id = p_paper_account AND p.position_id = p_position;
+    SELECT s.status, s.contracts INTO v_status, v_contracts
+    FROM trading.position_states s
+    WHERE s.paper_account_id = p_paper_account AND s.position_id = p_position
+    ORDER BY s.seq DESC
+    LIMIT 1;
+    IF v_status IS DISTINCT FROM 'abierta' THEN
+        RETURN 0;
+    END IF;
+    IF v_market = 'FUTURES' THEN
+        RETURN v_contracts;
+    END IF;
+    SELECT coalesce(sum(p.amount), 0) INTO v_quantity
+    FROM ledger.accounts a
+    JOIN ledger.postings p ON p.ledger_account_id = a.ledger_account_id
+    WHERE a.paper_account_id = p_paper_account AND a.kind = 'spot_qty'
+      AND a.position_id = p_position;
+    RETURN v_quantity;
+END
+$$;
+
+-- What is left of a reservation of close (§7.5.6): its quantity less what its lots used and let
+-- go; 0 once it has its end. Nobody executes it.
+CREATE FUNCTION trading.pending_close(p_close_reservation uuid) RETURNS numeric
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_quantity numeric;
+    v_moved numeric;
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM trading.reservation_ends e
+        WHERE e.close_reservation_id = p_close_reservation
+    ) THEN
+        RETURN 0;
+    END IF;
+    SELECT c.quantity INTO v_quantity
+    FROM trading.close_reservations c
+    WHERE c.close_reservation_id = p_close_reservation;
+    SELECT coalesce(sum(m.quantity), 0) INTO v_moved
+    FROM trading.close_reservation_moves m
+    WHERE m.close_reservation_id = p_close_reservation;
+    RETURN v_quantity - v_moved;
+END
+$$;
+
+-- The cash the ledger still holds for an order. Nobody executes it.
+CREATE FUNCTION trading.reserved_cash(p_paper_account int8, p_order text) RETURNS numeric
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_amount numeric;
+BEGIN
+    SELECT coalesce(sum(p.amount), 0) INTO v_amount
+    FROM ledger.accounts a
+    JOIN ledger.postings p ON p.ledger_account_id = a.ledger_account_id
+    WHERE a.paper_account_id = p_paper_account AND a.key = 'cash_reserved:' || p_order;
+    RETURN v_amount;
+END
+$$;
+
+-- The state of an intent (§7.5.6), from what is written. Nobody executes it.
+CREATE FUNCTION trading.intent_state(p_intent text) RETURNS text
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_kind text;
+    v_interest int8;
+    v_answer text;
+BEGIN
+    IF EXISTS (SELECT 1 FROM trading.risk_decisions d WHERE d.intent_id = p_intent) THEN
+        RETURN 'decidida';
+    END IF;
+    IF EXISTS (SELECT 1 FROM trading.intent_refusals r WHERE r.intent_id = p_intent) THEN
+        RETURN 'rechazada_capa';
+    END IF;
+    SELECT i.kind, i.interest_id INTO v_kind, v_interest
+    FROM trading.intents i
+    WHERE i.intent_id = p_intent;
+    IF v_kind <> 'entrada' THEN
+        RETURN 'lista';
+    END IF;
+    SELECT c.kind INTO v_answer
+    FROM market.feed_coverage c
+    WHERE c.interest_id = v_interest AND c.kind IN ('abierta', 'imposible');
+    RETURN CASE v_answer WHEN 'abierta' THEN 'cubierta' WHEN 'imposible' THEN 'imposible'
+        ELSE 'registrada' END;
+END
+$$;
+
+-- An intent with everything that followed it, as the services receive it. Nobody executes it.
+CREATE FUNCTION trading.intent_view(p_intent text) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_view jsonb;
+BEGIN
+    SELECT jsonb_build_object(
+        'intent_id', i.intent_id,
+        'kind', i.kind,
+        'state', trading.intent_state(i.intent_id),
+        'request', i.request,
+        'market', i.market,
+        'symbol', i.symbol,
+        'position_id', i.position_id,
+        'deadline', i.deadline,
+        'interest_id', i.interest_id,
+        'refusal', (
+            SELECT jsonb_build_object('reason', r.reason, 'refused_at', r.refused_at)
+            FROM trading.intent_refusals r
+            WHERE r.intent_id = i.intent_id
+        ),
+        'decision', (
+            SELECT jsonb_build_object(
+                'evaluation_id', d.evaluation_id, 'result', d.result, 'reason', d.reason,
+                'dust', d.dust, 'consumable', d.consumable
+            )
+            FROM trading.risk_decisions d
+            WHERE d.intent_id = i.intent_id
+        ),
+        'reservation', (
+            SELECT jsonb_build_object(
+                'reservation_id', r.reservation_id, 'position_id', r.position_id,
+                'quantity', r.quantity::text, 'cash_reserved', r.cash_reserved::text,
+                'expires_at', r.expires_at, 'outcome', e.outcome, 'cause', e.cause
+            )
+            FROM trading.risk_reservations r
+            LEFT JOIN trading.reservation_ends e ON e.reservation_id = r.reservation_id
+            WHERE r.intent_id = i.intent_id
+        ),
+        'close_reservation', (
+            SELECT jsonb_build_object(
+                'close_reservation_id', c.close_reservation_id, 'quantity', c.quantity::text,
+                'pending', trading.pending_close(c.close_reservation_id)::text,
+                'outcome', e.outcome, 'cause', e.cause
+            )
+            FROM trading.close_reservations c
+            LEFT JOIN trading.reservation_ends e
+                ON e.close_reservation_id = c.close_reservation_id
+            WHERE c.intent_id = i.intent_id
+        ),
+        'consumption', (
+            SELECT jsonb_build_object(
+                'outcome', c.outcome, 'cause', c.cause, 'consumed_at', c.consumed_at,
+                'latency_us', c.latency_us
+            )
+            FROM trading.consumptions c
+            WHERE c.intent_id = i.intent_id
+        ),
+        'order', (
+            SELECT jsonb_build_object(
+                'order_id', o.order_id, 'class', o.class, 'decided_at', o.decided_at,
+                'acts_at', o.acts_at
+            )
+            FROM trading.sim_orders o
+            WHERE o.paper_account_id = i.paper_account_id AND o.intent_id = i.intent_id
+        )
+    ) INTO v_view
+    FROM trading.intents i
+    WHERE i.intent_id = p_intent;
+    RETURN v_view;
+END
+$$;
+
+-- The end of a reservation of entry that is not executed (§7.5.6): its row, and the liberacion
+-- of the cash the ledger holds for it, with the bytes that kbot.ledger gives it. Who calls it has
+-- checked that it has no end. Nobody executes it.
+CREATE FUNCTION trading.release_reservation(
+    p_paper_account int8, p_reservation uuid, p_outcome text, p_cause text
+) RETURNS text
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_now timestamptz := clock_timestamp();
+    v_position text;
+    v_order text := p_reservation::text;
+    v_amount text;
+    v_request text;
+    v_context jsonb;
+    v_event jsonb;
+BEGIN
+    SELECT r.position_id INTO v_position
+    FROM trading.risk_reservations r
+    WHERE r.reservation_id = p_reservation AND r.paper_account_id = p_paper_account;
+    v_amount := trim_scale(trading.reserved_cash(p_paper_account, v_order))::text;
+    v_request := format(
+        '{"amount":"%s","at":"%s","event":"liberacion","final":true,"order":"%s","position":"%s"}',
+        v_amount, to_char(v_now, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), v_order, v_position
+    );
+    v_context := jsonb_build_object('position', v_position, 'asset', NULL, 'order', v_order);
+    v_event := ledger.post_event(p_paper_account, jsonb_build_object(
+        'event_id', 'liberacion:' || v_order,
+        'kind', 'liberacion',
+        'dedupe_key', 'liberacion:' || v_order,
+        'request', v_request::jsonb,
+        'request_sha256', encode(sha256(convert_to(v_request, 'UTF8')), 'hex'),
+        'context', v_context,
+        'entries', jsonb_build_array(jsonb_build_object(
+            'ordinal', 0,
+            'template', 'liberacion',
+            'event_at', to_char(v_now, 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'),
+            'context', v_context,
+            'postings', jsonb_build_array(
+                jsonb_build_object(
+                    'kind', 'cash_reserved', 'asset', NULL, 'position', NULL, 'order', v_order,
+                    'unit', 'USDT', 'amount', '-' || v_amount, 'label', 'posicion',
+                    'label_position', v_position
+                ),
+                jsonb_build_object(
+                    'kind', 'cash_free', 'asset', NULL, 'position', NULL, 'order', NULL,
+                    'unit', 'USDT', 'amount', v_amount, 'label', 'posicion',
+                    'label_position', v_position
+                )
+            ),
+            'closes', jsonb_build_array(jsonb_build_object(
+                'kind', 'cash_reserved', 'asset', NULL, 'position', NULL, 'order', v_order,
+                'unit', 'USDT'
+            )),
+            'rounding', '[]'::jsonb,
+            'origin_positions', '[]'::jsonb,
+            'deficit', '0',
+            'incident', false
+        ))
+    ));
+    INSERT INTO trading.reservation_ends (
+        paper_account_id, reservation_id, outcome, cause, ended_at, event_id
+    )
+    VALUES (
+        p_paper_account, p_reservation, p_outcome, p_cause, v_now, v_event ->> 'event_id'
+    );
+    RETURN v_event ->> 'event_id';
+END
+$$;
+
+-- The end of a reservation nobody consumed in time (§8): after the lock, it looks again at its
+-- end, its consumption and its expiry. false if there is nothing to do.
+CREATE FUNCTION trading.expire_reservation(p_paper_account int8, p_reservation uuid) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_reservation trading.risk_reservations%ROWTYPE;
+    v_event text;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['barrido', 'riesgo']);
+    SELECT * INTO v_reservation
+    FROM trading.risk_reservations r
+    WHERE r.reservation_id = p_reservation AND r.paper_account_id = p_paper_account;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'trading.expire_reservation: no reservation % in the account %',
+            p_reservation, p_paper_account;
+    END IF;
+    IF EXISTS (SELECT 1 FROM trading.reservation_ends e WHERE e.reservation_id = p_reservation)
+        OR EXISTS (
+            SELECT 1 FROM trading.consumptions c WHERE c.intent_id = v_reservation.intent_id
+        )
+        OR v_reservation.expires_at > clock_timestamp()
+    THEN
+        RETURN false;
+    END IF;
+    v_event := trading.release_reservation(
+        p_paper_account, p_reservation, 'caducada', 'reserva_caducada'
+    );
+    RETURN true;
+END
+$$;
+
+-- An intent and, in an entry, the interest of its feed (§7.5.6). It does not decide: the answer
+-- of the recorder needs this commit. The class broker only registers the two closes that the start
+-- of a life may ask for (§7.5.7).
+CREATE FUNCTION trading.register_intent(p_paper_account int8, p_request jsonb) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_text text := p_request ->> 'request';
+    v_sha256 text;
+    v_intent jsonb;
+    v_id text;
+    v_kind text;
+    v_deadline timestamptz := (p_request ->> 'deadline')::timestamptz;
+    v_existing trading.intents%ROWTYPE;
+    v_position text;
+    v_market text;
+    v_symbol text;
+    v_interest int8;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['riesgo', 'broker']);
+    v_sha256 := encode(sha256(convert_to(v_text, 'UTF8')), 'hex');
+    IF v_text IS NULL OR v_sha256 IS DISTINCT FROM p_request ->> 'request_sha256' THEN
+        RAISE EXCEPTION 'huella: the request of the intent is not the one of its hash';
+    END IF;
+    v_intent := v_text::jsonb;
+    v_id := v_intent ->> 'intent_id';
+    v_kind := v_intent ->> 'kind';
+    SELECT * INTO v_existing FROM trading.intents i WHERE i.intent_id = v_id;
+    IF FOUND THEN
+        IF v_existing.paper_account_id <> p_paper_account
+            OR v_existing.request_sha256 <> v_sha256
+            OR v_existing.deadline IS DISTINCT FROM v_deadline
+        THEN
+            RAISE EXCEPTION 'conflicto_idempotencia'
+                USING DETAIL = format('the intent %s is registered with another request', v_id);
+        END IF;
+        RETURN trading.intent_view(v_id);
+    END IF;
+    v_position := v_intent ->> 'position_id';
+    IF split_part(current_setting('kbot.lock', true), '|', 2) = 'broker' AND (
+        v_kind IS DISTINCT FROM 'cierre'
+        OR v_id NOT IN (
+            concat_ws(':', 'cierre', v_position, 'objetivo_pasado'),
+            concat_ws(':', 'cierre', v_position, 'objetivo_no_representable')
+        )
+    ) THEN
+        RAISE EXCEPTION 'causa_ajena: the class broker does not register %', v_id;
+    END IF;
+    IF v_kind = 'entrada' THEN
+        v_symbol := v_intent ->> 'symbol';
+        v_market := CASE WHEN strpos(v_symbol, '-') > 0 THEN 'SPOT' ELSE 'FUTURES' END;
+        v_interest := market.feed_interest_set(
+            v_market, v_symbol, 'intencion', 'intencion:' || v_id, true
+        );
+    ELSE
+        SELECT p.market, p.symbol INTO v_market, v_symbol
+        FROM trading.paper_positions p
+        WHERE p.paper_account_id = p_paper_account AND p.position_id = v_position;
+        IF NOT FOUND OR v_symbol IS DISTINCT FROM coalesce(v_intent ->> 'symbol', v_symbol) THEN
+            RAISE EXCEPTION 'posicion: % is not a position of the account and the instrument',
+                v_position;
+        END IF;
+    END IF;
+    INSERT INTO trading.intents (
+        intent_id, paper_account_id, kind, origin, request, request_sha256, created_at,
+        correlation_id, market, symbol, position_id, deadline, interest_id
+    )
+    VALUES (
+        v_id, p_paper_account, v_kind, v_intent ->> 'origin', v_text, v_sha256,
+        (v_intent ->> 'created_at')::timestamptz, coalesce(v_intent ->> 'signal_id', v_id),
+        v_market, v_symbol, v_position, v_deadline, v_interest
+    );
+    RETURN trading.intent_view(v_id);
+END
+$$;
+
+-- An intent with its state and what followed it, NULL if nobody registered it.
+CREATE FUNCTION trading.find_intent(
+    p_paper_account int8, p_kind text, p_intent text, p_sha256 text
+) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_existing trading.intents%ROWTYPE;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['riesgo']);
+    SELECT * INTO v_existing FROM trading.intents i WHERE i.intent_id = p_intent;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    IF v_existing.paper_account_id <> p_paper_account OR v_existing.kind <> p_kind
+        OR v_existing.request_sha256 IS DISTINCT FROM p_sha256
+    THEN
+        RAISE EXCEPTION 'conflicto_idempotencia'
+            USING DETAIL = format('the intent %s is registered with another request', p_intent);
+    END IF;
+    RETURN trading.intent_view(p_intent);
+END
+$$;
+
+-- The refusal of the layer (§7.5.6): only the one of the state of the intent and its deadline.
+-- An entry without a life lowers its interest.
+CREATE FUNCTION trading.refuse_intent(
+    p_paper_account int8, p_intent text, p_reason text
+) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_intent trading.intents%ROWTYPE;
+    v_state text;
+    v_reason text;
+    v_low int8;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['riesgo']);
+    SELECT * INTO v_intent
+    FROM trading.intents i
+    WHERE i.intent_id = p_intent AND i.paper_account_id = p_paper_account;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'trading.refuse_intent: no intent % in the account %', p_intent,
+            p_paper_account;
+    END IF;
+    v_state := trading.intent_state(p_intent);
+    IF v_state = 'rechazada_capa' THEN
+        SELECT r.reason INTO v_reason
+        FROM trading.intent_refusals r
+        WHERE r.intent_id = p_intent;
+    ELSE
+        v_reason := CASE
+            WHEN v_state = 'imposible' THEN 'cobertura_imposible'
+            WHEN v_state = 'registrada' AND v_at > v_intent.deadline THEN 'sin_cobertura'
+            WHEN v_state = 'cubierta' AND v_at > v_intent.deadline THEN 'admision_vencida'
+        END;
+    END IF;
+    IF v_reason IS DISTINCT FROM p_reason OR p_reason IS NULL THEN
+        RAISE EXCEPTION 'estado_de_la_intencion: % is %, and its refusal is %, not %', p_intent,
+            v_state, v_reason, p_reason;
+    END IF;
+    IF v_state <> 'rechazada_capa' THEN
+        INSERT INTO trading.intent_refusals (intent_id, paper_account_id, reason, refused_at)
+        VALUES (p_intent, p_paper_account, p_reason, v_at);
+        v_low := market.feed_interest_set(
+            v_intent.market, v_intent.symbol, 'intencion', 'intencion:' || p_intent, false
+        );
+    END IF;
+    RETURN trading.intent_view(p_intent);
+END
+$$;
+
+-- The decision of the F4 on an intent, with its evaluation and what it authorizes (§7.5.6), all
+-- or nothing. The request is the one of an evaluation with decision: its record and, if it
+-- authorizes, the identity of the reservation and, in an entry, the one of the position, the
+-- event reserva of the ledger and the result of the position.
+CREATE FUNCTION trading.authorize(p_paper_account int8, p_request jsonb) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_given jsonb := p_request -> 'decision';
+    v_id text := v_given ->> 'intent_id';
+    v_evaluation jsonb;
+    v_intent trading.intents%ROWTYPE;
+    v_state text;
+    v_record jsonb;
+    v_result text;
+    v_reason text;
+    v_instrument jsonb;
+    v_dust bool := false;
+    v_reservation uuid := (v_given ->> 'reservation_id')::uuid;
+    v_position text := v_given ->> 'position_id';
+    v_sizing jsonb;
+    v_cash numeric;
+    v_expires timestamptz;
+    v_set_seq int4;
+    v_ttl int4;
+    v_event jsonb;
+    v_registered jsonb;
+    v_since timestamptz;
+    v_low int8;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['riesgo']);
+    IF jsonb_typeof(v_given) IS DISTINCT FROM 'object' OR v_given ->> 'record' IS NULL THEN
+        RAISE EXCEPTION 'trading.authorize: a malformed decision';
+    END IF;
+    v_evaluation := trading.write_evaluation(p_paper_account, 'decidir', p_request);
+    IF NOT (v_evaluation ->> 'recorded')::bool THEN
+        RETURN v_evaluation || jsonb_build_object('intent', trading.intent_view(v_id));
+    END IF;
+    SELECT * INTO v_intent
+    FROM trading.intents i
+    WHERE i.intent_id = v_id AND i.paper_account_id = p_paper_account;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'trading.authorize: no intent % in the account %', v_id, p_paper_account;
+    END IF;
+    v_state := trading.intent_state(v_id);
+    IF v_state <> (CASE WHEN v_intent.kind = 'entrada' THEN 'cubierta' ELSE 'lista' END) THEN
+        RAISE EXCEPTION 'estado_de_la_intencion: % is %', v_id, v_state;
+    END IF;
+    IF v_at > v_intent.deadline THEN
+        RAISE EXCEPTION 'admision_vencida: % could be decided until %', v_id, v_intent.deadline;
+    END IF;
+    IF v_given ->> 'record_sha256' IS DISTINCT FROM
+        encode(sha256(convert_to(v_given ->> 'record', 'UTF8')), 'hex')
+    THEN
+        RAISE EXCEPTION 'huella: the decision is not the one of its hash';
+    END IF;
+    v_record := (v_given ->> 'record')::jsonb;
+    v_result := v_record ->> 'result';
+    v_reason := v_record ->> 'reason';
+    IF v_record -> 'intent' IS DISTINCT FROM v_intent.request::jsonb
+        AND (v_result <> 'rechazada' OR nullif(v_record -> 'intent', 'null') IS NOT NULL)
+    THEN
+        RAISE EXCEPTION 'decision_ajena: the decision is not of the intent %', v_id;
+    END IF;
+    IF v_intent.kind = 'cierre' AND v_intent.market = 'SPOT' AND v_result = 'rechazada'
+        AND v_reason = 'nada_que_cerrar'
+    THEN
+        SELECT t.value INTO v_instrument
+        FROM jsonb_array_elements((p_request ->> 'snapshot')::jsonb -> 'instruments')
+            AS t (value)
+        WHERE t.value ->> 'market' = 'SPOT' AND t.value ->> 'symbol' = v_intent.symbol;
+        v_dust := coalesce(trading.is_dust(
+            trading.open_quantity(p_paper_account, v_intent.position_id),
+            (v_instrument -> 'metadata' ->> 'base_order_step')::numeric,
+            (v_instrument -> 'metadata' ->> 'min_base_order_size')::numeric,
+            (v_instrument -> 'metadata' ->> 'min_funds')::numeric,
+            (v_instrument -> 'quotes' -> 'bid' ->> 'price')::numeric
+        ), false);
+    END IF;
+    INSERT INTO trading.risk_decisions (
+        intent_id, paper_account_id, evaluation_id, result, reason, record, record_sha256,
+        dust, consumable
+    )
+    VALUES (
+        v_id, p_paper_account, (v_evaluation ->> 'evaluation_id')::uuid, v_result, v_reason,
+        v_given ->> 'record', v_given ->> 'record_sha256', v_dust,
+        v_dust OR v_result <> 'rechazada'
+    );
+    IF v_result = 'rechazada' THEN
+        IF v_intent.kind = 'entrada' THEN
+            v_low := market.feed_interest_set(
+                v_intent.market, v_intent.symbol, 'intencion', 'intencion:' || v_id, false
+            );
+        END IF;
+    ELSIF v_intent.kind = 'cierre' THEN
+        INSERT INTO trading.close_reservations (
+            close_reservation_id, intent_id, paper_account_id, position_id, quantity
+        )
+        VALUES (
+            v_reservation, v_id, p_paper_account, v_intent.position_id,
+            (v_record ->> 'quantity')::numeric
+        );
+    ELSIF v_intent.kind = 'entrada' THEN
+        -- X, R^res and the cash, from the record of the decision: the cash is the bound of
+        -- §6.9.8, X·P_e·(1 + f_e + s_e), rounded up to 18 decimals
+        v_sizing := v_record -> 'sizing_b2';
+        v_cash := ceil(
+            (v_sizing ->> 'exposure')::numeric * (v_sizing ->> 'entry_price')::numeric
+            * (1 + (v_sizing ->> 'fee')::numeric
+                + (v_sizing -> 'entry_slippage' ->> 'value')::numeric)
+            * 1000000000000000000
+        ) * 0.000000000000000001;
+        v_expires := (v_record ->> 'reservation_expires_at')::timestamptz;
+        SELECT s.seq, (s.body::jsonb ->> 'reservation_ttl_seconds')::int4 INTO v_set_seq, v_ttl
+        FROM trading.parameter_sets s
+        WHERE s.paper_account_id = p_paper_account
+        ORDER BY s.seq DESC
+        LIMIT 1;
+        IF v_expires IS DISTINCT FROM v_at + v_ttl * interval '1 second' THEN
+            RAISE EXCEPTION 'caducidad: the reservation expires at %, not % s after %', v_expires,
+                v_ttl, v_at;
+        END IF;
+        v_event := ledger.post_event(p_paper_account, v_given -> 'event');
+        IF v_event ->> 'kind' IS DISTINCT FROM 'reserva'
+            OR v_event -> 'context' ->> 'order' IS DISTINCT FROM v_reservation::text
+            OR v_event -> 'context' ->> 'position' IS DISTINCT FROM v_position
+            OR (v_event -> 'request' ->> 'amount')::numeric IS DISTINCT FROM v_cash
+            OR trading.reserved_cash(p_paper_account, v_reservation::text) <> v_cash
+        THEN
+            RAISE EXCEPTION 'reserva: the event of the ledger does not reserve % for % and %',
+                v_cash, v_reservation, v_position;
+        END IF;
+        IF v_given -> 'result' -> 'request' ->> 'position' IS DISTINCT FROM v_position
+            OR v_given -> 'result' -> 'request' ->> 'market' IS DISTINCT FROM
+                lower(v_intent.market)
+        THEN
+            RAISE EXCEPTION 'resultado: it is not the one of the position %', v_position;
+        END IF;
+        v_registered := trading.record_result(p_paper_account, v_given -> 'result');
+        v_since := market.feed_hold_open(v_reservation, v_intent.interest_id);
+        INSERT INTO trading.risk_reservations (
+            reservation_id, intent_id, paper_account_id, position_id, market, symbol, family,
+            strategy_version, parameter_seq, direction, quantity, exposure, stop, planned_risk,
+            cash_reserved, expires_at, event_id
+        )
+        VALUES (
+            v_reservation, v_id, p_paper_account, v_position, v_intent.market, v_intent.symbol,
+            v_record -> 'intent' ->> 'family', v_record -> 'intent' ->> 'strategy_version',
+            v_set_seq, (v_record -> 'intent' ->> 'direction')::int2,
+            (v_record ->> 'quantity')::numeric, (v_sizing ->> 'exposure')::numeric,
+            (v_record ->> 'stop')::numeric, (v_sizing ->> 'r_plan')::numeric, v_cash, v_expires,
+            v_event ->> 'event_id'
+        );
+    ELSIF v_intent.kind <> 'acercar_stop' THEN
+        RAISE EXCEPTION 'decision_ajena: % is never authorized (§6.10)', v_intent.kind;
+    END IF;
+    RETURN v_evaluation || jsonb_build_object('intent', trading.intent_view(v_id));
+END
+$$;
+
+-- The consumption of an intent by who acts (§7.4.4 and §7.5.6), once: a second call gives the
+-- first one. It reads the decision, which another transaction committed, because only the class
+-- riesgo writes them, and then takes its instant. p_latency_us is the lambda of the simulator.
+CREATE FUNCTION trading.consume(
+    p_paper_account int8, p_intent text, p_latency_us int8
+) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_intent trading.intents%ROWTYPE;
+    v_decision trading.risk_decisions%ROWTYPE;
+    v_existing trading.consumptions%ROWTYPE;
+    v_now timestamptz;
+    v_reservation trading.risk_reservations%ROWTYPE;
+    v_close uuid;
+    v_position trading.paper_positions%ROWTYPE;
+    v_metadata market.instruments%ROWTYPE;
+    v_open numeric;
+    v_dust bool;
+    v_ended bool;
+    v_stop numeric;
+    v_current numeric;
+    v_last int4;
+    v_outcome text := 'consumida';
+    v_cause text;
+    v_class text;
+    v_quantity numeric;
+    v_event text;
+    v_alert uuid;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['broker']);
+    SELECT * INTO v_intent
+    FROM trading.intents i
+    WHERE i.intent_id = p_intent AND i.paper_account_id = p_paper_account;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'trading.consume: no intent % in the account %', p_intent,
+            p_paper_account;
+    END IF;
+    IF p_latency_us IS NULL OR p_latency_us < 0 THEN
+        RAISE EXCEPTION 'trading.consume: no latency';
+    END IF;
+    SELECT * INTO v_existing FROM trading.consumptions c WHERE c.intent_id = p_intent;
+    IF FOUND THEN
+        -- F5E5A-06: the latency is part of what was asked for, whatever its outcome
+        IF v_existing.latency_us <> p_latency_us THEN
+            RAISE EXCEPTION 'conflicto_idempotencia'
+                USING DETAIL = format(
+                    'the consumption of %s is recorded with another latency', p_intent
+                );
+        END IF;
+        RETURN trading.intent_view(p_intent);
+    END IF;
+    SELECT * INTO v_decision FROM trading.risk_decisions d WHERE d.intent_id = p_intent;
+    IF NOT FOUND OR NOT v_decision.consumable THEN
+        RAISE EXCEPTION 'no_consumible: % has no decision to consume', p_intent;
+    END IF;
+    v_now := clock_timestamp();  -- after reading the decision
+
+    IF v_intent.kind = 'entrada' THEN
+        SELECT * INTO v_reservation
+        FROM trading.risk_reservations r
+        WHERE r.intent_id = p_intent;
+        v_ended := EXISTS (
+            SELECT 1 FROM trading.reservation_ends e
+            WHERE e.reservation_id = v_reservation.reservation_id
+        );
+        v_cause := CASE
+            WHEN v_ended THEN 'reserva_terminada'
+            WHEN v_now > v_intent.deadline THEN 'admision_vencida'
+            WHEN v_now >= v_reservation.expires_at THEN 'reserva_caducada'
+        END;
+        IF v_cause IS NULL THEN
+            v_class := 'entrada';
+            v_quantity := v_reservation.quantity;
+        ELSE
+            v_outcome := 'vencida';
+        END IF;
+    ELSE
+        SELECT * INTO v_position
+        FROM trading.paper_positions p
+        WHERE p.paper_account_id = p_paper_account AND p.position_id = v_intent.position_id;
+        v_open := trading.open_quantity(p_paper_account, v_intent.position_id);
+        IF v_open = 0 THEN
+            v_cause := 'posicion_cerrada';
+        ELSIF v_decision.dust THEN
+            -- F5E5-05: again, with what is known now
+            SELECT * INTO v_metadata
+            FROM market.instruments m
+            WHERE m.market = 'SPOT' AND m.symbol = v_position.symbol
+              AND m.observed_at <= v_now AND m.recorded_at <= v_now
+            ORDER BY m.observed_at DESC
+            LIMIT 1;
+            v_dust := trading.is_dust(
+                v_open, v_metadata.quantity_step, v_metadata.min_quantity, v_metadata.min_funds,
+                trading.last_bid(v_position.symbol, v_position.interest_id, v_now)
+            );
+            IF v_dust IS NULL THEN
+                RAISE EXCEPTION 'sin_libro: whether % is dust needs a valid bid', p_intent;
+            END IF;
+            IF v_dust THEN
+                v_class := 'polvo';
+                v_quantity := 0;
+            ELSE
+                v_cause := 'negociable';
+                v_alert := ops.emit_event(
+                    p_paper_account, v_position.market, v_position.symbol, 'alerta', 'alertas',
+                    'negociable:' || p_intent, v_intent.correlation_id, NULL,
+                    '{"intent_id":' || to_json(p_intent)::text || ',"motivo":"negociable"}', false
+                );
+            END IF;
+        ELSIF v_intent.kind = 'cierre' THEN
+            -- F5E5A-07: what is still pending, not what was authorized. The lot of another
+            -- way out may have let go a part, or all of it
+            SELECT c.close_reservation_id INTO v_close
+            FROM trading.close_reservations c
+            WHERE c.intent_id = p_intent;
+            v_quantity := trading.pending_close(v_close);
+            IF v_quantity > 0 THEN
+                v_class := 'salida';
+            ELSE
+                v_cause := 'reserva_terminada';
+            END IF;
+        ELSE
+            v_stop := (v_decision.record::jsonb ->> 'stop')::numeric;
+            SELECT s.seq, s.stop INTO v_last, v_current
+            FROM trading.position_stops s
+            WHERE s.paper_account_id = p_paper_account AND s.position_id = v_intent.position_id
+            ORDER BY s.seq DESC
+            LIMIT 1;
+            IF v_position.direction * (v_stop - v_current) <= 0 THEN
+                v_cause := 'stop_mas_cercano';
+            END IF;
+        END IF;
+        IF v_cause IS NOT NULL THEN
+            v_outcome := 'sin_efecto';
+        END IF;
+    END IF;
+
+    INSERT INTO trading.consumptions (
+        intent_id, paper_account_id, consumable, outcome, cause, consumed_at, latency_us
+    )
+    VALUES (p_intent, p_paper_account, true, v_outcome, v_cause, v_now, p_latency_us);
+    IF v_outcome = 'vencida' AND NOT v_ended THEN
+        v_event := trading.release_reservation(
+            p_paper_account, v_reservation.reservation_id, 'liberada', v_cause
+        );
+    ELSIF v_outcome = 'consumida' AND v_class IS NOT NULL THEN
+        INSERT INTO trading.sim_orders (
+            order_id, paper_account_id, class, origin, intent_id, position_id, quantity,
+            decided_at, latency_us, acts_at
+        )
+        VALUES (
+            uuidv7(), p_paper_account, v_class, p_intent, p_intent,
+            coalesce(v_intent.position_id, v_reservation.position_id), v_quantity, v_now,
+            p_latency_us, v_now + p_latency_us * interval '1 microsecond'
+        );
+    ELSIF v_outcome = 'consumida' THEN
+        INSERT INTO trading.position_stops (
+            paper_account_id, position_id, seq, stop, source, intent_id, in_force_at
+        )
+        VALUES (
+            p_paper_account, v_intent.position_id, v_last + 1, v_stop,
+            v_decision.record::jsonb ->> 'stop_source_exact', p_intent, v_now
+        );
+    END IF;
+    RETURN trading.intent_view(p_intent);
+END
+$$;
+
+-- At the commit, with the account taken (§7.5.6): an instrument has at most one live entry, and
+-- never beside an open position. The net under the rule ocupado of the F4.
+CREATE FUNCTION trading.check_exclusion() RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_live int8;
+    v_open int8;
+BEGIN
+    SELECT count(*) INTO v_live
+    FROM trading.risk_reservations r
+    LEFT JOIN trading.consumptions c ON c.intent_id = r.intent_id
+    WHERE r.paper_account_id = NEW.paper_account_id AND r.market = NEW.market
+      AND r.symbol = NEW.symbol
+      AND NOT EXISTS (
+          SELECT 1 FROM trading.reservation_ends e WHERE e.reservation_id = r.reservation_id
+      )
+      AND (c.outcome = 'consumida' OR r.expires_at > clock_timestamp());
+    SELECT count(*) INTO v_open
+    FROM trading.paper_positions p
+    WHERE p.paper_account_id = NEW.paper_account_id AND p.market = NEW.market
+      AND p.symbol = NEW.symbol
+      AND NOT EXISTS (
+          SELECT 1 FROM trading.position_states s
+          WHERE s.paper_account_id = p.paper_account_id AND s.position_id = p.position_id
+            AND s.status = 'cerrada'
+      );
+    IF v_live + v_open > 1 THEN
+        RAISE EXCEPTION 'exclusion: % live entries and % open positions in % %', v_live, v_open,
+            NEW.market, NEW.symbol;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- At the commit: an intent has a decision or a refusal of the layer, never both.
+CREATE FUNCTION trading.check_one_answer() RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM trading.risk_decisions d WHERE d.intent_id = NEW.intent_id)
+        AND EXISTS (SELECT 1 FROM trading.intent_refusals r WHERE r.intent_id = NEW.intent_id)
+    THEN
+        RAISE EXCEPTION 'una_respuesta: % has a decision and a refusal', NEW.intent_id;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- At the commit (§7.5.7): the live reservations of close of a position do not exceed what is
+-- open of it, and each has something pending.
+CREATE FUNCTION trading.check_pending_close() RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_pending numeric;
+    v_least numeric;
+    v_open numeric := trading.open_quantity(NEW.paper_account_id, NEW.position_id);
+BEGIN
+    SELECT sum(l.pending), min(l.pending) INTO v_pending, v_least
+    FROM (
+        SELECT trading.pending_close(c.close_reservation_id) AS pending
+        FROM trading.close_reservations c
+        WHERE c.paper_account_id = NEW.paper_account_id AND c.position_id = NEW.position_id
+          AND NOT EXISTS (
+              SELECT 1 FROM trading.reservation_ends e
+              WHERE e.close_reservation_id = c.close_reservation_id
+          )
+    ) l;
+    IF v_pending > v_open OR v_least <= 0 THEN
+        RAISE EXCEPTION 'pendiente: % reserved to close and % open in the position %', v_pending,
+            v_open, NEW.position_id;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE CONSTRAINT TRIGGER risk_reservations_exclusion
+    AFTER INSERT ON trading.risk_reservations
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION trading.check_exclusion();
+CREATE CONSTRAINT TRIGGER paper_positions_exclusion
+    AFTER INSERT ON trading.paper_positions
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION trading.check_exclusion();
+CREATE CONSTRAINT TRIGGER risk_decisions_una_respuesta
+    AFTER INSERT ON trading.risk_decisions
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION trading.check_one_answer();
+CREATE CONSTRAINT TRIGGER intent_refusals_una_respuesta
+    AFTER INSERT ON trading.intent_refusals
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION trading.check_one_answer();
+CREATE CONSTRAINT TRIGGER close_reservations_pendiente
+    AFTER INSERT ON trading.close_reservations
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION trading.check_pending_close();
+
 REVOKE ALL ON FUNCTION trading.assert_class(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.lock_account(int8, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.assert_lock(int8, text[]) FROM PUBLIC;
@@ -1129,6 +2483,23 @@ REVOKE ALL ON FUNCTION ops.fail_event(uuid, int4, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.claim_events(text, text, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.finish_event(uuid, int4, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.resolve_event(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.is_dust(numeric, numeric, numeric, numeric, numeric) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.last_bid(text, int8, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.open_quantity(int8, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.pending_close(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.reserved_cash(int8, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.intent_state(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.intent_view(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.release_reservation(int8, uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.expire_reservation(int8, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.register_intent(int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.find_intent(int8, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.refuse_intent(int8, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.authorize(int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.consume(int8, text, int8) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.check_exclusion() FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.check_one_answer() FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.check_pending_close() FROM PUBLIC;
 
 -- kbot_fn_owner: exactly what the functions need. FOR UPDATE on an event asks for UPDATE on a
 -- column of it; the trigger rejects any real UPDATE.
@@ -1137,16 +2508,29 @@ GRANT SELECT, INSERT ON TABLE
     ops.events, ops.event_claims, ops.event_results, ops.event_resolutions, ops.halt_flags,
     ops.admin_requests, trading.risk_evaluations, trading.risk_states, trading.risk_effects,
     trading.owner_actions, trading.owner_action_results, trading.parameter_sets,
-    trading.parameter_captures
+    trading.parameter_captures, trading.intents, trading.intent_refusals, trading.risk_decisions,
+    trading.risk_reservations, trading.paper_positions, trading.position_states,
+    trading.consumptions, trading.position_stops, trading.sim_orders, trading.close_reservations,
+    trading.lots, trading.close_reservation_moves, trading.reservation_ends
     TO kbot_fn_owner;
+-- the metadata and the batches of the feed that a consumption reads
+GRANT SELECT ON TABLE market.instruments, market.feed_batches TO kbot_fn_owner;
 GRANT UPDATE (event_id) ON TABLE ops.events TO kbot_fn_owner;
 
 -- The services (§7.5.11): only EXECUTE.
 GRANT USAGE ON SCHEMA trading, ops TO kbot_risk, kbot_watchdog;
-GRANT EXECUTE ON FUNCTION trading.lock_account(int8, text) TO kbot_risk, kbot_watchdog;
+GRANT USAGE ON SCHEMA trading TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.lock_account(int8, text)
+    TO kbot_risk, kbot_watchdog, kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.account_is_new(int8) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION trading.record_evaluation(int8, jsonb) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION ops.set_halt(int8, text, bool, text) TO kbot_risk, kbot_watchdog;
+GRANT EXECUTE ON FUNCTION trading.register_intent(int8, jsonb) TO kbot_risk, kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.find_intent(int8, text, text, text) TO kbot_risk;
+GRANT EXECUTE ON FUNCTION trading.refuse_intent(int8, text, text) TO kbot_risk;
+GRANT EXECUTE ON FUNCTION trading.authorize(int8, jsonb) TO kbot_risk;
+GRANT EXECUTE ON FUNCTION trading.consume(int8, text, int8) TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.expire_reservation(int8, uuid) TO kbot_risk, kbot_broker;
 
 -- The statements that run as the administrator that applies the migrations (as in 0006). The
 -- EXECUTE of kbot_owner in the functions of its procedure goes after the change of owner,
@@ -1200,4 +2584,55 @@ SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION ops.resolve_event(uuid, text) OWNER TO kbot_fn_owner;
 GRANT EXECUTE ON FUNCTION ops.resolve_event(uuid, text) TO kbot_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.is_dust(numeric, numeric, numeric, numeric, numeric) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.last_bid(text, int8, timestamptz) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.open_quantity(int8, text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.pending_close(uuid) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.reserved_cash(int8, text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.intent_state(text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.intent_view(text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.release_reservation(int8, uuid, text, text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.expire_reservation(int8, uuid) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.register_intent(int8, jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.find_intent(int8, text, text, text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.refuse_intent(int8, text, text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.authorize(int8, jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.consume(int8, text, int8) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.check_exclusion() OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.check_one_answer() OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.check_pending_close() OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;

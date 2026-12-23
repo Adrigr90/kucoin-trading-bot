@@ -772,6 +772,37 @@ def test_a_stop_is_crossed_once(desk: Desk) -> None:
     )  # fmt: skip
 
 
+def test_a_close_let_go_by_the_lot_of_a_stop_does_not_sell(desk: Desk) -> None:
+    """F5E5A-07, with the lot of the stop: the closes are consumed after it."""
+    for quantities, ends, answer in (
+        (("2", "1"), [(2, None, 2), (1, "liberada", 0)], ("sin_efecto", "reserva_terminada")),
+        (("1", "2"), [(1, None, 1), (2, None, 1)], ("consumida", None)),
+    ):
+        symbol = future_symbol()
+        position = desk.position(symbol)
+        closes = [desk.close(position, q, c) for q, c in zip(quantities, "ab", strict=True)]
+        for intent in closes:
+            desk.register(intent)
+            desk.allowed(intent)
+        order = accepted("R7", "a stop", lambda p=position: desk.send(CROSSING, desk.crossing(p)))
+        desk.settle(desk.exit(str(order), position, 1, symbol))
+        check("R7", desk.ends(position) == ends, f"what a stop lets go: {desk.ends(position)}")
+        said = desk.consume(closes[1])["consumption"]
+        check("R7", (said["outcome"], said["cause"]) == answer, f"the second close: {said}")
+        desk.consume(closes[0])
+        left = 2
+        for intent, asked in zip(closes, quantities, strict=True):
+            sold = desk.conn.execute(
+                "SELECT order_id::text, quantity::int FROM trading.sim_orders WHERE intent_id = %s",
+                (intent["intent_id"],),
+            ).fetchall()
+            for own, quantity in sold:
+                check("R7", quantity <= min(left, int(asked)), f"sells {quantity} of {left}")
+                desk.settle(desk.exit(own, position, quantity, symbol))
+                left -= quantity
+        check("R7", desk.last(position)[1:] == ("cerrada", 0), f"{desk.last(position)}")
+
+
 def test_a_liquidation_is_born_with_its_lot(desk: Desk) -> None:
     position = desk.position()
     desk.closing(position, "3")
@@ -1347,7 +1378,8 @@ def test_what_a_commit_never_leaves(desk: Desk) -> None:
             desk.conn.execute(ended, (late_reservation,))
             desk.conn.execute(
                 "INSERT INTO trading.consumptions (intent_id, paper_account_id, consumable,"
-                " outcome, consumed_at) VALUES (%s, %s, true, 'consumida', clock_timestamp())",
+                " outcome, consumed_at, latency_us)"
+                " VALUES (%s, %s, true, 'consumida', clock_timestamp(), 0)",
                 (late["intent_id"], desk.paper),
             )
 

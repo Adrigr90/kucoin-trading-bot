@@ -358,6 +358,7 @@ CREATE TABLE trading.consumptions (
         'negociable', 'stop_mas_cercano'
     )),
     consumed_at timestamptz NOT NULL,
+    latency_us int8 NOT NULL CHECK (latency_us >= 0),
     UNIQUE (paper_account_id, intent_id),
     FOREIGN KEY (paper_account_id, intent_id)
         REFERENCES trading.intents (paper_account_id, intent_id),
@@ -1772,9 +1773,9 @@ DECLARE
     v_rounded numeric;
 BEGIN
     IF p_quantity IS NULL OR p_quantity <= 0 OR p_step IS NULL OR p_step <= 0
-        OR p_min_base IS NULL OR p_min_funds IS NULL
+        OR p_min_base IS NULL OR p_min_funds IS NULL OR p_bid IS NULL OR p_bid <= 0
     THEN
-        RETURN NULL;
+        RETURN NULL;  -- F5E5A-05: without a bid nothing is known, also below the step
     END IF;
     v_rounded := div(p_quantity, p_step) * p_step;
     IF v_rounded = 0 OR v_rounded < p_min_base THEN
@@ -1993,7 +1994,8 @@ BEGIN
         ),
         'consumption', (
             SELECT jsonb_build_object(
-                'outcome', c.outcome, 'cause', c.cause, 'consumed_at', c.consumed_at
+                'outcome', c.outcome, 'cause', c.cause, 'consumed_at', c.consumed_at,
+                'latency_us', c.latency_us
             )
             FROM trading.consumptions c
             WHERE c.intent_id = i.intent_id
@@ -2468,8 +2470,10 @@ DECLARE
     v_at timestamptz;
     v_intent trading.intents%ROWTYPE;
     v_decision trading.risk_decisions%ROWTYPE;
+    v_existing trading.consumptions%ROWTYPE;
     v_now timestamptz;
     v_reservation trading.risk_reservations%ROWTYPE;
+    v_close uuid;
     v_position trading.paper_positions%ROWTYPE;
     v_metadata market.instruments%ROWTYPE;
     v_open numeric;
@@ -2493,11 +2497,19 @@ BEGIN
         RAISE EXCEPTION 'trading.consume: no intent % in the account %', p_intent,
             p_paper_account;
     END IF;
-    IF EXISTS (SELECT 1 FROM trading.consumptions c WHERE c.intent_id = p_intent) THEN
-        RETURN trading.intent_view(p_intent);
-    END IF;
     IF p_latency_us IS NULL OR p_latency_us < 0 THEN
         RAISE EXCEPTION 'trading.consume: no latency';
+    END IF;
+    SELECT * INTO v_existing FROM trading.consumptions c WHERE c.intent_id = p_intent;
+    IF FOUND THEN
+        -- F5E5A-06: the latency is part of what was asked for, whatever its outcome
+        IF v_existing.latency_us <> p_latency_us THEN
+            RAISE EXCEPTION 'conflicto_idempotencia'
+                USING DETAIL = format(
+                    'the consumption of %s is recorded with another latency', p_intent
+                );
+        END IF;
+        RETURN trading.intent_view(p_intent);
     END IF;
     SELECT * INTO v_decision FROM trading.risk_decisions d WHERE d.intent_id = p_intent;
     IF NOT FOUND OR NOT v_decision.consumable THEN
@@ -2576,10 +2588,17 @@ BEGIN
                 );
             END IF;
         ELSIF v_intent.kind = 'cierre' THEN
-            v_class := 'salida';
-            SELECT c.quantity INTO v_quantity
+            -- F5E5A-07: what is still pending, not what was authorized. The lot of another
+            -- way out may have let go a part, or all of it
+            SELECT c.close_reservation_id INTO v_close
             FROM trading.close_reservations c
             WHERE c.intent_id = p_intent;
+            v_quantity := trading.pending_close(v_close);
+            IF v_quantity > 0 THEN
+                v_class := 'salida';
+            ELSE
+                v_cause := 'reserva_terminada';
+            END IF;
         ELSE
             v_stop := (v_decision.record::jsonb ->> 'stop')::numeric;
             SELECT s.seq, s.stop INTO v_last, v_current
@@ -2597,9 +2616,9 @@ BEGIN
     END IF;
 
     INSERT INTO trading.consumptions (
-        intent_id, paper_account_id, consumable, outcome, cause, consumed_at
+        intent_id, paper_account_id, consumable, outcome, cause, consumed_at, latency_us
     )
-    VALUES (p_intent, p_paper_account, true, v_outcome, v_cause, v_now);
+    VALUES (p_intent, p_paper_account, true, v_outcome, v_cause, v_now, p_latency_us);
     IF v_outcome = 'vencida' AND NOT v_ended THEN
         v_event := trading.release_reservation(
             p_paper_account, v_reservation.reservation_id, 'liberada', v_cause

@@ -44,6 +44,7 @@ from tests.db.test_asiento_db import (
     future_metadata,
     future_symbol,
     rows,
+    stamp,
     untouched,
 )
 from tests.db.test_asiento_db import desk as desk
@@ -550,14 +551,14 @@ def test_nothing_is_released_before_it_can_be(desk: Desk) -> None:
     start = minute(desk.now()) - 3 * MINUTE
     desk.back(position, acts - start - timedelta(seconds=10))  # it acts within the minute start
 
-    def stamp(t: datetime) -> str:
-        return f"vela:{t:%Y%m%dT%H%M%S%fZ}"
+    def candle(t: datetime) -> str:
+        return f"vela:{stamp(t)}"
 
     def liquidation(known: datetime, key: str) -> list[Event]:
         return [Liquidacion(known, f"{position}:liquidacion", position)]
 
     def lot(what: str, at: datetime, released: datetime) -> dict[str, Any]:
-        if what != "mark:1":
+        if not what.startswith("mark:"):
             return desk.hit(position, what, economic=at, released=released)[0]
         return desk.lot(
             str(uuid.uuid4()), what, "liquidacion", at, liquidation, position, released=released,
@@ -567,8 +568,8 @@ def test_nothing_is_released_before_it_can_be(desk: Desk) -> None:
     half = start + MINUTE + timedelta(seconds=30)  # what a candle has as its instant
     for what, at, first in (
         ("op:5", half, half),
-        ("mark:1", half, half),
-        (stamp(start + MINUTE), half, start + 2 * MINUTE),
+        (f"mark:{stamp(half)}", half, half),
+        (candle(start + MINUTE), half, start + 2 * MINUTE),
     ):
         soon = lot(what, at, first - TINY)
         deny(desk, soon, f"{what} released too soon", "before it can be")
@@ -581,9 +582,9 @@ def test_nothing_is_released_before_it_can_be(desk: Desk) -> None:
             good = lot(what, at, released)
             accepted("R7", f"{what} released at {released}", lambda d=good: tried(desk, d))
     # a candle does not execute what was placed within its minute, and names it
-    within = lot(stamp(start), start + timedelta(seconds=30), start + MINUTE)
+    within = lot(candle(start), start + timedelta(seconds=30), start + MINUTE)
     deny(desk, within, "the candle in which the order starts to act", "before the order acts")
-    other = lot(stamp(start), half, start + 2 * MINUTE)
+    other = lot(candle(start), half, start + 2 * MINUTE)
     deny(desk, other, "a candle with the name of another", "disparador")
 
 
@@ -620,8 +621,8 @@ def test_a_lot_waits_for_the_funding_due(
 
     deny(desk, lot(None)[0], "a lot with a funding due", "funding_pendiente")
     # minutes apart, their order is known: no component may turn it
-    skipped = ("funding", "funding_sin_efecto", (due.at, due.at))
-    turned = desk.component(position, book[0], ("lot", "lote", lot), skipped)[0]
+    skipped = (f"funding:{stamp(due.at)}", "funding_sin_efecto", (due.at, due.at))
+    turned = desk.component(position, book[0], (f"{order}:1", "lote", lot), skipped)[0]
     what = "a lot that goes before what it follows"
     untouched(desk, "R7", what, lambda: desk.send(COMPONENT, turned), "rama")
     rate_at, mark_at = rate_at or due.write_rate(), mark_at or due.write_mark()

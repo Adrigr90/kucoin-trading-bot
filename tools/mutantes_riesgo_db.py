@@ -17,9 +17,9 @@ race fails, and a race does not fail every time.
 
 The groups: ``estado`` (part 1, ``tests/db/test_riesgo_db.py``), ``vidas`` (part 2,
 ``tests/db/test_intenciones_db.py``) and, of part 3, ``asiento``
-(``tests/db/test_asiento_db.py``), ``reglas`` (``tests/db/test_asiento_reglas_db.py``) and
-``componentes`` (``tests/db/test_componentes_db.py``); ``--parte i/n`` measures one of n parts
-of a group.
+(``tests/db/test_asiento_db.py``), ``reglas`` (``tests/db/test_asiento_reglas_db.py``),
+``componentes`` (``tests/db/test_componentes_db.py``) and ``sucesos``
+(``tests/db/test_sucesos_db.py``); ``--parte i/n`` measures one of n parts of a group.
 
 It runs only against a database said to be the one of the tests: ``KBOT_TEST_DB=1`` and the
 host given with ``--destino``; it never takes a host by default. Usage, in the CI (never while
@@ -65,6 +65,7 @@ TESTS = {
     "asiento": "tests/db/test_asiento_db.py",
     "reglas": "tests/db/test_asiento_reglas_db.py",
     "componentes": "tests/db/test_componentes_db.py",
+    "sucesos": "tests/db/test_sucesos_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -112,6 +113,7 @@ SETTLE = "trading.settle_lot(int8, jsonb)"
 FUNDING_VIEW = "trading.funding_view(int8, text, timestamptz)"
 WRITE_FUNDING = "trading.write_funding(int8, timestamptz, uuid, jsonb)"
 FUNDING = "trading.book_funding(int8, jsonb)"
+CHECK_EVENT = "trading.check_component_event(uuid, int4)"
 COMPONENT_VIEW = "trading.component_view(uuid)"
 COMPONENT = "trading.settle_component(int8, jsonb)"
 RELEASE_LIFE = "trading.release_life(int8, uuid)"
@@ -174,6 +176,7 @@ FUNCTIONS = (
     FUNDING_VIEW,
     WRITE_FUNDING,
     FUNDING,
+    CHECK_EVENT,
     COMPONENT_VIEW,
     COMPONENT,
     RELEASE_LIFE,
@@ -224,12 +227,14 @@ TRIGGERS = (
     *DEFERRED,
 )
 
-# the foreign keys checked at the commit, by the table they refer to
+# the foreign keys of the events of a component that the commit checks, by the table they refer
+# to, and the rules of their rows
 COMPONENT_EVENTS = ("trading", "component_events")
-KEYS = tuple(sorted(".".join(table) for table in DEFERRED_KEYS[COMPONENT_EVENTS]))
+ROW_RULES = ("component_events_clase", "component_events_una_vez")
+KEYS = (*sorted(".".join(table) for table in DEFERRED_KEYS[COMPONENT_EVENTS]), *ROW_RULES)
 
 # what the base looks like to the tool: the functions, each trigger with its table, and each
-# key by the table it refers to
+# key by the table it refers to, or each rule by its name
 Named = dict[str, tuple[str, str]]
 State = tuple[tuple[str, ...], Named, Named]
 Changes = tuple[tuple[str, str], ...]
@@ -243,7 +248,7 @@ class Mutant:
     function: str | None = None  # a function changed by these replacements, each found once,
     changes: Changes = ()
     drop: tuple[str, ...] = ()  # or triggers dropped
-    keys: tuple[str, ...] = ()  # or keys dropped, by the table they refer to
+    keys: tuple[str, ...] = ()  # and keys or rules dropped, by their name in KEYS
 
 
 def _one(number: str, name: str, rule: str, function: str, old: str, new: str) -> Mutant:
@@ -2062,6 +2067,16 @@ ASIENTO_MUTANTS = (
         "p_paper_account, v_reservation.position_id, v_evidence)\n",
         "\n",
     ),
+    _one(
+        "A89",
+        "una liquidación por cualquier marca",
+        "R7",
+        WRITE_LOT,
+        "        OR (v_kind = 'liquidacion' AND v_trigger <> 'mark:' || to_char(\n"
+        '            v_economic, \'YYYYMMDD"T"HH24MISSUS"Z"\'\n'
+        "        ))\n",
+        "",
+    ),
 )
 RULE_MUTANTS = (
     _one(
@@ -2612,17 +2627,17 @@ COMPONENT_MUTANTS = (
         "D30",
         "un cobro sin efecto con la posición abierta",
         "R7",
-        COMPONENT,
-        "            IF v_last.status <> 'cerrada' OR (",
-        "            IF (",
+        CHECK_EVENT,
+        "        WHEN v_class = 'funding' AND v_open > 0 THEN 'funding'\n",
+        "        WHEN v_class = 'funding' AND v_open > 0 THEN v_event.outcome\n",
     ),
     _one(
         "D31",
         "un cobro sin efecto que nadie esperaba",
         "R7",
-        COMPONENT,
-        "            )) IS NOT TRUE THEN\n",
-        "            )) IS NULL THEN\n",
+        CHECK_EVENT,
+        "        IF v_open > 0 OR v_event.economic_at = ANY (",
+        "        IF v_open >= 0 OR v_event.economic_at = ANY (",
     ),
     _one(
         "D32",
@@ -2697,12 +2712,497 @@ COMPONENT_MUTANTS = (
         "l.economic_at >= p_economic",
     ),
 )
+# what each event of a component is, and what it leaves (F5E5A-15)
+_DUE_UNTIL = (
+    "        max(e.released_at) + (p_request ->> 'confirmation_us')::int8"
+    " * interval '1 microsecond'\n"
+)
+_OUTCOME = "        WHEN v_class = 'funding' AND v_open > 0 THEN 'funding'\n"
+_EXECUTIONS = "'^(funding|mark|cancelacion):'"
+EVENT_MUTANTS = (
+    Mutant(
+        "E01",
+        "un funding con el desenlace genérico",
+        "R7",
+        CHECK_EVENT,
+        (
+            (
+                _OUTCOME,
+                "        WHEN v_class = 'funding' AND v_event.outcome = 'sin_efecto'"
+                " THEN 'sin_efecto'\n" + _OUTCOME,
+            ),
+        ),
+        keys=("component_events_clase",),
+    ),
+    Mutant("E02", "un funding con el nombre de su marca", "R7", keys=("component_events_clase",)),
+    Mutant("E03", "un suceso de dos componentes", "R7", keys=("component_events_una_vez",)),
+    # the T_k that compete with an execution
+    _one(
+        "E04",
+        "un cobro que compite, fuera de la componente",
+        "R7",
+        COMPONENT,
+        "        IF v_left IS NOT NULL THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "E05",
+        "los cobros que vencen antes que el último suceso",
+        "R7",
+        COMPONENT,
+        _DUE_UNTIL,
+        "        max(e.economic_at)\n",
+    ),
+    _one(
+        "E06",
+        "los cobros que vencen antes que el último dato",
+        "R7",
+        COMPONENT,
+        _DUE_UNTIL,
+        "        max(e.released_at)\n",
+    ),
+    _one(
+        "E07",
+        "los cobros ya asentados, otra vez pendientes",
+        "R7",
+        COMPONENT,
+        "        ORDER BY s.seq DESC\n",
+        "        ORDER BY s.seq\n",
+    ),
+    _one(
+        "E08",
+        "una marca, como si fuera una ejecución",
+        "R7",
+        COMPONENT,
+        _EXECUTIONS,
+        "'^(funding|cancelacion):'",
+    ),
+    _one(
+        "E09",
+        "una cancelación, como si fuera una ejecución",
+        "R7",
+        COMPONENT,
+        _EXECUTIONS,
+        "'^(funding|mark):'",
+    ),
+    _one(
+        "E10",
+        "un funding, como si fuera una ejecución",
+        "R7",
+        COMPONENT,
+        _EXECUTIONS,
+        "'^(mark|cancelacion):'",
+    ),
+    _one(
+        "E11",
+        "los cobros que van detrás de las ejecuciones",
+        "R7",
+        COMPONENT,
+        "\n              AND trading.compete(e.economic_at, d.due, v_delta)\n",
+        "\n",
+    ),
+    _one(
+        "E12",
+        "los cobros que compiten sin delta",
+        "R7",
+        COMPONENT,
+        "trading.compete(e.economic_at, d.due, v_delta)",
+        "trading.compete(e.economic_at, d.due, 0)",
+    ),
+    _one(
+        "E13",
+        "un cobro, escondido con otro nombre",
+        "R7",
+        COMPONENT,
+        " AND e.economic_at = d.due AND e.name LIKE 'funding:%'\n",
+        " AND e.economic_at = d.due\n",
+    ),
+    _one(
+        "E14",
+        "un cobro, por otro que sí está",
+        "R7",
+        COMPONENT,
+        " AND e.economic_at = d.due AND e.name LIKE 'funding:%'\n",
+        " AND e.name LIKE 'funding:%'\n",
+    ),
+    _one(
+        "E15",
+        "un cobro de 0, que nada cambia",
+        "R7",
+        COMPONENT,
+        " AND r.rate = 0\n",
+        " AND false\n",
+    ),
+    _one(
+        "E16",
+        "cualquier cobro liquidado, como si fuera de 0",
+        "R7",
+        COMPONENT,
+        " AND r.rate = 0\n",
+        "\n",
+    ),
+    _one(
+        "E17",
+        "un cobro anunciado como 0",
+        "R7",
+        COMPONENT,
+        " AND r.kind = 'liquidado'\n",
+        "\n",
+    ),
+    _one(
+        "E18",
+        "el cobro de 0 de otro contrato",
+        "R7",
+        COMPONENT,
+        " AND r.symbol = v_symbol AND r.kind",
+        " AND r.kind",
+    ),
+    _one(
+        "E19",
+        "el cobro de 0 de otro instante",
+        "R7",
+        COMPONENT,
+        "              AND r.funding_time = d.due AND r.rate",
+        "              AND r.rate",
+    ),
+    # each event, against what the base has
+    _one(
+        "E20",
+        "los sucesos de una componente, sin mirar",
+        "R7",
+        COMPONENT,
+        "        v_done := trading.check_component_event(v_id, v_event.place);\n",
+        "",
+    ),
+    _one(
+        "E21",
+        "un suceso que la base no tiene",
+        "R7",
+        CHECK_EVENT,
+        "    IF v_name IS DISTINCT FROM v_event.name THEN",
+        "    IF v_name <> v_event.name THEN",
+    ),
+    _one(
+        "E22",
+        "un suceso con el nombre de otro",
+        "R7",
+        CHECK_EVENT,
+        "    IF v_name IS DISTINCT FROM v_event.name THEN",
+        "    IF v_name IS NULL THEN",
+    ),
+    _one(
+        "E23",
+        "un cobro ya asentado, sin efecto",
+        "R7",
+        CHECK_EVENT,
+        "        ORDER BY s.seq DESC\n",
+        "        ORDER BY s.seq\n",
+    ),
+    _one(
+        "E24",
+        "una marca de otro contrato",
+        "R7",
+        CHECK_EVENT,
+        "        WHERE m.symbol = v_position.symbol AND m.recibido",
+        "        WHERE m.recibido",
+    ),
+    _one(
+        "E25",
+        "una marca antes de llegar",
+        "R7",
+        CHECK_EVENT,
+        " AND m.recibido <= v_event.released_at\n",
+        "\n",
+    ),
+    _one(
+        "E26",
+        "una marca de casi su instante",
+        "R7",
+        CHECK_EVENT,
+        " AND div(v_ms, 1) = v_ms\n",
+        "\n",
+    ),
+    _one(
+        "E27",
+        "cualquier lote, con el nombre de una marca",
+        "R7",
+        CHECK_EVENT,
+        "coalesce(v_event.trigger, 'mark:' || v_stamp)",
+        "'mark:' || v_stamp",
+    ),
+    _one(
+        "E28",
+        "la cancelación de otra posición",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', "
+        "'polvo')\n          AND o.acts_at = v_event.economic_at",
+        "          AND o.class IN ('stop', 'salida', 'polvo')\n"
+        "          AND o.acts_at = v_event.economic_at",
+    ),
+    _one(
+        "E29",
+        "una cancelación por cualquier orden",
+        "R7",
+        CHECK_EVENT,
+        " AND o.class IN ('stop', 'salida', 'polvo')\n"
+        "          AND o.acts_at = v_event.economic_at",
+        "\n          AND o.acts_at = v_event.economic_at",
+    ),
+    _one(
+        "E30",
+        "una cancelación en otro instante",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at = v_event.economic_at AND v_event.released_at",
+        "          AND v_event.released_at",
+    ),
+    _one(
+        "E31",
+        "una cancelación conocida después",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at = v_event.economic_at AND v_event.released_at = "
+        "v_event.economic_at\n",
+        "          AND o.acts_at = v_event.economic_at\n",
+    ),
+    _one(
+        "E32",
+        "el lote de otra orden, como un cruce del objetivo",
+        "R7",
+        CHECK_EVENT,
+        "            WHEN v_event.order_id = v_target.order_id THEN v_event.trigger\n",
+        "            ELSE v_event.trigger\n",
+    ),
+    _one(
+        "E33",
+        "un cruce por la vela de las marcas",
+        "R7",
+        CHECK_EVENT,
+        "            WHERE c.series = 'last' AND c.market",
+        "            WHERE c.market",
+    ),
+    _one(
+        "E34",
+        "un cruce por la vela de otro contrato",
+        "R7",
+        CHECK_EVENT,
+        "\n              AND c.symbol = v_position.symbol AND c.recorded_at",
+        "\n              AND c.recorded_at",
+    ),
+    _one(
+        "E35",
+        "un cruce por una vela antes de llegar",
+        "R7",
+        CHECK_EVENT,
+        " AND c.recorded_at <= v_event.released_at\n",
+        "\n",
+    ),
+    _one(
+        "E36",
+        "un cruce por una vela en otro instante",
+        "R7",
+        CHECK_EVENT,
+        "              AND c.open_time = v_event.economic_at - interval '30 seconds'\n",
+        "              AND c.open_time = date_trunc('minute', v_event.economic_at)\n",
+    ),
+    _one(
+        "E37",
+        "un cruce por la vela en que se puso el objetivo",
+        "R7",
+        CHECK_EVENT,
+        "              AND c.open_time >= v_target.acts_at;\n",
+        "              AND v_event.economic_at >= v_target.acts_at;\n",
+    ),
+    _one(
+        "E38",
+        "un cruce por una operación de otro mercado",
+        "R7",
+        CHECK_EVENT,
+        "            WHERE t.market = v_position.market AND t.symbol",
+        "            WHERE t.symbol",
+    ),
+    _one(
+        "E39",
+        "un cruce por una operación de otro contrato",
+        "R7",
+        CHECK_EVENT,
+        " AND t.symbol = v_position.symbol\n",
+        "\n",
+    ),
+    _one(
+        "E40",
+        "un cruce por una operación antes de llegar",
+        "R7",
+        CHECK_EVENT,
+        "              AND t.recibido <= v_event.released_at\n",
+        "",
+    ),
+    _one(
+        "E41",
+        "un cruce por una operación en otro instante",
+        "R7",
+        CHECK_EVENT,
+        "              AND div(t.kucoin_time::numeric, 1000)\n"
+        "                  = extract(epoch FROM v_event.economic_at) * 1000000\n",
+        "",
+    ),
+    _one(
+        "E42",
+        "un cruce por una operación anterior al objetivo",
+        "R7",
+        CHECK_EVENT,
+        "              AND v_event.economic_at >= v_target.acts_at\n",
+        "",
+    ),
+    _one(
+        "E43",
+        "el mismo intento de una orden, otra vez",
+        "R7",
+        CHECK_EVENT,
+        "            SELECT count(*) FROM trading.lots l WHERE l.order_id = o.order_id\n",
+        "            SELECT 0\n",
+    ),
+    _one(
+        "E44",
+        "un intento de la orden de otra posición",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', "
+        "'polvo')\n          AND v_class",
+        "          AND o.class IN ('stop', 'salida', 'polvo')\n          AND v_class",
+    ),
+    _one(
+        "E45",
+        "un intento del stop, con el nombre de su orden",
+        "R7",
+        CHECK_EVENT,
+        "CASE o.class WHEN 'stop' THEN 'stop' ELSE o.order_id::text END",
+        "o.order_id::text",
+    ),
+    _one(
+        "E46",
+        "un intento, con el nombre de otra orden",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.order_id = coalesce(v_event.order_id, o.order_id)\n",
+        "",
+    ),
+    _one(
+        "E47",
+        "un intento antes de que actúe su orden",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at <= v_event.economic_at AND v_event.released_at",
+        "          AND v_event.released_at",
+    ),
+    _one(
+        "E48",
+        "un intento conocido después",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at <= v_event.economic_at AND v_event.released_at = "
+        "v_event.economic_at\n",
+        "          AND o.acts_at <= v_event.economic_at\n",
+    ),
+    # and what each one leaves
+    _one(
+        "E49",
+        "un cruce sin nada abierto, como un lote",
+        "R7",
+        CHECK_EVENT,
+        "        WHEN v_open = 0 OR v_class = 'cancelacion' THEN 'sin_efecto'\n",
+        "        WHEN v_class = 'cancelacion' THEN 'sin_efecto'\n",
+    ),
+    _one(
+        "E50",
+        "una cancelación, como un lote",
+        "R7",
+        CHECK_EVENT,
+        "        WHEN v_open = 0 OR v_class = 'cancelacion' THEN 'sin_efecto'\n",
+        "        WHEN v_open = 0 THEN 'sin_efecto'\n",
+    ),
+    _one(
+        "E51",
+        "una marca, siempre como un lote",
+        "R7",
+        CHECK_EVENT,
+        "        WHEN v_class = 'mark' THEN v_event.outcome\n",
+        "",
+    ),
+    _one(
+        "E52",
+        "un lote, escondido como un suceso sin efecto",
+        "R7",
+        CHECK_EVENT,
+        "        ELSE 'lote'\n",
+        "        ELSE v_event.outcome\n",
+    ),
+    _one(
+        "E53",
+        "el objetivo vende lo que no es negociable",
+        "R7",
+        CHECK_EVENT,
+        "        IF trading.is_dust(\n",
+        "        IF false AND trading.is_dust(\n",
+    ),
+    _one(
+        "E54",
+        "lo negociable, con los datos de después",
+        "R7",
+        CHECK_EVENT,
+        "          AND m.observed_at <= v_event.economic_at\n",
+        "",
+    ),
+    _one(
+        "E55",
+        "el objetivo vende después de cancelarse en su rama",
+        "R7",
+        CHECK_EVENT,
+        " AND e.place < p_place\n",
+        " AND false\n",
+    ),
+    _one(
+        "E56",
+        "el objetivo no vende antes de cancelarse en su rama",
+        "R7",
+        CHECK_EVENT,
+        " AND e.place < p_place\n",
+        "\n",
+    ),
+    _one(
+        "E57",
+        "la orden de otra posición cancela el objetivo",
+        "R7",
+        CHECK_EVENT,
+        "              AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', "
+        "'polvo')\n              AND NOT",
+        "              AND o.class IN ('stop', 'salida', 'polvo')\n              AND NOT",
+    ),
+    _one(
+        "E58",
+        "una cancelación que compite, como si fuera anterior",
+        "R7",
+        CHECK_EVENT,
+        "NOT trading.compete(o.acts_at, v_event.economic_at, v_delta)",
+        "o.acts_at < v_event.economic_at",
+    ),
+    _one(
+        "E59",
+        "el objetivo vende después de cancelarse",
+        "R7",
+        CHECK_EVENT,
+        "NOT trading.compete(o.acts_at, v_event.economic_at, v_delta)",
+        "false",
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
     "asiento": ASIENTO_MUTANTS,
     "reglas": RULE_MUTANTS,
     "componentes": COMPONENT_MUTANTS,
+    "sucesos": EVENT_MUTANTS,
 }
 
 
@@ -2719,10 +3219,10 @@ def _triggers(conn: Any) -> Named:
 
 def _keys(conn: Any) -> Named:
     rows = conn.execute(
-        "SELECT c.confrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid)"
-        " FROM pg_constraint c WHERE c.conrelid = %s::regclass AND c.contype = 'f'"
-        " AND c.condeferred",
-        (".".join(COMPONENT_EVENTS),),
+        "SELECT CASE WHEN c.condeferred THEN c.confrelid::regclass::text ELSE c.conname END,"
+        " c.conname, pg_get_constraintdef(c.oid) FROM pg_constraint c"
+        " WHERE c.conrelid = %s::regclass AND (c.condeferred OR c.conname = ANY(%s))",
+        (".".join(COMPONENT_EVENTS), list(ROW_RULES)),
     ).fetchall()
     return {str(table): (str(name), str(definition)) for table, name, definition in rows}
 
@@ -2747,17 +3247,30 @@ def _apply(conn: Any, mutant: Mutant) -> None:
         conn.execute(f"ALTER TABLE {'.'.join(COMPONENT_EVENTS)} DROP CONSTRAINT {keys[table][0]}")
 
 
-def _put_back(conn: Any, table: str, name: str, definition: str) -> None:
-    """A key, without the rows that its mutant let in: they are of nobody else."""
+def _strangers(table: str, definition: str) -> str:
+    """The rows of the events that a key or a rule would refuse: those its mutant let in."""
+    if definition.startswith("CHECK"):
+        return f"NOT ({definition.removeprefix('CHECK ')})"
     columns = definition.split("(", 1)[1].split(")", 1)[0].split(", ")
     ours, theirs = (", ".join(f"{alias}.{column}" for column in columns) for alias in "er")
     events = ".".join(COMPONENT_EVENTS)
+    if definition.startswith("UNIQUE"):
+        return (
+            f"EXISTS (SELECT 1 FROM {events} r"  # noqa: S608
+            f" WHERE ({theirs}) = ({ours}) AND r.ctid < e.ctid)"
+        )
+    return (
+        f"({ours}) IS NOT NULL AND NOT EXISTS"  # noqa: S608
+        f" (SELECT 1 FROM {table} r WHERE ({theirs}) = ({ours}))"
+    )
+
+
+def _put_back(conn: Any, table: str, name: str, definition: str) -> None:
+    """A key or a rule, without the rows that its mutant let in: they are of nobody else."""
+    events = ".".join(COMPONENT_EVENTS)
     with conn.transaction():
         conn.execute("SET LOCAL session_replication_role = replica")  # nobody deletes them
-        conn.execute(
-            f"DELETE FROM {events} e WHERE ({ours}) IS NOT NULL"  # noqa: S608
-            f" AND NOT EXISTS (SELECT 1 FROM {table} r WHERE ({theirs}) = ({ours}))"
-        )
+        conn.execute(f"DELETE FROM {events} e WHERE {_strangers(table, definition)}")  # noqa: S608
         conn.execute(f"ALTER TABLE {events} ADD CONSTRAINT {name} {definition}")
 
 

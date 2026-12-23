@@ -488,15 +488,14 @@ def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
     due = asiento.Settled(desk, symbol)
     rate_at, mark_at = due.write_rate(), due.write_mark()
     quote = desk.quote(symbol)
-    latest = max(rate_at, mark_at, quote[0]) + 100 * asiento.C
     component, desk.libro.book = desk.component(
         position,
-        latest,
-        ("salida", "lote", lambda known: desk.exit(
+        max(rate_at, mark_at, quote[0]),
+        desk.cancelled(position, order),
+        (f"{order}:1", "lote", lambda known: desk.exit(
             order, position, 1, symbol, book=quote, latest=known)),
-        ("funding", "funding", lambda known: due.request(
+        (f"funding:{asiento.stamp(due.at)}", "funding", lambda known: due.request(
             position, "0.02008", rate_at, mark_at, known)),
-        ("cancelacion", "sin_efecto", (quote[0], latest)),
     )  # fmt: skip
     desk.send(asiento.COMPONENT, component)
     lot, book = desk.exit(order, position, 1, symbol)

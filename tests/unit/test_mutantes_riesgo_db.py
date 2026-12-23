@@ -40,7 +40,8 @@ def test_every_function_and_trigger_of_the_0009_is_known() -> None:
     assert set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
     deferred = r"REFERENCES ([\w.]+) \([\w, ]+\)\s+DEFERRABLE INITIALLY DEFERRED"
     assert re.findall(deferred, SQL) == ["trading.lots", "trading.funding_bookings"]
-    assert set(tool.KEYS) == {"trading.lots", "trading.funding_bookings"}
+    assert set(tool.KEYS) == {"trading.lots", "trading.funding_bookings", *tool.ROW_RULES}
+    assert all(SQL.count(f"CONSTRAINT {rule} ") == 1 for rule in tool.ROW_RULES)
     assert len({m.number for m in ALL}) == len(ALL)
 
 

@@ -139,6 +139,18 @@ jobs:
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
               --grupo reglas --parte 2/2
+          # 02 §7.5.16, F5-E5b
+          - nombre: capa, sin base
+            orden: uv run python -m tools.mutantes_capa --grupo unidad
+          - nombre: capa, la foto
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo foto
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo mercado
+          - nombre: capa, el ciclo
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo ciclo
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo capa
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo averias
     env:
       KBOT_CI: "1"
     steps:

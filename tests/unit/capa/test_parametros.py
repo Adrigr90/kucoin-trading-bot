@@ -185,6 +185,19 @@ def test_without_an_approved_set_there_are_no_parameters(
         carpeta.recover()
 
 
+def test_a_file_that_the_base_cannot_keep_is_no_proposal(carpeta: Carpeta) -> None:
+    """One that nobody reads, but which the record names: PostgreSQL has no null character."""
+    for body, refused in ((b"nada", False), (b"na\0da", True)):
+        carpeta.files["aparte.txt"] = body
+        (carpeta.capture / "aparte.txt").write_bytes(body)
+        carpeta.write_record()
+        if refused:
+            with pytest.raises(PropuestaInvalida, match="nulo"):
+                carpeta.propose()
+        else:
+            assert carpeta.propose().captura["aparte.txt"] == body
+
+
 def test_a_proposal_needs_what_the_base_can_keep(carpeta: Carpeta) -> None:
     carpeta.approve(dictamen="abc1234")  # not a whole commit
     with pytest.raises(PropuestaInvalida, match="commit"):

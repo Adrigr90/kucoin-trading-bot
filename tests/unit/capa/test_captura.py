@@ -12,10 +12,10 @@ from kbot.capa.captura import CONTRACTS, INDEX, TICKERS, VIP_TABLE, CapturaNoVal
 
 pytestmark = pytest.mark.regla("R13")
 
+ROW = "<tr><td>VIP 0</td><td>0.1%/0.1%</td><td>0.2%/0.2%</td><td>0.3%/{c}%</td><td>x</td></tr>"
 PAGE = (
     "<table><tr><th>Level</th><th>Spot Class A Maker/Taker</th><th>Spot Class B Maker/Taker</th>"
-    "<th>Spot Class C Maker/Taker</th><th>x</th></tr><tr><td>VIP 0</td><td>0.1%/0.1%</td>"
-    "<td>0.2%/0.2%</td><td>0.3%/{c}%</td><td>x</td></tr></table>"
+    f"<th>Spot Class C Maker/Taker</th><th>x</th></tr>{ROW}</table>"
 )
 BTC = ("SPOT", "BTC-USDT")
 XBT = ("FUTURES", "XBTUSDTM")
@@ -29,6 +29,8 @@ def answer(data: Any) -> bytes:
 
 
 def indexed(files: dict[str, bytes]) -> dict[str, bytes]:
+    """The capture of ``files``, with an index of its own: one that they bring is left out."""
+    files = {name: body for name, body in files.items() if name != INDEX}
     entries = [
         {
             "archivo": name,
@@ -116,15 +118,17 @@ def test_a_capture_that_is_not_whole_gives_nothing() -> None:
         rest = {k: v for k, v in whole.items() if k not in (name, INDEX)}
         with pytest.raises(CapturaNoValida, match="faltan"):
             identidades(indexed(rest))
-    for bad in (
-        {k: v for k, v in whole.items() if k != INDEX},
-        {**whole, TICKERS: whole[TICKERS] + b" "},
-        {**whole, INDEX: b"{}"},
-        {**whole, INDEX: b"\xff"},
-        indexed({**whole, TICKERS: b'{"code": "400100"}'}),
-        indexed({**whole, TICKERS: answer({"ticker": [{}]})}),
-        indexed({**whole, CONTRACTS: answer(None)}),
-        indexed({**whole, VIP_TABLE: b"<html></html>"}),
+    twice = PAGE.replace(ROW, ROW + ROW).format(c="0.3").encode()
+    for bad, why in (
+        ({k: v for k, v in whole.items() if k != INDEX}, f"falta {INDEX}"),
+        ({**whole, TICKERS: whole[TICKERS] + b" "}, "no es el archivo capturado"),
+        ({**whole, INDEX: b"{}"}, "sin su forma"),
+        ({**whole, INDEX: b"\xff"}, "sin su forma"),
+        (indexed({**whole, TICKERS: b'{"code": "400100"}'}), "no es una respuesta correcta"),
+        (indexed({**whole, TICKERS: answer({"ticker": [{}]})}), "sin su forma"),
+        (indexed({**whole, CONTRACTS: answer(None)}), "sin su forma"),
+        (indexed({**whole, VIP_TABLE: b"<html></html>"}), "una sola cabecera"),
+        (indexed({**whole, VIP_TABLE: twice}), "tiene 2 filas"),
     ):
-        with pytest.raises(CapturaNoValida):
+        with pytest.raises(CapturaNoValida, match=why):
             identidades(bad)

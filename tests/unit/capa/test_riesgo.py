@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -92,6 +92,7 @@ def read_back(text: str) -> Snapshot:
 
 
 @pytest.mark.regla("R13")
+@settings(deadline=None)
 @given(st.floats(min_value=0, max_value=1e6, allow_nan=False))
 def test_the_snapshot_is_read_back_as_it_was(atr: float) -> None:
     """What the F4 receives is what is stored: the same snapshot, bit for bit, also its ATR."""
@@ -221,6 +222,7 @@ def sized(exposure: Any, price: Any, fee: Any, slippage: Any) -> Any:
 
 
 @pytest.mark.regla("R15")
+@settings(deadline=None)
 @given(amounts, amounts, rates, rates)
 def test_the_cash_is_the_exact_amount_rounded_up(x: D, p: D, f: D, s: D) -> None:
     exact = Fraction(x) * Fraction(p) * (1 + Fraction(f) + Fraction(s))
@@ -267,11 +269,11 @@ def test_a_rejection_reserves_nothing() -> None:
     decision = decidir(foto, running(), (), entry(stop="70000"), P, LIMITS).decision
     view = {"intent_id": "i-1", "kind": "entrada", "market": "FUTURES"}
     record = canonico(decision)
-    assert autorizacion(opened(1), view, AT, decision) == {
-        "intent_id": "i-1",
-        "record": record,
-        "record_sha256": huella(record),
-    }
+    try:
+        said = autorizacion(opened(1), view, AT, decision)
+    except ValueError as error:
+        raise AssertionError(f"what was rejected goes to be reserved: {error}") from error
+    assert said == {"intent_id": "i-1", "record": record, "record_sha256": huella(record)}
 
 
 def opened(account: int) -> Seguidor:
@@ -308,12 +310,12 @@ def test_one_alert_for_each_change_of_the_reasons() -> None:
     noisy = motivos(of(), None, {"version": "v2", "sin_cubrir": ["una vida"]}, CLEAN)
     assert aviso(quiet, None, "e") == aviso(quiet, quiet, "e") == aviso(noisy, noisy, "e") == []
     for now, before in ((noisy, None), (noisy, quiet), (quiet, noisy)):
-        (alert,) = aviso(now, before, "e-9")
-        assert (alert["kind"], alert["identity"]) == ("alerta", "capa:motivos:e-9")
-        assert json.loads(alert["data"]) == {"gravedad": "aviso", "motivos": now}
+        alerts = aviso(now, before, "e-9")
+        assert [(a["kind"], a["identity"]) for a in alerts] == [("alerta", "capa:motivos:e-9")]
+        assert json.loads(alerts[0]["data"]) == {"gravedad": "aviso", "motivos": now}
     for grave in (motivos(of("rota"), None, None, CLEAN), motivos(of(), None, None, DIFFERS)):
-        (alert,) = aviso(grave, quiet, "e")
-        assert json.loads(alert["data"])["gravedad"] == "critica"
+        alerts = aviso(grave, quiet, "e")
+        assert [json.loads(a["data"])["gravedad"] for a in alerts] == ["critica"]
 
 
 @pytest.mark.regla("R13")

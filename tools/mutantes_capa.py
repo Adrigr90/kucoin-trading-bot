@@ -1046,7 +1046,7 @@ FOTO_DB = (
         VIDAS,
         "    ORDER BY t.seq DESC LIMIT 1\n) t ON true",
         "    ORDER BY t.seq LIMIT 1\n) t ON true",
-        "every_field",
+        "of_its_moves",
     ),
     M(
         "V03",
@@ -1055,7 +1055,7 @@ FOTO_DB = (
         VIDAS,
         "SELECT min(c.triggered_at) AS triggered_at",
         "SELECT max(c.triggered_at) AS triggered_at",
-        "every_field",
+        "of_its_moves",
     ),
     M(
         "V04",
@@ -1101,7 +1101,7 @@ FOTO_DB = (
         VIDAS,
         "        pending[close.position_id] += close.pendiente",
         "        pending[close.position_id] = close.pendiente",
-        "every_field",
+        "of_its_moves",
     ),
     M(
         "V09",
@@ -1137,7 +1137,7 @@ FOTO_DB = (
         VIDAS,
         'if kind == "dust" and amount != 0',
         'if kind == "dust"',
-        "what_ended or every_field",
+        "what_ended",
     ),
     M(
         "V13",
@@ -1146,7 +1146,7 @@ FOTO_DB = (
         VIDAS,
         'dust_cost=balances.get(("dust_cost", asset), Decimal(0)),',
         "dust_cost=Decimal(0),",
-        "every_field",
+        "what_ended",
     ),
     M(
         "V14",
@@ -1155,7 +1155,7 @@ FOTO_DB = (
         VIDAS,
         "deficit=Decimal(0) - balances.get(",
         "deficit=Decimal(0) + balances.get(",
-        "every_field",
+        "what_is_owed",
     ),
     M(
         "V15",
@@ -1173,7 +1173,7 @@ FOTO_DB = (
         VIDAS,
         "                    close_reserved=reserved,",
         "                    close_reserved=Decimal(0),",
-        "every_field",
+        "of_its_moves",
     ),
     M(
         "V17",
@@ -1200,7 +1200,7 @@ FOTO_DB = (
         VIDAS,
         "for item in (*self.spot, *self.dust)}",
         "for item in self.spot}",
-        "every_field or whole_snapshot",
+        "what_ended",
     ),
     M(
         "V20",
@@ -1803,12 +1803,12 @@ CICLO = (
     ),
     M(
         "D15",
-        "la reserva se anota sobre un libro atrasado",
-        "R15",
+        "una decisión no rehace lo nuevo del ledger",
+        "R13",
         RIESGO,
         "        after = replace(memoria, seguidor=memoria.seguidor.al_dia(conn))",
         "        after = replace(memoria)",
-        "life_from_a_new or several",
+        "replays_what_is_new",
     ),
 )
 AVERIAS = (
@@ -1899,7 +1899,7 @@ def _run(group: str, only: str, host: str | None) -> Run:
             env=env,
             check=False,
         )
-        return Run(done.returncode, base.read_failures(written))
+        return done.returncode, done.stdout, base.read_failures(written)
     finally:
         written.unlink(missing_ok=True)
 

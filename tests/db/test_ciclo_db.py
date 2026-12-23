@@ -37,6 +37,7 @@ from kbot.core.clock import to_rfc3339
 from kbot.core.decimal import accounting
 from kbot.core.jcs import canonicalize
 from kbot.ledger.events import Event, Fee, Liberacion, MargenFutures
+from kbot.risk.gate import Decision
 from kbot.risk.params import RiskParameters, SideValues
 from kbot.risk.snapshot import Snapshot, SnapshotError
 from tests.db.test_alimento import Connect, after, batch_after, just_before, proof, second
@@ -325,6 +326,25 @@ def broken(*args: Any, **kwargs: Any) -> Any:
     raise SnapshotError("una vida rota")
 
 
+def resolved(found: Decidida, rule: str = "R15") -> Decision:
+    """The decision of the F4, which has to have been asked."""
+    check(rule, found.resultado is not None, f"the F4 was not asked: {found}")
+    assert found.resultado is not None
+    return found.resultado.decision
+
+
+def refusal(found: Decidida) -> Any:
+    """Why the layer refused an intent, if it did."""
+    assert found.intencion is not None
+    given = found.intencion["refusal"]
+    return None if given is None else given["reason"]
+
+
+def only(rule: str, what: str, found: list[Any]) -> Any:
+    check(rule, len(found) == 1, f"{what}: {len(found)}, and not 1")
+    return found[0]
+
+
 def lives(found: Evaluada) -> tuple[Any, Any]:
     """The positions and the reservations of the snapshot of an evaluation."""
     assert isinstance(found.foto, Snapshot)
@@ -338,8 +358,8 @@ def mesa(admin: psycopg.Connection, connect: Connect, tmp_path: Path) -> Any:
 
 
 def test_a_life_from_a_new_account(mesa: Mesa) -> None:
-    first = mesa.evaluated()
-    same("R1", "the set it adopts", first.adoptado, mesa.version)
+    first = mesa.evaluated("R13")
+    same("R13", "the set it adopts", first.adoptado, mesa.version)
     evaluation_id, kind, record, record_sha256, snapshot_sha256, state, state_sha256, origin = (
         mesa.stored()
     )
@@ -373,7 +393,7 @@ def test_a_life_from_a_new_account(mesa: Mesa) -> None:
         exact = sized.exposure * sized.entry_price * (1 + sized.fee + sized.entry_slippage.value)
         check("R15", 0 < D(held["cash_reserved"]) - exact < D("1e-18"), "its cash, not rounded up")
     before = mesa.count()
-    again = mesa.decide(entry)
+    again = mesa.decide(entry, "R2")
     same("R2", "a second pass", (again.resultado, again.intencion), (None, decided.intencion))
     same("R2", "what a second pass records", mesa.count(), before)
 
@@ -432,15 +452,12 @@ def test_the_layer_refuses_before_the_f4(mesa: Mesa) -> None:
     for intent, reason in ((late, "sin_cobertura"), (never, "cobertura_imposible")):
         found = mesa.decide(intent)
         assert found.intencion is not None
-        same("R15", reason, (found.intencion["state"], found.intencion["refusal"]["reason"]),
-             ("rechazada_capa", reason))  # fmt: skip
-        same("R2", f"{reason}, again", mesa.decide(intent).intencion, found.intencion)
+        same("R15", reason, (found.intencion["state"], refusal(found)), ("rechazada_capa", reason))
+        same("R2", f"{reason}, again", mesa.decide(intent, "R2").intencion, found.intencion)
     covered = mesa.signal(window=1)
     mesa.cover(covered)
     after(mesa.now() + timedelta(seconds=1))
-    found = mesa.decide(covered)
-    assert found.intencion is not None
-    same("R15", "too late", found.intencion["refusal"]["reason"], "admision_vencida")
+    same("R15", "too late", refusal(mesa.decide(covered)), "admision_vencida")
     same("R15", "what the F4 was asked", mesa.count(), before)
     unknown = mesa.entry(mesa.symbol) | {"intent_id": f"entrada:{uuid.uuid4()}"}
     mesa.requests[unknown["intent_id"]] = {"request_sha256": "0" * 64}
@@ -465,7 +482,7 @@ def test_a_snapshot_without_form(mesa: Mesa, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(fotos, "leer", broken)
     found = mesa.evaluate()
     same(
-        "R1",
+        "R13",
         "a new account waits",
         found,
         SinEvaluar("sin_conjunto", "foto_invalida: una vida rota"),
@@ -509,8 +526,8 @@ def test_an_entry_over_a_snapshot_without_form(mesa: Mesa, monkeypatch: pytest.M
 
     monkeypatch.setattr(fotos, "leer", broken)
     found = mesa.decide(entry)
-    assert found.resultado is not None and found.intencion is not None
-    decision = found.resultado.decision
+    decision = resolved(found)
+    assert found.intencion is not None
     same("R15", "the entry", (decision.result, found.intencion["state"]), ("rechazada", "decidida"))
     check("R15", "foto_invalida" in (*decision.blocks, decision.reason), f"why: {decision}")
 
@@ -526,7 +543,7 @@ def test_a_set_that_does_not_cover_a_life_waits(mesa: Mesa) -> None:
     found = mesa.evaluated()
     same("R13", "the set in force", (found.adoptado, mesa.in_force()), (None, first.cuerpo))
     check("R13", len(found.sin_cubrir) > 0, "nothing says what is not covered")
-    (said,) = mesa.alerts()
+    said = only("R13", "the alerts", mesa.alerts())
     same("R13", "its alert", (said["gravedad"], said["motivos"]["propuesta"]), (
         "aviso", {"version": "sin-ella", "sin_cubrir": list(found.sin_cubrir)}
     ))  # fmt: skip
@@ -534,21 +551,25 @@ def test_a_set_that_does_not_cover_a_life_waits(mesa: Mesa) -> None:
     same("R13", "the alerts of the same reasons", len(mesa.alerts()), 1)
 
     way_out = mesa.asks(mesa.close(position, str(quantity)))
-    same("R13", "a decision looks at no proposal", mesa.decide(way_out).espera, None)
+    same("R13", "a decision looks at no proposal", mesa.decide(way_out, "R13").espera, None)
     same("R13", "nor does it change the alerts", len(mesa.alerts()), 1)
     mesa.consume(way_out)
     order, _ = mesa.order(way_out["intent_id"], "salida")
     mesa.synced()
     mesa.settle(mesa.exit(order, position, quantity, mesa.symbol, book=deep_book(mesa.feed)))
-    found = mesa.evaluated()
+    before = mesa.memoria
+    found = mesa.evaluated("R13")
     same(
         "R13", "without the life", (found.adoptado, mesa.in_force()), ("sin-ella", mesa.set.cuerpo)
     )
     same(
         "R13", "the reasons go away", [a["motivos"]["propuesta"] for a in mesa.alerts()][1:], [None]
     )
+    # a process that still has the one before takes the one of the base, and so does a new one
+    mesa.memoria = before
+    same("R13", "over another process", mesa.evaluated("R13").adoptado, None)
     mesa.restart()
-    same("R13", "after a restart", mesa.evaluated().adoptado, None)
+    same("R13", "after a restart", mesa.evaluated("R13").adoptado, None)
 
 
 def test_a_set_that_cannot_be_recovered(mesa: Mesa) -> None:
@@ -556,29 +577,27 @@ def test_a_set_that_cannot_be_recovered(mesa: Mesa) -> None:
          SinEvaluar("sin_conjunto", "no se propone ninguno"))  # fmt: skip
     same("R13", "with an invalid one", mesa.evaluate(propuesta=None, propuesta_invalida="rota"),
          SinEvaluar("sin_conjunto", "rota"))  # fmt: skip
-    mesa.evaluated()
-    mesa.evaluated()  # which reads the set back from the base
+    mesa.evaluated("R13")
+    mesa.evaluated("R13")  # which reads the set back from the base
     entry = mesa.signal()
     mesa.cover(entry)
     mesa.approve([])
-    same("R13", "the process that has it goes on", mesa.evaluated().adoptado, None)
+    same("R13", "the process that has it goes on", mesa.evaluated("R13").adoptado, None)
     mesa.restart()
     before = mesa.count()
     for _ in range(2):
-        found = mesa.evaluate()
-        assert isinstance(found, SinEvaluar)
+        found = mesa.evaluate("R13")
+        check("R13", isinstance(found, SinEvaluar), f"a new process evaluates: {found}")
         same("R13", "a new process", found.motivo, "conjunto_irrecuperable")
-        same("R13", "a decision", mesa.decide(entry).espera, "conjunto_irrecuperable")
+        same("R13", "a decision", mesa.decide(entry, "R13").espera, "conjunto_irrecuperable")
         same("R13", "its halt", mesa.halts(), ["parametros"])
     same("R13", "what is recorded", mesa.count(), before)
     raised = call(mesa.conn, "SELECT count(*) FROM ops.events WHERE paper_account_id = %s"
                   " AND dedupe_key LIKE 'parada:%%'", mesa.paper)  # fmt: skip
     same("R13", "its alert", raised, 1)
     mesa.approve(mesa.approvals)
-    decided = mesa.decide(entry)
-    assert decided.resultado is not None
-    same("R13", "once it is back", (decided.resultado.decision.result, mesa.halts()),
-         ("aprobada", []))  # fmt: skip
+    decided = resolved(mesa.decide(entry, "R13"), "R13")
+    same("R13", "once it is back", (decided.result, mesa.halts()), ("aprobada", []))
 
 
 def test_an_action_of_the_owner(mesa: Mesa) -> None:
@@ -658,10 +677,9 @@ def test_a_decision_tells_what_the_audit_found(mesa: Mesa) -> None:
     mesa.cover(entry)
     text = '"redondeos":[]'
     rewrite(mesa, "risk_evaluations", "record", first.evaluation_id, text, text + " ")
-    found = mesa.decide(entry)
-    assert found.resultado is not None
-    same("R14", "the entry", found.resultado.decision.blocks, ("parada_general",))
-    (said,) = mesa.alerts()
+    found = resolved(mesa.decide(entry, "R14"), "R14")
+    same("R14", "the entry", found.blocks, ("parada_general",))
+    said = only("R14", "the alerts", mesa.alerts())
     same("R14", "its alert", (said["gravedad"], said["motivos"]["auditoria"]),
          ("critica", [f"{first.evaluation_id}: registro"]))  # fmt: skip
     mesa.evaluated()
@@ -716,6 +734,36 @@ def test_a_decision_that_the_f4_does_not_take(mesa: Mesa, monkeypatch: pytest.Mo
     same("R14", "the action of the owner", [a.applied for a in lifted.actions], [True])
     mesa.restart()
     same("R14", "the account", mesa.evaluated().evaluacion.account_blocks, ())
+
+
+def test_a_decision_replays_what_is_new_in_the_ledger(mesa: Mesa) -> None:
+    """What was booked after the last evaluation of the process counts in the decision too."""
+    mesa.evaluated()
+    entry, other = mesa.signal(), mesa.signal()
+    mesa.cover(entry)
+    mesa.cover(other)
+    same("R13", "an entry", resolved(mesa.decide(entry)).result, "aprobada")  # it books its cash
+    line = one(
+        mesa.conn,
+        "SELECT p.event_id, p.ordinal, p.line FROM ledger.postings p JOIN ledger.journal j"
+        " USING (event_id, ordinal) WHERE p.paper_account_id = %s ORDER BY j.entry_seq DESC,"
+        " p.line LIMIT 1",
+        mesa.paper,
+    )
+
+    def shift(much: int) -> None:
+        with mesa.conn.transaction():
+            mesa.conn.execute("SET LOCAL session_replication_role = replica")
+            mesa.conn.execute(
+                "UPDATE ledger.postings SET amount = amount + %s"
+                " WHERE event_id = %s AND ordinal = %s AND line = %s",
+                (much, *line),
+            )
+
+    shift(1)
+    blocks = resolved(mesa.decide(other, "R13"), "R13").blocks
+    shift(-1)
+    check("R13", "equity_invalida" in blocks, f"over a ledger that does not replay: {blocks}")
 
 
 def test_what_other_code_decided_is_counted(mesa: Mesa) -> None:

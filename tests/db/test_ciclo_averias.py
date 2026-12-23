@@ -37,6 +37,7 @@ REACHED = (
     "corte", "perdida", "interbloqueo", "sigue", "adopta", "sin_conjunto",
     "conjunto_irrecuperable", "diferencia", "entrada aprobada", "entrada rechazada",
     "entrada consumida", "cierre aprobada", "cierre consumida", "cobertura_imposible",
+    "consumida y pasada", "decidida a ciegas", "decidida tras un aviso",
 )  # fmt: skip
 STEPS = 40
 SHORT = 1  # the seconds that a reservation lives under the set «corta»
@@ -114,9 +115,10 @@ class Modelo:
     vigente: str | None = None  # the set in force
     conocido: bool = False  # the process has it, and needs no approval any more
     aprobado: bool = True
-    propuesta: str | None = "larga"
+    propuesta: str | None = None
     irrecuperable: bool = False  # the halt «parametros» is raised
     parada: bool = False
+    anotado: bool = False  # the last evaluation without an intent has a reason of the layer
     sin_auditar: list[bool] = field(default_factory=list)  # whether each one was rewritten
     reescritas: int = 0
     acciones: dict[str, str] = field(default_factory=dict)
@@ -142,6 +144,7 @@ class Averias:
         self.service = Averiada(mesa.service)
         mesa.service = self.service  # type: ignore[assignment]
         self.m, self.steps, self.seen = Modelo(), [f"case {case}"], Counter[str]()
+        self.m.propuesta = self.rng.choice(("larga", "corta"))
         self.leer = fotos.leer
         self.sets = {"larga": mesa.set, "corta": mesa.propose(
             "corta", reservation_ttl_seconds=SHORT
@@ -152,6 +155,15 @@ class Averias:
 
     def same(self, rule: str, what: str, found: Any, expected: Any) -> None:
         same(rule, f"{what} after {'; '.join(self.steps)}", found, expected)
+
+    def paradas(self) -> None:
+        self.same("R13", "the halts", self.mesa.halts(),
+                  ["parametros"] if self.m.irrecuperable else [])  # fmt: skip
+
+    def regla(self, other: str) -> str:
+        """The rule of what the base refuses to a pass: the one of the set in force, if the
+        memory of the process has an earlier one."""
+        return other if self.m.conocido or self.mesa.memoria.vigente is None else "R13"
 
     # a pass of the process
 
@@ -243,7 +255,8 @@ class Averias:
         }
         if tope is not None:
             changes["auditoria"] = auditar(self.mesa.conn, self.mesa.paper, LIMITS, tope=tope)
-        found = self.pasa(lambda: self.mesa.evaluate(**changes), ciega)
+        rule = self.regla("R1")
+        found = self.pasa(lambda: self.mesa.evaluate(rule, **changes), ciega)
         if found is None:
             return
         if not self.carga():
@@ -268,10 +281,14 @@ class Averias:
         m.vigente = adopted or m.vigente
         if not ciega:
             self.foto(found.foto)
-        self.juzga(found.evaluacion, self.registra(found.evaluacion.at, ciega, tope))
+        said = self.registra(found.evaluacion.at, ciega, tope)
+        self.juzga(found.evaluacion, said)
+        waits = given is not None and adopted is None
+        m.anotado = said.difiere or waits or m.propuesta == "rota"
         self.guardada()
 
     def juzga(self, evaluation: Any, said: Dicho) -> None:
+        self.paradas()  # the set of the evaluation is there, so its halt is not
         self.same("R1", "its blocks", set(evaluation.account_blocks), said.bloqueos)
         self.same("R1", "the actions of the owner",
                   [(a.audit_id, a.applied, a.reason) for a in evaluation.actions],
@@ -302,6 +319,14 @@ class Averias:
         entries = Counter(("entrada", i.efectivo) for i in m.intenciones if i.viva)
         closes = Counter(("cierre", D(0)) for i in m.intenciones if i.pendiente)
         self.same("R13", "the reservations", found, entries + closes)
+        # a consumed one no longer ends by its instant: only its lot ends it
+        gone = sum(
+            r.kind == "entrada" and r.expires_at <= snapshot.at for r in snapshot.reservations
+        )
+        self.same("R13", "the entries whose instant has gone by", gone, sum(
+            i.viva and i.consumo is None and i.caduca is not None and i.caduca <= snapshot.at
+            for i in m.intenciones
+        ))  # fmt: skip
 
     def senala(self) -> None:
         late = self.rng.random() < 0.15
@@ -321,10 +346,11 @@ class Averias:
         return f"{i.clase} {self.m.intenciones.index(i)}"
 
     def decide(self, i: Intencion) -> None:
-        m, ciega = self.m, self.rng.random() < 0.15
+        m, ciega = self.m, self.rng.random() < 0.25
         self.steps.append(f"decide {self.n(i)}{' blind' * ciega}")
         before = i.estado
-        found = self.pasa(lambda: self.mesa.decide(i.datos), ciega)
+        rule = self.regla("R15")
+        found = self.pasa(lambda: self.mesa.decide(i.datos, rule), ciega)
         if found is None:
             return
         reason = {"imposible": "cobertura_imposible"}.get(before)
@@ -350,13 +376,16 @@ class Averias:
             self.same("R15", "what the F4 says", found.resultado, None)
             self.seen[waits or reason or "ya decidida"] += 1
             return
-        if not ciega:
+        if ciega:
+            self.seen["decidida a ciegas"] += 1
+        else:
             (text,) = one(self.mesa.conn, "SELECT snapshot FROM trading.risk_evaluations"
                           " WHERE paper_account_id = %s ORDER BY seq DESC LIMIT 1",
                           self.mesa.paper)  # fmt: skip
             self.foto(Snapshot.model_validate_json(text))
         said = self.registra(found.resultado.evaluation.at, ciega, None)
         self.juzga(found.resultado.evaluation, said)
+        self.seen["decidida tras un aviso"] += m.anotado
         i.estado = "decidida"
         self.resuelve(i, found, said)
         self.guardada()
@@ -517,6 +546,17 @@ class Averias:
         self.steps.append("wait")
         after(self.mesa.now() + timedelta(seconds=SHORT))
 
+    def pasada(self, i: Intencion) -> None:
+        """An entry consumed in time, and an evaluation once its instant has gone by: it stays."""
+        self.consume(i)
+        if i.consumo != "consumida":
+            return
+        assert i.caduca is not None
+        self.steps.append("wait for its instant")
+        after(i.caduca)
+        self.seen["consumida y pasada"] += 1
+        self.evalua()
+
     # what may be done now
 
     def posibles(self) -> list[tuple[Callable[[], None], int]]:
@@ -525,7 +565,8 @@ class Averias:
         found: list[tuple[Callable[[], None], int]] = [
             (self.evalua, 6 if m.vigente else 12),
             (self.reinicia, 2),
-            (self.propone, 1 if m.propuesta in self.sets else 6),
+            # with a set in force a proposal that is refused stops nothing: it may stay
+            (self.propone, 2 if m.vigente else 1 if m.propuesta in self.sets else 6),
             (self.aprueba, 1 if m.aprobado else 6),
             (self.actua, 4 if m.parada and not m.acciones else 1),
         ]
@@ -545,7 +586,7 @@ class Averias:
             if i.resultado == "aprobada" and i.consumo is None:
                 found.append((lambda i=i: self.consume(i), 5))
                 if i.caduca and i.caduca < self.mesa.now() + timedelta(seconds=5) and not i.fin:
-                    found.append((self.espera, 5))
+                    found += [(self.espera, 5), (lambda i=i: self.pasada(i), 10)]
             if i.consumo == "consumida" and i.clase != "acercar_stop" and not i.asentada:
                 found.append((lambda i=i: self.asienta(i), 6))
         if m.vida is not None:
@@ -576,7 +617,7 @@ class Averias:
     def comprueba(self) -> None:
         m, mesa = self.m, self.mesa
         self.same("R2", "the evaluations", mesa.count(), m.evaluaciones)
-        self.same("R13", "the halts", mesa.halts(), ["parametros"] if m.irrecuperable else [])
+        self.paradas()
         self.same("R13", "the set in force", self.names.get(self.vigente()), m.vigente)
         for i in m.intenciones:
             intent = i.datos["intent_id"]
@@ -612,22 +653,32 @@ class Averias:
         ).fetchone()
         return None if row is None else row[0]
 
+    def avisadas(self) -> list[str]:
+        """The evaluations that gave an alert of the layer: it carries the identity of its own."""
+        rows = self.mesa.conn.execute(
+            "SELECT dedupe_key FROM ops.events WHERE paper_account_id = %s"
+            " AND dedupe_key LIKE 'efecto:%%:alerta:capa:motivos:%%' ORDER BY seq",
+            (self.mesa.paper,),
+        ).fetchall()
+        return [key.rsplit(":", 1)[1] for (key,) in rows]
+
     def termina(self) -> None:
         """The whole history again: what a new process would see, and what the audit says of it."""
         mesa = self.mesa
         rows = mesa.conn.execute(
-            "SELECT kind, record::jsonb -> 'capa' -> 'motivos' FROM trading.risk_evaluations"
-            " WHERE paper_account_id = %s ORDER BY seq",
+            "SELECT evaluation_id::text, kind, record::jsonb -> 'capa' -> 'motivos'"
+            " FROM trading.risk_evaluations WHERE paper_account_id = %s ORDER BY seq",
             (mesa.paper,),
         ).fetchall()
-        told, before = 0, None
-        for kind, why in rows:
+        told, before = [], None
+        for evaluation, kind, why in rows:
             if kind == "decidir":
-                told += bool(why["auditoria"])
-                continue
-            told += why != before and (before is not None or any(why.values()))
-            before = why
-        self.same("R13", "the alerts of the layer", len(mesa.alerts()), told)
+                changed = bool(why["auditoria"])
+            else:
+                changed = why != before and (before is not None or any(why.values()))
+                before = why
+            told += [evaluation] if changed else []
+        self.same("R13", "the evaluations with an alert of the layer", self.avisadas(), told)
         seq, differs = 0, 0
         while True:
             given = {"cuenta": mesa.paper, "desde": seq, "hasta": 2**62}
@@ -652,6 +703,6 @@ def test_whatever_happens_each_pass_leaves_what_the_model_says(
                 run.paso()
             run.termina()
             seen += run.seen
-    if LAST - FIRST >= 7:  # what these cases reach with room to spare, or they would say little
+    if (FIRST, LAST) == (0, 7):  # the cases of the CI: without these they would say little
         reached = [name for name in REACHED if not seen[name]]
         check("R13", not reached, f"these cases never reach {reached}: {dict(seen)}")

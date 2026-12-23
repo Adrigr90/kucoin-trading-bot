@@ -4,11 +4,13 @@ instants, the book, the volatility, the calendar of the funding and the fee of a
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from kbot.capa.mercado import (
     activo,
@@ -32,6 +34,14 @@ def ns(moment: datetime) -> str:
     return str((moment - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1) * 1000)
 
 
+def formed[T](run: Callable[[], T]) -> T:
+    """What the layer gives has the form of the F4: without it the rule fails, not the test."""
+    try:
+        return run()
+    except (ValidationError, OverflowError) as error:
+        raise AssertionError(f"without its form: {error}") from error
+
+
 # the quotes
 
 
@@ -50,13 +60,13 @@ def test_a_mark_is_in_milliseconds() -> None:
 
 
 def test_a_clock_without_a_date_gives_the_reception() -> None:
-    quote = cotizacion(("1", "9" * 30, AT), nanosegundos=True)
+    quote = formed(lambda: cotizacion(("1", "9" * 30, AT), nanosegundos=True))
     assert quote is not None and quote.observed_at == AT
 
 
 @pytest.mark.parametrize("price", ["0", "0.000", "1e", "1.2.3"])
 def test_a_price_that_is_not_positive_is_absent(price: str) -> None:
-    assert cotizacion((price, ns(AT), AT), nanosegundos=True) is None
+    assert formed(lambda: cotizacion((price, ns(AT), AT), nanosegundos=True)) is None
     assert cotizacion(None, nanosegundos=True) is None
 
 
@@ -92,6 +102,7 @@ def test_the_book_is_in_base_units_with_its_bid_and_its_ask() -> None:
     "changed",
     [
         {"valid": False, "bids": None, "asks": None},
+        {"valid": False},
         {"bids": []},
         {"asks": []},
         {"bids": [["100", "1"]]},  # crossed
@@ -101,7 +112,7 @@ def test_the_book_is_in_base_units_with_its_bid_and_its_ask() -> None:
     ],
 )
 def test_an_invalid_book_has_no_levels_nor_quotes(changed: dict[str, Any]) -> None:
-    book, bid, ask = libro(row(**changed), Decimal(1))
+    book, bid, ask = formed(lambda: libro(row(**changed), Decimal(1)))
     assert (book.valid, book.bids, book.asks, bid, ask) == (False, (), (), None, None)
 
 
@@ -160,7 +171,7 @@ H8, H4, H1 = 8 * 3600 * 1000, 4 * 3600 * 1000, 3600 * 1000
 
 
 def expected(rows: list[tuple[datetime, datetime, int]], hi: datetime) -> list[datetime]:
-    calendar = calendario(rows)
+    calendar = formed(lambda: calendario(rows))
     assert calendar is not None
     return instants(calendar, calendar.history_from, hi)
 

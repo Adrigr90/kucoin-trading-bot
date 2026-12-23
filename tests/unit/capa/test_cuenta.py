@@ -76,14 +76,14 @@ def test_after_the_last_attempt_nothing_is_done() -> None:
     conn = Falsa(*(psycopg.errors.DeadlockDetected("d") for _ in range(9)))
     slept: list[float] = []
     with pytest.raises(SinAcuerdo):
-        en_cuenta(conn, 1, "riesgo", lambda *_: 1, azar=lambda: 1.0, dormir=slept.append)  # type: ignore[arg-type]
+        hecho(conn, lambda *_: 1, azar=lambda: 1.0, dormir=slept.append)
     assert conn.locks == INTENTOS == 5 and len(slept) == 4
 
 
 def test_a_busy_account_and_any_other_error_are_not_repeated() -> None:
     conn = Falsa(psycopg.errors.LockNotAvailable("l"))
     with pytest.raises(CuentaOcupada):
-        en_cuenta(conn, 1, "riesgo", lambda *_: 1, dormir=pytest.fail)  # type: ignore[arg-type]
+        hecho(conn, lambda *_: 1, dormir=pytest.fail)
     other = Falsa(psycopg.errors.RaiseException("R"))
     with pytest.raises(psycopg.errors.RaiseException):
         en_cuenta(other, 1, "riesgo", lambda *_: 1, dormir=pytest.fail)  # type: ignore[arg-type]

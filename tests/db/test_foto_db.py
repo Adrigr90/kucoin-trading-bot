@@ -3,6 +3,7 @@ its source. The rule of these tests is R13 of §7.5.13."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal as D
@@ -30,9 +31,11 @@ from tests.db.test_asiento_db import (
     moment,
     spot_symbol,
 )
+from tests.db.test_ledger import book as new_book
 from tests.db.test_mercado_db import Plaza
 from tests.db.test_resultados import accepted, call, check
 from tests.db.test_riesgo_db import canonical, claim, consumer, ended, halt, locked, one
+from tests.unit.ledger.escenarios import Libro
 from tests.unit.risk.support import params
 
 pytestmark = pytest.mark.db
@@ -68,12 +71,29 @@ def same(what: str, found: Any, expected: Any) -> None:
     check("R13", found == expected, f"{what}: {found!r}, and not {expected!r}")
 
 
+def by_other_means(desk: Desk, *sql: tuple[str, tuple[Any, ...]]) -> Any:
+    """The lives after a writing that no function does, which is then undone."""
+    with locked(desk.conn, desk.paper) as at:
+        desk.conn.execute("SET LOCAL session_replication_role = replica")
+        for text, args in sql:
+            desk.conn.execute(text, args)
+        found = formed(lambda: leer(desk.conn, desk.paper, at, TTL))
+        raise psycopg.Rollback
+    return found
+
+
 def test_a_new_account_has_only_its_cash(desk: Desk) -> None:
     _, found = read(desk)
     same("the lives", (found.spot, found.futures, found.dust, found.entradas), ((), (), (), ()))
     same(
         "the cash", (found.account.cash_free, found.account.deficit), (desk.balance("cash_free"), 0)
     )
+
+
+def test_a_new_account_is_one_never_evaluated(desk: Desk) -> None:
+    same("one with an evaluation", whole(desk).snapshot.health.account_new, False)
+    desk.paper = new_book(desk.conn, Libro(f"nueva-{uuid.uuid4().hex}"), 1)
+    same("one with only its apertura", whole(desk).snapshot.health.account_new, True)
 
 
 def test_every_field_of_the_lives_comes_from_its_source(desk: Desk) -> None:
@@ -145,6 +165,52 @@ def test_every_field_of_the_lives_comes_from_its_source(desk: Desk) -> None:
     )
 
 
+def test_what_a_life_keeps_of_its_moves(desk: Desk) -> None:
+    """The stop in force is the last one, its crossing the first, and every close counts."""
+    position = desk.position(future_symbol())
+    closer = desk.tighten(position, "97")
+    desk.register(closer)
+    desk.allowed(closer)
+    desk.consume(closer)
+    for quantity, cause in (("1", "stop_temporal"), ("2", "invalidacion")):
+        desk.closing(position, quantity, cause)
+    held = desk.position(spot_symbol())
+    desk.closing(held, "1.5")
+    first = desk.now()
+    crossed = (
+        "INSERT INTO trading.stop_crossings (paper_account_id, position_id, stop_seq,"
+        " triggered_at, released_at, observation) VALUES (%s, %s, %s, %s, %s, 'x')"
+    )
+    found = by_other_means(
+        desk,
+        (crossed, (desk.paper, position, 1, first, first)),
+        (crossed, (desk.paper, position, 2, first + TTL, first + TTL)),
+    )
+    (future,) = found.futures
+    same("its stop", future.stop, D(97))
+    same("its crossing", future.stop_triggered_at, first)
+    same("its closes", (future.close_reserved, len(found.cierres)), (3, 3))
+    (bought,) = found.spot
+    same("the close of a Spot one", bought.close_reserved, D("1.5"))
+
+
+def test_what_is_owed(desk: Desk) -> None:
+    """The ledger books a deficit as a balance below 0; the snapshot, as what is owed."""
+    kind = "deficit_simulado"
+    owed = (
+        "INSERT INTO ledger.accounts (paper_account_id, kind, unit, key)"
+        " VALUES (%s, %s, 'USDT', %s)"
+    )
+    booked = (
+        "INSERT INTO ledger.postings (event_id, ordinal, line, ledger_account_id,"
+        " paper_account_id, unit, amount, label) SELECT 'x', 0, 0, a.ledger_account_id,"
+        " a.paper_account_id, a.unit, -7, 'cuenta' FROM ledger.accounts a"
+        " WHERE a.paper_account_id = %s AND a.kind = %s"
+    )
+    found = by_other_means(desk, (owed, (desk.paper, kind, kind)), (booked, (desk.paper, kind)))
+    same("the deficit", found.account.deficit, D(7))
+
+
 def test_what_ended_is_not_in_the_snapshot(desk: Desk) -> None:
     symbol = spot_symbol()
     position, lot = dust_of(desk, symbol)
@@ -155,6 +221,23 @@ def test_what_ended_is_not_in_the_snapshot(desk: Desk) -> None:
     asset = symbol[:-5]
     same("the dust", (dust.asset, dust.symbol, dust.q_dust), (asset, symbol, D(3)))
     same("its cost", dust.dust_cost, desk.balance(f"dust_cost:{asset}"))
+    same("its instrument", found.simbolos(), {("SPOT", symbol)})
+    sold = (
+        "DELETE FROM ledger.postings p USING ledger.accounts a"
+        " WHERE a.kind IN ('dust', 'dust_cost') AND a.ledger_account_id = p.ledger_account_id"
+        " AND a.paper_account_id = %s"
+    )
+    same("a dust of 0", by_other_means(desk, (sold, (desk.paper,))).dust, ())
+    # a close that ended with something pending does not count any more
+    other = desk.position(future_symbol())
+    desk.closing(other, "2")
+    ended_close = (
+        "INSERT INTO trading.reservation_ends (paper_account_id, close_reservation_id, outcome,"
+        " cause, ended_at) SELECT paper_account_id, close_reservation_id, 'liberada', 'x', now()"
+        " FROM trading.close_reservations WHERE paper_account_id = %s AND position_id = %s"
+    )
+    found = by_other_means(desk, (ended_close, (desk.paper, other)))
+    same("an ended close", (found.cierres, found.futures[0].close_reserved), ((), 0))
 
 
 # the whole snapshot, and its health
@@ -332,7 +415,7 @@ def test_a_failed_event_of_risk_blocks_its_instrument(desk: Desk) -> None:
     def failed() -> bool:
         return symbol in whole(desk).snapshot.health.failed_risk_events
 
-    def fail(paper: int | None, risk: bool = True) -> Any:
+    def fail(paper: int | None, risk: bool = True, end: str = "fallido") -> Any:
         to = consumer()
         event = call(
             desk.conn,
@@ -341,13 +424,15 @@ def test_a_failed_event_of_risk_blocks_its_instrument(desk: Desk) -> None:
         )  # fmt: skip
         ((_, attempt),) = claim(desk.conn, to)
         same("one in flight", failed(), False)
-        ended(desk.conn, event, attempt, "fallido", "no puede")
+        ended(desk.conn, event, attempt, end, "no puede" if end == "fallido" else None)
         return event
 
     fail(desk.paper, risk=False)
     same("one that is not of risk", failed(), False)
     fail(Desk(desk.conn).paper)
     same("one of another account", failed(), False)
+    fail(desk.paper, end="completado")
+    same("one that ended well", failed(), False)
     for paper in (desk.paper, None):
         event = fail(paper)
         same("a failed one", failed(), True)
@@ -421,8 +506,8 @@ def test_an_invariant_that_is_broken_is_seen_when_reading(desk: Desk) -> None:
             said = "it has its form"
             try:
                 foto.leer(desk.conn, desk.paper, at, in_force(), RUN, (), Trace())
-            except SnapshotError as error:
-                said = str(error)
+            except (SnapshotError, KeyError) as error:
+                said = f"{type(error).__name__}: {error}"
             check("R13", why in said, f"{what}: {said}")
             raise psycopg.Rollback
     same("nothing is left of it", whole(desk).rotos, ())

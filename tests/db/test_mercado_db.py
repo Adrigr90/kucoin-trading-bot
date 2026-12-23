@@ -338,8 +338,9 @@ def test_the_funding(admin: psycopg.Connection, futures: Plaza) -> None:
     futures.announced(eight - 3 * HORA, AT, eight, "0.0001")
     futures.announced(eight - 2 * HORA, AT, eight, "0.0002")
     futures.settled(eight, eight + SECOND, "0.0003")
+    futures.settled(eight - 8 * HORA, LATE, "0.0007")
     futures.announced(AT - 5 * SECOND, AT, sixteen, "0.0004", cap="0.002")
-    futures.announced(AT - SECOND, LATE, sixteen, "0.0009", cap="0.001")
+    futures.announced(AT - SECOND, LATE, sixteen, "0.0009", hours=4, cap="0.001")
     read = only(market(admin, AT, [futures.par]))
     funding = read.funding
     check("R13", funding is not None and funding.next_rate is not None, "no funding")
@@ -361,7 +362,8 @@ def test_the_funding(admin: psycopg.Connection, futures: Plaza) -> None:
 
 def test_the_calendar_is_the_one_the_lots_are_judged_with(admin: psycopg.Connection) -> None:
     """§7.5.15: the T_k that the snapshot expects are those of ``trading.funding_instants``, in
-    the same announcements and whatever they say; and neither knows what comes before them."""
+    the same announcements and whatever they say; and neither knows what comes before them. An
+    announcement is often the same as the one before, as KuCoin repeats them."""
     known = 0
     for case in range(400):
         rng = random.Random(case)
@@ -369,7 +371,8 @@ def test_the_calendar_is_the_one_the_lots_are_judged_with(admin: psycopg.Connect
         said: list[Said] = []
         for _ in range(rng.randint(1, 8)):
             following = DAY + GRID * ((read - DAY) // GRID + rng.randint(0, 12))
-            said.append((read, following, GRID * rng.choice((2, 3, 4, 8, 16))))
+            new = (read, following, GRID * rng.choice((2, 3, 4, 8, 16)))
+            said.append((read, *said[-1][1:]) if said and rng.random() < 0.4 else new)
             read += rng.choice((1, 3, 6, 7, 12, 30)) * timedelta(seconds=10)
         since = DAY + GRID * rng.randrange(14)
         until = since + GRID * rng.randrange(1, 30)
@@ -458,17 +461,20 @@ def test_the_book_is_the_last_one_even_if_it_is_not_valid(admin: psycopg.Connect
     feed = Feed(admin, l50=True)
     start = feed.now()
     same("no book yet", feed.bid(start), (False, None))
-    moments = []
+    moments, received = [], []
     for bid, valid in (("100", True), ("101", False), ("102", True)):
         b = batch_after(admin, second(feed.now()) + SECOND)  # one valid book in each second
         feed.book(b, bid, valid=valid)
         feed.book(b, "50", depth=5)
+        received.append(b.hasta)  # every row received, and the batch not recorded yet
         moments.append(feed.send(b))
     a, broken, c = moments
     same("the last one", feed.bid(c), (True, D(102)))
     same("one that is not valid", feed.bid(broken), (False, None))
     same("nothing recorded later", feed.bid(a), (True, D(100)))
     same("nor before the first", feed.bid(start), (False, None))
+    same("received, but not known yet", feed.bid(received[0]), (False, None))
+    same("the one known until then", feed.bid(received[1]), (True, D(100)))
 
 
 def test_the_depth_is_the_one_of_the_coverage(admin: psycopg.Connection) -> None:
@@ -485,6 +491,20 @@ def test_the_depth_is_the_one_of_the_coverage(admin: psycopg.Connection) -> None
     write(admin, b)
     same("without an open coverage", feed.bid(feed.now()), (False, None))
     same("before its close", feed.bid(open_), (True, D(99)))
+
+
+def test_the_depth_is_50_if_any_open_coverage_promises_it(admin: psycopg.Connection) -> None:
+    feed = Feed(admin, l50=False)
+    b = batch_after(admin, feed.now())
+    feed.book(b, "100", depth=50)
+    feed.book(b, "99", depth=5, ms=400)
+    alone = feed.send(b)
+    other = interest(admin, f"senal-{uuid.uuid4()}", True, symbol=feed.symbol)
+    b = batch_after(admin, feed.now())
+    b.coverage = [("FUTURES", feed.symbol, "abierta", other, just_before(b), None, None, True)]
+    both = feed.send(b)
+    same("with another one that promises 50", feed.bid(both), (True, D(100)))
+    same("before that one", feed.bid(alone), (True, D(99)))
 
 
 def test_a_later_batch_with_older_books_is_not_newer(admin: psycopg.Connection) -> None:
@@ -519,7 +539,7 @@ def test_the_last_trade_and_mark(admin: psycopg.Connection) -> None:
          "buy")
     ]  # fmt: skip
     b.marks = [(t, feed.symbol, str(millis(t)), "104")]
-    second_ = feed.send(b)
+    received, second_ = b.hasta, feed.send(b)
 
     def quotes(at: datetime) -> tuple[Any, ...]:
         found = feed.read(at).quotes
@@ -528,6 +548,7 @@ def test_the_last_trade_and_mark(admin: psycopg.Connection) -> None:
 
     same("the first ones", quotes(first), (D(101), D("100.5"), kept))
     same("the last ones", quotes(second_)[:2], (D(105), D(104)))
+    same("received, but not known yet", quotes(received), (D(101), D("100.5"), kept))
 
 
 def test_a_new_largest_order_is_recorded(admin: psycopg.Connection) -> None:

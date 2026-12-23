@@ -166,8 +166,8 @@ def test_what_cannot_be_decided_again_is_a_difference() -> None:
         {"registro": signed("[]")},
         {"decision": ("no", signed("{}"))},
     ):
-        (said,) = revisar(replace(stored(), **changes), LIMITS) or ()  # type: ignore[arg-type]
-        assert said.startswith("no se puede repetir: ")
+        said = revisar(replace(stored(), **changes), LIMITS) or ()  # type: ignore[arg-type]
+        assert [text.split(":")[0] for text in said] == ["no se puede repetir"], changes
 
 
 def test_what_other_code_decided_is_not_compared() -> None:

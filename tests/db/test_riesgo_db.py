@@ -24,7 +24,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.core import jcs
-from kbot.db.roles import LOGIN_ROLES
+from kbot.db.roles import LOGIN_ROLES, OWNER
 from tests.db.test_ledger import book, new_paper
 from tests.db.test_resultados import accepted, call, check, refused
 from tests.unit.ledger.escenarios import SEQUENCES
@@ -660,6 +660,74 @@ def test_who_raises_and_who_clears_each_halt(admin: psycopg.Connection) -> None:
     refused("R13", "a service raises the pause", as_service, because="not of the services")
 
 
+def test_the_class_is_of_the_role_that_calls(admin: psycopg.Connection, connect: Connect) -> None:
+    """F5E5A-02: the role gives the class. With the real roles, neither service takes a class of
+    another, nor writes it by hand in the context of a lock of its own."""
+    own = {"kbot_risk": {"riesgo", "barrido"}, "kbot_watchdog": {"watchdog"}}
+    # what each one may not do: the flag, raised or not, and the class that would allow it
+    foreign = {
+        "kbot_risk": [("watchdog", True, "watchdog"), ("pausa_propietario", True, "propietario")],
+        "kbot_watchdog": [
+            ("watchdog", False, "riesgo"),
+            ("parametros", True, "riesgo"),
+            ("parametros", False, "riesgo"),
+            ("pausa_propietario", True, "propietario"),
+        ],
+    }
+    for role, classes in own.items():
+        with connect(role) as conn:
+            for kind in ("riesgo", "broker", "barrido", "watchdog", "propietario"):
+                paper = opened(admin)
+
+                def take(c: psycopg.Connection = conn, p: int = paper, k: str = kind) -> None:
+                    with locked(c, p, k):
+                        pass
+
+                what = f"{role} with the class {kind}"
+                if kind in classes:
+                    accepted("R13", what, take)
+                else:
+                    refused("R13", what, take, because="clase_ajena")
+            mine = min(classes, key=len)
+            for flag, raised, kind in foreign[role]:
+                paper = opened(admin)
+                if not raised:
+                    halt(admin, paper, "watchdog" if flag == "watchdog" else "riesgo", flag, True)
+                before = flags(admin, paper)
+                what = f"{role} {'raises' if raised else 'clears'} {flag}"
+
+                def choosing(
+                    c: psycopg.Connection = conn,
+                    p: int = paper,
+                    f: str = flag,
+                    r: bool = raised,
+                    k: str = kind,
+                ) -> None:
+                    with locked(c, p, k):
+                        call(c, "SELECT ops.set_halt(%s, %s, %s, 'x')", p, f, r)
+
+                def writing(
+                    c: psycopg.Connection = conn,
+                    p: int = paper,
+                    f: str = flag,
+                    r: bool = raised,
+                    k: str = kind,
+                    m: str = mine,
+                ) -> None:
+                    with locked(c, p, m):
+                        c.execute(
+                            "SELECT set_config('kbot.lock', replace(current_setting('kbot.lock'),"
+                            " %s, %s), true)",
+                            (f"|{m}|", f"|{k}|"),
+                        )
+                        call(c, "SELECT ops.set_halt(%s, %s, %s, 'x')", p, f, r)
+
+                refused("R13", f"{what} choosing {kind}", choosing, because="clase_ajena")
+                because = "not of the services" if flag == "pausa_propietario" else "clase_ajena"
+                refused("R13", f"{what} writing {kind}", writing, because=because)
+                check("R13", flags(admin, paper) == before, f"{what}: something is recorded")
+
+
 def test_a_halt_already_raised_is_not_raised_again(admin: psycopg.Connection) -> None:
     paper = opened(admin)
     check("R13", halt(admin, paper, "riesgo", "watchdog", False) is False, "cleared from nothing")
@@ -1104,6 +1172,45 @@ def test_the_owner_resolves_a_failed_event(admin: psycopg.Connection) -> None:
     check("R9", [resolve(), resolve()] == [True, False], "resolved twice, or never")
 
 
+def test_two_resolutions_at_once(admin: psycopg.Connection, connect: Connect) -> None:
+    """F5E5A-04: the second one waits for the row of the event, and then sees the first one."""
+    to = consumer()
+    event = emit(admin, to)
+    claim(admin, to)
+    ended(admin, event, 1, "fallido", "x")
+    given: list[Any] = []
+
+    def resolve(conn: psycopg.Connection) -> Any:
+        return call(conn, "SELECT ops.resolve_event(%s, 'visto')", event)
+
+    with connect("postgres") as second:
+
+        def run() -> None:
+            try:
+                given.append(resolve(second))
+            except psycopg.Error as error:
+                given.append(error.diag.message_primary or "")
+
+        thread = threading.Thread(target=run)
+        with admin.transaction():
+            first = resolve(admin)
+            thread.start()
+            blocked = waiting(admin, second.info.backend_pid)
+        thread.join(10)
+        check("R9", blocked, "the second resolution does not wait")
+        check("R9", (first, given) == (True, [False]), f"the two resolutions: {first}, {given}")
+        check("R9", resolve(second) is False, "a later resolution is not false")
+        rows = call(admin, "SELECT count(*) FROM ops.event_resolutions WHERE event_id = %s", event)
+        check("R9", rows == 1, f"{rows} resolutions")
+        second.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+
+        def repeatable() -> None:
+            with second.transaction():
+                resolve(second)
+
+        refused("R9", "in REPEATABLE READ", repeatable, because="only in READ COMMITTED")
+
+
 def test_the_same_key_gives_the_same_event(admin: psycopg.Connection) -> None:
     to, key = consumer(), f"prueba:{uuid.uuid4().hex}"
     first = emit(admin, to, key, '{"a":1}')
@@ -1121,6 +1228,59 @@ def test_the_same_key_gives_the_same_event(admin: psycopg.Connection) -> None:
         lambda: emit(admin, consumer(), key, '{"a":1}'),
         conflict=True,
     )
+
+
+def test_the_same_key_compares_every_argument(admin: psycopg.Connection) -> None:
+    """F5E5A-03: a repeated event gives the first one only if all it says is the same."""
+    paper, other = opened(admin), opened(admin)
+    source, another = emit(admin, consumer()), emit(admin, consumer())
+    full = {
+        "p_paper_account": paper,
+        "p_market": "FUTURES",
+        "p_symbol": "XBTUSDTM",
+        "p_correlation": "c",
+        "p_origin": source,
+        "p_is_risk": True,
+    }
+    empty = {**dict.fromkeys(full), "p_correlation": "c", "p_is_risk": False}
+    changed = {
+        "p_paper_account": other,
+        "p_market": "SPOT",
+        "p_symbol": "ETHUSDTM",
+        "p_correlation": "d",
+        "p_origin": another,
+        "p_is_risk": False,
+    }
+
+    def send(to: str, key: str, given: dict[str, Any]) -> Any:
+        return call(
+            admin,
+            "SELECT ops.emit_event(%s, %s, %s, 'prueba', %s, %s, %s, %s, '{}', %s)",
+            given["p_paper_account"],
+            given["p_market"],
+            given["p_symbol"],
+            to,
+            key,
+            given["p_correlation"],
+            given["p_origin"],
+            given["p_is_risk"],
+        )
+
+    def compared(name: str, first: dict[str, Any], value: Any) -> None:
+        to, key = consumer(), f"prueba:{uuid.uuid4().hex}"
+        event = accepted("R2", f"an event for {name}", lambda: send(to, key, first))
+        again = accepted("R2", "the same event", lambda: send(to, key, first))
+        check("R2", again == event, "another event with the same key")
+        what = f"the same key with {name} {first[name]} and then {value}"
+        refused("R2", what, lambda: send(to, key, {**first, name: value}), conflict=True)
+        rows = call(admin, "SELECT count(*) FROM ops.events WHERE dedupe_key = %s", key)
+        check("R2", rows == 1, f"{what}: {rows} events")
+
+    for name, value in changed.items():
+        compared(name, full, value)
+    for name in ("p_paper_account", "p_market", "p_symbol", "p_origin"):
+        compared(name, full, None)
+        compared(name, empty, full[name])
 
 
 def test_a_claim_is_of_one_session(admin: psycopg.Connection, connect: Connect) -> None:
@@ -1226,6 +1386,47 @@ def test_the_services_work_with_their_own_roles(
     check("R10", who == ["kbot_risk", "kbot_watchdog"], f"who raised them: {who}")
 
 
+def test_the_owner_works_with_its_own_role(risk: Risk) -> None:
+    """F5E5A-01: its procedure as kbot_owner, that is not a superuser."""
+    conn, paper = risk.conn, risk.paper
+    to, audit = consumer(), f"a-{uuid.uuid4().hex}"
+    event = emit(conn, to)
+    claim(conn, to)
+    ended(conn, event, 1, "fallido", "x")
+    conn.execute("SET ROLE kbot_owner")
+    try:
+        given = accepted(
+            "R10", "its action", lambda: act(conn, paper, audit_id=audit, kind="reiniciar_pico")
+        )
+        check("R10", given == audit, f"its action: {given}")
+        for raised in (True, False):
+            changed = accepted(
+                "R10",
+                "its pause",
+                lambda r=raised: halt(conn, paper, "propietario", "pausa_propietario", r),
+            )
+            check("R10", changed is True, "its pause changes nothing")
+        resolved = accepted(
+            "R10", "its resolution", lambda: call(conn, "SELECT ops.resolve_event(%s, 'x')", event)
+        )
+        check("R10", resolved is True, "its resolution changes nothing")
+        for kind in ("riesgo", "broker", "barrido", "watchdog"):
+            refused(
+                "R10",
+                f"the owner with the class {kind}",
+                lambda k=kind: halt(conn, paper, k, "parametros", True),
+                because="clase_ajena",
+            )
+        refused(
+            "R10",
+            "a private function",
+            lambda: call(conn, "SELECT ops.write_halt(%s, 'pausa_propietario', true, 'x')", paper),
+            because="permission denied",
+        )
+    finally:
+        conn.execute("RESET ROLE")
+
+
 def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> None:
     executes = {
         "kbot_risk": {
@@ -1246,8 +1447,14 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.CONSUME,
             grant_policy.EXPIRE_RESERVATION,
         },
+        "kbot_owner": {
+            grant_policy.LOCK_ACCOUNT,
+            grant_policy.OWNER_ACTION,
+            grant_policy.OWNER_HALT,
+            grant_policy.RESOLVE_EVENT,
+        },
     }
-    for role in LOGIN_ROLES:
+    for role in (*LOGIN_ROLES, OWNER):
         for function in grant_policy.RISK_OWNED:
             can = call(admin, "SELECT has_function_privilege(%s, %s, 'EXECUTE')", role, function)
             check(
@@ -1255,6 +1462,8 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
                 can == (function in executes.get(role, set())),
                 f"{role} and the EXECUTE of {function}: {can}",
             )
+        if role == OWNER:
+            continue  # the owner of the tables: their triggers refuse it, as R10 tests
         for table in TABLES:
             can = call(
                 admin,

@@ -637,6 +637,36 @@ CREATE TRIGGER reservation_ends_sin_vaciado
     BEFORE TRUNCATE ON trading.reservation_ends
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 
+-- The class of the lock is of its role, not of the request (§7.5.2, F5E5A-02). The role that
+-- calls is the one of SET ROLE or, without it, the one of the session: inside these functions
+-- current_user is always their owner. It gives that role. Nobody executes it.
+CREATE FUNCTION trading.assert_class(p_class text) RETURNS text
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_role text := coalesce(nullif(current_setting('role'), 'none'), session_user::text);
+    v_owners text[] := CASE p_class
+        WHEN 'riesgo' THEN ARRAY['kbot_risk']
+        WHEN 'broker' THEN ARRAY['kbot_broker']
+        WHEN 'barrido' THEN ARRAY['kbot_risk', 'kbot_broker']
+        WHEN 'watchdog' THEN ARRAY['kbot_watchdog']
+        WHEN 'propietario' THEN ARRAY['kbot_owner']
+    END;
+BEGIN
+    IF v_owners IS NULL OR NOT EXISTS (
+        SELECT 1 FROM unnest(v_owners) AS o(name)
+        WHERE pg_has_role(v_role::name, o.name::name, 'USAGE')
+    ) THEN
+        RAISE EXCEPTION 'clase_ajena: the class % is not of the role %', p_class, v_role;
+    END IF;
+    RETURN v_role;
+END
+$$;
+
 -- The lock of a paper account (§7.5.2): the advisory lock of two int4, which only this
 -- function takes, and the row. It gives the instant of the transaction, read after both; a
 -- second call of the same class gives the same one. A ROLLBACK TO undoes lock and context.
@@ -649,6 +679,7 @@ CREATE FUNCTION trading.lock_account(p_paper_account int8, p_class text) RETURNS
 AS $$
 DECLARE
     v_low int8 := p_paper_account & 4294967295;
+    v_role text;
     v_held text;
     v_locked int8;
     v_at timestamptz;
@@ -661,6 +692,7 @@ BEGIN
     THEN
         RAISE EXCEPTION 'trading.lock_account: no paper account or an unknown class';
     END IF;
+    v_role := trading.assert_class(p_class);
     v_held := nullif(current_setting('kbot.lock', true), '');
     IF v_held IS NOT NULL THEN
         IF split_part(v_held, '|', 1) <> p_paper_account::text
@@ -693,7 +725,8 @@ END
 $$;
 
 -- What every function of record checks first (§7.5.2): the context is of its account and of
--- one of its classes, of this transaction, and the session holds the lock. Nobody executes it.
+-- one of its classes, the class is of the role that calls, all of this transaction, and the
+-- session holds the lock. Nobody executes it.
 CREATE FUNCTION trading.assert_lock(p_paper_account int8, p_classes text[]) RETURNS timestamptz
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -704,6 +737,7 @@ AS $$
 DECLARE
     v_low int8 := p_paper_account & 4294967295;
     v_held text := nullif(current_setting('kbot.lock', true), '');
+    v_role text;
     v_at timestamptz;
     v_count int8;
 BEGIN
@@ -720,6 +754,7 @@ BEGIN
         RAISE EXCEPTION 'sin_bloqueo: the class % is not one of %',
             split_part(v_held, '|', 2), p_classes;
     END IF;
+    v_role := trading.assert_class(split_part(v_held, '|', 2));  -- the context can be written
     v_at := split_part(v_held, '|', 3)::timestamptz;
     IF v_at < transaction_timestamp() THEN
         RAISE EXCEPTION 'sin_bloqueo: the instant % is of another transaction', v_at;
@@ -765,6 +800,12 @@ BEGIN
         IF v_existing.payload_sha256 IS DISTINCT FROM v_sha256
             OR v_existing.kind IS DISTINCT FROM p_kind
             OR v_existing.consumer IS DISTINCT FROM p_consumer
+            OR v_existing.correlation_id IS DISTINCT FROM p_correlation
+            OR v_existing.paper_account_id IS DISTINCT FROM p_paper_account
+            OR v_existing.market IS DISTINCT FROM p_market
+            OR v_existing.symbol IS DISTINCT FROM p_symbol
+            OR v_existing.origin IS DISTINCT FROM p_origin
+            OR v_existing.is_risk IS DISTINCT FROM p_is_risk
         THEN
             RAISE EXCEPTION 'conflicto_idempotencia'
                 USING DETAIL = format(
@@ -1415,7 +1456,8 @@ BEGIN
 END
 $$;
 
--- The owner resolves a failed event. No service executes it.
+-- The owner resolves a failed event, once: with its row taken, a second one that waited sees
+-- the resolution and gives false (F5E5A-04). No service executes it.
 CREATE FUNCTION ops.resolve_event(p_event uuid, p_cause text) RETURNS bool
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -1423,7 +1465,13 @@ CREATE FUNCTION ops.resolve_event(p_event uuid, p_cause text) RETURNS bool
     SET TimeZone = 'UTC'
     SET lock_timeout = '5s'
 AS $$
+DECLARE
+    v_event uuid;
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'ops.resolve_event: only in READ COMMITTED';
+    END IF;
+    SELECT e.event_id INTO v_event FROM ops.events e WHERE e.event_id = p_event FOR UPDATE;
     IF NOT EXISTS (
         SELECT 1 FROM ops.event_results r WHERE r.event_id = p_event AND r.outcome = 'fallido'
     ) THEN
@@ -2400,6 +2448,7 @@ CREATE CONSTRAINT TRIGGER close_reservations_pendiente
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION trading.check_pending_close();
 
+REVOKE ALL ON FUNCTION trading.assert_class(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.lock_account(int8, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.assert_lock(int8, text[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.emit_event(int8, text, text, text, text, text, text, uuid, text, bool)
@@ -2464,9 +2513,15 @@ GRANT EXECUTE ON FUNCTION trading.authorize(int8, jsonb) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION trading.consume(int8, text, int8) TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.expire_reservation(int8, uuid) TO kbot_risk, kbot_broker;
 
--- The statements that run as the administrator that applies the migrations (as in 0006).
+-- The statements that run as the administrator that applies the migrations (as in 0006). The
+-- EXECUTE of kbot_owner in the functions of its procedure goes after the change of owner,
+-- which would give the new owner whatever the old one had (F5E5A-01).
+RESET ROLE;
+ALTER FUNCTION trading.assert_class(text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.lock_account(int8, text) OWNER TO kbot_fn_owner;
+GRANT EXECUTE ON FUNCTION trading.lock_account(int8, text) TO kbot_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.assert_lock(int8, text[]) OWNER TO kbot_fn_owner;
@@ -2486,6 +2541,7 @@ ALTER FUNCTION trading.record_evaluation(int8, jsonb) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.record_owner_action(int8, jsonb) OWNER TO kbot_fn_owner;
+GRANT EXECUTE ON FUNCTION trading.record_owner_action(int8, jsonb) TO kbot_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION ops.write_halt(int8, text, bool, text) OWNER TO kbot_fn_owner;
@@ -2495,6 +2551,7 @@ ALTER FUNCTION ops.set_halt(int8, text, bool, text) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION ops.owner_halt(int8, bool, text) OWNER TO kbot_fn_owner;
+GRANT EXECUTE ON FUNCTION ops.owner_halt(int8, bool, text) TO kbot_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION ops.fail_event(uuid, int4, text) OWNER TO kbot_fn_owner;
@@ -2507,6 +2564,7 @@ ALTER FUNCTION ops.finish_event(uuid, int4, text, text) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION ops.resolve_event(uuid, text) OWNER TO kbot_fn_owner;
+GRANT EXECUTE ON FUNCTION ops.resolve_event(uuid, text) TO kbot_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.is_dust(numeric, numeric, numeric, numeric, numeric) OWNER TO kbot_fn_owner;

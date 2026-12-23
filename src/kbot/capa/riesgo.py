@@ -11,7 +11,8 @@ the record of what the F4 said. The base checks everything it can check without 
   that finds every life covered. With no set there is no evaluation; when the one in force cannot
   be recovered, the halt ``parametros`` is raised too.
 * **Each evaluation says who decided it and how far the audit got**: the identity of the F4, and
-  what ``auditar`` found since the evaluation before. A difference breaks ``invariants_ok``.
+  what ``auditar`` found since the evaluation before. A difference breaks ``invariants_ok``. A
+  snapshot without form cannot carry it to the F4, so the next evaluation audits the same again.
 * **A snapshot without form** is evaluated and recorded (``foto_invalida``), but brings no set into
   force: an account that is still new stays so. An exit or a stop move waits for a snapshot with
   form, because its rejection would be final; an entry is rejected.
@@ -110,11 +111,19 @@ class Diferencia:
 class Auditoria:
     """What ``auditar`` found since the audit that the last evaluation records."""
 
+    desde: int  # the ``seq`` where that one got
     hasta: int  # the ``seq`` of the last evaluation it covers
     completa: bool  # that one was the last of the account
     revisadas: int = 0
     sin_comparar: int = 0  # decided with other code or other limits
     diferencias: tuple[Diferencia, ...] = ()
+
+    def entregada(self, foto: Snapshot | InvalidSnapshot) -> Auditoria:
+        """What an evaluation over ``foto`` records. The F4 sees the differences in the health of
+        the snapshot: without it, nothing is covered."""
+        if isinstance(foto, Snapshot):
+            return self
+        return Auditoria(self.desde, self.desde, False)
 
 
 @dataclass(frozen=True)
@@ -324,6 +333,7 @@ def solicitud(
     servicio: Servicio,
     evaluation_id: str,
     partida: Partida,
+    foto: Snapshot | InvalidSnapshot,
     texto_foto: str,
     evaluacion: Evaluation,
     conjunto: Conjunto,
@@ -335,7 +345,7 @@ def solicitud(
     """The request of ``trading.record_evaluation``."""
     state = partida.deja(evaluacion.state)
     layer = {
-        "auditoria": servicio.auditoria,
+        "auditoria": servicio.auditoria.entregada(foto),
         "f4": identidad_f4(),
         "motivos": motivos,
         "redondeos": redondeos.roundings,
@@ -529,6 +539,7 @@ def evaluar_cuenta(
             servicio=servicio,
             evaluation_id=evaluation_id,
             partida=partida,
+            foto=taken.foto,
             texto_foto=taken.texto,
             evaluacion=found,
             conjunto=conjunto,
@@ -591,16 +602,20 @@ def decidir_intencion(
             conjunto.parametros,
             servicio.limites,
         )
+        reasons = motivos(conjunto, taken.lectura, None, servicio.auditoria)
         request = solicitud(
             servicio=servicio,
             evaluation_id=evaluation_id,
             partida=partida,
+            foto=taken.foto,
             texto_foto=taken.texto,
             evaluacion=found.evaluation,
             conjunto=conjunto,
             adoptado=False,
-            motivos=motivos(conjunto, taken.lectura, None, servicio.auditoria),
+            motivos=reasons,
             redondeos=taken.redondeos,
+            # its other reasons are also of the instrument it asks for: the evaluations tell them
+            avisos=aviso(reasons, None, evaluation_id) if reasons["auditoria"] else (),
         )
         request["decision"] = autorizacion(after.seguidor, view, at, found.decision)
         answer = _uno(conn, AUTORIZAR, cuenta, Jsonb(request))

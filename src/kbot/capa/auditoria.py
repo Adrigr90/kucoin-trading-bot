@@ -1,10 +1,11 @@
 """The audit of the decisions (``02`` §7.5.1): the F4 decides again over what each evaluation
 stored, and everything it left is compared byte by byte.
 
-It covers the evaluations that keep their snapshot (§7.5.5), each one once. Every evaluation
-records how far the audit had got, so the next one, of this process or of another, goes on from
-there. A difference reaches the F4 in the first evaluation recorded after it (``invariants_ok``
-false), and the general stop it raises stays in the state until the owner lifts it.
+It covers the evaluations that keep their snapshot (§7.5.5). Every evaluation records how far the
+audit had got, so the next one, of this process or of another, goes on from there. A difference
+reaches the F4 in the first evaluation recorded after it over a snapshot with form
+(``invariants_ok`` false), and the general stop it raises stays in the state until the owner lifts
+it. Until then every evaluation finds it again.
 
 What was decided with other code or with other limits is counted and not compared: this F4 would
 not have to give the same bytes.
@@ -194,7 +195,7 @@ def auditar(
         given = {"cuenta": cuenta, "desde": seq, "hasta": last}
         row = conn.execute(SIGUIENTE, given).fetchone()
         if row is None:
-            return Auditoria(last, True, reviewed, skipped, tuple(found))
+            return Auditoria(start, last, True, reviewed, skipped, tuple(found))
         seq, stored = row[0], Guardada.de(row)
         differs = revisar(stored, limites)
         if differs is None:
@@ -203,4 +204,4 @@ def auditar(
         reviewed += 1
         if differs:
             found.append(Diferencia(stored.evaluation_id, differs))
-    return Auditoria(seq, seq == last, reviewed, skipped, tuple(found))
+    return Auditoria(start, seq, seq == last, reviewed, skipped, tuple(found))

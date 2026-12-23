@@ -318,6 +318,10 @@ class Mesa(Desk):
         return [json.loads(row[0]) for row in rows]
 
 
+def broken(*args: Any, **kwargs: Any) -> Any:
+    raise SnapshotError("una vida rota")
+
+
 def lives(found: Evaluada) -> tuple[Any, Any]:
     """The positions and the reservations of the snapshot of an evaluation."""
     assert isinstance(found.foto, Snapshot)
@@ -453,9 +457,6 @@ def test_a_request_that_is_not_canonical_is_rejected_for_its_form(mesa: Mesa) ->
 
 
 def test_a_snapshot_without_form(mesa: Mesa, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(*args: Any, **kwargs: Any) -> Any:
-        raise SnapshotError("una vida rota")
-
     whole = fotos.leer
     monkeypatch.setattr(fotos, "leer", broken)
     found = mesa.evaluate()
@@ -501,9 +502,6 @@ def test_an_entry_over_a_snapshot_without_form(mesa: Mesa, monkeypatch: pytest.M
     mesa.evaluated()
     entry = mesa.signal()
     mesa.cover(entry)
-
-    def broken(*args: Any, **kwargs: Any) -> Any:
-        raise SnapshotError("una vida rota")
 
     monkeypatch.setattr(fotos, "leer", broken)
     found = mesa.decide(entry)
@@ -649,6 +647,23 @@ def test_each_evaluation_is_audited_once(mesa: Mesa) -> None:
          (Diferencia(mesa.stored()[0], ("registro: no es el de su huella",)),))  # fmt: skip
 
 
+def test_a_decision_tells_what_the_audit_found(mesa: Mesa) -> None:
+    """The first evaluation that carries it is the one of an entry, and nobody audits it again."""
+    first = mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+    text = '"redondeos":[]'
+    rewrite(mesa, "risk_evaluations", "record", first.evaluation_id, text, text + " ")
+    found = mesa.decide(entry)
+    assert found.resultado is not None
+    same("R1", "the entry", found.resultado.decision.blocks, ("parada_general",))
+    (said,) = mesa.alerts()
+    same("R1", "its alert", (said["gravedad"], said["motivos"]["auditoria"]),
+         ("critica", [f"{first.evaluation_id}: registro"]))  # fmt: skip
+    mesa.evaluated()
+    same("R1", "the alerts after it", len(mesa.alerts()), 1)
+
+
 def rewrite(mesa: Mesa, table: str, field: str, evaluation: str, old: str, new: str) -> None:
     """A stored text with another content and the hash of it: what a wrong process would leave."""
     with mesa.conn.transaction():
@@ -663,7 +678,7 @@ def rewrite(mesa: Mesa, table: str, field: str, evaluation: str, old: str, new: 
         assert done.rowcount == 1
 
 
-def test_a_decision_that_the_f4_does_not_take(mesa: Mesa) -> None:
+def test_a_decision_that_the_f4_does_not_take(mesa: Mesa, monkeypatch: pytest.MonkeyPatch) -> None:
     """§7.5.1: an incident, with the account in its general stop until the owner lifts it."""
     mesa.evaluated()
     entry = mesa.signal()
@@ -673,12 +688,21 @@ def test_a_decision_that_the_f4_does_not_take(mesa: Mesa) -> None:
     wrong = mesa.stored()[0]
     rewrite(mesa, "risk_decisions", "record", wrong, '"aprobada"', '"reducida"')
     mesa.restart()
+    with monkeypatch.context() as patch:
+        # a snapshot without form tells the F4 nothing: the evaluations after it find it again
+        patch.setattr(fotos, "leer", broken)
+        for _ in range(2):
+            blocks = mesa.evaluated().evaluacion.account_blocks
+            same("R1", "without form", blocks, ("foto_invalida",))
     found = mesa.evaluated()
     check("R1", "parada_general" in found.evaluacion.account_blocks,
           f"what blocks the account: {found.evaluacion.account_blocks}")  # fmt: skip
-    (said,) = mesa.alerts()
-    same("R1", "its alert", (said["gravedad"], said["motivos"]["auditoria"]),
-         ("critica", [f"{wrong}: decision"]))  # fmt: skip
+    # one alert without form, and another one with the invariant that is broken
+    said = [(a["gravedad"], a["motivos"]["auditoria"], a["motivos"]["rotos"])
+            for a in mesa.alerts()]  # fmt: skip
+    difference = [f"{wrong}: decision"]
+    same("R1", "its alerts", said,
+         [("critica", difference, []), ("critica", difference, ["auditoria"])])  # fmt: skip
     # the stop stays, although the audit has nothing more to say
     again = mesa.evaluated()
     same("R1", "the next audit", mesa.servicio().auditoria.diferencias, ())
@@ -714,7 +738,7 @@ def test_the_limits_of_the_code_are_the_ones_of_the_base(mesa: Mesa) -> None:
     [
         ({"arranque": False}, "no_reconciliado"),
         (
-            {"auditoria": Auditoria(0, True, 1, 0, (Diferencia("x", ("registro",)),))},
+            {"auditoria": Auditoria(0, 1, True, 1, 0, (Diferencia("x", ("registro",)),))},
             "parada_general",
         ),
         ({"latido_watchdog": None}, "sin_watchdog"),

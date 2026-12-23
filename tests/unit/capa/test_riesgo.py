@@ -267,7 +267,7 @@ def of(motivo: str | None = None) -> Conjunto:
     return Conjunto(P, b"{}", "a" * 40, b"{}", {}, None if motivo else {}, motivo)
 
 
-CLEAN = Auditoria(hasta=9, completa=True, revisadas=2)
+CLEAN = Auditoria(desde=7, hasta=9, completa=True, revisadas=2)
 DIFFERS = replace(CLEAN, diferencias=(Diferencia("e-1", ("registro", "decision")),))
 
 

@@ -3073,7 +3073,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
   - los máximos y mínimos móviles de $g(\tau)$, sobre enteros con un denominador común;
   - cada lado del libro se lee hasta el nivel que cubre $X_{ref}$, y cada nivel leído se comprueba igual.
 
-#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [propuesta del 23 dic 2026, tercera versión, sin aprobar]
+#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [propuesta del 23 dic 2026, cuarta versión, sin aprobar]
 
 **Lo que pasó.** La primera calibración con datos reales (conjunto v1, huella `39b0e6c6…52f`, sin publicar) dejó dentro **un solo instrumento de 40**, ETH-USDT. Las reglas se aplicaron bien. Lo que no era cierto es lo que suponían: que un minuto sin vela es un minuto que no conocemos.
 
@@ -3124,7 +3124,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 
 **Hasta dónde llega cada una:**
 - **B usa otra publicación de la misma bolsa.** No es una fuente ajena a KuCoin. La suma MD5, el cruce con las velas y los dos límites del 1 % son controles de calidad: no prueban que la cinta sea exhaustiva ni acotan el error del percentil 99.
-- **Lo que B no detecta, y se acepta expresamente (F4E4-23):** que las velas y la cinta pierdan las mismas operaciones durante 60 minutos o menos sin que la racha llegue a la interrupción ampliada. Puede ser de un contrato, de un grupo sin XBTUSDTM, o de todos durante 5 minutos o menos. Parecería un silencio. Una pérdida así, de $n$ minutos, cambia como mucho $n+k$ muestras de un horizonte de $k$ minutos; el desarrollo entero tiene 632.160 minutos.
+- **Lo que B no detecta, y se acepta expresamente (F4E4-23):** que las velas y la cinta pierdan las mismas operaciones durante 60 minutos o menos sin que la racha llegue a la interrupción ampliada. Puede ser de un contrato, de un grupo sin XBTUSDTM, o de todos durante 5 minutos o menos. Parecería un silencio. **No se da ninguna cota de las muestras que cambiaría (F4E4-25):** el cierre equivocado se arrastra por los minutos sin operaciones que vengan después, y el salto aparece en la primera vela recibida, en otras ventanas. Una pérdida de un solo minuto puede cambiar diez muestras del horizonte de 5 minutos, como en la traza de las pruebas.
 - **Los dos límites de tiempo son convenciones prudentes [R]:** dejan sin muestra minutos que quizá no tuvieron operaciones.
   - **Los 5 minutos** que empiezan una interrupción salen de una medida ya hecha: 3.197 de las 3.199 rachas de XBTUSDTM que caben en el histórico descargado son de 5 minutos o menos.
   - **Los 60 minutos** son casi el doble de la mayor pérdida compartida que se ha visto: el 15 abr 2025 a las 07:41–07:42, los cuatro contratos mirados pierden entre 23 y 31 minutos a la vez.
@@ -3189,6 +3189,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 - **el resumen (F4E4-24):** una cinta con operaciones en el minuto 0 y ninguna en el 1.
   - Con un histórico que tiene vela en 0 y nada en 1, el 1 se acredita. Con el mismo resumen y otro histórico que tiene una vela con volumen en 1, el día no vale y ningún `ausente` suyo se acredita;
   - el resumen de otro contrato, de otro día, de otra ventana o de otro formato no acredita nada;
+- **el riesgo aceptado (F4E4-25):** hasta el minuto −1 el last es 100. En el 0 hay una operación a 110 que falta en la vela y en la cinta. De 1 a 59 no hay operaciones, y en el 60 vuelve una vela plana en 110. B acredita la racha entera, de 60 minutos. Las muestras del horizonte de 5 minutos difieren de las verdaderas en las ventanas que empiezan de −4 a 0 y de 56 a 60: diez. La prueba deja constancia de lo que no se detecta; no lo evita;
 - cada estado de la tabla con su caso y su contrario; `no_descargado` y `en_conflicto` dentro de una racha; una `discrepante` con y sin vela del WebSocket, también como minuto de referencia; el canal en el 80 % exacto y justo debajo;
 - **el caso de F4E4-04 sigue fuera:** un instrumento con un `hueco` cada seis horas no llega al 80 % en 4 h, y el mismo con minutos sin operaciones acreditados, sí;
 - **un oráculo aparte** de $g$ y $g(\tau)$, escrito de otra forma: enumera los recorridos del last compatibles con cada serie corta al azar, y comprueba que ninguna muestra es menor que el rango de ninguno de ellos;
@@ -8620,3 +8621,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 23 dic 2026 | **F4E4-20** (propuesta, §6.11.13): los minutos sin operaciones, las velas discrepantes y el canal de libros en la calibración. La v1 dejó dentro un solo instrumento de 40, y los minutos que faltaban eran minutos sin operaciones. Sin aprobar. |
 | 23 dic 2026 | **La enmienda F4E4-20, segunda versión** (§6.11.13, F4E4-21 y F4E4-22): los minutos sin vela de Futures se comprueban con la cinta pública de operaciones de KuCoin, en vez de suponerse; y la referencia de cada ventana se propaga con sus candidatos y se corta en cada hueco |
 | 23 dic 2026 | **Segunda revisión de la enmienda F4E4-20 (`2c98e45`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-21 queda cerrado, y la regla por longitud de F4E4-22, sustituida. Dos hallazgos nuevos, los dos MEDIO, corregidos en §6.11.13: una racha dudosa se excluye entera, con la interrupción ampliada 60 minutos por cada lado, y ninguna de más de 60 se acredita (F4E4-23); el resumen de la cinta guarda solo un mapa de presencia, y si un día vale se decide en cada calibración con su propio histórico (F4E4-24). El riesgo que queda se acepta expresamente. |
+| 23 dic 2026 | **Tercera revisión de la enmienda F4E4-20 (`9de1d5f`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-23 y F4E4-24 quedan cerrados, y se aceptan las convenciones de 60 minutos y el riesgo residual. Un hallazgo nuevo, BAJO, corregido en §6.11.13: la cota de las muestras que cambia una pérdida conjunta era falsa y se retira, y su contraejemplo pasa a las pruebas (F4E4-25). |

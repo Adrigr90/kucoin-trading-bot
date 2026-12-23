@@ -147,7 +147,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "795f7e6c9717b636fc8477b4f0e3f7567103b13a67331bfdc6af2eb8bdef0b70"
+    "body_sha256": "e2cbc8463e435adf9459a4065b9425ad49feb9e8e7d608f86d1365b771c50b44"
   },
   {
     "signature": "market.feed_interest_set(text,text,text,text,boolean)",
@@ -608,16 +608,6 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "79f80381d74002c83ed671def7f1d887b51c001a887a0fab977172a3bb625e02"
-  },
-  {
-    "signature": "trading.last_economic(bigint,text)",
-    "owner": "kbot_fn_owner",
-    "config": [
-      "search_path=trading, ledger, pg_temp",
-      "TimeZone=UTC",
-      "lock_timeout=5s"
-    ],
-    "body_sha256": "23541c17e47bfb06599b288b83e335e4c3927a0a540c428ca45650bb88ec32f4"
   },
   {
     "signature": "trading.link_events(bigint,uuid,text[])",

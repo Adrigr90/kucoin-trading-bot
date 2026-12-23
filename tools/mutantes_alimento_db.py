@@ -222,8 +222,8 @@ MUTANTS = (
         "la retención sin la prueba de vida",
         "A4",
         FEED_HOLD_OPEN,
-        "            WHERE p.market = v_alta.market AND p.recibido",
-        "            WHERE false AND p.recibido",
+        "            WHERE p.market = v_alta.market AND p.segundo",
+        "            WHERE false AND p.segundo",
     ),
     Mutant(
         "A18",
@@ -313,8 +313,8 @@ MUTANTS = (
         "la retención en el instante de la llamada",
         "A4",
         FEED_HOLD_OPEN,
-        "                  AND b.recibido <= v_alta.recorded_at",
-        "                  AND b.recibido <= clock_timestamp()",
+        "AND b.segundo <= v_alta.recorded_at AND b.recibido <= v_alta.recorded_at",
+        "AND b.recibido <= clock_timestamp()",
     ),
     Mutant(
         "A31",
@@ -377,6 +377,30 @@ MUTANTS = (
         "A38", "sin el disparador de la comprobación", "A7", drop=("feed_rest_checks_contraste",)
     ),
     Mutant("A39", "la comprobación modificable", "A7", drop=("feed_rest_checks_solo_insercion",)),
+    Mutant(
+        "A40",
+        "la retención con los libros de una sola profundidad",
+        "A4",
+        FEED_HOLD_OPEN,
+        "(VALUES (5), (50))",
+        "(VALUES (50))",
+    ),
+    Mutant(
+        "A41",
+        "la retención con el primer libro del último segundo",
+        "A4",
+        FEED_HOLD_OPEN,
+        "ORDER BY b.segundo DESC, b.recibido DESC LIMIT 1",
+        "ORDER BY b.segundo DESC, b.recibido LIMIT 1",
+    ),
+    Mutant(
+        "A42",
+        "la retención con una prueba de vida posterior al alta",
+        "A4",
+        FEED_HOLD_OPEN,
+        "              AND p.recibido <= v_alta.recorded_at\n            ORDER BY p.segundo",
+        "            ORDER BY p.segundo",
+    ),
 )
 
 

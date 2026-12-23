@@ -755,18 +755,21 @@ BEGIN
     END IF;
     v_desde := LEAST(
         v_desde,
+        -- the last book of each depth and the last proof, looked for by their second, which is
+        -- the one of their reception and the key of both tables: not the whole retention
         (
-            SELECT min(x.recibido) FROM (
-                SELECT max(b.recibido) AS recibido
-                FROM market.feed_books b
-                WHERE b.market = v_alta.market AND b.symbol = v_alta.symbol
-                  AND b.recibido <= v_alta.recorded_at
-                GROUP BY b.depth
+            SELECT min(x.recibido) FROM (VALUES (5), (50)) d (depth) CROSS JOIN LATERAL (
+                SELECT b.recibido FROM market.feed_books b
+                WHERE b.market = v_alta.market AND b.symbol = v_alta.symbol AND b.depth = d.depth
+                  AND b.segundo <= v_alta.recorded_at AND b.recibido <= v_alta.recorded_at
+                ORDER BY b.segundo DESC, b.recibido DESC LIMIT 1
             ) x
         ),
         (
-            SELECT max(p.recibido) FROM market.feed_proofs p
-            WHERE p.market = v_alta.market AND p.recibido <= v_alta.recorded_at
+            SELECT p.recibido FROM market.feed_proofs p
+            WHERE p.market = v_alta.market AND p.segundo <= v_alta.recorded_at
+              AND p.recibido <= v_alta.recorded_at
+            ORDER BY p.segundo DESC LIMIT 1
         ),
         (
             SELECT max(m.recibido) FROM market.feed_marks m

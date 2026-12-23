@@ -317,7 +317,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "be76db6aca84ffe2b853de4b0c00abf275b6757007067bf79a4f400f5eb02caf"
+    "body_sha256": "6bbdc10896a07bca47ac52e5ab67a5ba957e95f60b7032c262c2254ed41ccec7"
   },
   {
     "signature": "trading.account_is_new(bigint)",
@@ -507,7 +507,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "3a0de42d15300decb93ca671e159b09e69b4f46ac217341ca4a54ff65359d521"
+    "body_sha256": "cb10dcc36b8d087e82c0fc2346ba22d6dc1c0add27467d28a855fa455f189bc1"
   },
   {
     "signature": "trading.expire_reservation(bigint,uuid)",
@@ -547,7 +547,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "7d001f126f8a68ed88d14d6d20e1328424e9211efe52ad3ea8929967ab68ca87"
+    "body_sha256": "60d4784b4c0c554005d4db0eecab3448042c405d3293068df030599b051c703e"
   },
   {
     "signature": "trading.is_dust(numeric,numeric,numeric,numeric,numeric)",
@@ -557,7 +557,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "1b4bb5232b9b7a2e4a0be5ebd678d1ee325ac87c1bf05545875d155111ba074d"
+    "body_sha256": "d01bcb9f1b4ea1bd8d2c67eafcc7fce4e5bb1b9ab4123109b7b7929b4d9a4131"
   },
   {
     "signature": "trading.last_bid(text,bigint,timestamp with time zone)",

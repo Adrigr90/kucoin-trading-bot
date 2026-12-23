@@ -424,6 +424,44 @@ class Layer:
             (self.paper, position, status, contracts, self.paper, position),
         )
 
+    def stop_sells(self, position: str, left: int, gone: dict[str, Any], quantity: str) -> None:
+        """A lot of the stop that leaves ``left`` contracts and lets go ``quantity`` of the
+        close ``gone``, written by hand."""
+        conn, order = self.conn, uuid.uuid4()
+        with conn.transaction():
+            conn.execute(
+                "INSERT INTO trading.sim_orders (order_id, paper_account_id, class, origin,"
+                " position_id, decided_at, latency_us, acts_at)"
+                " VALUES (%s, %s, 'stop', %s, %s, now(), 0, now())",
+                (order, self.paper, f"stop:{order}", position),
+            )
+            conn.execute(
+                "INSERT INTO trading.lots (order_id, trigger, paper_account_id, kind, economic_at,"
+                " released_at, confirmation_us, known_at, quantity, lot, lot_sha256,"
+                " request_sha256)"
+                " VALUES (%s, 'intento', %s, 'propia', now(), now(), 0, now(), 1, '{}', %s, %s)",
+                (order, self.paper, sha("{}"), sha("{}")),
+            )
+            self.become(position, "abierta", left)
+            (close, reserved) = one(
+                conn,
+                "SELECT close_reservation_id, quantity FROM trading.close_reservations"
+                " WHERE intent_id = %s",
+                gone["intent_id"],
+            )
+            conn.execute(
+                "INSERT INTO trading.close_reservation_moves"
+                " VALUES (%s, %s, 'intento', 'suelta', %s, %s)",
+                (close, order, self.paper, D(quantity)),
+            )
+            if reserved == D(quantity):
+                conn.execute(
+                    "INSERT INTO trading.reservation_ends (paper_account_id,"
+                    " close_reservation_id, outcome, cause, ended_at)"
+                    " VALUES (%s, %s, 'liberada', 'suelta', now())",
+                    (self.paper, close),
+                )
+
     def opened(self, symbol: str = "XBTUSDTM", direction: int = 1, quantity: str = "3") -> str:
         entry = self.entry(symbol, direction=direction)
         self.ready(entry)
@@ -889,6 +927,38 @@ def test_the_instant_of_a_consumption_is_after_its_decision(brief: Layer) -> Non
     check("R4", view["consumption"]["cause"] == "reserva_caducada", f"{view['consumption']}")
 
 
+def test_a_consumption_is_repeated_only_with_its_latency(brief: Layer) -> None:
+    """F5E5A-06: with another one it is another request, whatever the first one gave."""
+    entry, late = brief.entry(), brief.entry("ETHUSDTM")
+    brief.ready(entry, late)
+    brief.allowed(late)
+    position = brief.opened("SOLUSDTM")
+    close = brief.close(position, "3")
+    brief.register(close)
+    brief.allowed(close)
+    brief.become(position, "cerrada", 0)
+    after(brief.now() + timedelta(seconds=1))
+    brief.allowed(entry)
+    for intent, outcome in ((entry, "consumida"), (late, "vencida"), (close, "sin_efecto")):
+        first = brief.consume(intent)
+        given = first["consumption"]
+        check("R4", given["outcome"] == outcome, f"the first one: {given}")
+        check("R4", given["latency_us"] == LATENCY, f"its latency: {given}")
+        for latency, why in (
+            (2 * LATENCY, "conflicto_idempotencia"),
+            (0, "conflicto_idempotencia"),
+            (None, "no latency"),
+            (-1, "no latency"),
+        ):
+
+            def run(i: dict[str, Any] = intent, v: int | None = latency) -> Any:
+                with locked(brief.conn, brief.paper, "broker"):
+                    return call(brief.conn, CONSUME, brief.paper, i["intent_id"], v)
+
+            nothing_changes(brief, "R4", f"{outcome}, again with {latency}", run, why)
+        check("R4", brief.consume(intent) == first, f"{outcome}: a retry gives another answer")
+
+
 def test_the_sweep_and_the_consumption_meet(brief: Layer) -> None:
     entry, used = brief.entry("BTC-USDT"), brief.entry("ETH-USDT")
     brief.ready(entry, used)
@@ -1079,6 +1149,49 @@ def test_the_closes_do_not_exceed_what_is_open(layer: Layer) -> None:
     )
 
 
+def test_a_close_let_go_by_a_stop_does_not_sell(layer: Layer) -> None:
+    """F5E5A-07: the position is still open, and the reservation of the close is not whole."""
+    for quantities, left, order in (
+        (("2", "1"), "0", None),  # the stop sells 1 and the second close has nothing left
+        (("1", "2"), "1", ("salida", D(1))),  # and here it keeps 1 of its 2
+    ):
+        position = layer.opened(f"T{uuid.uuid4().hex[:8].upper()}USDTM")
+        first, second = (layer.close(position, q, c) for q, c in zip(quantities, "ab", strict=True))
+        for intent in (first, second):
+            layer.register(intent)
+            layer.allowed(intent)
+        layer.stop_sells(position, 2, second, "1")
+        ends = layer.conn.execute(
+            "SELECT count(*) FROM trading.reservation_ends WHERE paper_account_id = %s",
+            (layer.paper,),
+        ).fetchone()
+        view = layer.consume(second)
+        check(
+            "R7",
+            view["close_reservation"]["pending"] == left,
+            f"what is pending: {view['close_reservation']}",
+        )
+        check(
+            "R7",
+            (view["consumption"]["outcome"], view["consumption"]["cause"])
+            == (("consumida", None) if order else ("sin_efecto", "reserva_terminada")),
+            f"a close with {left} pending: {view['consumption']}",
+        )
+        for intent, expected in ((second, order), (first, ("salida", D(quantities[0])))):
+            again = layer.consume(intent)
+            row = layer.conn.execute(
+                "SELECT class, quantity FROM trading.sim_orders WHERE intent_id = %s",
+                (intent["intent_id"],),
+            ).fetchall()
+            check("R7", row == ([expected] if expected else []), f"its orders: {row}")
+            check("R4", layer.consume(intent) == again, "a retry gives another answer")
+        after_it = layer.conn.execute(
+            "SELECT count(*) FROM trading.reservation_ends WHERE paper_account_id = %s",
+            (layer.paper,),
+        ).fetchone()
+        check("R7", after_it == ends, f"the consumption ends a reservation: {after_it}")
+
+
 def test_the_quantity_of_a_spot_position_is_its_balance(layer: Layer) -> None:
     position = layer.opened(spot_symbol())
     much, all_of_it = layer.close(position, "3.0001", "a"), layer.close(position, "3", "b")
@@ -1158,7 +1271,9 @@ def spot_metadata(layer: Layer, symbol: str, step: str, min_base: str, min_funds
     )
 
 
-def seen(symbol: str, min_funds: str, bid: str | None) -> dict[str, Any]:
+def seen(
+    symbol: str, min_funds: str, bid: str | None, step: str = "0.01", min_base: str = "0.01"
+) -> dict[str, Any]:
     quotes = {"bid": None if bid is None else {"price": bid}}
     return {
         "instruments": [
@@ -1167,8 +1282,8 @@ def seen(symbol: str, min_funds: str, bid: str | None) -> dict[str, Any]:
                 "market": "SPOT",
                 "symbol": symbol,
                 "metadata": {
-                    "base_order_step": "0.01",
-                    "min_base_order_size": "0.01",
+                    "base_order_step": step,
+                    "min_base_order_size": min_base,
                     "min_funds": min_funds,
                 },
                 "quotes": quotes,
@@ -1239,6 +1354,54 @@ def test_a_close_of_dust_is_checked_again(layer: Layer) -> None:
     check("R7", alert == (1, "alerta", f"SPOT {symbol}"), f"its alert: {alert}")
 
 
+@pytest.mark.parametrize(
+    ("step", "min_base", "min_funds"),
+    [("5", "0.01", "1"), ("0.01", "4", "1"), ("0.01", "0.01", "400")],
+    ids=["below the step", "below the minimum", "below the funds"],
+)
+def test_nothing_is_dust_without_a_bid(
+    layer: Layer, step: str, min_base: str, min_funds: str
+) -> None:
+    """F5E5A-05: whatever makes it dust, without a bid it is not known."""
+    symbol = spot_symbol()
+    position = layer.opened(symbol)  # 3 units
+    blind, known = (layer.close(position, "3", c) for c in "ab")
+    for intent, bid in ((blind, None), (known, "100.4")):
+        layer.register(intent)
+        view = layer.allowed(
+            intent,
+            result="rechazada",
+            record={"reason": "nada_que_cerrar"},
+            snapshot=seen(symbol, min_funds, bid, step, min_base),
+        )["intent"]
+        marked = (view["decision"]["dust"], view["decision"]["consumable"])
+        check("R7", marked == (bid is not None,) * 2, f"with the bid {bid}: {marked}")
+
+    def run(intent: dict[str, Any] = known) -> Any:
+        with locked(layer.conn, layer.paper, "broker"):
+            return call(layer.conn, CONSUME, layer.paper, intent["intent_id"], LATENCY)
+
+    nothing_changes(layer, "R7", "a decision without a bid", lambda: run(blind), "no_consumible")
+    spot_metadata(layer, symbol, step, min_base, min_funds)
+    nothing_changes(layer, "R7", "dust without a book", run, "sin_libro")
+    books(layer, (symbol, True, 50))
+    books(layer, (symbol, False, 50))
+    nothing_changes(layer, "R7", "dust with its last book not valid", run, "sin_libro")
+    alerts = call(
+        layer.conn,
+        "SELECT count(*) FROM ops.events WHERE dedupe_key = %s",
+        f"negociable:{known['intent_id']}",
+    )
+    check("R7", alerts == 0, "an alert of what is not known")
+    books(layer, (symbol, True, 50))
+    view = layer.consume(known)
+    check(
+        "R7",
+        (view["consumption"]["outcome"], view["order"]["class"]) == ("consumida", "polvo"),
+        f"with its book: {view['consumption']}",
+    )
+
+
 def books(layer: Layer, *given: tuple[str, bool, int]) -> None:
     """A batch with these books of Spot, already received and recorded."""
     b = batch_after(layer.conn, layer.now())
@@ -1268,8 +1431,10 @@ def test_the_dust_is_the_one_of_the_simulator(admin: psycopg.Connection) -> None
         )
         if q == 0:
             expected = None
-        got = one(admin, "SELECT trading.is_dust(%s, %s, %s, %s, %s)", q, step, base, funds, bid)[0]
-        check("R7", got is expected, f"{q} by {step}, {base}, {funds} at {bid}: {got}")
+        for price, answer in ((bid, expected), (None, None), (D(0), None)):
+            sql = "SELECT trading.is_dust(%s, %s, %s, %s, %s::numeric)"
+            got = one(admin, sql, q, step, base, funds, price)[0]
+            check("R7", got is answer, f"{q} by {step}, {base}, {funds} at {price}: {got}")
 
 
 # R4: any order of the calls ---------------------------------------------------------------

@@ -454,7 +454,7 @@ def test_an_entry_without_execution_gives_all_back(desk: Desk) -> None:
         return [Liberacion(known, f"{key}:1", reservation, position, D("300.3"), True)]
 
     built = desk.lot(order, "entrada", "propia", acts, events, position)
-    desk.settle(built)
+    desk.settle(built, rule="R5")  # the lot is only the end of the reservation
     end = one(
         desk.conn,
         "SELECT outcome, cause, event_id FROM trading.reservation_ends WHERE reservation_id = %s",
@@ -770,6 +770,37 @@ def test_a_stop_is_crossed_once(desk: Desk) -> None:
         desk, "R7", "a crossing of a closed position", lambda: desk.send(CROSSING, other),
         "posicion_cerrada",
     )  # fmt: skip
+
+
+def test_a_close_let_go_by_the_lot_of_a_stop_does_not_sell(desk: Desk) -> None:
+    """F5E5A-07, with the lot of the stop: the closes are consumed after it."""
+    for quantities, ends, answer in (
+        (("2", "1"), [(2, None, 2), (1, "liberada", 0)], ("sin_efecto", "reserva_terminada")),
+        (("1", "2"), [(1, None, 1), (2, None, 1)], ("consumida", None)),
+    ):
+        symbol = future_symbol()
+        position = desk.position(symbol)
+        closes = [desk.close(position, q, c) for q, c in zip(quantities, "ab", strict=True)]
+        for intent in closes:
+            desk.register(intent)
+            desk.allowed(intent)
+        order = accepted("R7", "a stop", lambda p=position: desk.send(CROSSING, desk.crossing(p)))
+        desk.settle(desk.exit(str(order), position, 1, symbol))
+        check("R7", desk.ends(position) == ends, f"what a stop lets go: {desk.ends(position)}")
+        said = desk.consume(closes[1])["consumption"]
+        check("R7", (said["outcome"], said["cause"]) == answer, f"the second close: {said}")
+        desk.consume(closes[0])
+        left = 2
+        for intent, asked in zip(closes, quantities, strict=True):
+            sold = desk.conn.execute(
+                "SELECT order_id::text, quantity::int FROM trading.sim_orders WHERE intent_id = %s",
+                (intent["intent_id"],),
+            ).fetchall()
+            for own, quantity in sold:
+                check("R7", quantity <= min(left, int(asked)), f"sells {quantity} of {left}")
+                desk.settle(desk.exit(own, position, quantity, symbol))
+                left -= quantity
+        check("R7", desk.last(position)[1:] == ("cerrada", 0), f"{desk.last(position)}")
 
 
 def test_a_liquidation_is_born_with_its_lot(desk: Desk) -> None:
@@ -1347,7 +1378,8 @@ def test_what_a_commit_never_leaves(desk: Desk) -> None:
             desk.conn.execute(ended, (late_reservation,))
             desk.conn.execute(
                 "INSERT INTO trading.consumptions (intent_id, paper_account_id, consumable,"
-                " outcome, consumed_at) VALUES (%s, %s, true, 'consumida', clock_timestamp())",
+                " outcome, consumed_at, latency_us)"
+                " VALUES (%s, %s, true, 'consumida', clock_timestamp(), 0)",
                 (late["intent_id"], desk.paper),
             )
 
@@ -1449,7 +1481,8 @@ def test_the_services_settle_with_their_own_roles(
         )
 
 
-def test_every_table_of_the_settlement_is_insert_only(desk: Desk) -> None:
+def settled_life(desk: Desk) -> None:
+    """A life from its entry to its release, that leaves a row in every table."""
     conn, symbol = desk.conn, future_symbol()
     future_metadata(desk, symbol)
     built, reservation, position = desk.entered(symbol)
@@ -1482,6 +1515,11 @@ def test_every_table_of_the_settlement_is_insert_only(desk: Desk) -> None:
         "pairs": [{"market": "SPOT", "symbol": "BTC-USDT", "identity": "0.001|1"}],
     }
     call(conn, FEES, Jsonb(fees))
+
+
+def test_every_table_of_the_settlement_is_insert_only(desk: Desk) -> None:
+    conn = desk.conn
+    accepted("R7", "a whole life", lambda: settled_life(desk))
     for table in (*BOOKING_TABLES, "trading.fee_observations", "trading.fee_observation_pairs"):
         column = "source" if "fee_" in table else "paper_account_id"
         value: Any = "trade_fees" if "fee_" in table else desk.paper

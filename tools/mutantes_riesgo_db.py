@@ -806,6 +806,14 @@ MUTANTS = (
         "    IF current_setting('transaction_isolation') <> 'read committed' THEN",
         "    IF false THEN",
     ),
+    _one(
+        "K72",
+        "la cuenta sin parámetros que no avisa",
+        "R13",
+        WRITE_HALT,
+        "    IF p_kind = 'parametros' AND p_raised THEN",
+        "    IF false THEN",
+    ),
 )
 
 
@@ -1120,8 +1128,8 @@ LIFE_MUTANTS = (
         "un segundo consumo",
         "R4",
         CONSUME,
-        "    IF EXISTS (SELECT 1 FROM trading.consumptions c",
-        "    IF false AND EXISTS (SELECT 1 FROM trading.consumptions c",
+        "    IF FOUND THEN\n        -- F5E5A-06",
+        "    IF false THEN\n        -- F5E5A-06",
     ),
     _one(
         "L40",
@@ -1320,6 +1328,31 @@ LIFE_MUTANTS = (
         "las tablas de las vidas sin su protección del vaciado",
         "R10",
         drop=LIFE_TRUNCATE_TRIGGERS,
+    ),
+    _one(
+        "L68",
+        "el polvo sin ningún bid (F5E5A-05)",
+        "R7",
+        IS_DUST,
+        " OR p_bid IS NULL OR p_bid <= 0",
+        "",
+    ),
+    _one(
+        "L69",
+        "un consumo repetido con otra latencia (F5E5A-06)",
+        "R4",
+        CONSUME,
+        "        IF v_existing.latency_us <> p_latency_us THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "L70",
+        "un cierre con lo autorizado en lugar de lo pendiente (F5E5A-07)",
+        "R7",
+        CONSUME,
+        "            v_quantity := trading.pending_close(v_close);",
+        "            SELECT c.quantity INTO v_quantity FROM trading.close_reservations c"
+        " WHERE c.close_reservation_id = v_close;",
     ),
 )
 ASIENTO_MUTANTS = (

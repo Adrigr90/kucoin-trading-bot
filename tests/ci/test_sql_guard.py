@@ -194,6 +194,44 @@ def test_an_ordinary_table_is_accepted() -> None:
     assert check_migration_sql(sql, "test.sql") == []
 
 
+RISK_MIGRATION = "migrations/versions/0009_riesgo.sql"
+RESOLVE = "ops.resolve_event(uuid, text)"
+GIVEN = f"ALTER FUNCTION {RESOLVE} OWNER TO kbot_fn_owner;\n"
+OWNER_EXECUTE = f"GRANT EXECUTE ON FUNCTION {RESOLVE} TO kbot_owner;\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        # The EXECUTE of kbot_owner before the change of owner goes to the new owner (F5E5A-01).
+        (
+            f"RESET ROLE;\n{GIVEN}{OWNER_EXECUTE}",
+            f"{OWNER_EXECUTE}RESET ROLE;\n{GIVEN}",
+            "right after its ALTER",
+        ),
+        (
+            f"{GIVEN}{OWNER_EXECUTE}SET ROLE kbot_owner;\n",
+            f"{GIVEN}SET ROLE kbot_owner;\n{OWNER_EXECUTE}",
+            "right after its ALTER",
+        ),
+        # Of another function, or twice.
+        (OWNER_EXECUTE, OWNER_EXECUTE.replace(RESOLVE, "ops.owner_halt(int8, bool, text)"), ""),
+        (OWNER_EXECUTE, OWNER_EXECUTE * 2, "right after its ALTER"),
+        # A private function, or the owner together with a service.
+        (OWNER_EXECUTE, OWNER_EXECUTE.replace("resolve_event(uuid", "claim_events(text"), ""),
+        (OWNER_EXECUTE, OWNER_EXECUTE.replace("kbot_owner", "kbot_owner, kbot_risk"), ""),
+    ],
+)
+def test_the_owner_executes_only_its_procedure(
+    repo_root: Path, old: str, new: str, message: str
+) -> None:
+    text = (repo_root / RISK_MIGRATION).read_text(encoding="utf-8")
+    assert check_migration_sql(text, RISK_MIGRATION) == []
+    assert text.count(old) == 1
+    problems = check_migration_sql(text.replace(old, new), RISK_MIGRATION)
+    assert any(message in str(problem) for problem in problems), problems
+
+
 @pytest.mark.parametrize(
     "module",
     [

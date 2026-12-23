@@ -3073,7 +3073,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
   - los máximos y mínimos móviles de $g(\tau)$, sobre enteros con un denominador común;
   - cada lado del libro se lee hasta el nivel que cubre $X_{ref}$, y cada nivel leído se comprueba igual.
 
-#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [diseño APROBADO en `abf7572`, 23 dic 2026, cuarta versión; código del 23 dic 2026, sin aprobar]
+#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [diseño APROBADO en `abf7572`, 23 dic 2026, cuarta versión; código APROBADO en `f214542`, 23 dic 2026, tras dos revisiones]
 
 **Lo que pasó.** La primera calibración con datos reales (conjunto v1, huella `39b0e6c6…52f`, sin publicar) dejó dentro **un solo instrumento de 40**, ETH-USDT. Las reglas se aplicaron bien. Lo que no era cierto es lo que suponían: que un minuto sin vela es un minuto que no conocemos.
 
@@ -8710,3 +8710,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 23 dic 2026 | **Cuarta revisión de la enmienda F4E4-20 (`abf7572`): APROBADO el diseño.** F4E4-25 queda cerrado. El código, su oráculo, los mutantes y los resultados de la v2 llevan sus propias revisiones. |
 | 23 dic 2026 | **El código de la enmienda F4E4-20** (§6.11.13, «Precisiones del código»), pendiente de su revisión: la propagación de los cierres posibles, los minutos sin vela del grabador, la cinta de Futures con su descarga y su resumen, y las cifras separadas por reglas. Un hallazgo propio: la regla C mira todas las velas del WebSocket de un minuto `discrepante`, también las tardías (F4E4-26). |
 | 23 dic 2026 | **Primera revisión del código de la enmienda F4E4-20 (en `de9f5df`): APROBABLE CON CORRECCIONES.** F4E4-26, conforme. Dos hallazgos BAJO, de validación de entradas, corregidos: F4E4-27, una operación de la cinta sin identificador se admitía; F4E4-28, el tamaño del archivo que guarda el resumen no se comprobaba. Ahora el tamaño y las dos sumas de cada día se comparan con lo que deja la descarga con ese resultado. Ocho mutantes nuevos |
+| 23 dic 2026 | **Segunda revisión del código de la enmienda F4E4-20 (`f214542`): APROBADO.** F4E4-27 y F4E4-28 quedan cerrados, sin hallazgos nuevos. Integrado en `main`. La descarga de la cinta, la extracción nueva, la v2 y su informe llevan su propia revisión. |

@@ -8,6 +8,7 @@ shared by every test: each one appends after the last, with its mark now.
 from __future__ import annotations
 
 import hashlib
+import random
 import threading
 import time
 import uuid
@@ -41,6 +42,7 @@ CONTROL = (
     "feed_holds",
     "feed_rest_checks",
 )
+HOLDS = 240  # random feeds of the hold
 OWNED = (
     "market.feed_interest_set(text,text,text,text,boolean)",
     "market.feed_hold_open(uuid,bigint)",
@@ -781,6 +783,94 @@ def test_a_hold_takes_its_dependencies_at_the_cut_of_its_alta(
             check("A4", hold_open(admin, hold, alta) == old, f"the {what}, retried")
         finally:
             admin.execute("SELECT market.feed_hold_close(%s)", (hold,))
+
+
+def test_a_hold_reads_the_same_as_over_the_whole_retention(
+    admin: psycopg.Connection, feed_partitions: None
+) -> None:
+    """F5-E5b: the last book of each depth and the last proof are looked for by their second,
+    from the cut backwards, and not over the 14 days: in any feed, across a midnight and with
+    several rows of a second, the hold is the one that the whole retention gives."""
+    today = datetime.now(UTC).date()
+    midnight = datetime(today.year, today.month, today.day, tzinfo=UTC) + timedelta(days=5)
+    decided = {"book 5": 0, "book 50": 0, "proof": 0, "mark": 0, "coverage": 0}
+    for case in range(HOLDS):
+        rng = random.Random(case)
+        market = rng.choice(("FUTURES", "SPOT"))
+        symbol = f"R{case}-{market}"
+
+        def moment(rng: random.Random = rng) -> datetime:
+            return midnight + timedelta(
+                seconds=rng.randint(-4, 4), microseconds=rng.choice((0, 1, 250_000, 999_999))
+            )
+
+        rows: list[tuple[str, datetime]] = []
+        books = [
+            (depth, moment(), orden)
+            for depth in (5, 50)
+            if rng.random() < 0.85
+            for orden in range(rng.randint(1, 5))
+        ]
+        marks = [moment() for _ in range(rng.randint(0, 4))] if market == "FUTURES" else []
+        proofs = {second(at): at for at in (moment() for _ in range(rng.randint(1, 5)))}
+        rows += [(f"book {depth}", at) for depth, at, _ in books]
+        rows += [("mark", at) for at in marks] + [("proof", at) for at in proofs.values()]
+        edge = rng.choice(rows)[1]
+        cut = rng.choice((edge, edge - timedelta(microseconds=1), moment()))
+        starts = cut + timedelta(seconds=rng.choice((-3, 0, 5, 5, 5)))
+        alta, hold = 10**12 + case, uuid.uuid4()
+        with admin.transaction(force_rollback=True):
+            admin.execute("SET LOCAL session_replication_role = replica")  # no batch, no triggers
+            for depth, at, orden in books:
+                admin.execute(
+                    "INSERT INTO market.feed_books (segundo, recibido, batch_id, market, symbol,"
+                    " depth, valid, reason, orden)"
+                    " VALUES (%s, %s, 0, %s, %s, %s, false, 'prueba', %s)",
+                    (second(at), at, market, symbol, depth, orden),
+                )
+            for orden, at in enumerate(marks):
+                admin.execute(
+                    "INSERT INTO market.feed_marks (recibido, batch_id, symbol, kucoin_time,"
+                    " value, orden) VALUES (%s, 0, %s, %s, '1', %s)",
+                    (at, symbol, str(int(at.timestamp())), orden),
+                )
+            for at in proofs.values():
+                admin.execute(
+                    "INSERT INTO market.feed_proofs (segundo, recibido, batch_id, market)"
+                    " VALUES (%s, %s, 0, %s)",
+                    (second(at), at, market),
+                )
+            admin.execute(
+                "INSERT INTO market.feed_interest (interest_id, market, symbol, reason, owner,"
+                " kind, recorded_at) VALUES (%s, %s, %s, 'senal', 'prueba', 'alta', %s)",
+                (alta, market, symbol, cut),
+            )
+            admin.execute(
+                "INSERT INTO market.feed_coverage (batch_id, market, symbol, kind, interest_id,"
+                " desde, l50) VALUES (0, %s, %s, 'abierta', %s, %s, false)",
+                (market, symbol, alta, starts),
+            )
+            whole = admin.execute(
+                "SELECT (SELECT max(b.recibido) FROM market.feed_books b WHERE b.market = %(m)s"
+                "   AND b.symbol = %(s)s AND b.depth = 5 AND b.recibido <= %(cut)s),"
+                " (SELECT max(b.recibido) FROM market.feed_books b WHERE b.market = %(m)s"
+                "   AND b.symbol = %(s)s AND b.depth = 50 AND b.recibido <= %(cut)s),"
+                " (SELECT max(p.recibido) FROM market.feed_proofs p WHERE p.market = %(m)s"
+                "   AND p.recibido <= %(cut)s),"
+                " (SELECT max(k.recibido) FROM market.feed_marks k WHERE k.symbol = %(s)s"
+                "   AND k.recibido <= %(cut)s)",
+                {"m": market, "s": symbol, "cut": cut},
+            ).fetchone()
+            assert whole is not None
+            what = f"the hold of {case}"
+            found = accepted("A4", what, lambda h=hold, a=alta: hold_open(admin, h, a))
+        needs = dict(zip(("book 5", "book 50", "proof", "mark"), whole, strict=True))
+        needs["coverage"] = starts
+        oldest = min(at for at in needs.values() if at is not None)
+        check("A4", found == oldest, f"{what}: {found}, and the feed gives {needs}")
+        for name, at in needs.items():
+            decided[name] += at == oldest
+    check("A4", min(decided.values()) >= 10, f"every dependency decides some hold: {decided}")
 
 
 def test_two_closes_at_once_leave_one(

@@ -31,7 +31,7 @@ from kbot.ledger.reconcile import Resultado, reconciliar
 CONFLICT = "conflicto_idempotencia"
 
 # One row per event of the paper account, in the order of application.
-GROUPS_SQL = """
+_GROUP = """
 SELECT jsonb_build_object(
     'event_id', e.event_id,
     'kind', e.kind,
@@ -86,10 +86,16 @@ SELECT jsonb_build_object(
         WHERE j.event_id = e.event_id
     )
 )
-FROM ledger.events e
-WHERE e.paper_account_id = %s
-ORDER BY (SELECT min(j.entry_seq) FROM ledger.journal j WHERE j.event_id = e.event_id)
 """
+_ORDER = "(SELECT min(j.entry_seq) FROM ledger.journal j WHERE j.event_id = e.event_id)"
+GROUPS_SQL = f"{_GROUP}FROM ledger.events e WHERE e.paper_account_id = %s ORDER BY {_ORDER}"
+# The ones after an entry already read, with the last entry of each one. An event without
+# entries, which cannot be, would come last and not agree.
+_LAST = "(SELECT max(j.entry_seq) FROM ledger.journal j WHERE j.event_id = e.event_id)"
+NEW_GROUPS_SQL = (
+    f"{_GROUP}, {_LAST} FROM ledger.events e WHERE e.paper_account_id = %s"
+    f" AND coalesce({_ORDER} > %s, true) ORDER BY {_ORDER}"
+)
 
 
 class ConflictoIdempotencia(Exception):
@@ -270,6 +276,7 @@ __all__ = [
     "CAPITAL_SQL",
     "CONFLICT",
     "GROUPS_SQL",
+    "NEW_GROUPS_SQL",
     "ConflictoIdempotencia",
     "as_stored",
     "payload",

@@ -55,6 +55,7 @@ def en_cuenta[T](
             with conn.transaction():
                 conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                 conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
+                conn.execute("SET LOCAL TimeZone = 'UTC'")
                 row = conn.execute("SELECT trading.lock_account(%s, %s)", (cuenta, clase))
                 (at,) = row.fetchone() or (None,)
                 if at is None:

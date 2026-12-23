@@ -12,6 +12,7 @@ import pytest
 
 from kbot.capa import foto
 from kbot.capa.foto import Foto, Proceso
+from kbot.capa.libro import Seguidor
 from kbot.capa.parametros import Conjunto
 from kbot.capa.vidas import Vidas, leer
 from kbot.risk.quantize import Trace
@@ -392,3 +393,60 @@ def test_an_invariant_that_is_broken_is_seen_when_reading(desk: Desk) -> None:
             same(what, (got.rotos, got.snapshot.health.invariants_ok), ((broken,), False))
             raise psycopg.Rollback
     same("nothing is left of it", whole(desk).rotos, ())
+
+
+# The ledger, as it grows ------------------------------------------------------------------
+
+
+def followed(desk: Desk, follower: Seguidor) -> Seguidor:
+    with locked(desk.conn, desk.paper):
+        return follower.al_dia(desk.conn)
+
+
+def test_the_ledger_is_replayed_as_it_grows(desk: Desk) -> None:
+    follower = followed(desk, Seguidor(desk.paper))
+    same("the apertura", (follower.libro, follower.resultado.consistente), (desk.libro.book, True))
+    for symbol in (future_symbol(), spot_symbol()):
+        before = follower.hasta
+        desk.position(symbol)
+        follower = followed(desk, follower)
+        check("R13", follower.hasta > before, f"{symbol}: nothing new was read")
+        same(f"the book with {symbol}", follower.libro, desk.libro.book)
+        same(f"the whole replay with {symbol}", followed(desk, Seguidor(desk.paper)), follower)
+    same("with nothing new", followed(desk, follower), follower)
+
+
+def test_a_ledger_that_does_not_replay(desk: Desk) -> None:
+    """Of what is new, the first event that does not agree stops the replay, and only another
+    process, with its whole replay, trusts the ledger again."""
+    good = followed(desk, Seguidor(desk.paper))
+    desk.position(future_symbol())
+    with desk.conn.transaction(force_rollback=True):
+        desk.conn.execute("SET LOCAL session_replication_role = replica")
+        (last,) = one(
+            desk.conn,
+            "UPDATE ledger.postings p SET amount = p.amount + 1 WHERE p.line = 0"
+            " AND (p.event_id, p.ordinal) = (SELECT j.event_id, j.ordinal FROM ledger.journal j"
+            " JOIN ledger.events e USING (event_id) WHERE e.paper_account_id = %s"
+            " ORDER BY j.entry_seq DESC LIMIT 1) RETURNING p.event_id",
+            desk.paper,
+        )
+        bad = good.al_dia(desk.conn)
+        whole = Seguidor(desk.paper).al_dia(desk.conn)
+    for what, found in (("by parts", bad), ("whole", whole)):
+        same(f"the event, {what}", (found.resultado.consistente, found.resultado.event_id),
+             (False, last))  # fmt: skip
+    check("R13", good.hasta < bad.hasta, "the good events before it are not read")
+    same("it stays", followed(desk, bad), bad)
+    check("R13", followed(desk, good).resultado.consistente, "the ledger does not reconcile")
+
+
+def test_the_capital_is_the_one_of_the_apertura(desk: Desk) -> None:
+    with desk.conn.transaction(force_rollback=True):
+        desk.conn.execute("SET LOCAL session_replication_role = replica")
+        desk.conn.execute(
+            "UPDATE trading.paper_accounts SET capital = capital + 1 WHERE paper_account_id = %s",
+            (desk.paper,),
+        )
+        found = Seguidor(desk.paper).al_dia(desk.conn)
+    check("R13", not found.resultado.consistente, "another capital reconciles")

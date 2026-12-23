@@ -7,11 +7,19 @@ as it comes, checks its form and reads nothing else. A snapshot that breaks its 
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    ValidationError,
+    model_validator,
+)
 
 from kbot.risk.quantize import significant_scale
 
@@ -50,6 +58,26 @@ def _non_negative(value: Decimal) -> Decimal:
     return value
 
 
+def _binary(value: object) -> object:
+    """A float, or the exact text of its binary value, which is how the snapshot is recorded."""
+    if not isinstance(value, str):
+        return value
+    try:
+        exact = Decimal(value)
+        found = float(exact)
+    except ArithmeticError as error:
+        raise ValueError("must be a number") from error
+    if not math.isfinite(found) or Decimal.from_float(found) != exact:
+        raise ValueError("must be the exact value of a float")
+    return found
+
+
+def _finite_float(value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError("must be finite")
+    return value
+
+
 def _not_empty(text: str) -> str:
     if not text.strip():
         raise ValueError("must not be empty")
@@ -66,6 +94,7 @@ Amount = Annotated[Decimal, AfterValidator(_scale18)]
 Positive = Annotated[Decimal, AfterValidator(_positive)]
 NonNegative = Annotated[Decimal, AfterValidator(_non_negative)]
 Exact = Annotated[Decimal, AfterValidator(_finite)]
+Binary = Annotated[float, BeforeValidator(_binary), AfterValidator(_finite_float)]
 Instant = Annotated[datetime, AfterValidator(_utc)]
 Direction = Literal[1, -1]
 
@@ -172,7 +201,9 @@ class FuturesMetadata(_Frozen):
 
 
 class Atr(_Frozen):
-    value: float
+    BINARY_FIELDS: ClassVar[frozenset[str]] = frozenset({"value"})
+
+    value: Binary  # an indicator of F3, in floating point
     observed_at: Instant
 
 

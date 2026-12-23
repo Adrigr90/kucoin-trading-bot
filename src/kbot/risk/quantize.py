@@ -118,10 +118,15 @@ def to_record(value: object, name: str = "") -> object:
     if isinstance(value, TraceRounding):
         return value.to_json()
     if isinstance(value, BaseModel):
-        # a model may name fields that are exact sources of any scale (``EXACT_FIELDS``)
+        # a model may name fields that are exact sources of any scale (``EXACT_FIELDS``), or
+        # indicators in floating point (``BINARY_FIELDS``), which go as the exact text of their
+        # binary value; any other float is refused
         exact_fields = getattr(type(value), "EXACT_FIELDS", frozenset())
+        binary_fields = getattr(type(value), "BINARY_FIELDS", frozenset())
         return {
-            name: to_record(getattr(value, name), f"{name}_exact" if name in exact_fields else name)
+            name: exact_text(Decimal.from_float(getattr(value, name)))
+            if name in binary_fields
+            else to_record(getattr(value, name), f"{name}_exact" if name in exact_fields else name)
             for name in type(value).model_fields
         }
     if dataclasses.is_dataclass(value) and not isinstance(value, type):

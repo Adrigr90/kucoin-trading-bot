@@ -1,0 +1,639 @@
+"""The cycle of the risk against the base (02 §7.5.4, §7.5.6 and §7.5.9, F5-E5b): the F4 decides
+over what is read, and the base records it. Rules R1, R2, R3 and R13 of §7.5.13."""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import json
+import uuid
+from datetime import datetime, timedelta
+from decimal import Decimal as D
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from kbot.capa import foto as fotos
+from kbot.capa.parametros import Conjunto
+from kbot.capa.riesgo import (
+    Decidida,
+    Evaluada,
+    Memoria,
+    Servicio,
+    SinEvaluar,
+    canonico,
+    decidir_intencion,
+    efectivo,
+    evaluar_cuenta,
+    huella,
+)
+from kbot.core.clock import to_rfc3339
+from kbot.core.decimal import accounting
+from kbot.core.jcs import canonicalize
+from kbot.ledger.events import Event, Fee, Liberacion, MargenFutures
+from kbot.risk.params import RiskParameters, SideValues
+from kbot.risk.snapshot import Snapshot, SnapshotError
+from tests.db.test_alimento import Connect, after, batch_after, just_before, second
+from tests.db.test_alimento import feed_partitions as feed_partitions
+from tests.db.test_asiento_db import TIERS, Desk, future_symbol
+from tests.db.test_intenciones_db import LONG
+from tests.db.test_ledger import book as new_book
+from tests.db.test_mercado_db import Feed, millis
+from tests.db.test_resultados import accepted, call, check
+from tests.db.test_riesgo_db import act, locked, one
+from tests.unit.capa.test_captura import CONTRACT, capture
+from tests.unit.capa.test_parametros import COMMIT, Carpeta, sha
+from tests.unit.ledger.escenarios import Libro
+from tests.unit.risk.support import LIMITS, params
+
+pytestmark = pytest.mark.db
+
+HORA, MINUTO = timedelta(hours=1), timedelta(minutes=1)
+EIGHT = 8 * HORA
+
+
+def same(rule: str, what: str, found: Any, expected: Any) -> None:
+    check(rule, found == expected, f"{what}: {found!r}, and not {expected!r}")
+
+
+def calibrated(symbol: str, version: str, **changes: Any) -> RiskParameters:
+    """A set whose only instrument is ``symbol``, with the deadlines of a slow machine and, as
+    a calibrated one, with all its decimals."""
+    return params(
+        **{
+            "version": version,
+            "k_atr": D("0.480000000000000001"),
+            "b_d": {symbol: SideValues(long=D("0.001"), short=D("0.001"))},
+            "g_1m": {symbol: D("0.002")},
+            "t_max_seconds": {"tendencia": {"v": 86_400}},
+            "tau_fresh_seconds": 3_600,
+            "tau_max_seconds": 86_400,
+            "tau_indet_seconds": 172_800,
+            "tau_exec_seconds": 3_600,
+            "w_rho_seconds": 86_400,
+        }
+        | changes
+    )
+
+
+def deep_book(feed: Feed, bid: str = "99.9", ask: str = "100") -> tuple[datetime, int]:
+    """A book of 50 deep levels, with a trade and a mark at its ask: when it was received, and
+    its sequence."""
+    b = batch_after(feed.conn, feed.now())
+    t = just_before(b)
+    feed.sequence += 1
+    bids, asks = (
+        [[str(D(best) + sign * n * D("0.1")), "100000"] for n in range(50)]
+        for best, sign in ((bid, -1), (ask, 1))
+    )
+    said = (feed.sequence, t, Jsonb(bids), Jsonb(asks), None)
+    b.books = [(second(t), t, "FUTURES", feed.symbol, 50, True, *said)]
+    nanos = str(millis(t) * 1_000_000)
+    b.trades = [(t, "FUTURES", feed.symbol, nanos, str(feed.sequence), ask, "1", "buy")]
+    b.marks = [(t, feed.symbol, str(millis(t)), ask)]
+    feed.send(b)
+    return t, feed.sequence
+
+
+def market(feed: Feed) -> None:
+    """The whole market of the contract at 100: its rules, a deep book, its last trade and mark,
+    the candles of an hour and two days of funding."""
+    plaza, conn, now = feed.plaza, feed.conn, feed.now()
+    conn.execute("SELECT market.prepare_partitions()")
+    largest = {"maxBaseOrderSize": "1000000", "maxMarketOrderSize": 1_000_000}
+    plaza.metadata(now, now, raw=Jsonb(largest))
+    plaza.tiers(now, now, "0.004", "0.005", "0.006")
+    plaza.fees(now, now, "0.0006")
+    plaza.candles(now.replace(second=0, microsecond=0) - MINUTO, now, count=60)
+    following = now.replace(hour=now.hour // 8 * 8, minute=0, second=0, microsecond=0) + EIGHT
+    past = [following - n * EIGHT for n in range(6, 0, -1)]
+    plaza.announced(past[0] - HORA, now, past[0], "0.0001")
+    for at in past:
+        plaza.settled(at, now, "0.0001")
+    plaza.announced(now, now, following, "0.0001")
+    deep_book(feed)
+
+
+class Mesa(Desk):
+    """An account whose risk is the real cycle, with its configuration and its process, over the
+    connection of svc-risk; the broker is the one of ``Desk``."""
+
+    def __init__(self, admin: psycopg.Connection, service: psycopg.Connection, root: Path) -> None:
+        self.conn, self.service, self.root = admin, service, root
+        self.libro = Libro(f"ciclo-{uuid.uuid4().hex}")
+        self.paper = new_book(admin, self.libro, 1)
+        self.requests: dict[str, dict[str, Any]] = {}
+        self.ttl, self.latency = LONG, 20_000
+        self.sequence = itertools.count(100)
+        self.results: dict[str | None, str] = {}
+        self.feed = Feed(admin, l50=True)
+        self.symbol = self.feed.symbol
+        market(self.feed)
+        self.approved = root / "aprobados.json"
+        self.approvals: list[dict[str, Any]] = []
+        self.version = f"v-{uuid.uuid4().hex[:8]}"
+        self.set = self.propose(self.version)
+        self.memoria = Memoria.nueva(self.paper)
+        self.run = str(uuid.uuid4())
+        with locked(admin, self.paper, "broker") as at:
+            call(admin, "SELECT trading.advance_watermark(%s, %s)", self.paper, at)
+
+    def propose(self, version: str, approved: bool = True, **changes: Any) -> Conjunto:
+        """A set of this instrument in the configuration; the approvals keep the earlier ones."""
+        folder = self.root / version
+        folder.mkdir()
+        files = Carpeta(folder)
+        files.params = calibrated(self.symbol, version, **changes)
+        files.files = capture(contracts=[CONTRACT | {"symbol": self.symbol}])
+        for name, body in files.files.items():
+            (files.capture / name).write_bytes(body)
+        files.set.write_bytes(canonicalize(files.params.model_dump()))
+        files.write_record()
+        self.approvals.append(
+            {
+                "version": version,
+                "huella": files.params.fingerprint(),
+                "huella_registro": sha(files.record.read_bytes()),
+                "dictamen": COMMIT,
+            }
+        )
+        self.approve(self.approvals)
+        return files.propose()
+
+    def approve(self, entries: list[dict[str, Any]]) -> None:
+        self.approved.write_text(json.dumps({"aprobados": entries}), encoding="utf-8")
+
+    def servicio(self, **changes: Any) -> Servicio:
+        found = Servicio(
+            cuenta=self.paper,
+            run_id=self.run,
+            limites=LIMITS,
+            aprobados=self.approved,
+            propuesta=self.set,
+            propuesta_invalida=None,
+            auditoria=True,
+            arranque=True,
+            latido_watchdog=self.now(),
+        )
+        return dataclasses.replace(found, **changes)
+
+    def evaluate(self, rule: str = "R1", **changes: Any) -> Any:
+        result, self.memoria = accepted(
+            rule,
+            "an evaluation",
+            lambda: evaluar_cuenta(self.service, self.servicio(**changes), self.memoria),
+        )
+        return result
+
+    def evaluated(self, rule: str = "R1", **changes: Any) -> Evaluada:
+        found = self.evaluate(rule, **changes)
+        check(rule, isinstance(found, Evaluada), f"nothing was evaluated: {found}")
+        assert isinstance(found, Evaluada)
+        return found
+
+    def decide(self, intent: dict[str, Any], rule: str = "R3", **changes: Any) -> Decidida:
+        key = intent["intent_id"]
+        given = (intent["kind"], key, self.requests[key]["request_sha256"])
+        result, self.memoria = accepted(
+            rule,
+            "a decision",
+            lambda: decidir_intencion(self.service, self.servicio(**changes), self.memoria, *given),
+        )
+        assert isinstance(result, Decidida)
+        return result
+
+    def signal(self, window: float = LONG, **changes: Any) -> dict[str, Any]:
+        """An entry of the family of the set, registered."""
+        given = {
+            "family": "tendencia",
+            "strategy_version": "v",
+            "created_at": to_rfc3339(self.now()),
+        }
+        entry = self.entry(self.symbol, **(given | changes))
+        accepted("R3", "an entry", lambda: self.register(entry, window))
+        return entry
+
+    def synced(self) -> Any:
+        """The library of the broker, with the book of the layer: both are the one of the base."""
+        self.libro.book = self.memoria.seguidor.al_dia(self.conn).libro
+        return self.libro.book
+
+    def opens(self, entry: dict[str, Any]) -> tuple[str, int]:
+        """The broker consumes an authorized entry and books its lot, whole and at 100."""
+        view = self.consume(entry)
+        held = view["reservation"]
+        position, quantity = held["position_id"], int(D(held["quantity"]))
+        self.results[position] = one(
+            self.conn,
+            "SELECT result_id::text FROM trading.sim_results WHERE paper_account_id = %s"
+            " AND position_id = %s",
+            self.paper,
+            position,
+        )[0]
+        order, acts = self.order(entry["intent_id"], "entrada")
+        book, p = deep_book(self.feed), D(100)
+        self.synced()
+        notional = quantity * D("0.001") * p
+        paid = notional * D("0.0006")
+        left = D(held["cash_reserved"]) - notional - paid
+
+        def events(known: datetime, key: str) -> list[Event]:
+            fee = Fee(paid, "USDT", D("0.0006"), "prueba", known)
+            return [
+                MargenFutures(known, f"{key}:1", held["reservation_id"], position, self.symbol, 1,
+                              D("0.001"), quantity, p, notional, False, fee),
+                Liberacion(known, f"{key}:2", held["reservation_id"], position, left, True),
+            ]  # fmt: skip
+
+        built = self.lot(
+            order, "entrada", "propia", max(acts, book[0]), events, position, book=book,
+            start=self.target(position, "110"), risk_tiers=TIERS,
+        )  # fmt: skip
+        self.settle(built)
+        return position, quantity
+
+    def asks(self, intent: dict[str, Any]) -> dict[str, Any]:
+        """A management intent with its canonical instant, registered."""
+        given = intent | {"created_at": to_rfc3339(self.now())}
+        accepted("R3", given["kind"], lambda: self.register(given))
+        return given
+
+    def restart(self) -> None:
+        """Another process: it keeps nothing of the one before."""
+        self.memoria, self.run = Memoria.nueva(self.paper), str(uuid.uuid4())
+
+    def count(self) -> int:
+        return int(
+            call(
+                self.conn,
+                "SELECT count(*) FROM trading.risk_evaluations WHERE paper_account_id = %s",
+                self.paper,
+            )
+        )
+
+    def in_force(self) -> bytes:
+        """The body of the last set of the account."""
+        text: str = call(
+            self.conn,
+            "SELECT body FROM trading.parameter_sets WHERE paper_account_id = %s"
+            " ORDER BY seq DESC LIMIT 1",
+            self.paper,
+        )
+        return text.encode()
+
+    def halts(self) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT DISTINCT ON (kind) kind, raised FROM ops.halt_flags WHERE paper_account_id = %s"
+            " ORDER BY kind, seq DESC",
+            (self.paper,),
+        ).fetchall()
+        return [kind for kind, raised in rows if raised]
+
+    def stored(self) -> tuple[Any, ...]:
+        """The last evaluation of the account and the state it left."""
+        row = self.conn.execute(
+            "SELECT e.evaluation_id::text, e.kind, e.record, e.record_sha256, e.snapshot_sha256,"
+            " s.state, s.state_sha256, s.origin"
+            " FROM trading.risk_evaluations e"
+            " JOIN trading.risk_states s ON s.paper_account_id = e.paper_account_id"
+            " WHERE e.paper_account_id = %s ORDER BY e.seq DESC, s.seq DESC LIMIT 1",
+            (self.paper,),
+        ).fetchone()
+        assert row is not None
+        return row
+
+    def alerts(self) -> list[Any]:
+        """The payloads of the alerts of the layer, in their order."""
+        rows = self.conn.execute(
+            "SELECT payload FROM ops.events WHERE paper_account_id = %s"
+            " AND dedupe_key LIKE 'efecto:%%:alerta:capa:motivos:%%' ORDER BY seq",
+            (self.paper,),
+        ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+
+def lives(found: Evaluada) -> tuple[Any, Any]:
+    """The positions and the reservations of the snapshot of an evaluation."""
+    assert isinstance(found.foto, Snapshot)
+    return found.foto.futures_positions, found.foto.reservations
+
+
+@pytest.fixture
+def mesa(admin: psycopg.Connection, connect: Connect, tmp_path: Path) -> Any:
+    with connect("kbot_risk") as service:
+        yield Mesa(admin, service, tmp_path)
+
+
+def test_a_life_from_a_new_account(mesa: Mesa) -> None:
+    first = mesa.evaluated()
+    same("R1", "the set it adopts", first.adoptado, mesa.version)
+    evaluation_id, kind, record, record_sha256, snapshot_sha256, state, state_sha256, origin = (
+        mesa.stored()
+    )
+    same("R1", "what is stored", (evaluation_id, kind, origin),
+         (first.evaluation_id, "evaluar", "cuenta_nueva"))  # fmt: skip
+    same(
+        "R1", "its state", (state, state_sha256), (canonico(first.evaluacion.state), huella(state))
+    )
+    same("R1", "its record", (json.loads(record)["evaluacion"], record_sha256),
+         (json.loads(canonico(first.evaluacion)), huella(record)))  # fmt: skip
+    same("R1", "its snapshot", snapshot_sha256, huella(canonico(first.foto)))
+
+    entry = mesa.signal()
+    before = mesa.count()
+    same("R3", "without its coverage", mesa.decide(entry).espera, "sin_respuesta")
+    same("R3", "what is recorded while it waits", mesa.count(), before)
+    mesa.cover(entry)
+    decided = mesa.decide(entry)
+    assert decided.resultado is not None and decided.intencion is not None
+    decision, held = decided.resultado.decision, decided.intencion["reservation"]
+    same("R3", "the decision", (decision.result, decided.intencion["state"]),
+         ("aprobada", "decidida"))  # fmt: skip
+    stored = one(mesa.conn, "SELECT record, record_sha256 FROM trading.risk_decisions"
+                 " WHERE intent_id = %s", entry["intent_id"])  # fmt: skip
+    same("R3", "its record", stored, (canonico(decision), huella(canonico(decision))))
+    assert decision.sizing_b2 is not None
+    sized = decision.sizing_b2
+    same("R3", "its cash", D(held["cash_reserved"]), efectivo(sized))
+    assert sized.exposure and sized.entry_price and sized.fee and sized.entry_slippage
+    with accounting():
+        exact = sized.exposure * sized.entry_price * (1 + sized.fee + sized.entry_slippage.value)
+        check("R3", 0 < D(held["cash_reserved"]) - exact < D("1e-18"), "its cash, not rounded up")
+    before = mesa.count()
+    again = mesa.decide(entry)
+    same("R2", "a second pass", (again.resultado, again.intencion), (None, decided.intencion))
+    same("R2", "what a second pass records", mesa.count(), before)
+
+    waiting = mesa.evaluated()
+    same("R13", "the reservation", [(r.reservation_id, r.cash_reserved) for r in lives(waiting)[1]],
+         [(held["reservation_id"], D(held["cash_reserved"]))])  # fmt: skip
+    position, quantity = mesa.opens(entry)
+    same("R3", "its quantity", D(quantity), decision.quantity)
+    opened, reserved = lives(mesa.evaluated())
+    same("R13", "the position", [(p.position_id, p.contracts) for p in opened],
+         [(position, quantity)])  # fmt: skip
+    same("R13", "its reservation, ended", reserved, ())
+
+    tighter = mesa.asks(mesa.tighten(position, "97"))
+    moved = mesa.decide(tighter)
+    assert moved.resultado is not None
+    same("R3", "a stop move", moved.resultado.decision.result, "aprobada")
+    mesa.consume(tighter)
+    same("R13", "its new stop", [p.stop for p in lives(mesa.evaluated())[0]], [D(97)])
+
+    way_out = mesa.asks(mesa.close(position, str(quantity)))
+    closed = mesa.decide(way_out)
+    assert closed.resultado is not None and closed.intencion is not None
+    same("R3", "the exit", closed.resultado.decision.result, "aprobada")
+    same("R3", "what it closes", closed.intencion["close_reservation"]["pending"], str(quantity))
+    mesa.consume(way_out)
+    order, _ = mesa.order(way_out["intent_id"], "salida")
+    mesa.synced()
+    mesa.settle(mesa.exit(order, position, quantity, mesa.symbol, book=deep_book(mesa.feed)))
+    last = mesa.evaluated()
+    same("R13", "the account, flat again", lives(last), ((), ()))
+    # one more on each unit bought at 100, less the fee of the entry
+    won = quantity * D("0.001") * (1 - 100 * D("0.0006"))
+    assert isinstance(last.foto, Snapshot)
+    same("R13", "its cash", last.foto.account.cash_free, 10_000 + won)
+    assert last.evaluacion.measures is not None
+    same("R1", "the result of the day", last.evaluacion.measures.pnl, won)
+
+    # a process that starts again replays the whole ledger and goes on from the same state
+    kept = mesa.memoria.seguidor
+    mesa.restart()
+    after_it = mesa.evaluated()
+    same("R1", "the state after a restart",
+         mesa.memoria.seguidor, kept)  # fmt: skip
+    loose = {"run_id", "version"}
+    same("R1", "what the F4 keeps", after_it.evaluacion.state.model_dump(exclude=loose),
+         last.evaluacion.state.model_dump(exclude=loose))  # fmt: skip
+
+
+def test_the_layer_refuses_before_the_f4(mesa: Mesa) -> None:
+    mesa.evaluated()
+    late = mesa.signal(window=0.05)
+    never = mesa.signal()
+    mesa.cover(never, kind="imposible")
+    before = mesa.count()
+    for intent, reason in ((late, "sin_cobertura"), (never, "cobertura_imposible")):
+        found = mesa.decide(intent)
+        assert found.intencion is not None
+        same("R3", reason, (found.intencion["state"], found.intencion["refusal"]["reason"]),
+             ("rechazada_capa", reason))  # fmt: skip
+        same("R2", f"{reason}, again", mesa.decide(intent).intencion, found.intencion)
+    covered = mesa.signal(window=1)
+    mesa.cover(covered)
+    after(mesa.now() + timedelta(seconds=1))
+    found = mesa.decide(covered)
+    assert found.intencion is not None
+    same("R3", "too late", found.intencion["refusal"]["reason"], "admision_vencida")
+    same("R3", "what the F4 was asked", mesa.count(), before)
+    unknown = mesa.entry(mesa.symbol) | {"intent_id": f"entrada:{uuid.uuid4()}"}
+    mesa.requests[unknown["intent_id"]] = {"request_sha256": "0" * 64}
+    same("R3", "one nobody registered", mesa.decide(unknown), Decidida(None))
+
+
+def test_a_request_that_is_not_canonical_is_rejected_for_its_form(mesa: Mesa) -> None:
+    mesa.evaluated()
+    entry = mesa.signal(created_at="2026-12-22T00:00:00Z")
+    mesa.cover(entry)
+    found = mesa.decide(entry)
+    assert found.resultado is not None and found.intencion is not None
+    decision = found.resultado.decision
+    check("R3", decision.result == "rechazada" and decision.reason.startswith("intencion_invalida"),
+          f"a request with other bytes: {decision.reason}")  # fmt: skip
+    same("R3", "its reservation", found.intencion["reservation"], None)
+
+
+def test_a_snapshot_without_form(mesa: Mesa, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise SnapshotError("una vida rota")
+
+    whole = fotos.leer
+    monkeypatch.setattr(fotos, "leer", broken)
+    found = mesa.evaluate()
+    same(
+        "R1",
+        "a new account waits",
+        found,
+        SinEvaluar("sin_conjunto", "foto_invalida: una vida rota"),
+    )
+    same("R1", "and stays new", (mesa.count(), call(
+        mesa.conn, "SELECT trading.account_is_new(%s)", mesa.paper)), (0, True))  # fmt: skip
+    monkeypatch.setattr(fotos, "leer", whole)
+    mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+    mesa.decide(entry)
+    position, quantity = mesa.opens(entry)
+    way_out = mesa.asks(mesa.close(position, str(quantity)))
+    tighter = mesa.asks(mesa.tighten(position, "97"))
+
+    monkeypatch.setattr(fotos, "leer", broken)
+    blind = mesa.evaluated()
+    check("R1", "foto_invalida" in blind.evaluacion.account_blocks,
+          f"what blocks the account: {blind.evaluacion.account_blocks}")  # fmt: skip
+    before = mesa.count()
+    for intent in (way_out, tighter):
+        waits = mesa.decide(intent)
+        same(
+            "R3",
+            f"{intent['kind']} waits",
+            (waits.espera, waits.resultado),
+            ("foto_invalida", None),
+        )
+    same("R3", "what is recorded of them", mesa.count(), before)
+    monkeypatch.setattr(fotos, "leer", whole)
+    for intent in (tighter, way_out):
+        decided = mesa.decide(intent)
+        assert decided.resultado is not None
+        same("R3", f"{intent['kind']} later", decided.resultado.decision.result, "aprobada")
+
+
+def test_an_entry_over_a_snapshot_without_form(mesa: Mesa, monkeypatch: pytest.MonkeyPatch) -> None:
+    mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise SnapshotError("una vida rota")
+
+    monkeypatch.setattr(fotos, "leer", broken)
+    found = mesa.decide(entry)
+    assert found.resultado is not None and found.intencion is not None
+    decision = found.resultado.decision
+    same("R3", "the entry", (decision.result, found.intencion["state"]), ("rechazada", "decidida"))
+    check("R3", "foto_invalida" in (*decision.blocks, decision.reason), f"why: {decision}")
+
+
+def test_a_set_that_does_not_cover_a_life_waits(mesa: Mesa) -> None:
+    mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+    mesa.decide(entry)
+    position, quantity = mesa.opens(entry)
+    first, other = mesa.set, future_symbol()
+    mesa.set = mesa.propose("sin-ella", b_d={}, g_1m={other: D("0.002")})
+    found = mesa.evaluated()
+    same("R13", "the set in force", (found.adoptado, mesa.in_force()), (None, first.cuerpo))
+    check("R13", len(found.sin_cubrir) > 0, "nothing says what is not covered")
+    (said,) = mesa.alerts()
+    same("R13", "its alert", (said["gravedad"], said["motivos"]["propuesta"]), (
+        "aviso", {"version": "sin-ella", "sin_cubrir": list(found.sin_cubrir)}
+    ))  # fmt: skip
+    mesa.evaluated()
+    same("R13", "the alerts of the same reasons", len(mesa.alerts()), 1)
+
+    way_out = mesa.asks(mesa.close(position, str(quantity)))
+    same("R13", "a decision looks at no proposal", mesa.decide(way_out).espera, None)
+    same("R13", "nor does it change the alerts", len(mesa.alerts()), 1)
+    mesa.consume(way_out)
+    order, _ = mesa.order(way_out["intent_id"], "salida")
+    mesa.synced()
+    mesa.settle(mesa.exit(order, position, quantity, mesa.symbol, book=deep_book(mesa.feed)))
+    found = mesa.evaluated()
+    same(
+        "R13", "without the life", (found.adoptado, mesa.in_force()), ("sin-ella", mesa.set.cuerpo)
+    )
+    same(
+        "R13", "the reasons go away", [a["motivos"]["propuesta"] for a in mesa.alerts()][1:], [None]
+    )
+    mesa.restart()
+    same("R13", "after a restart", mesa.evaluated().adoptado, None)
+
+
+def test_a_set_that_cannot_be_recovered(mesa: Mesa) -> None:
+    same("R13", "without any set", mesa.evaluate(propuesta=None),
+         SinEvaluar("sin_conjunto", "no se propone ninguno"))  # fmt: skip
+    same("R13", "with an invalid one", mesa.evaluate(propuesta=None, propuesta_invalida="rota"),
+         SinEvaluar("sin_conjunto", "rota"))  # fmt: skip
+    mesa.evaluated()
+    mesa.evaluated()  # which reads the set back from the base
+    entry = mesa.signal()
+    mesa.cover(entry)
+    mesa.approve([])
+    same("R13", "the process that has it goes on", mesa.evaluated().adoptado, None)
+    mesa.restart()
+    before = mesa.count()
+    for _ in range(2):
+        found = mesa.evaluate()
+        assert isinstance(found, SinEvaluar)
+        same("R13", "a new process", found.motivo, "conjunto_irrecuperable")
+        same("R13", "a decision", mesa.decide(entry).espera, "conjunto_irrecuperable")
+        same("R13", "its halt", mesa.halts(), ["parametros"])
+    same("R13", "what is recorded", mesa.count(), before)
+    raised = call(mesa.conn, "SELECT count(*) FROM ops.events WHERE paper_account_id = %s"
+                  " AND dedupe_key LIKE 'parada:%%'", mesa.paper)  # fmt: skip
+    same("R13", "its alert", raised, 1)
+    mesa.approve(mesa.approvals)
+    decided = mesa.decide(entry)
+    assert decided.resultado is not None
+    same("R13", "once it is back", (decided.resultado.decision.result, mesa.halts()),
+         ("aprobada", []))  # fmt: skip
+
+
+def test_an_action_of_the_owner(mesa: Mesa) -> None:
+    mesa.evaluated()
+    audit = f"a-{uuid.uuid4().hex}"
+    act(mesa.conn, mesa.paper, audit_id=audit, kind="reiniciar_pico")
+    found = mesa.evaluated()
+    same("R1", "its action", [(a.audit_id, a.kind) for a in found.evaluacion.actions],
+         [(audit, "reiniciar_pico")])  # fmt: skip
+    stored = one(mesa.conn, "SELECT applied, reason FROM trading.owner_action_results"
+                 " WHERE audit_id = %s", audit)  # fmt: skip
+    (action,) = found.evaluacion.actions
+    same("R1", "its result", stored, (action.applied, action.reason))
+    same("R1", "only once", mesa.evaluated().evaluacion.actions, ())
+
+
+def test_a_saved_state_that_is_not_whole(mesa: Mesa) -> None:
+    """A text that is not the one of its hash is a lost state (§6.10.2)."""
+    mesa.evaluated()
+    with mesa.conn.transaction():
+        mesa.conn.execute("SET LOCAL session_replication_role = replica")
+        mesa.conn.execute(
+            "UPDATE trading.risk_states SET state = replace(state, '\"10000\"', '\"10001\"')"
+            " WHERE paper_account_id = %s",
+            (mesa.paper,),
+        )
+    found = mesa.evaluated()
+    check("R1", found.evaluacion.state.unreliable, "a state with other bytes is trusted")
+    same("R1", "its origin", mesa.stored()[-1], "estado_perdido")
+
+
+def test_the_limits_of_the_code_are_the_ones_of_the_base(mesa: Mesa) -> None:
+    mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+    other = LIMITS.model_copy(update={"max_risk_per_trade_pct": D("0.25")})
+    found = mesa.decide(entry, limites=other)
+    assert found.resultado is not None
+    decision = found.resultado.decision
+    same("R13", "an entry with other limits", decision.result, "rechazada")
+    check("R13", "limites_alterados" in decision.blocks, f"its blocks: {decision.blocks}")
+
+
+@pytest.mark.parametrize(
+    ("said", "block"),
+    [
+        ({"arranque": False}, "no_reconciliado"),
+        ({"auditoria": False}, "parada_general"),
+        ({"latido_watchdog": None}, "sin_watchdog"),
+    ],
+)
+def test_what_the_process_has_not_proved_blocks_an_entry(
+    mesa: Mesa, said: dict[str, Any], block: str
+) -> None:
+    mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+    found = mesa.decide(entry, **said)
+    assert found.resultado is not None
+    decision = found.resultado.decision
+    same(
+        "R13", f"an entry with {said}", (decision.result, decision.blocks), ("rechazada", (block,))
+    )

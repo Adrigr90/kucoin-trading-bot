@@ -6,6 +6,7 @@ import json
 from datetime import timedelta
 
 import pytest
+from pydantic import ValidationError
 
 from kbot.core.decimal import accounting, to_canonical
 from kbot.core.jcs import canonicalize
@@ -19,12 +20,15 @@ from kbot.risk.quantize import (
     exact_text,
     from_float_up,
     quantize,
+    to_record,
 )
 from kbot.risk.snapshot import (
     Account,
+    Atr,
     Book,
     BookLevel,
     Reservation,
+    Snapshot,
     SnapshotError,
     build_snapshot,
 )
@@ -174,6 +178,31 @@ def test_partial_entry_is_reservation_then_position_never_both() -> None:
     )
     assert reserved.reservations and not reserved.spot_positions
     assert filled.spot_positions and not filled.reservations
+
+
+def test_an_atr_is_recorded_as_the_exact_text_of_its_binary_value() -> None:
+    """The only number of the snapshot in floating point: its record has no float, and gives the
+    same value back."""
+    snap = snapshot((futures_instrument(atr=0.1),))
+    text = canonicalize(to_record(snap)).decode()
+    exact = "0.1000000000000000055511151231257827021181583404541015625"
+    assert f'"value":"{exact}"' in text
+    assert Snapshot.model_validate_json(text) == snap
+
+
+@pytest.mark.parametrize("value", [*("0.1", "abc", "", "nan", "Infinity", "1e400"), None])
+def test_an_atr_that_is_not_the_exact_value_of_a_float_is_refused(value: object) -> None:
+    given = {"value": value, "observed_at": AT}
+    assert Atr.model_validate(given | {"value": "0.5"}).value == 0.5
+    with pytest.raises(ValidationError, match="value"):
+        Atr.model_validate(given)
+    with pytest.raises(ValidationError, match="value"):
+        Atr.model_validate(given | {"value": float("nan")})
+
+
+def test_a_float_that_no_model_names_is_not_recorded() -> None:
+    with pytest.raises(TypeError, match="float"):
+        to_record({"x": 0.5})
 
 
 def test_futures_snapshot_with_two_families_reservations_and_a_triggered_stop() -> None:

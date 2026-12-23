@@ -16,6 +16,7 @@ from kbot.capa.parametros import Conjunto
 from kbot.capa.vidas import Vidas, leer
 from kbot.risk.quantize import Trace
 from kbot.risk.snapshot import RiskTier, RiskTierTable
+from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
     CROSSING,
     Connect,

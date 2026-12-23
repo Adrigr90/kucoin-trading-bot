@@ -22,6 +22,7 @@ from kbot.capa.mercado import EPOCA, HORA, MINUTO, VIGENCIA_COMISION, Mercado, l
 from kbot.market.store import write_instruments
 from kbot.risk.snapshot import FuturesMetadata, Instrument, SnapshotError, SpotMetadata
 from tests.db.test_alimento import Batch, after, batch_after, interest, just_before, second, write
+from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import future_symbol, spot_symbol
 from tests.db.test_resultados import call, check
 from tests.db.test_riesgo_db import sha
@@ -34,6 +35,7 @@ SECOND = timedelta(seconds=1)
 LATE = AT + timedelta(milliseconds=1)  # recorded just after the instant
 WEEK = timedelta(days=7)
 MILLI = timedelta(milliseconds=1)
+LETTERS = str.maketrans("0123456789", "ghijklmnop")  # a source is only of letters
 
 
 def same(what: str, found: Any, expected: Any) -> None:
@@ -119,7 +121,7 @@ class Plaza:
 
     def fees(self, received: datetime, recorded: datetime, identity: str | None) -> None:
         """An observation of the fees; without ``identity``, one that lacks this pair."""
-        source, body = f"prueba-{uuid.uuid4().hex}", "{}"
+        source, body = f"prueba_{uuid.uuid4().hex.translate(LETTERS)}", "{}"
         self.conn.execute(
             "INSERT INTO trading.fee_observations (source, received_at, body, body_sha256,"
             " recorded_at) VALUES (%s, %s, %s, %s, %s)",

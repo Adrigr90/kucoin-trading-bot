@@ -145,10 +145,12 @@ class Desk(Layer):
             quantity = book.balance(accounts.spot_qty(str(asset), position))
             cost = book.balance(accounts.spot_cost(str(asset), position))
             return {"quantity": str(quantity), "cost": str(cost)}
+        notional = str(memory.notional) if memory else "0"
         return {
             "contracts": memory.contracts if memory else 0,
             "margin": str(book.balance(accounts.margin(position))),
-            "entry_notional": str(memory.notional) if memory else "0",
+            "entry_notional": notional,
+            "opening_value": notional,
         }
 
     def lot(
@@ -519,6 +521,51 @@ def test_the_state_of_spot_is_the_one_of_the_ledger(desk: Desk) -> None:
     for path, value in (("state.quantity", "2"), ("state.cost", "1")):
         deny(desk, changed(built[0], path, value), f"{path} changed", "estado")
     desk.settle(built)
+
+
+def test_the_notional_of_a_state_is_the_one_of_its_events(desk: Desk) -> None:
+    """It is no account of the ledger. An entry of two fills, a close of one contract, whose third
+    of the notional is not exact, and the close of the rest."""
+    symbol = future_symbol()
+    entry, reservation, position = desk.consumed(symbol)
+    order, acts = desk.order(entry["intent_id"], "entrada")
+    book, half, fills = desk.quote(symbol), D("0.5"), ((2, D(100)), (1, D("100.1")))
+
+    def events(known: datetime, key: str) -> list[Event]:
+        bought: list[Event] = [
+            MargenFutures(known, f"{key}:{n}", reservation, position, symbol, 1, half, size, price,
+                          size * price * half, False)
+            for n, (size, price) in enumerate(fills, 1)
+        ]  # fmt: skip
+        return [*bought, Liberacion(known, f"{key}:3", reservation, position, D("150.25"), True)]
+
+    def refuses(built: tuple[dict[str, Any], Book], *others: str | None) -> None:
+        state = built[0]["state"]
+        wrong = [state | {"entry_notional": n, "opening_value": n} for n in others]
+        for value in (*wrong, *(state | {"opening_value": other} for other in ("7", None))):
+            deny(desk, changed(built[0], "state", value), f"a state {value}", "estado")
+
+    built = desk.lot(
+        order, "entrada", "propia", max(acts, book[0]), events, position, book=book,
+        start=desk.target(position, "110"), risk_tiers="[]",
+    )  # fmt: skip
+    check("R7", D(built[0]["state"]["entry_notional"]) == D("150.05"), "that of the library")
+    refuses(built, "150.05000000000000001", "300.1", "0", None)
+    desk.settle(built)
+    built = desk.exit(desk.closing(position, "1"), position, 1, symbol)
+    left = built[0]["state"]["entry_notional"]
+    check("R7", left == "100.033333333333333333", f"the notional of the library: {left}")
+    refuses(built, "100.03333333333333332", "150.05", "0", None)
+    desk.settle(built)
+    built = desk.exit(desk.closing(position, "2", "invalidacion"), position, 2, symbol)
+    refuses(built, "1", "-0.000000000000000001", None)
+    desk.settle(built)
+    kept = desk.conn.execute(
+        "SELECT entry_notional, opening_value FROM trading.position_states"
+        " WHERE position_id = %s ORDER BY seq",
+        (position,),
+    ).fetchall()
+    check("R7", kept == [(n, n) for n in (D("150.05"), D(left), D(0))], f"the states: {kept}")
 
 
 def test_a_lot_is_booked_once(desk: Desk) -> None:

@@ -306,6 +306,8 @@ RISK_BOOKING_TABLES = (
     "trading.lot_events",
     "trading.stop_crossings",
     "trading.funding_bookings",
+    "trading.components",
+    "trading.component_events",
     "trading.stop_watermarks",
     "trading.life_releases",
     "trading.bridge_evaluations",
@@ -335,6 +337,7 @@ FUNDING_INSTANTS = (
 SETTLE_LOT = "trading.settle_lot(bigint,jsonb)"
 RECORD_CROSSING = "trading.record_crossing(bigint,jsonb)"
 BOOK_FUNDING = "trading.book_funding(bigint,jsonb)"
+SETTLE_COMPONENT = "trading.settle_component(bigint,jsonb)"
 RELEASE_LIFE = "trading.release_life(bigint,uuid)"
 RECORD_BRIDGE = "trading.record_bridge(bigint,jsonb)"
 CHECK_POSITION_STOP = "trading.check_position_stop()"
@@ -379,12 +382,14 @@ RISK_OWNED = (
     # part 3: the settlement, the bridge and the fees
     "trading.position_balance(bigint,text,text)",
     "trading.compete(timestamp with time zone,timestamp with time zone,bigint)",
-    "trading.in_order(bigint,text,timestamp with time zone,timestamp with time zone,bigint)",
+    "trading.is_branch(timestamp with time zone[],text[],bigint)",
+    "trading.in_order(bigint,text,timestamp with time zone,uuid)",
     FUNDING_INSTANTS,
     "trading.book_in_force(text,text,bigint,timestamp with time zone,bigint,"
     "timestamp with time zone,bigint)",
-    "trading.check_known(timestamp with time zone,timestamp with time zone,"
+    "trading.check_known(timestamp with time zone,uuid,timestamp with time zone,"
     "timestamp with time zone,bigint,timestamp with time zone)",
+    "trading.names_components(bigint,text,text)",
     "trading.add_to_result(bigint,text,text[],jsonb)",
     "trading.advance_watermark(bigint,timestamp with time zone)",
     "trading.settle_closes(bigint,text,uuid,text,text,numeric,numeric,timestamp with time zone)",
@@ -392,9 +397,15 @@ RISK_OWNED = (
     RECORD_CROSSING,
     "trading.start_life(bigint,timestamp with time zone,text,timestamp with time zone,"
     "boolean,jsonb)",
+    "trading.request_hash(jsonb)",
     "trading.lot_view(uuid,text)",
+    "trading.write_lot(bigint,timestamp with time zone,uuid,jsonb)",
     SETTLE_LOT,
+    "trading.funding_view(bigint,text,timestamp with time zone)",
+    "trading.write_funding(bigint,timestamp with time zone,uuid,jsonb)",
     BOOK_FUNDING,
+    "trading.component_view(uuid)",
+    SETTLE_COMPONENT,
     RELEASE_LIFE,
     RECORD_BRIDGE,
     "trading.record_fees(jsonb)",
@@ -444,6 +455,7 @@ BROKER_EXECUTABLE = frozenset(
         SETTLE_LOT,
         RECORD_CROSSING,
         BOOK_FUNDING,
+        SETTLE_COMPONENT,
         RELEASE_LIFE,
     }
 )

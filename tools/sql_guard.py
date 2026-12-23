@@ -142,6 +142,13 @@ INDEXES: Mapping[str, Indexes] = {FEED_MIGRATION: FEED_INDEXES, RISK_MIGRATION: 
 # F5-E3b (02 §7.3.4): the rows of a batch enter before the row of their batch, in the same
 # transaction, so their foreign key to it is checked at the commit.
 DEFERRED_REFERENCE = ("market", "feed_batches")
+# F5-E5a (02 §7.5.7): what a component is made of enters before its lots and its fundings, and
+# the commit refuses it if one of them is missing.
+DEFERRED_KEYS: Mapping[tuple[str, str], frozenset[tuple[str, str]]] = {
+    ("trading", "component_events"): frozenset(
+        {("trading", "lots"), ("trading", "funding_bookings")}
+    ),
+}
 # Functions a CHECK may call, each with a constant first argument from its set: enough to
 # align a timestamp to the UTC minute, and all immutable.
 CHECK_CALLS: Mapping[tuple[str, ...], frozenset[str]] = {
@@ -664,6 +671,13 @@ def _create_table(stmt: pg.CreateStmt) -> list[str]:
             problems += _column(element, (relation.schemaname, relation.relname))
         elif isinstance(element, pg.Constraint):
             problems += _constraint(element)
+            if element.deferrable and not (
+                element.contype == ConstrType.CONSTR_FOREIGN
+                and element.initdeferred
+                and (element.pktable.schemaname, element.pktable.relname)
+                in DEFERRED_KEYS.get((relation.schemaname, relation.relname), frozenset())
+            ):
+                problems.append(f"{element.contype.name}: deferred only in DEFERRED_KEYS")
         else:
             problems.append(f"table element not allowed: {type(element).__name__}")
     return problems

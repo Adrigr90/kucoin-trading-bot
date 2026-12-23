@@ -1,6 +1,7 @@
 """The rules of the settlement that depend on the market (02 §7.5.7 and §7.5.15; F5-E5a, part 3),
-in the PostgreSQL of the CI: the book in force, when an execution is released, the funding that
-it may not leave behind and the components of events whose order is not known.
+in the PostgreSQL of the CI: the book in force, when an execution is released and the funding
+that it may not leave behind. The events whose order is not known are in
+``tests/db/test_componentes_db.py``.
 
 Three functions of the base repeat rules that live elsewhere: the book in force, of the
 simulator; what competes, of its order of events; and the funding expected of a contract, of the
@@ -30,6 +31,8 @@ from kbot.sim.orden import Suceso, orden_directo
 from tests.db.test_alimento import after, batch_after, just_before, last_batch, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
+    COMPONENT,
+    DELTA,
     FUNDING,
     SECOND,
     SETTLE,
@@ -37,7 +40,6 @@ from tests.db.test_asiento_db import (
     D,
     Desk,
     Settled,
-    changed,
     deny,
     future_metadata,
     future_symbol,
@@ -54,7 +56,6 @@ pytestmark = pytest.mark.db
 
 MINUTE = timedelta(minutes=1)
 TINY = timedelta(microseconds=1)
-DELTA = 10_000_000  # the δ, in microseconds: 20 s apart, two events compete in any minute
 
 
 def minute(t: datetime) -> datetime:
@@ -614,13 +615,15 @@ def test_a_lot_waits_for_the_funding_due(
     order = desk.closing(position, str(quantity))
     book = desk.quote(symbol)
 
-    def lot(**parts: Any) -> dict[str, Any]:
-        return desk.exit(order, position, quantity, symbol, book=book, **parts)[0]
+    def lot(latest: datetime | None) -> tuple[dict[str, Any], Any]:
+        return desk.exit(order, position, quantity, symbol, book=book, latest=latest)
 
-    deny(desk, lot(), "a lot with a funding due", "funding_pendiente")
-    # minutes apart, their order is known: no branch may turn it
-    named = {"delta_us": DELTA, "latest_at": moment(desk.now()), "funding_after": moment(due.at)}
-    deny(desk, lot(branch=named), "a lot that goes before what it follows", "funding_pendiente")
+    deny(desk, lot(None)[0], "a lot with a funding due", "funding_pendiente")
+    # minutes apart, their order is known: no component may turn it
+    skipped = ("funding", "funding_sin_efecto", (due.at, due.at))
+    turned = desk.component(position, book[0], ("lot", "lote", lot), skipped)[0]
+    what = "a lot that goes before what it follows"
+    untouched(desk, "R7", what, lambda: desk.send(COMPONENT, turned), "rama")
     rate_at, mark_at = rate_at or due.write_rate(), mark_at or due.write_mark()
     paid = None if rate == "0" else "0.03012"  # of the 3 contracts of T_k
     data, left = due.request(position, paid, rate_at, mark_at)
@@ -635,131 +638,6 @@ def test_a_lot_waits_for_the_funding_due(
     check("R7", (again, rows(desk)) == (view, before), "a repeated funding writes")
     again = accepted("R7", "the same lot", lambda: desk.send(SETTLE, built[0]))
     check("R7", (again, rows(desk)) == (booked, before), "a repeated lot writes")
-
-
-# the components ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("quantity", [1, 3])
-def test_a_lot_goes_before_the_funding_of_its_component(desk: Desk, quantity: int) -> None:
-    # nothing says which came first, and the branch chosen puts the execution before T_k
-    # (§7.2.6): the funding, after it, is of the contracts that it leaves
-    symbol, position = aged(desk)
-    order = desk.closing(position, str(quantity), "a")
-    book = desk.quote(symbol)
-    due = Settled(desk, symbol, at=second(book[0]) - 3 * SECOND)
-    rate_at, mark_at = due.write_rate(), due.write_mark()
-    latest = max(rate_at, mark_at)
-    branch = {"delta_us": DELTA, "latest_at": moment(latest), "funding_after": moment(due.at)}
-
-    def lot(branch: dict[str, Any] | None) -> dict[str, Any]:
-        return desk.exit(order, position, quantity, symbol, book=book, branch=branch)[0]
-
-    for what, given, why in (
-        ("without its branch", None, "funding_pendiente"),
-        ("that does not name it", branch | {"funding_after": None}, "funding_pendiente"),
-        ("with another T_k", branch | {"funding_after": moment(due.at - SECOND)}, "funding_pend"),
-        ("without its delta", branch | {"delta_us": None}, "rama"),
-        ("with a negative delta", branch | {"delta_us": -1}, "rama"),
-        ("with a delta of half a minute", branch | {"delta_us": 30_000_000}, "rama"),
-        ("known before its own release", branch | {"latest_at": moment(book[0] - TINY)}, "rama"),
-    ):
-        deny(desk, lot(given), f"a lot {what}", why)
-    soon = changed(lot(branch), "chronology.known_at", moment(book[0] + C))
-    deny(desk, soon, "a lot known before the rest of its component", "cronologia")
-    whole = desk.libro.book
-    desk.settle(desk.exit(order, position, quantity, symbol, book=book, branch=branch))
-
-    def fund(paid: str, latest: datetime | None) -> tuple[dict[str, Any], Any]:
-        return due.request(position, paid, rate_at, mark_at, latest)
-
-    def refuse(what: str, data: dict[str, Any], why: str) -> None:
-        untouched(desk, "R7", what, lambda: desk.send(FUNDING, data), why)
-
-    if quantity == 3:
-        # on a closed position it has no effect: nobody books it
-        desk.libro.book = whole
-        refuse("the funding of what it closed", fund("0.03012", latest)[0], "posicion_cerrada")
-        return
-    rest = desk.closing(position, "2", "b")
-    then = desk.exit(rest, position, 2, symbol)
-    deny(desk, then[0], "another lot, with the funding still due", "funding_pendiente")
-    refuse("the funding without its branch", fund("0.02008", None)[0], "orden_del_funding")
-    refuse("with another branch", fund("0.02008", latest + C)[0], "orden_del_funding")
-    refuse("of the contracts of before", fund("0.03012", latest)[0], "importe")
-    data, left = fund("0.02008", latest)
-    view = accepted("R7", "the funding after the lot", lambda: desk.send(FUNDING, data))
-    desk.libro.book = left
-    check("R7", desk.last(position) == (3, "abierta", 2), f"{desk.last(position)}")
-    before = rows(desk)
-    again = accepted("R7", "the same funding", lambda: desk.send(FUNDING, data))
-    check("R7", (again, rows(desk)) == (view, before), "a repeated funding writes")
-    at = datetime.fromisoformat(then[0]["chronology"]["book_received_at"])
-    of_it = (at, then[0]["chronology"]["book_sequence"])
-    desk.settle(desk.exit(rest, position, 2, symbol, book=of_it))
-    check("R7", desk.last(position)[1:] == ("cerrada", 0), f"{desk.last(position)}")
-
-
-def test_a_lot_goes_after_the_funding_of_its_component(desk: Desk) -> None:
-    # the other branch: the funding first, although the execution has an earlier instant
-    symbol, position = aged(desk)
-    due = Settled(desk, symbol, at=minute(desk.now()) - 2 * MINUTE)
-    rate_at, mark_at = due.write_rate(), due.write_mark()
-    own = max(rate_at, mark_at)
-    latest = own + C  # the rest of the component is known later
-    soon = due.request(position, "0.03012", rate_at, mark_at, own - TINY)[0]
-    untouched(
-        desk, "R7", "a branch known before its funding", lambda: desk.send(FUNDING, soon), "rama"
-    )
-    data, left = due.request(position, "0.03012", rate_at, mark_at, latest)
-    early = changed(data, "known_at", moment(own + C))
-    untouched(
-        desk, "R7", "one known by itself alone", lambda: desk.send(FUNDING, early), "cronologia"
-    )
-    accepted("R7", "the funding of a component", lambda: desk.send(FUNDING, data))
-    desk.libro.book = left
-    branch = {"delta_us": DELTA, "latest_at": moment(latest)}
-    near, far = due.at - 5 * SECOND, due.at - 90 * SECOND
-
-    def lot(at: datetime, branch: dict[str, Any] | None) -> tuple[dict[str, Any], Any]:
-        return desk.hit(position, economic=at, released=at, branch=branch)
-
-    for what, at, given in (
-        ("without a branch", near, None),
-        ("of another branch", near, branch | {"latest_at": moment(latest + C)}),
-        ("whose order is known", far, branch),
-    ):
-        deny(desk, lot(at, given)[0], f"an earlier lot {what}", "before what is booked")
-    nothing = lot(near, branch | {"funding_after": moment(due.at)})[0]
-    deny(desk, nothing, "a lot that leaves a funding already booked", "funding_pendiente")
-    desk.settle(lot(near, branch))
-    check("R7", desk.last(position) == (3, "cerrada", 0), f"{desk.last(position)}")
-
-
-def test_two_lots_of_a_component(desk: Desk) -> None:
-    symbol, position = aged(desk)
-    order, other_order = desk.closing(position, "1", "a"), desk.closing(position, "1", "b")
-    first = desk.quote(symbol)
-    latest = first[0] + SECOND
-    branch = {"delta_us": DELTA, "latest_at": moment(latest)}
-    desk.settle(desk.exit(order, position, 1, symbol, book=first, branch=branch))
-    # at one instant none goes before the other
-    alike = desk.exit(other_order, position, 1, symbol, book=first)[0]
-    accepted("R7", "another lot at the same instant", lambda: tried(desk, alike))
-    before = first[0] - SECOND
-
-    def rest(known: datetime, key: str) -> list[Event]:
-        return desk.sold(position, 2, "110")(known, key)
-
-    def lot(branch: dict[str, Any] | None) -> tuple[dict[str, Any], Any]:
-        target, _ = desk.order(f"objetivo:{position}", "objetivo")
-        return desk.lot(target, "op:5", "limitada", before, rest, position, branch=branch)
-
-    deny(desk, lot(None)[0], "an earlier lot without a branch", "before what is booked")
-    other = branch | {"latest_at": moment(latest + C)}
-    deny(desk, lot(other)[0], "an earlier lot of another branch", "before what is booked")
-    desk.settle(lot(branch))
-    check("R7", desk.last(position) == (3, "cerrada", 0), f"{desk.last(position)}")
 
 
 def test_a_funding_that_a_lot_did_not_know_is_not_booked(desk: Desk) -> None:

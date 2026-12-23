@@ -63,6 +63,7 @@ SECOND = timedelta(seconds=1)
 CONFIRMATION = 1_000  # the c, in microseconds
 C = timedelta(microseconds=CONFIRMATION)
 SILENCE = 20_000_000  # the V, in microseconds
+DELTA = 10_000_000  # the δ, in microseconds: 20 s apart, two events compete in any minute
 # the table of the tiers that a position of Futures keeps
 TIER = {"level": 1, "min_risk_limit": "0", "max_risk_limit": "1000", "maintain_margin": "0.005"}
 TABLE = {"table_id": "t-1", "tiers": [TIER]}
@@ -70,6 +71,7 @@ TIERS = canonical(TABLE)
 SETTLE = "SELECT trading.settle_lot(%s, %s)"
 CROSSING = "SELECT trading.record_crossing(%s, %s)"
 FUNDING = "SELECT trading.book_funding(%s, %s)"
+COMPONENT = "SELECT trading.settle_component(%s, %s)"
 INSTANTS = "SELECT trading.funding_instants(%s, %s, %s)"
 RELEASE = "SELECT trading.release_life(%s, %s)"
 BRIDGE = "SELECT trading.record_bridge(%s, %s)"
@@ -77,6 +79,9 @@ FEES = "SELECT trading.record_fees(%s)"
 WRITTEN = (*BOOKING_TABLES, "trading.reservation_ends", "trading.position_states",
            "trading.position_stops", "trading.sim_orders", "ledger.events")  # fmt: skip
 Events = Callable[[datetime, str], list[Event]]
+# an event of a component: its name, its outcome and what gives its request, from when the
+# last of them is released; or, without effect, its instant and its release
+Step = tuple[str, str, Any]
 
 
 def future_symbol() -> str:
@@ -121,23 +126,37 @@ class Desk(Layer):
         return t, sequence
 
     def announce(
-        self, symbol: str, following: datetime, observed: datetime | None = None, hours: float = 8
+        self,
+        symbol: str,
+        following: datetime,
+        observed: datetime | None = None,
+        step: timedelta = timedelta(hours=8),
     ) -> None:
         """What KuCoin says of the next funding of a contract, and of the time between two."""
         self.conn.execute(
             "INSERT INTO market.funding_rates (market, symbol, kind, funding_time, observed_at,"
             " rate, granularity_ms) VALUES ('FUTURES', %s, 'previsto', %s, %s, 0.0001, %s)",
-            (symbol, following, observed or self.now(), int(hours * 3_600_000)),
+            (symbol, following, observed or self.now(), step // timedelta(milliseconds=1)),
         )
 
     # what it sends
 
+    def components(self, position: str | None) -> list[str]:
+        """The components booked of a position, as its evidence names them."""
+        found = self.conn.execute(
+            'SELECT name FROM trading.components WHERE position_id = %s ORDER BY name COLLATE "C"',
+            (position,),
+        )
+        return [name for (name,) in found]
+
     def evidence(self, position: str | None, **said: Any) -> dict[str, Any]:
+        """The next revision of the evidence, which says of which components the result is."""
         result = self.results[position]
         revision = 1 + call(
             self.conn, "SELECT count(*) FROM trading.sim_evidence WHERE result_id = %s", result
         )
-        text = canonical({"revision": revision, "sin_cota": False} | said)
+        base = {"revision": revision, "sin_cota": False, "componentes": self.components(position)}
+        text = canonical(base | said)
         return {
             "result_id": result,
             "revision": revision,
@@ -183,13 +202,13 @@ class Desk(Layer):
         /,  # ``parts`` may bring the ``order`` that is born with the lot
         released: datetime | None = None,
         book: tuple[datetime, int] | None = None,
-        branch: dict[str, Any] | None = None,
+        latest: datetime | None = None,
         **parts: Any,
     ) -> tuple[dict[str, Any], Book]:
-        """The request of a lot, and the book of the library after it."""
+        """The request of a lot, and the book of the library after it. In a component, it is
+        known when the last of its events is released."""
         released = released or economic
-        latest = datetime.fromisoformat(branch["latest_at"]) if branch else released
-        known = max(economic, released, latest) + C
+        known = max(economic, released, latest or released) + C
         records, left = self.booked(events(known, f"{order}:{trigger}"))
         text = canonical({"orden": order, "disparador": trigger})
         after(known)
@@ -207,12 +226,37 @@ class Desk(Layer):
                 "book_received_at": moment(book[0]) if book else None,
                 "book_sequence": book[1] if book else None,
                 "max_silence_us": SILENCE if book else None,
-                "branch": branch,
             },
             "events": records,
             "state": None if position is None else self.state(position, left),
             "risk_tiers": None,
             "evidence": self.evidence(position),
+        } | parts, left
+
+    def component(
+        self, position: str, latest: datetime, *steps: Step, **parts: Any
+    ) -> tuple[dict[str, Any], Book]:
+        """The request of a component, with its events in the order of the branch, each on the
+        book that the one before leaves; and the book after it."""
+        whole, events = self.libro.book, []
+        for name, outcome, what in steps:
+            event = {"name": name, "outcome": outcome}
+            if callable(what):
+                data, self.libro.book = what(latest)
+                event["request"] = {k: v for k, v in data.items() if k != "evidence"}
+            else:
+                event |= {"economic_at": moment(what[0]), "released_at": moment(what[1])}
+            events.append(event)
+        left, self.libro.book = self.libro.book, whole
+        name = "+".join(sorted(name for name, _, _ in steps))
+        names = sorted({*self.components(position), name})
+        after(latest + C)
+        return {
+            "position_id": position,
+            "delta_us": DELTA,
+            "confirmation_us": CONFIRMATION,
+            "events": events,
+            "evidence": self.evidence(position, componentes=names),
         } | parts, left
 
     def send(
@@ -535,7 +579,6 @@ def test_what_a_lot_of_an_entry_must_say(desk: Desk) -> None:
         ("chronology.book_sequence", 7, "not the one in force"),
         ("chronology.book_received_at", None, "libro: an own"),
         ("chronology.max_silence_us", None, "no proof of life"),
-        ("chronology.branch", {"latest_at": times["economic_at"], "delta_us": 0}, "rama"),
         ("trigger", "libro:7", "reserva_terminada"),
         ("events", [], "eventos: a lot without"),
         ("events", data["events"][:1], "reserva: the lot leaves"),
@@ -993,11 +1036,15 @@ class Settled:
         )
         return at
 
-    def write_mark(self) -> datetime:
+    def write_mark(self, *others: datetime) -> datetime:
+        """Its mark, and in the same batch those of other instants."""
         b = batch_after(self.desk.conn, self.desk.now())
         t = just_before(b)
         after(t)
-        b.marks = [(t, self.symbol, str(int(self.at.timestamp() * 1000)), self.mark)]
+        b.marks = [
+            (t, self.symbol, str(int(at.timestamp() * 1000)), self.mark)
+            for at in (self.at, *others)
+        ]
         write(self.desk.conn, b)
         return t
 
@@ -1027,7 +1074,6 @@ class Settled:
                 "available_at": moment(mark_at),
                 "released_at": moment(mark_at),
             },
-            "branch": {"latest_at": moment(latest)} if latest else None,
             "known_at": moment(known),
             "confirmation_us": CONFIRMATION,
             "event": records[0] if records else None,
@@ -1222,6 +1268,9 @@ def test_a_life_is_released_with_its_result(desk: Desk) -> None:
     evidence(sin_cota=None)
     classified(desk, position)
     deny_it("a life whose evidence does not say its bound", "resultado_pendiente")
+    evidence(componentes=["op:1+op:2"])
+    classified(desk, position)
+    deny_it("a life whose evidence names what is not booked", "resultado_pendiente")
     evidence()
     deny_it("a life with a revision without classification", "resultado_pendiente")
     classified(desk, position, "falla")
@@ -1511,6 +1560,7 @@ def test_each_function_asks_for_the_lock(desk: Desk) -> None:
         (SETTLE, given, "broker"),
         (CROSSING, given, "broker"),
         (FUNDING, given, "broker"),
+        (COMPONENT, given, "broker"),
         (RELEASE, str(uuid.uuid4()), "broker"),
         (BRIDGE, given, "riesgo"),
     ):
@@ -1586,8 +1636,16 @@ def settled_life(desk: Desk) -> None:
         readings=[{"position_id": position, "manifest": text, "manifest_sha256": sha(text)}],
     )  # fmt: skip
     desk.send(BRIDGE, bridge, kind="riesgo")
-    order = desk.closing(position, "1")
-    desk.settle(desk.exit(order, position, 1, symbol))
+    order, book = desk.closing(position, "1"), desk.quote(symbol)
+    latest = book[0] + 100 * C
+    component, desk.libro.book = desk.component(
+        position,
+        latest,
+        ("salida", "lote", lambda known: desk.exit(
+            order, position, 1, symbol, book=book, latest=known)),
+        ("cancelacion", "sin_efecto", (book[0], latest)),
+    )  # fmt: skip
+    desk.send(COMPONENT, component)
     stop = desk.send(CROSSING, desk.crossing(position))
     desk.settle(desk.exit(str(stop), position, 2, symbol))
     classified(desk, position)

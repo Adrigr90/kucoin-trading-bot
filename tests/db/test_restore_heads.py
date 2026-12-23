@@ -460,7 +460,8 @@ def _fingerprint(conn: psycopg.Connection) -> dict[str, Any]:
 
 
 def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
-    """02 §7.5.12: the entries, positions, closes, fundings and effects of an account."""
+    """02 §7.5.12: the entries, positions, closes, fundings, components and effects of an
+    account."""
     desk = asiento.Desk(conn)
     symbol = asiento.future_symbol()
     asiento.future_metadata(desk, symbol)
@@ -481,10 +482,26 @@ def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
     nothing, book = due.request(position, None, due.write_rate(), due.write_mark())
     desk.send(asiento.FUNDING, nothing)
     desk.libro.book = book
+    # the close uses its reservation in two lots, and the first one goes before the T_k that
+    # competes with it, in one component
     order = desk.closing(position, "2")
-    desk.settle(desk.exit(order, position, 1, symbol))
+    due = asiento.Settled(desk, symbol)
+    rate_at, mark_at = due.write_rate(), due.write_mark()
+    quote = desk.quote(symbol)
+    latest = max(rate_at, mark_at, quote[0]) + 100 * asiento.C
+    component, desk.libro.book = desk.component(
+        position,
+        latest,
+        ("salida", "lote", lambda known: desk.exit(
+            order, position, 1, symbol, book=quote, latest=known)),
+        ("funding", "funding", lambda known: due.request(
+            position, "0.02008", rate_at, mark_at, known)),
+        ("cancelacion", "sin_efecto", (quote[0], latest)),
+    )  # fmt: skip
+    desk.send(asiento.COMPONENT, component)
     lot, book = desk.exit(order, position, 1, symbol)
     view = desk.settle((lot | {"watermark": asiento.moment(desk.now())}, book))
+    whole = desk.send(asiento.COMPONENT, component)
     # a position closed as dust, and a life released
     asset = asiento.spot_symbol()
     dusty, dust = asiento.dust_of(desk, asset)
@@ -518,7 +535,7 @@ def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
         paper=desk.paper, position=position, dusty=dusty, done=done, reservation=reservation,
         lot=lot | {"watermark": None}, view=view, funding=funding, paid=paid, bridge=evaluation,
         waiting=waiting["intent_id"], last=last["intent_id"], alive=desk.reservation(alive)[0],
-        expired=expired,
+        expired=expired, component=component, whole=whole,
     )  # fmt: skip
 
 
@@ -553,6 +570,7 @@ def _the_lives_survive(conn: psycopg.Connection) -> None:
     # what is sent again gives what is recorded, and writes nothing
     assert send(asiento.SETTLE, "broker", Jsonb(given["lot"])) == given["view"]
     assert send(asiento.FUNDING, "broker", Jsonb(given["funding"])) == given["paid"]
+    assert send(asiento.COMPONENT, "broker", Jsonb(given["component"])) == given["whole"]
     assert send(asiento.BRIDGE, "riesgo", Jsonb(given["bridge"]))["recorded"] is False
     assert send(asiento.RELEASE, "broker", given["reservation"]) is False
     assert _fingerprint(conn) == given["rows"]

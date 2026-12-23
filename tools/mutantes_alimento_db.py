@@ -495,9 +495,24 @@ def measure(
     return lines
 
 
+def part(number: int, parts: int) -> tuple[Mutant, ...]:
+    """The CI measures the campaign in parts at the same time, each on a database of its own."""
+    return MUTANTS[number - 1 :: parts]
+
+
+def _part(text: str) -> tuple[int, int]:
+    number, parts = (int(piece) for piece in text.split("/"))
+    if not 1 <= number <= parts:
+        raise ValueError(text)
+    return number, parts
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--destino", default="", help="the host of the database of the tests")
+    parser.add_argument(
+        "--parte", type=_part, default=(1, 1), help="i/n: the i-th of n parts of the mutants"
+    )
     args = parser.parse_args(argv)
     if os.environ.get("KBOT_TEST_DB") != "1":
         print("NO SE MIDE  falta KBOT_TEST_DB=1: no es la base de las pruebas")
@@ -507,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"destino: host={args.destino} base={DATABASE}")
     try:
-        lines = measure(args.destino)
+        lines = measure(args.destino, part(*args.parte))
     except (psycopg.Error, RuntimeError) as error:
         print(f"ERROR   {type(error).__name__}: {error}")
         return 2

@@ -41,3 +41,21 @@ def test_without_the_test_context_nothing_is_measured(monkeypatch: pytest.Monkey
     assert tool.main(["--destino", "/var/run/postgresql"]) == 2
     monkeypatch.setenv("KBOT_TEST_DB", "1")
     assert tool.main([]) == 2
+
+
+def test_the_parts_are_the_whole_campaign() -> None:
+    parts = [tool.part(i, 3) for i in (1, 2, 3)]
+    assert sorted(m.number for p in parts for m in p) == sorted(m.number for m in tool.MUTANTS)
+    assert tool.part(1, 1) == tool.MUTANTS
+    for text in ("0/3", "4/3"):
+        with pytest.raises(ValueError):
+            tool._part(text)
+
+
+def test_the_ci_measures_every_part() -> None:
+    [path] = (tool.REPO / ".github" / "workflows").glob("*.yml")
+    given = re.findall(r"mutantes_alimento_db .*--parte (\d)/(\d)", path.read_text("utf-8"))
+    parts = {n for _, n in given}
+    assert len(parts) == 1 and sorted(i for i, _ in given) == [
+        str(i) for i in range(1, int(parts.pop()) + 1)
+    ]

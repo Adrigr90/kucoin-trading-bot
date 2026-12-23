@@ -4769,6 +4769,60 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - La instalación y la ventana de punta a punta (F5-E7).
 - La entrada de las acciones del propietario desde el panel (F7). Hasta entonces, una función solo para `kbot_owner`, con el procedimiento del manual de operación. Con ella se pone y se quita también `pausa_propietario`.
 
+#### 7.5.15 El código de F5-E5a: tres partes y sus precisiones [22 dic 2026, rama `fase-5-e5a`. **Parte 1: código APROBADO en `21e3664`, 23 dic 2026**, tras dos revisiones, con F5E5A-01 a F5E5A-04 cerrados. **Parte 2: código APROBADO en `83ab12d`, 23 dic 2026**, tras dos revisiones, con F5E5A-05 a F5E5A-07 cerrados]
+
+**La migración `0009` se entrega en tres partes, cada una con su revisión.** Las tres escriben en el mismo archivo, que no se instala en el servidor hasta F5-E7, así que ninguna base llega a tener una parte sin las otras:
+1. **el estado:** el bloqueo de la cuenta, las evaluaciones con sus estados y efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes;
+2. **la intención:** intenciones, cobertura, decisiones, reservas, consumo y fines;
+3. **el asiento:** los lotes, el funding, los cruces, la liberación de vidas, el registro del puente, las observaciones de comisiones, los latidos y las lecturas de los servicios.
+
+**Precisiones de la parte 1 al diseño aprobado:**
+- **La cadena de estados lleva su propio número, `seq`** (hallazgo propio al programarla). El diseño encadenaba por `version`, pero la versión de la F4 vuelve a 0 tras un estado perdido y salta con uno restaurado (F4E3-20), así que (cuenta, `version`) se puede repetir y no sirve de clave. `seq` va de uno en uno. La versión se comprueba aparte:
+  - con un estado guardado: la mayor entre la de partida y la restaurada, más 1, y solo si el estado cambia;
+  - con una cuenta nueva o un estado perdido: 0 o 1, o la restaurada más 1.
+- **El origen se guarda con el estado:** `guardado`, `cuenta_nueva` o `estado_perdido`. Tras uno perdido solo se admite un estado no fiable o uno restaurado por el propietario. Un estado guardado con otra huella no sirve de partida.
+- **Dos clases más de bloqueo:** `watchdog`, para poner su parada, y `propietario`, para sus acciones y su pausa.
+- **La clase es del rol que llama, no de lo que pida (F5E5A-02).** `trading.assert_class` la comprueba en `lock_account` y otra vez en cada función de registro, porque `kbot.lock` se puede escribir a mano:
+  - `riesgo`, de `kbot_risk`; `broker`, de `kbot_broker`; `watchdog`, de `kbot_watchdog`; `propietario`, de `kbot_owner`; y `barrido`, de `kbot_risk` o `kbot_broker`, los dos que terminan reservas caducadas;
+  - el rol que llama es el de `SET ROLE` o, sin él, el de la sesión: dentro de una función `SECURITY DEFINER`, `current_user` es siempre su dueño. Con otra clase, el error es `clase_ajena`.
+- **La foto se manda siempre, y la función decide si la guarda** (§7.5.5). «La primera de un proceso o de una hora» se juzga contra la evaluación anterior de la cuenta. La huella se guarda siempre.
+- **Toda evaluación usa el conjunto de parámetros en vigor:** su huella tiene que ser la suya, y la primera evaluación trae el conjunto.
+- **Tablas que el diseño no nombraba:** `ops.event_resolutions`, lo que resuelve el propietario de un evento fallido, y `trading.parameter_captures`, los archivos de la captura de comisiones con su huella.
+- **Funciones solo del propietario,** sin `EXECUTE` para ningún servicio: `trading.record_owner_action`, `ops.owner_halt` y `ops.resolve_event`. **`kbot_owner` tiene `EXECUTE` en esas tres y en `lock_account` (F5E5A-01),** y en ninguna otra función de `kbot_fn_owner`:
+  - ser dueño de las tablas no da ejecución de funciones de otro dueño. La concesión va justo detrás del cambio de dueño de cada función: hecha antes, PostgreSQL se la pasaría al dueño nuevo. La guarda lo exige;
+  - la lista exacta está en `tools/grant_policy.py`, y las comprobaciones de permisos de la base instalada y de la restauración miran también a `kbot_owner`.
+- **Los eventos persistentes:**
+  - la misma `dedupe_key` da el evento que existe solo si coincide todo lo que lo define: tipo, consumidor, carga, cuenta, mercado, símbolo, correlación, origen y si es de riesgo, también cuando alguno es nulo (F5E5A-03). Si algo cambia, `conflicto_idempotencia`;
+  - `resolve_event` toma la fila del evento, como las reclamaciones y los resultados, y solo en `READ COMMITTED`: de dos resoluciones a la vez, una da `true`, y la otra espera y da `false` (F5E5A-04);
+  - el fallo que declara la reclamación va con el octavo intento, que puede tener ya su `reintentable`; por eso la clave de los resultados es (evento, intento, resultado), con un solo final por evento;
+  - el fallo de la alerta de un fallo no da otra alerta;
+  - `claim_events` vuelve a comprobar cada evento después de tomar su fila, porque su consulta pudo leer antes de que se confirmara la última reclamación.
+
+**Las pruebas:** `tests/db/test_riesgo_db.py`, con las reglas R1, R2, R6, R8, R9 y R10, y de R13 solo el conjunto en vigor y las paradas. La copia de la prueba de restauración lleva dos estados, un conjunto con su captura, una acción, una parada y un evento completado y otro fallido, y la cadena sigue después de restaurarla. **Los mutantes** (`tools/mutantes_riesgo_db.py`): 71. **Lo que ningún mutante mide** es la segunda comprobación de `claim_events`: sin ella solo falla una carrera, y una carrera no falla siempre.
+
+**Precisiones de la parte 2 al diseño aprobado:**
+- **Las tablas de las posiciones, las órdenes, los stops, los lotes y los movimientos de cierre nacen aquí,** porque las decisiones y los consumos las nombran, pero las posiciones y los lotes los escribe la parte 3. Hasta entonces no hay posiciones, así que solo se puede registrar, decidir y consumir una entrada.
+- **`intent_id` es la clave de §7.4.7 tal cual,** y es única en toda la base, no solo en su cuenta. Con otra cuenta da `conflicto_idempotencia`. Basta mientras haya una cuenta; con varias habría que ponerla en la clave.
+- **El mercado no lo dice la solicitud:** sale del símbolo en una entrada, y de la posición en una gestión. Si la gestión trae símbolo, tiene que ser el suyo.
+- **`authorize` recibe la solicitud de una evaluación con la decisión dentro,** así que su huella las cubre juntas, y repetirla devuelve lo registrado. `record_evaluation` rechaza una solicitud con decisión. La función comprueba lo que recibe:
+  - el registro de la decisión es de la intención registrada, y su huella es la suya. Un rechazo puede no llevar intención (la F4 no pudo leerla);
+  - la caducidad es la del instante más `reservation_ttl_seconds` del conjunto en vigor;
+  - el evento `reserva` es de esa reserva, de esa posición y de su importe exacto: $X \cdot P_e \cdot (1 + f_e + s_e)$ del registro (§6.9.8), hacia arriba a 18 decimales, calculado aquí;
+  - el resultado abierto (§7.2.7) es de esa posición y de su mercado.
+- **`alejar_stop` y `ampliacion` se pueden registrar y rechazar,** pero autorizarlos da error (§6.10).
+- **`refuse_intent` solo admite el motivo que toca** según el estado y el límite: `cobertura_imposible`, `sin_cobertura` o `admision_vencida`. Una entrada que no va a tener vida baja su interés en la misma transacción.
+- **La marca de polvo la calcula `authorize`** con los metadatos y el bid de la foto, y solo si el rechazo es `nada_que_cerrar` de Spot. Sin bid en la foto no hay marca. En el consumo, sin un libro válido no se sabe: da error y el consumidor lo intenta después. Las cuentas son productos exactos, sin ninguna división. **Esto vale para las tres formas de ser polvo (F5E5A-05):** también por debajo del paso o del mínimo de cantidad, donde el precio no entra en la cuenta, `is_dust` no contesta sin un bid mayor que 0. El `cierre_polvo` traspasa lo abierto a ese bid (§7.2.5), así que sin él tampoco se puede asentar.
+- **El último bid (§7.5.9) se elige antes de juzgarlo:** el último libro recibido, de la profundidad que promete la cobertura. Si no es válido, no hay bid; nunca se usa uno anterior.
+- **La base construye el evento `liberacion`,** sin que nadie se lo mande. Una prueba lo compara byte a byte con el de `kbot.ledger`.
+- **La $\lambda$ la da quien consume,** en microsegundos enteros, y queda en el consumo, sea cual sea su resultado, y en la orden: es de los tiempos del simulador (D26), no del conjunto de parámetros de la F4. **Es parte de lo que se pide (F5E5A-06):** repetir el consumo con la misma devuelve el primero, con sus instantes; con otra da `conflicto_idempotencia` y no cambia nada. Quien ha cambiado de $\lambda$ no repite un consumo: lee el que hay, que lleva la suya.
+- **El consumo de un cierre con la posición ya cerrada solo escribe `sin_efecto`:** lo pendiente de su reserva lo soltó el lote que cerró la posición (§7.5.7).
+- **Un cierre se consume con lo que le queda pendiente en $\tau_c$, no con lo autorizado (F5E5A-07).** El lote de otra vía puede haber soltado una parte antes del consumo: la orden nace con el resto. Si lo soltó todo, su reserva ya tiene fin aunque la posición siga abierta: el consumo es `sin_efecto`, con la causa `reserva_terminada`, sin orden y sin otro fin.
+- **El orden de la vida (F5E5-09), al consumir un efecto del puente,** lo añade la parte 3, con las tablas del puente.
+
+**Las pruebas de la parte 2:** `tests/db/test_intenciones_db.py`, con las reglas R2, R3, R4, R5, R7, R8 y R10. Las posiciones las inserta la prueba con su compra en el ledger. Incluyen las carreras de dos sesiones entre el consumo, la caducidad y la cancelación, y secuencias al azar contra un modelo del dinero reservado. **Los mutantes:** 70, en tres trabajos de la CI (los de la primera ronda eran 67, no 66).
+
+**La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.
@@ -8642,6 +8696,12 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 22 dic 2026 | **Las estadísticas de las tablas partidas** (E4D-05, §13.1, punto 5): tras un reinicio, el grabador no arrancó porque las tablas partidas nunca se habían analizado. Una tarea diaria (`kbot-estadisticas`) hace el `ANALYZE ONLY` de todas, y `04_verificar.sh` lo vigila |
 | 23 dic 2026 | **Las estadísticas de las tablas partidas: APROBADO en `396c173`** (E4D-05, con E4D-06 resuelto) tras dos revisiones ligeras. Falta instalarlas y comprobar la primera pasada programada |
 | 22 dic 2026 | **F4E4-19** (hallazgo propio, §6.11.12): la calibración se detenía con los contratos inversos de KuCoin (multiplicador −1), que no son del universo. La herramienta lee primero el universo y omite lo demás antes de leer sus campos; un miembro con un multiplicador no positivo o no finito sigue deteniéndola. |
+| 22 dic 2026 | **F5-E5a, parte 1** (§7.5.15): la migración `0009` se entrega en tres partes. La primera lleva el bloqueo de la cuenta, el estado del riesgo con su cadena propia, los efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes. La CI mide los mutantes de PostgreSQL en paralelo |
+| 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 1: APROBABLE CON CORRECCIONES** (F5E5A-01 a F5E5A-04). Corregido (§7.5.15): `kbot_owner` puede ejecutar las funciones de su procedimiento; la clase del bloqueo es del rol que llama; un evento repetido compara todo lo que lo define; y la resolución de un evento toma su fila. 11 mutantes más |
+| 23 dic 2026 | **F5-E5a, parte 1: código APROBADO en `21e3664`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-01 a F5E5A-04 cerrados. Integrada en `main`; no se instala antes de F5-E7. Las partes 2 y 3 llevan cada una su ronda. |
+| 23 dic 2026 | **F5-E5a, parte 2** (§7.5.15): las intenciones, su cobertura, las decisiones, las reservas, el consumo y los fines, en la misma migración `0009`. Con sus precisiones al diseño, sus pruebas en `tests/db/test_intenciones_db.py` y 67 mutantes. Sin instalar. |
+| 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 2: APROBABLE CON CORRECCIONES** (F5E5A-05 a F5E5A-07, las tres de gravedad media). Corregido (§7.5.15): sin bid nada es polvo, tampoco por debajo del paso o del mínimo; la $\lambda$ es parte de la petición de un consumo; y un cierre se consume con lo que le queda pendiente, o sin efecto si su reserva ya terminó. Tres mutantes más. |
+| 23 dic 2026 | **F5-E5a, parte 2: código APROBADO en `83ab12d`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-05 a F5E5A-07 cerrados. Integrada en `main`; no se instala antes de F5-E7. La parte 3 lleva su propia ronda. |
 | 23 dic 2026 | **F4E4-20** (propuesta, §6.11.13): los minutos sin operaciones, las velas discrepantes y el canal de libros en la calibración. La v1 dejó dentro un solo instrumento de 40, y los minutos que faltaban eran minutos sin operaciones. Sin aprobar. |
 | 23 dic 2026 | **La enmienda F4E4-20, segunda versión** (§6.11.13, F4E4-21 y F4E4-22): los minutos sin vela de Futures se comprueban con la cinta pública de operaciones de KuCoin, en vez de suponerse; y la referencia de cada ventana se propaga con sus candidatos y se corta en cada hueco |
 | 23 dic 2026 | **Segunda revisión de la enmienda F4E4-20 (`2c98e45`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-21 queda cerrado, y la regla por longitud de F4E4-22, sustituida. Dos hallazgos nuevos, los dos MEDIO, corregidos en §6.11.13: una racha dudosa se excluye entera, con la interrupción ampliada 60 minutos por cada lado, y ninguna de más de 60 se acredita (F4E4-23); el resumen de la cinta guarda solo un mapa de presencia, y si un día vale se decide en cada calibración con su propio histórico (F4E4-24). El riesgo que queda se acepta expresamente. |

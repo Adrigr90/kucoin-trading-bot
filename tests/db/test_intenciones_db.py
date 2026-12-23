@@ -360,14 +360,15 @@ class Layer:
         at = self.now()
         with self.conn.transaction():
             if spot:
-                bought = self.applied(
-                    CompraSpot(
-                        at, f"compra:{position}", reservation, position, "BTC", D(quantity),
-                        D("100"), None, True,
-                    )
-                )  # fmt: skip
-                call(self.conn, "SELECT ledger.post_event(%s, %s)", self.paper,
-                     Jsonb(payload(bought)))  # fmt: skip
+                asset = intent["symbol"].removesuffix("-USDT")
+                left = self.libro.book.balance(accounts.reserved(reservation)) - 100 * D(quantity)
+                for event in (
+                    CompraSpot(at, f"compra:{position}", reservation, position, asset, D(quantity),
+                               D("100"), None, False),
+                    Liberacion(at, f"resto:{position}", reservation, position, left, True),
+                ):  # fmt: skip
+                    call(self.conn, "SELECT ledger.post_event(%s, %s)", self.paper,
+                         Jsonb(payload(self.applied(event))))  # fmt: skip
             self.conn.execute(
                 "INSERT INTO trading.paper_positions (paper_account_id, position_id,"
                 " reservation_id, market, symbol, family, strategy_version, parameter_seq,"

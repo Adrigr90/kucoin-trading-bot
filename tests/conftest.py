@@ -87,11 +87,16 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
+    lines: list[str] = []
     for category in ("failed", "error"):
         for report in terminalreporter.stats.get(category, []):
             message = _short_message(report)
             title = _escape_property(f"{category}: {report.nodeid}")
             terminalreporter.write_line(f"::error title={title}::{_escape_data(message)}")
+            lines.append(f"{report.nodeid}: {' '.join(message.split())[-160:]}")
+    if len(lines) > 9:  # GitHub keeps ten errors of a step: the whole list goes in one warning
+        text = _escape_data("\n".join(lines))
+        terminalreporter.write_line(f"::warning title={len(lines)} pruebas fallan::{text}")
 
 
 def _short_message(report: pytest.TestReport) -> str:

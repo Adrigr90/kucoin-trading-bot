@@ -976,6 +976,8 @@ def _grant_common(
     for grantee in stmt.grantees or ():
         if grantee.roletype == RoleSpecType.ROLESPEC_PUBLIC:
             problems.append("nothing is granted to PUBLIC")
+        elif _role_name(grantee) == roles.OWNER and stmt.objtype == ObjectType.OBJECT_FUNCTION:
+            continue  # its procedure (02 §7.5.11): the matrix and _ownership_sequence say which
         elif _role_name(grantee) not in LOGIN_ROLES and _role_name(grantee) != roles.FUNCTION_OWNER:
             problems.append(f"grantee not allowed: {_role_name(grantee)}")
     return problems
@@ -1151,6 +1153,25 @@ def _role_switch(stmt: pg.VariableSetStmt) -> list[str]:
     return ["only RESET ROLE and SET ROLE kbot_owner, around ALTER FUNCTION ... OWNER TO"]
 
 
+def _grants_to_owner(stmt: object) -> bool:
+    return (
+        isinstance(stmt, pg.GrantStmt)
+        and bool(stmt.is_grant)
+        and any(_role_name(grantee) == roles.OWNER for grantee in stmt.grantees or ())
+    )
+
+
+def _is_owner_execute(stmt: object, signature: str) -> bool:
+    """GRANT EXECUTE ON FUNCTION <signature> TO kbot_owner, of one function and one role."""
+    return (
+        _grants_to_owner(stmt)
+        and isinstance(stmt, pg.GrantStmt)
+        and stmt.objtype == ObjectType.OBJECT_FUNCTION
+        and len(stmt.grantees) == 1
+        and [_function_signature(o.objname, o.objargs) for o in stmt.objects or ()] == [signature]
+    )
+
+
 def _give_to_function_owner(stmt: pg.AlterOwnerStmt, owned: set[str]) -> list[str]:
     target = stmt.object
     if stmt.objectType != ObjectType.OBJECT_FUNCTION or not isinstance(target, pg.ObjectWithArgs):
@@ -1167,13 +1188,16 @@ def _give_to_function_owner(stmt: pg.AlterOwnerStmt, owned: set[str]) -> list[st
 def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[Violation]:
     """Each function of FUNCTION_OWNED of this migration is created, revoked from PUBLIC and
     then given to kbot_fn_owner exactly once, between RESET ROLE and SET ROLE kbot_owner; the
-    role changes nothing else. Elsewhere the whitelist already rejects both statements."""
+    role changes nothing else. Elsewhere the whitelist already rejects both statements.
+    An EXECUTE for kbot_owner goes right after the ALTER of its function (F5E5A-01): before,
+    the change of owner would give it to the new owner, and kbot_owner would be without it."""
     if not owned:
         return []
     items = [raw.stmt for raw in statements]
     problems: list[Violation] = []
     given: dict[str, int] = {}
     revoked: dict[str, int] = {}
+    owner_grants: set[int] = set()  # the statements that give kbot_owner its EXECUTE
     for number, stmt in enumerate(items, start=1):
         if (
             isinstance(stmt, pg.GrantStmt)
@@ -1190,6 +1214,9 @@ def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[V
             given[signature] = number
             before = items[number - 2] if number >= 2 else None
             after = items[number] if number < len(items) else None
+            if after is not None and _is_owner_execute(after, signature):
+                owner_grants.add(number + 1)
+                after = items[number + 1] if number + 1 < len(items) else None
             if not (_is_role_switch(before, reset=True) and _is_role_switch(after, reset=False)):
                 problems.append(
                     Violation(
@@ -1202,10 +1229,16 @@ def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[V
                 )
         elif isinstance(stmt, pg.VariableSetStmt):
             neighbours = items[max(0, number - 2) : number + 1]
+            if number - 1 in owner_grants:
+                continue
             if not any(isinstance(item, pg.AlterOwnerStmt) for item in neighbours):
                 problems.append(
                     Violation(source, number, "a change of role only around ALTER ... OWNER")
                 )
+        elif _grants_to_owner(stmt) and number not in owner_grants:
+            problems.append(
+                Violation(source, number, "EXECUTE to kbot_owner goes right after its ALTER")
+            )
     for signature in sorted(owned - set(given)):
         problems.append(Violation(source, 0, f"{signature} is not given to kbot_fn_owner"))
     return problems

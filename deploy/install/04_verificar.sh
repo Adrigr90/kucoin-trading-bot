@@ -124,6 +124,8 @@ check "the consumption of the server: a fresh sample, no file too old (E4d)" \
   "$python" -m kbot.ops.consumo --dir /var/log/kbot comprobar
 check "Oracle's memory of the instance, sustained over 7 days at 25 % or more (E4d, B30)" \
   "$python" -m kbot.ops.metricas --dir /var/lib/kbot-metricas comprobar
+check "the statistics of the partitioned tables, less than 48 h old (E4d)" \
+  sudo -u postgres "$python" -m kbot.ops.estadisticas comprobar
 
 if [[ $failures -gt 0 ]]; then
   echo "$failures checks failed" >&2

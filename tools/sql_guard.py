@@ -168,6 +168,12 @@ DEFINER_SETTINGS = {
         "timezone": ("UTC",),
         "lock_timeout": ("5s",),
     },
+    # F5-E5a: the persistent events and the halts (02 §7.5.9 and §7.5.10).
+    "ops": {
+        "search_path": ("ops", "trading", "pg_temp"),
+        "timezone": ("UTC",),
+        "lock_timeout": ("5s",),
+    },
 }
 # The only statements a SECURITY DEFINER function may build, always with format() and its
 # %I and %L: create a day's partition, seal it, count it, detach it and drop it.
@@ -203,11 +209,16 @@ DEFINER_INSERTS = frozenset(
         # F5-E3b (02 §7.3.3 and §7.3.7): the interest and the holds.
         ("market", "feed_interest"),
         ("market", "feed_holds"),
+        # F5-E5a (02 §7.5.3): the layer of the risk.
+        *(tuple(name.split(".", 1)) for name in grant_policy.RISK_TABLES),
     }
 )
 # The advisory locks a SECURITY DEFINER function may take, always of transaction: exclusive,
 # and shared since E4c-4b (the lock of the external copy and the one of the day copies).
 ADVISORY_LOCKS = frozenset({"pg_advisory_xact_lock", "pg_advisory_xact_lock_shared"})
+# F5-E5a (02 §7.5.2): the form of two int4 is of the paper accounts, and only this function
+# takes it.
+ACCOUNT_LOCK_FUNCTION = grant_policy.LOCK_ACCOUNT
 # The bits of CreateTrigStmt (PostgreSQL's TRIGGER_TYPE_*).
 BEFORE, AFTER = 1 << 1, 0
 INSERT, DELETE, UPDATE, TRUNCATE = 1 << 2, 1 << 3, 1 << 4, 1 << 5
@@ -264,6 +275,19 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
     ("trading", "sim_result_events", "sim_result_events_dueno"): TriggerSpec(
         grant_policy.CHECK_RESULT_EVENT, BEFORE, INSERT, row=True
     ),
+    # F5-E5a (02 §7.5.3): the layer of the risk is insert-only.
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_solo_insercion"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, UPDATE | DELETE, row=True
+        )
+        for name in grant_policy.RISK_TABLES
+    },
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_sin_vaciado"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, TRUNCATE, row=False
+        )
+        for name in grant_policy.RISK_TABLES
+    },
     # F5-E3b (02 §7.3.4): the feed is insert-only, and each batch is whole: its rows enter
     # before its row, which counts and bounds them.
     **{
@@ -935,6 +959,8 @@ def _grant_common(
     for grantee in stmt.grantees or ():
         if grantee.roletype == RoleSpecType.ROLESPEC_PUBLIC:
             problems.append("nothing is granted to PUBLIC")
+        elif _role_name(grantee) == roles.OWNER and stmt.objtype == ObjectType.OBJECT_FUNCTION:
+            continue  # its procedure (02 §7.5.11): the matrix and _ownership_sequence say which
         elif _role_name(grantee) not in LOGIN_ROLES and _role_name(grantee) != roles.FUNCTION_OWNER:
             problems.append(f"grantee not allowed: {_role_name(grantee)}")
     return problems
@@ -1110,6 +1136,25 @@ def _role_switch(stmt: pg.VariableSetStmt) -> list[str]:
     return ["only RESET ROLE and SET ROLE kbot_owner, around ALTER FUNCTION ... OWNER TO"]
 
 
+def _grants_to_owner(stmt: object) -> bool:
+    return (
+        isinstance(stmt, pg.GrantStmt)
+        and bool(stmt.is_grant)
+        and any(_role_name(grantee) == roles.OWNER for grantee in stmt.grantees or ())
+    )
+
+
+def _is_owner_execute(stmt: object, signature: str) -> bool:
+    """GRANT EXECUTE ON FUNCTION <signature> TO kbot_owner, of one function and one role."""
+    return (
+        _grants_to_owner(stmt)
+        and isinstance(stmt, pg.GrantStmt)
+        and stmt.objtype == ObjectType.OBJECT_FUNCTION
+        and len(stmt.grantees) == 1
+        and [_function_signature(o.objname, o.objargs) for o in stmt.objects or ()] == [signature]
+    )
+
+
 def _give_to_function_owner(stmt: pg.AlterOwnerStmt, owned: set[str]) -> list[str]:
     target = stmt.object
     if stmt.objectType != ObjectType.OBJECT_FUNCTION or not isinstance(target, pg.ObjectWithArgs):
@@ -1126,13 +1171,16 @@ def _give_to_function_owner(stmt: pg.AlterOwnerStmt, owned: set[str]) -> list[st
 def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[Violation]:
     """Each function of FUNCTION_OWNED of this migration is created, revoked from PUBLIC and
     then given to kbot_fn_owner exactly once, between RESET ROLE and SET ROLE kbot_owner; the
-    role changes nothing else. Elsewhere the whitelist already rejects both statements."""
+    role changes nothing else. Elsewhere the whitelist already rejects both statements.
+    An EXECUTE for kbot_owner goes right after the ALTER of its function (F5E5A-01): before,
+    the change of owner would give it to the new owner, and kbot_owner would be without it."""
     if not owned:
         return []
     items = [raw.stmt for raw in statements]
     problems: list[Violation] = []
     given: dict[str, int] = {}
     revoked: dict[str, int] = {}
+    owner_grants: set[int] = set()  # the statements that give kbot_owner its EXECUTE
     for number, stmt in enumerate(items, start=1):
         if (
             isinstance(stmt, pg.GrantStmt)
@@ -1149,6 +1197,9 @@ def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[V
             given[signature] = number
             before = items[number - 2] if number >= 2 else None
             after = items[number] if number < len(items) else None
+            if after is not None and _is_owner_execute(after, signature):
+                owner_grants.add(number + 1)
+                after = items[number + 1] if number + 1 < len(items) else None
             if not (_is_role_switch(before, reset=True) and _is_role_switch(after, reset=False)):
                 problems.append(
                     Violation(
@@ -1161,10 +1212,16 @@ def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[V
                 )
         elif isinstance(stmt, pg.VariableSetStmt):
             neighbours = items[max(0, number - 2) : number + 1]
+            if number - 1 in owner_grants:
+                continue
             if not any(isinstance(item, pg.AlterOwnerStmt) for item in neighbours):
                 problems.append(
                     Violation(source, number, "a change of role only around ALTER ... OWNER")
                 )
+        elif _grants_to_owner(stmt) and number not in owner_grants:
+            problems.append(
+                Violation(source, number, "EXECUTE to kbot_owner goes right after its ALTER")
+            )
     for signature in sorted(owned - set(given)):
         problems.append(Violation(source, 0, f"{signature} is not given to kbot_fn_owner"))
     return problems
@@ -1244,7 +1301,7 @@ def _create_function(stmt: pg.CreateFunctionStmt, signature: str, statement: str
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest() if source is not None else None
     if digest is None or digest != _approved_bodies().get(signature):
         problems.append(f"{signature}: its body is not the approved one ({APPROVED_BODIES.name})")
-    return problems + [f"{signature}: {message}" for message in _definer_body(statement)]
+    return problems + [f"{signature}: {message}" for message in _definer_body(statement, signature)]
 
 
 @functools.cache
@@ -1256,7 +1313,7 @@ def _approved_bodies() -> dict[str, str]:
     return {entry["signature"]: entry["body_sha256"] for entry in (*entries, *retired)}
 
 
-def _definer_body(statement: str) -> list[str]:
+def _definer_body(statement: str, signature: str = "") -> list[str]:
     try:
         tree = json.loads(parse_plpgsql_json(statement))
     except (ParseError, ValueError) as exc:
@@ -1270,13 +1327,15 @@ def _definer_body(statement: str) -> list[str]:
         elif kind == "PLpgSQL_stmt_execsql":
             problems += _static_statement(node.get("sqlstmt"))
         elif kind == "PLpgSQL_stmt_perform":
-            problems += _perform(node.get("expr"))
+            problems += _perform(node.get("expr"), signature == ACCOUNT_LOCK_FUNCTION)
     return problems
 
 
-def _perform(expr: Any) -> list[str]:
+def _perform(expr: Any, account: bool = False) -> list[str]:
     """PERFORM only takes an advisory lock of transaction, exclusive or shared:
-    pg_advisory_xact_lock(<integer constant>) or pg_advisory_xact_lock_shared(<...>)."""
+    pg_advisory_xact_lock(<integer constant>) or pg_advisory_xact_lock_shared(<...>). In the
+    function of the paper accounts (``account``), and only there, pg_advisory_xact_lock(<int4>,
+    <int4>), the form no other lock of the project uses (F5E5-01)."""
     query = _expression_text(expr)
     try:
         statements = parse_sql(query) if query else ()
@@ -1291,12 +1350,32 @@ def _perform(expr: Any) -> list[str]:
         and isinstance(call, pg.FuncCall)
         and len(call.funcname or ()) == 1
         and _string_value(call.funcname[0]) in ADVISORY_LOCKS
-        and len(call.args or ()) == 1
-        and isinstance(call.args[0], pg.A_Const)
-        and isinstance(call.args[0].val, pg.Integer)
+        and (
+            (
+                account
+                and _string_value(call.funcname[0]) == "pg_advisory_xact_lock"
+                and _two_int4(call)
+            )
+            or (
+                len(call.args or ()) == 1
+                and isinstance(call.args[0], pg.A_Const)
+                and isinstance(call.args[0].val, pg.Integer)
+            )
+        )
     ):
         return []
     return [f"PERFORM may only take the advisory lock: {query!r}"]
+
+
+def _two_int4(call: pg.FuncCall) -> bool:
+    """Two arguments, each written as a cast to int4: never the form of one bigint."""
+    args = call.args or ()
+    return len(args) == 2 and all(
+        isinstance(arg, pg.TypeCast)
+        and _string_value((arg.typeName.names or ("",))[-1]) == "int4"
+        and not arg.typeName.arrayBounds
+        for arg in args
+    )
 
 
 def _plpgsql_statements(node: Any) -> Iterator[tuple[str, dict[str, Any]]]:

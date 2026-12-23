@@ -39,6 +39,9 @@ def test_the_exact_matrix_respects_section_9() -> None:
         Grant("kbot_risk", "insert", TABLE, "trading.paper_fills"),
         Grant("kbot_risk", "insert", TABLE, "ledger.postings"),
         Grant("kbot_telegram", "insert", TABLE, "trading.signals"),
+        # 02 §7.5.11: only the functions of the layer write the tables of the risk.
+        Grant("kbot_watchdog", "insert", TABLE, "ops.halt_flags"),
+        Grant("kbot_telegram", "insert", TABLE, "ops.admin_requests"),
         Grant("kbot_backup", "select", TABLE, "market.candles"),
         Grant("kbot_owner", "usage", SCHEMA, "config"),
         Grant("kbot_archive", "insert", TABLE, "market.candles"),
@@ -59,8 +62,6 @@ def test_section_9_forbids(grant: Grant) -> None:
         Grant("kbot_news", "insert", TABLE, "ai.calls"),
         Grant("kbot_strategy", "insert", TABLE, "trading.signals"),
         Grant("kbot_risk", "insert", TABLE, "trading.approved_orders"),
-        Grant("kbot_watchdog", "insert", TABLE, "ops.halt_flags"),
-        Grant("kbot_telegram", "insert", TABLE, "ops.admin_requests"),
         Grant("kbot_archive", "insert", TABLE, "market.archive_files"),
         Grant("kbot_archive", "execute", FUNCTION, "market.seal_day(date)"),
     ],

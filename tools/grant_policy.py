@@ -267,6 +267,68 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in FEED_OWNED),
     }
 )
+# Phase 5, stage F5-E5a (02 §7.5): the transactional layer of the risk. Insert-only, written only
+# by its functions, all of kbot_fn_owner; the services have EXECUTE on theirs and nobody on the
+# common parts nor on those of the owner.
+RISK_TABLES = (
+    "ops.events",
+    "ops.event_claims",
+    "ops.event_results",
+    "ops.event_resolutions",
+    "ops.halt_flags",
+    "ops.admin_requests",
+    "trading.risk_evaluations",
+    "trading.risk_states",
+    "trading.risk_effects",
+    "trading.owner_actions",
+    "trading.owner_action_results",
+    "trading.parameter_sets",
+    "trading.parameter_captures",
+)
+LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
+ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
+RECORD_EVALUATION = "trading.record_evaluation(bigint,jsonb)"
+SET_HALT = "ops.set_halt(bigint,text,boolean,text)"
+OWNER_ACTION = "trading.record_owner_action(bigint,jsonb)"
+OWNER_HALT = "ops.owner_halt(bigint,boolean,text)"
+RESOLVE_EVENT = "ops.resolve_event(uuid,text)"
+RISK_OWNED = (
+    "trading.assert_class(text)",
+    LOCK_ACCOUNT,
+    "trading.assert_lock(bigint,text[])",
+    "ops.emit_event(bigint,text,text,text,text,text,text,uuid,text,boolean)",
+    ACCOUNT_IS_NEW,
+    "trading.write_evaluation(bigint,text,jsonb)",
+    RECORD_EVALUATION,
+    OWNER_ACTION,
+    "ops.write_halt(bigint,text,boolean,text)",
+    SET_HALT,
+    OWNER_HALT,
+    "ops.fail_event(uuid,integer,text)",
+    "ops.claim_events(text,text,integer)",
+    "ops.finish_event(uuid,integer,text,text)",
+    RESOLVE_EVENT,
+)
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *RISK_OWNED)
+FUNCTION_OWNED |= {name: "migrations/versions/0009_riesgo.sql" for name in RISK_OWNED}
+# FOR UPDATE on an event, the common lock of its claims and its ends (F5E5-13).
+EVENT_LOCK_COLUMN = "ops.events.event_id"
+FUNCTION_OWNER_GRANTS |= frozenset(
+    {
+        Grant(roles.FUNCTION_OWNER, "usage", SCHEMA, "ops"),
+        *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in RISK_TABLES),
+        *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in RISK_TABLES),
+        Grant(roles.FUNCTION_OWNER, "update", COLUMN, EVENT_LOCK_COLUMN),
+        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
+    }
+)
+RISK_EXECUTABLE = frozenset({LOCK_ACCOUNT, ACCOUNT_IS_NEW, RECORD_EVALUATION, SET_HALT})
+WATCHDOG_EXECUTABLE = frozenset({LOCK_ACCOUNT, SET_HALT})
+# The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
+# functions, so it needs their EXECUTE, granted after their change of owner. No service has it
+# (but the lock, that each takes with its own class).
+OWNER_EXECUTABLE = frozenset({LOCK_ACCOUNT, OWNER_ACTION, OWNER_HALT, RESOLVE_EVENT})
+OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWNER_EXECUTABLE)
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
 DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
@@ -290,6 +352,8 @@ EXECUTABLE = {
     roles.RETIRE: RETIRE_EXECUTABLE,
     roles.UPLOAD: UPLOAD_EXECUTABLE,
     roles.BACKUP: BACKUP_EXECUTABLE,
+    "kbot_risk": RISK_EXECUTABLE,
+    "kbot_watchdog": WATCHDOG_EXECUTABLE,
 }
 # Phase 3, stage F3-E5b (02 §12.6.3; F3-A10): svc-strategy reads the recorded candles, the
 # instruments, the universe and the approved versions, and inserts signals. Nothing else.
@@ -309,6 +373,14 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         Grant("kbot_risk", "select", TABLE, "config.risk_limits"),
         Grant("kbot_watchdog", "usage", SCHEMA, "config"),
         Grant("kbot_watchdog", "select", TABLE, "config.risk_limits"),
+        # The transactional layer of the risk (02 §7.5.11): only through its functions.
+        *(
+            Grant(role, "usage", SCHEMA, schema)
+            for role in ("kbot_risk", "kbot_watchdog")
+            for schema in ("trading", "ops")
+        ),
+        *(Grant("kbot_risk", "execute", FUNCTION, name) for name in RISK_EXECUTABLE),
+        *(Grant("kbot_watchdog", "execute", FUNCTION, name) for name in WATCHDOG_EXECUTABLE),
         # svc-ingest records market data: SELECT and INSERT only, never UPDATE or DELETE.
         Grant("kbot_ingest", "usage", SCHEMA, "market"),
         *(Grant("kbot_ingest", "select", TABLE, table) for table in MARKET_TABLES),
@@ -346,6 +418,8 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         Grant("kbot_strategy", "insert", TABLE, "trading.signals"),
         # The ledger (02 §5.8.6): only the owner of ledger.post_event.
         *FUNCTION_OWNER_GRANTS,
+        # The procedure of the owner (02 §7.5.11): four functions of kbot_fn_owner.
+        *OWNER_GRANTS,
     }
 )
 
@@ -375,6 +449,10 @@ def section_9_conflict(grant: Grant) -> str | None:
         if grant in FUNCTION_OWNER_GRANTS:
             return None
         return "kbot_fn_owner has only what its functions need (02 §5.8.6 and §7.2.9)"
+    if grant.role == roles.OWNER:
+        if grant in OWNER_GRANTS:
+            return None
+        return "kbot_owner has only the functions of its procedure (02 §7.5.11)"
     if grant.role not in roles.LOGIN_ROLES:
         return f"{grant.role} is not a login role and receives no grants"
     if grant.kind == COLUMN:
@@ -400,6 +478,8 @@ def section_9_conflict(grant: Grant) -> str | None:
             return f"kbot_archive only writes its archive tables, not {grant.target}"
     if schema in FORBIDDEN_SCHEMAS.get(grant.role, frozenset()):
         return f"§9: {grant.role} has nothing in {schema}"
+    if writes and grant.target in RISK_TABLES:
+        return f"only the functions of 02 §7.5 write {grant.target}, not {grant.role}"
     if writes and schema == "config":
         return "only kbot_owner writes config, through migrations (§6.1)"
     if writes and grant.target in APPROVAL_TABLES and grant.role != "kbot_risk":

@@ -4620,7 +4620,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - La instalación y la ventana de punta a punta (F5-E7).
 - La entrada de las acciones del propietario desde el panel (F7). Hasta entonces, una función solo para `kbot_owner`, con el procedimiento del manual de operación. Con ella se pone y se quita también `pausa_propietario`.
 
-#### 7.5.15 El código de F5-E5a: tres partes y sus precisiones [22 dic 2026, rama `fase-5-e5a`. **Parte 1: código APROBADO en `21e3664`, 23 dic 2026**, tras dos revisiones, con F5E5A-01 a F5E5A-04 cerrados]
+#### 7.5.15 El código de F5-E5a: tres partes y sus precisiones [22 dic 2026, rama `fase-5-e5a`. **Parte 1: código APROBADO en `21e3664`, 23 dic 2026**, tras dos revisiones, con F5E5A-01 a F5E5A-04 cerrados. **Parte 2: código APROBADO en `83ab12d`, 23 dic 2026**, tras dos revisiones, con F5E5A-05 a F5E5A-07 cerrados]
 
 **La migración `0009` se entrega en tres partes, cada una con su revisión.** Las tres escriben en el mismo archivo, que no se instala en el servidor hasta F5-E7, así que ninguna base llega a tener una parte sin las otras:
 1. **el estado:** el bloqueo de la cuenta, las evaluaciones con sus estados y efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes;
@@ -8551,3 +8551,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 23 dic 2026 | **F5-E5a, parte 1: código APROBADO en `21e3664`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-01 a F5E5A-04 cerrados. Integrada en `main`; no se instala antes de F5-E7. Las partes 2 y 3 llevan cada una su ronda. |
 | 23 dic 2026 | **F5-E5a, parte 2** (§7.5.15): las intenciones, su cobertura, las decisiones, las reservas, el consumo y los fines, en la misma migración `0009`. Con sus precisiones al diseño, sus pruebas en `tests/db/test_intenciones_db.py` y 67 mutantes. Sin instalar. |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 2: APROBABLE CON CORRECCIONES** (F5E5A-05 a F5E5A-07, las tres de gravedad media). Corregido (§7.5.15): sin bid nada es polvo, tampoco por debajo del paso o del mínimo; la $\lambda$ es parte de la petición de un consumo; y un cierre se consume con lo que le queda pendiente, o sin efecto si su reserva ya terminó. Tres mutantes más. |
+| 23 dic 2026 | **F5-E5a, parte 2: código APROBADO en `83ab12d`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-05 a F5E5A-07 cerrados. Integrada en `main`; no se instala antes de F5-E7. La parte 3 lleva su propia ronda. |

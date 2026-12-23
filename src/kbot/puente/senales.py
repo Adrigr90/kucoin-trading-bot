@@ -2,8 +2,9 @@
 
 * **An evaluation** reads, at ``rho_n``, what has ``recorded_at`` at or before its cut, and
   counts only if ``rho_n`` is within its tolerance. A lost one decides nothing.
-* **Each pending signal is walked** with what it read (``recorrido.recorrer``): it stays
-  pending, or ends once: an expiry, or a decision at ``D = X``.
+* **Each pending signal is walked** with what it read (``recorrido.recorrer``), the candles of
+  its instrument kept in ``velas.Velas``: it stays pending, or ends once: an expiry, or a
+  decision at ``D = X``.
 * **Each decision instant X is judged once,** in ``E*(X)``. Known in a later evaluation, the
   decision is ``tarde``; with ``E*(X)`` lost, ``no_evaluada``. Neither executes nor occupies.
 * **The entry checks of the F3** are made at ``rho_n`` with ``P_ref``, the last released
@@ -27,11 +28,11 @@ from types import MappingProxyType
 
 from kbot.core.decimal import accounting
 from kbot.puente.calendario import Calendario
-from kbot.puente.recorrido import EstadoMinuto, Manifiesto, Recorrido, recorrer
+from kbot.puente.recorrido import Manifiesto, recorrer
+from kbot.puente.velas import Velas, Vistas
 from kbot.risk.gate import Intent
 from kbot.strategies.combiner import combine
 from kbot.strategies.ficha import Ficha
-from kbot.strategies.recorded import CandleRow, Observation
 from kbot.strategies.rules import Decision, Outcome, Signal
 
 Instrumento = tuple[str, str]  # (market, symbol)
@@ -74,11 +75,9 @@ class Referencia:
 
 @dataclass(frozen=True, slots=True)
 class Lado:
-    """What an evaluation reads of one instrument."""
+    """What an evaluation reads of one instrument: its candles, read up to the cut."""
 
-    filas: tuple[CandleRow, ...] = ()
-    estados: tuple[EstadoMinuto, ...] = ()
-    observaciones: tuple[Observation, ...] = ()
+    velas: Velas
     referencia: Referencia | None = None
     # The liberations known at rho_n: the entry key and its instant (§7.4.5).
     liberaciones: Mapping[str, datetime] = field(default_factory=dict)
@@ -141,14 +140,9 @@ class Registro:
     corte: datetime
     valida: bool
     senales: tuple[str, ...] = ()
-    # Per instrument, the rows and terminal states used, each (minute, recorded_at), and the
-    # minutes without a visible terminal state (its negative resolutions).
-    usadas: Mapping[Instrumento, tuple[tuple[datetime, datetime], ...]] = field(
-        default_factory=dict
-    )
-    estados: Mapping[Instrumento, tuple[tuple[datetime, datetime], ...]] = field(
-        default_factory=dict
-    )
+    # Per instrument, what the frames of its signals were made of, by window, and the minutes
+    # of their pending candles without a visible terminal state (its negative resolutions).
+    vistas: Mapping[Instrumento, tuple[Vistas, ...]] = field(default_factory=dict)
     faltan: Mapping[Instrumento, tuple[datetime, ...]] = field(default_factory=dict)
     # Per instrument and X judged, the eligible set: its signal_ids.
     elegibles: tuple[tuple[Instrumento, datetime, tuple[str, ...]], ...] = ()
@@ -198,22 +192,18 @@ def evaluar(
     candidatos: dict[tuple[Instrumento, datetime], list[tuple[SenalLeida, Decision]]] = defaultdict(
         list
     )
-    usadas: dict[Instrumento, set[tuple[datetime, datetime]]] = defaultdict(set)
-    vistos: dict[Instrumento, set[tuple[datetime, datetime]]] = defaultdict(set)
+    vistas: dict[Instrumento, dict[datetime, Vistas]] = defaultdict(dict)
     faltan: dict[Instrumento, set[datetime]] = defaultdict(set)
     for signal_id in sorted(pendientes):
         leida = pendientes[signal_id]
         inst = (leida.senal.market, leida.senal.symbol)
-        lado = _lado(lectura, inst)
-        walk = recorrer(
-            _ficha(fichas, leida.version),
-            leida.senal,
-            lado.filas,
-            lado.estados,
-            lado.observaciones,
-            corte,
-        )
-        _record(walk, inst, usadas, vistos, faltan)
+        velas = _lado(lectura, inst).velas
+        if velas.corte != corte:
+            raise PuenteError(f"{inst}: its candles were read up to {velas.corte}, not {corte}")
+        walk = recorrer(_ficha(fichas, leida.version), leida.senal, velas)
+        faltan[inst].update(walk.faltan)
+        if walk.vistas is not None:
+            vistas[inst][walk.vistas.desde] = walk.vistas
         if walk.decision is None:
             continue
         del pendientes[signal_id]
@@ -300,9 +290,8 @@ def evaluar(
         corte,
         True,
         tuple(sorted({s.signal_id for s in lectura.senales})),
-        MappingProxyType({i: tuple(sorted(v)) for i, v in sorted(usadas.items())}),
-        MappingProxyType({i: tuple(sorted(v)) for i, v in sorted(vistos.items())}),
-        MappingProxyType({i: tuple(sorted(v)) for i, v in sorted(faltan.items())}),
+        MappingProxyType({i: tuple(v[k] for k in sorted(v)) for i, v in sorted(vistas.items())}),
+        MappingProxyType({i: tuple(sorted(v)) for i, v in sorted(faltan.items()) if v}),
         tuple(elegibles),
     )
     ordered = tuple(sorted(resultados, key=lambda r: r.signal_id))
@@ -321,18 +310,6 @@ def _ficha(fichas: Mapping[tuple[str, str, str], Ficha], v: Version) -> Ficha:
         return fichas[(v.family, v.params_hash, v.code_commit)]
     except KeyError:
         raise PuenteError(f"{v}: no card for this version") from None
-
-
-def _record(
-    walk: Recorrido,
-    inst: Instrumento,
-    usadas: dict[Instrumento, set[tuple[datetime, datetime]]],
-    vistos: dict[Instrumento, set[tuple[datetime, datetime]]],
-    faltan: dict[Instrumento, set[datetime]],
-) -> None:
-    usadas[inst].update(walk.usadas)
-    vistos[inst].update(walk.estados)
-    faltan[inst].update(walk.faltan)
 
 
 def _liberadas(

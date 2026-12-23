@@ -17,7 +17,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kbot.puente.calendario import Calendario
-from kbot.puente.recorrido import EstadoMinuto, recorrer
+from kbot.puente.recorrido import recorrer
 from kbot.puente.senales import (
     EstadoPuente,
     Lado,
@@ -27,8 +27,9 @@ from kbot.puente.senales import (
     Version,
     evaluar,
 )
+from kbot.puente.velas import EstadoMinuto, Velas, segun, ventana
 from kbot.strategies.recorded import CandleRow
-from tests.unit.puente.datos import MARKET, OBS, SYMBOL, Prueba, at, fila, senal
+from tests.unit.puente.datos import MARKET, SYMBOL, Prueba, at, fila, senal, velas
 
 CAL = Calendario()
 INST = (MARKET, SYMBOL)
@@ -108,7 +109,7 @@ def _lectura(w: Mundo, e: datetime, rho: datetime, abiertas: dict, reverse: bool
         if x + w.liberacion + w.aviso <= rho
     }
     signals = seen(w.senales)
-    lado = Lado(seen(w.filas), seen(w.estados), OBS, w.referencia, known)
+    lado = Lado(velas(seen(w.filas), seen(w.estados), corte), w.referencia, known)
     return Lectura(e, rho, tuple(reversed(signals)) if reverse else signals, {INST: lado})
 
 
@@ -132,6 +133,7 @@ def entrada_x(result, signal_id: str) -> datetime:
 @given(mundos())
 def test_the_signal_side_keeps_its_rules_under_faults(w: Mundo) -> None:
     run = play(w)
+    everything = velas([x for x, _ in w.filas], [x for x, _ in w.estados], at(30))
     valid = {r.registro.e for _, r in run if r.registro.valida}
     seen: dict[str, object] = {}
     taken: list[tuple[datetime, datetime]] = []
@@ -146,10 +148,7 @@ def test_the_signal_side_keeps_its_rules_under_faults(w: Mundo) -> None:
             full = recorrer(
                 FICHAS[(leida.version.family, "h", "c")],
                 leida.senal,
-                [x for x, _ in w.filas],
-                [x for x, _ in w.estados],
-                OBS,
-                at(30),
+                everything,
             )
             assert full.decision is not None and (full.decision.outcome, full.decision.at) == (
                 r.decision.outcome,
@@ -181,22 +180,19 @@ def test_replaying_from_the_record_gives_the_same() -> None:
     ref = Referencia(D("100.5"), at(7), at(7, 1))
     corte = CAL.corte(at(7, 30))
     visible = Lado(
-        tuple(r for r in rows if r.recorded_at <= corte),
-        tuple(s for s in states if s.recorded_at <= corte),
-        OBS,
+        velas(
+            [r for r in rows if r.recorded_at <= corte],
+            [s for s in states if s.recorded_at <= corte],
+            corte,
+        ),
         ref,
     )
     first = evaluar(
         EstadoPuente(), Lectura(at(7, 30), at(7, 31), (leida,), {INST: visible}), FICHAS, CAL
     )
-    used = {m for m, _ in first.registro.usadas[INST]}
-    kept = {m for m, _ in first.registro.estados[INST]}
-    replayed = Lado(
-        tuple(r for r in visible.filas if r.open_time in used),
-        tuple(s for s in visible.estados if s.minute in kept),
-        OBS,
-        ref,
-    )
+    seen, gone = first.registro.vistas[INST], first.registro.faltan.get(INST, ())
+    empty = Velas(MARKET, SYMBOL, ventana(senal()), ())
+    replayed = Lado(segun(empty, seen, gone, rows, states, corte), ref)
     again = evaluar(
         EstadoPuente(), Lectura(at(7, 30), at(7, 31), (leida,), {INST: replayed}), FICHAS, CAL
     )

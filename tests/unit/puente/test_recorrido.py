@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import pytest
 
-from kbot.puente.recorrido import RecorridoError, recorrer
+from kbot.puente.recorrido import recorrer
+from kbot.puente.velas import VelasError, ventana
 from kbot.strategies.rules import Outcome
-from tests.unit.puente.datos import OBS, Prueba, at, closes, estado, estados, fila, senal
+from tests.unit.puente.datos import Prueba, at, closes, estado, estados, fila, senal, velas
 
 
 def walk(rows, states, corte=None, ficha=None, signal=None):
-    cut = corte or at(10)
-    return recorrer(ficha or Prueba(), signal or senal(), rows, states, OBS, cut)
+    held = velas(rows, states, corte or at(10))
+    return recorrer(ficha or Prueba(), signal or senal(), held)
 
 
 def test_a_decision_is_known_when_the_state_of_its_minute_is() -> None:
@@ -82,14 +83,23 @@ def test_a_context_that_no_longer_holds_ends_it_at_a_resolved_candle() -> None:
 
 
 def test_what_is_beyond_the_cut_is_refused_not_ignored() -> None:
-    with pytest.raises(RecorridoError):
+    with pytest.raises(VelasError):
         walk(closes("99", "101"), estados(7), corte=at(7))
 
 
-def test_the_record_keeps_the_rows_and_states_it_used() -> None:
+def test_the_record_says_what_the_frames_were_made_of() -> None:
     r = walk(closes("99"), estados(6))
-    assert r.usadas == tuple((at(m), at(m + 1, 2)) for m in range(6)), "P8 | rows and recorded_at"
-    assert r.estados == tuple((at(m), at(m + 1, 3)) for m in range(6)), "P8 | the states"
+    seen = r.vistas
+    assert seen is not None and seen.desde == ventana(senal()), "P8 | the window of the signal"
+    assert (seen.hasta, seen.huecos) == (at(6), ((seen.desde, at(0)),)), (
+        "P8 | up to the last minute resolved, and the ones that were missing"
+    )
+    other = walk(closes("99"), [*estados(5), estado(5, recorded=4)]).vistas
+    assert other is not None and other.sha256 != seen.sha256, "P8 | each recorded_at counts"
+    waiting = walk([fila(m, "99") for m in range(5)], estados(5))
+    assert (waiting.vistas, waiting.faltan) == (None, (at(5),)), (
+        "P8 | before its first candle it needs no frame: only what it lacks"
+    )
 
 
 def _tagged(compute):
@@ -110,7 +120,7 @@ def test_without_rows_the_walk_waits_or_expires_by_its_absent_candle() -> None:
     r = _tagged(lambda: walk([], [*absent, estado(5, "ausencia_no_verificable")]))
     assert r.decision is not None and r.decision.outcome is Outcome.UNUSABLE, "P2 | it expires"
     assert r.decision.at == at(6, 3), "P2 | at the terminal state of its absent candle"
-    assert r.usadas == (), "P8 | no row used"
+    assert r.vistas is not None, "P8 | what it saw, without any row"
     with_rows = walk(
         [fila(m, "99") for m in range(5)], [*estados(5), estado(5, "ausencia_no_verificable")]
     )

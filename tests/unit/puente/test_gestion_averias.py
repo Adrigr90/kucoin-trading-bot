@@ -11,7 +11,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kbot.puente.gestion import Vida, gestionar
-from tests.unit.puente.datos import OBS, at, estados, fila
+from tests.unit.puente.datos import at, estados, fila, velas
 from tests.unit.puente.test_gestion import Gestora, leida
 
 CANDLES = [at(5 + 5 * i) for i in range(6)]  # 12:05 to 12:30, all after the entry
@@ -46,7 +46,8 @@ def test_the_management_under_faults(world) -> None:
         corte = e - timedelta(seconds=15)
         # The minutes visible at the cut, late by ``delay`` and never forgotten.
         visible = max(visible, (e - at()) // timedelta(minutes=1) - delay)
-        args = (ficha, D("1"), stop, ROWS[:visible], STATES[:visible], OBS, e, e, corte)
+        held = velas(ROWS[:visible], STATES[:visible], corte)
+        args = (ficha, D("1"), stop, held, e, e, corte)
         g = gestionar(vida, *args)
         assert gestionar(vida, *args) == g, "P6 | a restart gives the same effects and keys"
         for causa in g.causas:

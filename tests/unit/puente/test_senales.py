@@ -27,7 +27,8 @@ from kbot.puente.senales import (
     Version,
     evaluar,
 )
-from tests.unit.puente.datos import MARKET, OBS, SYMBOL, Prueba, at, closes, estados, senal
+from kbot.puente.velas import Velas, ventana
+from tests.unit.puente.datos import MARKET, SYMBOL, Prueba, at, closes, estados, senal, velas
 
 CAL = Calendario()
 INST = (MARKET, SYMBOL)
@@ -59,20 +60,20 @@ def leida(
     return SenalLeida(signal_id, signal, Version(family, params, "c", f"{family}@1"), when)
 
 
-def lado(states=None, ref: str | None = "100.5", liberaciones=None) -> Lado:
+def lado(states=None, ref: str | None = "100.5", liberaciones=None, e=None) -> Lado:
     reference = Referencia(D(ref), at(7), at(7, 1)) if ref is not None else None
-    return Lado(
-        tuple(closes("99", "101")),
-        tuple(states if states is not None else estados(7)),
-        OBS,
-        reference,
-        liberaciones or {},
+    held = velas(
+        closes("99", "101"),
+        states if states is not None else estados(7),
+        CAL.corte(e or at(7, 30)),
     )
+    return Lado(held, reference, liberaciones or {})
 
 
 def evaluate(senales, e=None, rho=None, side=None, state=None):
     e = e or at(7, 30)
-    lectura = Lectura(e, rho or e + (at(0, 1) - at(0)), tuple(senales), {INST: side or lado()})
+    side = side or lado(e=e)
+    lectura = Lectura(e, rho or e + (at(0, 1) - at(0)), tuple(senales), {INST: side})
     return evaluar(state or EstadoPuente(), lectura, FICHAS, CAL)
 
 
@@ -176,7 +177,19 @@ def test_the_record_has_what_it_read_and_its_eligible_sets() -> None:
     assert r.senales == ("s1", "s2") and r.elegibles == ((INST, at(7, 3), ("s1", "s2")),), (
         "P8 | the signals read and the eligible set of X"
     )
-    assert r.estados[INST][-1] == (at(6), at(7, 3)), "P8 | the terminal states used"
+    (seen,) = r.vistas[INST]
+    assert (seen.desde, seen.hasta) == (ventana(senal()), at(7)), "P8 | what its frames saw"
+    assert r.faltan == {INST: (at(7),)}, "P8 | the candle after it, still pending"
+
+
+def test_the_candles_are_those_read_up_to_the_cut_of_the_evaluation() -> None:
+    with pytest.raises(PuenteError):
+        evaluate([leida()], e=at(7, 45), side=lado(e=at(7, 30)))
+        raise AssertionError("P2 | candles read up to another cut: refused")
+    unread = Lado(Velas(MARKET, SYMBOL, ventana(senal()), ()))
+    with pytest.raises(ValueError, match="nothing was read"):
+        evaluate([leida()], side=unread)
+        raise AssertionError("P2 | candles not read yet: refused")
 
 
 def test_an_unknown_version_or_instrument_is_refused() -> None:

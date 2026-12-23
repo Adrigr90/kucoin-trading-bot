@@ -10,6 +10,8 @@ the record of what the F4 said. The base checks everything it can check without 
   looked at only in the evaluations, with its own snapshot, and comes into force in the evaluation
   that finds every life covered. With no set there is no evaluation; when the one in force cannot
   be recovered, the halt ``parametros`` is raised too.
+* **Each evaluation says who decided it and how far the audit got**: the identity of the F4, and
+  what ``auditar`` found since the evaluation before. A difference breaks ``invariants_ok``.
 * **A snapshot without form** is evaluated and recorded (``foto_invalida``), but brings no set into
   force: an account that is still new stays so. An exit or a stop move waits for a snapshot with
   form, because its rejection would be final; an entry is rejected.
@@ -19,8 +21,10 @@ keeps it only once the transaction is committed."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import platform
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -30,9 +34,11 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 import psycopg
+import pydantic
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
+import kbot
 from kbot.capa import foto as fotos
 from kbot.capa.captura import Par
 from kbot.capa.cuenta import en_cuenta
@@ -59,6 +65,7 @@ from kbot.risk.states import (
 
 ESPACIO: Final = uuid.uuid5(uuid.NAMESPACE_URL, "kbot:capa")
 SCALE: Final = 18
+AVISO: Final = "capa:motivos:"  # the identity of an alert of the layer, before its evaluation
 
 ESTADO: Final = """
 SELECT s.seq, s.state, s.state_sha256 FROM trading.risk_states s
@@ -92,6 +99,25 @@ RECHAZAR: Final = "SELECT trading.refuse_intent(%s, %s, %s)"
 
 
 @dataclass(frozen=True)
+class Diferencia:
+    """An evaluation that the F4 does not decide again as it is stored, and in what."""
+
+    evaluation_id: str
+    que: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Auditoria:
+    """What ``auditar`` found since the audit that the last evaluation records."""
+
+    hasta: int  # the ``seq`` of the last evaluation it covers
+    completa: bool  # that one was the last of the account
+    revisadas: int = 0
+    sin_comparar: int = 0  # decided with other code or other limits
+    diferencias: tuple[Diferencia, ...] = ()
+
+
+@dataclass(frozen=True)
 class Servicio:
     """What the process brings to an account; everything else comes from the base."""
 
@@ -101,7 +127,7 @@ class Servicio:
     aprobados: Path
     propuesta: Conjunto | None  # the set that the configuration names
     propuesta_invalida: str | None  # or why there is none
-    auditoria: bool
+    auditoria: Auditoria
     arranque: bool
     latido_watchdog: datetime | None
 
@@ -110,7 +136,7 @@ class Servicio:
             run_id=self.run_id,
             evaluation_id=evaluation_id,
             ledger=ledger,
-            auditoria=self.auditoria,
+            auditoria=not self.auditoria.diferencias,
             arranque=self.arranque,
             latido_watchdog=self.latido_watchdog,
         )
@@ -164,6 +190,18 @@ def canonico(value: object) -> str:
 
 def huella(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@functools.cache
+def identidad_f4() -> str:
+    """What decides the bytes of an evaluation: the F4, what it uses of the project and the
+    versions of Python and pydantic (whose words a rejection for its form carries)."""
+    root = Path(kbot.__file__).parent
+    shared = ("core/clock.py", "core/decimal.py", "core/jcs.py", "limits.py")
+    files = [*root.glob("risk/*.py"), *(root / name for name in shared)]
+    given = {f.relative_to(root).as_posix(): hashlib.sha256(f.read_bytes()) for f in files}
+    versions = {"python": platform.python_version(), "pydantic": pydantic.VERSION}
+    return huella(canonico(versions | {name: found.hexdigest() for name, found in given.items()}))
 
 
 @dataclass(frozen=True)
@@ -250,7 +288,10 @@ def efectivo(sizing: Sizing) -> Decimal:
 
 
 def motivos(
-    conjunto: Conjunto, lectura: Foto | None, propuesta: Mapping[str, Any] | None
+    conjunto: Conjunto,
+    lectura: Foto | None,
+    propuesta: Mapping[str, Any] | None,
+    auditoria: Auditoria,
 ) -> dict[str, Any]:
     """Why the snapshot has something missing or not proved, and why the proposal is not the set
     in force: what the F4 does not see, or sees without its cause."""
@@ -259,6 +300,7 @@ def motivos(
         return {f"{market}:{symbol}": why for (market, symbol), why in sorted(found.items())}
 
     return {
+        "auditoria": [f"{d.evaluation_id}: {', '.join(d.que)}" for d in auditoria.diferencias],
         "calibracion": conjunto.motivo,
         "fuera": by_pair(lectura.fuera) if lectura else {},
         "propuesta": dict(propuesta) if propuesta else None,
@@ -272,9 +314,9 @@ def aviso(ahora: dict[str, Any], antes: dict[str, Any] | None, evaluation_id: st
     """The alert of the layer: one for each change of its reasons, also when they go away."""
     if ahora == antes or (antes is None and not any(ahora.values())):
         return []
-    severity = "critica" if ahora["calibracion"] else "aviso"
+    severity = "critica" if ahora["auditoria"] or ahora["calibracion"] else "aviso"
     data = canonico({"gravedad": severity, "motivos": ahora})
-    return [{"kind": "alerta", "identity": f"capa:motivos:{evaluation_id}", "data": data}]
+    return [{"kind": "alerta", "identity": AVISO + evaluation_id, "data": data}]
 
 
 def solicitud(
@@ -286,12 +328,19 @@ def solicitud(
     evaluacion: Evaluation,
     conjunto: Conjunto,
     adoptado: bool,
-    capa: Mapping[str, Any],
+    motivos: Mapping[str, Any],
+    redondeos: Trace,
     avisos: Iterable[Any] = (),
 ) -> dict[str, Any]:
     """The request of ``trading.record_evaluation``."""
     state = partida.deja(evaluacion.state)
-    record = canonico({"capa": capa, "evaluacion": evaluacion})
+    layer = {
+        "auditoria": servicio.auditoria,
+        "f4": identidad_f4(),
+        "motivos": motivos,
+        "redondeos": redondeos.roundings,
+    }
+    record = canonico({"capa": layer, "evaluacion": evaluacion})
     return {
         "evaluation_id": evaluation_id,
         "at": evaluacion.at.isoformat(),
@@ -475,7 +524,7 @@ def evaluar_cuenta(
             conjunto.parametros,
             servicio.limites,
         )
-        reasons = motivos(conjunto, taken.lectura, noted)
+        reasons = motivos(conjunto, taken.lectura, noted, servicio.auditoria)
         request = solicitud(
             servicio=servicio,
             evaluation_id=evaluation_id,
@@ -484,7 +533,8 @@ def evaluar_cuenta(
             evaluacion=found,
             conjunto=conjunto,
             adoptado=adopted,
-            capa={"motivos": reasons, "redondeos": taken.redondeos.roundings},
+            motivos=reasons,
+            redondeos=taken.redondeos,
             avisos=aviso(reasons, _uno(conn, MOTIVOS, cuenta), evaluation_id),
         )
         conn.execute(EVALUAR, (cuenta, Jsonb(request)))
@@ -549,10 +599,8 @@ def decidir_intencion(
             evaluacion=found.evaluation,
             conjunto=conjunto,
             adoptado=False,
-            capa={
-                "motivos": motivos(conjunto, taken.lectura, None),
-                "redondeos": taken.redondeos.roundings,
-            },
+            motivos=motivos(conjunto, taken.lectura, None, servicio.auditoria),
+            redondeos=taken.redondeos,
         )
         request["decision"] = autorizacion(after.seguidor, view, at, found.decision)
         answer = _uno(conn, AUTORIZAR, cuenta, Jsonb(request))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 from fractions import Fraction
@@ -16,6 +17,8 @@ from hypothesis import strategies as st
 from kbot.capa.libro import Seguidor
 from kbot.capa.parametros import Conjunto
 from kbot.capa.riesgo import (
+    Auditoria,
+    Diferencia,
     Partida,
     accion,
     autorizacion,
@@ -264,16 +267,21 @@ def of(motivo: str | None = None) -> Conjunto:
     return Conjunto(P, b"{}", "a" * 40, b"{}", {}, None if motivo else {}, motivo)
 
 
+CLEAN = Auditoria(hasta=9, completa=True, revisadas=2)
+DIFFERS = replace(CLEAN, diferencias=(Diferencia("e-1", ("registro", "decision")),))
+
+
 def test_one_alert_for_each_change_of_the_reasons() -> None:
-    quiet = motivos(of(), None, None)
-    noisy = motivos(of(), None, {"version": "v2", "sin_cubrir": ["una vida"]})
+    quiet = motivos(of(), None, None, CLEAN)
+    noisy = motivos(of(), None, {"version": "v2", "sin_cubrir": ["una vida"]}, CLEAN)
     assert aviso(quiet, None, "e") == aviso(quiet, quiet, "e") == aviso(noisy, noisy, "e") == []
     for now, before in ((noisy, None), (noisy, quiet), (quiet, noisy)):
         (alert,) = aviso(now, before, "e-9")
         assert (alert["kind"], alert["identity"]) == ("alerta", "capa:motivos:e-9")
         assert json.loads(alert["data"]) == {"gravedad": "aviso", "motivos": now}
-    (alert,) = aviso(motivos(of("captura_rota"), None, None), quiet, "e")
-    assert json.loads(alert["data"])["gravedad"] == "critica"
+    for grave in (motivos(of("rota"), None, None, CLEAN), motivos(of(), None, None, DIFFERS)):
+        (alert,) = aviso(grave, quiet, "e")
+        assert json.loads(alert["data"])["gravedad"] == "critica"
 
 
 def test_the_reasons_are_read_back_as_they_were() -> None:
@@ -284,6 +292,6 @@ def test_the_reasons_are_read_back_as_they_were() -> None:
         sin_reconciliar=("arranque",),
         rotos=("auditoria",),
     )
-    found = motivos(of("x"), lectura, {"invalida": "y"})  # type: ignore[arg-type]
+    found = motivos(of("x"), lectura, {"invalida": "y"}, DIFFERS)  # type: ignore[arg-type]
     assert json.loads(canonico(found)) == found
     assert all(found.values())

@@ -17,9 +17,12 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.capa import foto as fotos
+from kbot.capa.auditoria import auditar
 from kbot.capa.parametros import Conjunto
 from kbot.capa.riesgo import (
+    Auditoria,
     Decidida,
+    Diferencia,
     Evaluada,
     Memoria,
     Servicio,
@@ -174,7 +177,7 @@ class Mesa(Desk):
             aprobados=self.approved,
             propuesta=self.set,
             propuesta_invalida=None,
-            auditoria=True,
+            auditoria=auditar(self.service, self.paper, LIMITS),
             arranque=True,
             latido_watchdog=self.now(),
         )
@@ -605,6 +608,95 @@ def test_a_saved_state_that_is_not_whole(mesa: Mesa) -> None:
     same("R1", "its origin", mesa.stored()[-1], "estado_perdido")
 
 
+def test_each_evaluation_is_audited_once(mesa: Mesa) -> None:
+    """Every evaluation that keeps its snapshot, by the one after it, also of another process."""
+    mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+    mesa.decide(entry)
+    mesa.restart()
+    mesa.evaluated()
+    mesa.opens(entry)
+    act(mesa.conn, mesa.paper, audit_id=f"a-{uuid.uuid4().hex}", kind="reiniciar_pico")
+    mesa.evaluated()
+    records = [json.loads(row[0])["capa"]["auditoria"] for row in mesa.conn.execute(
+        "SELECT record FROM trading.risk_evaluations WHERE paper_account_id = %s ORDER BY seq",
+        (mesa.paper,)).fetchall()]  # fmt: skip
+    last = auditar(mesa.service, mesa.paper, LIMITS)
+    seqs = [row[0] for row in mesa.conn.execute(
+        "SELECT seq FROM trading.risk_evaluations WHERE paper_account_id = %s ORDER BY seq",
+        (mesa.paper,)).fetchall()]  # fmt: skip
+    kept = call(mesa.conn, "SELECT count(*) FROM trading.risk_evaluations"
+                " WHERE paper_account_id = %s AND snapshot IS NOT NULL", mesa.paper)  # fmt: skip
+    same("R1", "how far each one got", [r["hasta"] for r in records], [0, *seqs[:-1]])
+    same("R1", "how far the last one gets", (last.hasta, last.completa), (seqs[-1], True))
+    same("R1", "all of them", last.revisadas + sum(r["revisadas"] for r in records), kept)
+    same("R1", "what differs", ([r["diferencias"] for r in records], last.diferencias),
+         ([[]] * len(records), ()))  # fmt: skip
+    # by parts, it gets as far
+    with mesa.conn.transaction():
+        mesa.conn.execute("SET LOCAL session_replication_role = replica")
+        mesa.conn.execute(
+            "UPDATE trading.risk_evaluations SET record ="
+            " jsonb_set(record::jsonb, '{capa,auditoria,hasta}', '0')::text"
+            " WHERE paper_account_id = %s AND seq = %s",
+            (mesa.paper, seqs[-1]),
+        )
+        first = auditar(mesa.conn, mesa.paper, LIMITS, tope=2)
+        whole = auditar(mesa.conn, mesa.paper, LIMITS)
+    same("R1", "a part", (first.hasta, first.completa, first.revisadas), (seqs[1], False, 2))
+    same("R1", "the record that was changed", whole.diferencias,
+         (Diferencia(mesa.stored()[0], ("registro: no es el de su huella",)),))  # fmt: skip
+
+
+def rewrite(mesa: Mesa, table: str, field: str, evaluation: str, old: str, new: str) -> None:
+    """A stored text with another content and the hash of it: what a wrong process would leave."""
+    with mesa.conn.transaction():
+        mesa.conn.execute("SET LOCAL session_replication_role = replica")
+        done = mesa.conn.execute(
+            f"UPDATE trading.{table} SET {field} = replace({field}, %(old)s, %(new)s),"
+            f" {field}_sha256 = encode(sha256(convert_to("
+            f"replace({field}, %(old)s, %(new)s), 'UTF8')), 'hex')"
+            f" WHERE evaluation_id = %(id)s AND position(%(old)s in {field}) > 0",
+            {"old": old, "new": new, "id": evaluation},
+        )
+        assert done.rowcount == 1
+
+
+def test_a_decision_that_the_f4_does_not_take(mesa: Mesa) -> None:
+    """§7.5.1: an incident, with the account in its general stop until the owner lifts it."""
+    mesa.evaluated()
+    entry = mesa.signal()
+    mesa.cover(entry)
+    decided = mesa.decide(entry)
+    assert decided.resultado is not None
+    wrong = mesa.stored()[0]
+    rewrite(mesa, "risk_decisions", "record", wrong, '"aprobada"', '"reducida"')
+    mesa.restart()
+    found = mesa.evaluated()
+    check("R1", "parada_general" in found.evaluacion.account_blocks,
+          f"what blocks the account: {found.evaluacion.account_blocks}")  # fmt: skip
+    (said,) = mesa.alerts()
+    same("R1", "its alert", (said["gravedad"], said["motivos"]["auditoria"]),
+         ("critica", [f"{wrong}: decision"]))  # fmt: skip
+    # the stop stays, although the audit has nothing more to say
+    again = mesa.evaluated()
+    same("R1", "the next audit", mesa.servicio().auditoria.diferencias, ())
+    check("R1", "parada_general" in again.evaluacion.account_blocks, "the stop went away")
+    act(mesa.conn, mesa.paper, audit_id=f"a-{uuid.uuid4().hex}", kind="reanudar_parada")
+    lifted = mesa.evaluated().evaluacion
+    same("R1", "the action of the owner", [a.applied for a in lifted.actions], [True])
+    mesa.restart()
+    same("R1", "the account", mesa.evaluated().evaluacion.account_blocks, ())
+
+
+def test_what_other_code_decided_is_counted(mesa: Mesa) -> None:
+    first = mesa.evaluated()
+    rewrite(mesa, "risk_evaluations", "record", first.evaluation_id, '"f4":"', '"f4":"otra')
+    found = auditar(mesa.service, mesa.paper, LIMITS)
+    same("R1", "the audit", (found.revisadas, found.sin_comparar, found.diferencias), (0, 1, ()))
+
+
 def test_the_limits_of_the_code_are_the_ones_of_the_base(mesa: Mesa) -> None:
     mesa.evaluated()
     entry = mesa.signal()
@@ -621,7 +713,10 @@ def test_the_limits_of_the_code_are_the_ones_of_the_base(mesa: Mesa) -> None:
     ("said", "block"),
     [
         ({"arranque": False}, "no_reconciliado"),
-        ({"auditoria": False}, "parada_general"),
+        (
+            {"auditoria": Auditoria(0, True, 1, 0, (Diferencia("x", ("registro",)),))},
+            "parada_general",
+        ),
         ({"latido_watchdog": None}, "sin_watchdog"),
     ],
 )

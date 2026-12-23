@@ -10,12 +10,25 @@ from typing import Any
 import psycopg
 import pytest
 
+from kbot.capa import foto
+from kbot.capa.foto import Foto, Proceso
+from kbot.capa.parametros import Conjunto
 from kbot.capa.vidas import Vidas, leer
 from kbot.risk.quantize import Trace
 from kbot.risk.snapshot import RiskTier, RiskTierTable
-from tests.db.test_asiento_db import CROSSING, Desk, as_dust, dust_of, future_symbol, spot_symbol
+from tests.db.test_asiento_db import (
+    CROSSING,
+    Desk,
+    as_dust,
+    dust_of,
+    future_symbol,
+    moment,
+    spot_symbol,
+)
+from tests.db.test_mercado_db import Plaza
 from tests.db.test_resultados import call, check
-from tests.db.test_riesgo_db import canonical, locked
+from tests.db.test_riesgo_db import canonical, claim, consumer, ended, halt, locked, one
+from tests.unit.risk.support import params
 
 pytestmark = pytest.mark.db
 
@@ -129,3 +142,236 @@ def test_what_ended_is_not_in_the_snapshot(desk: Desk) -> None:
     asset = symbol[:-5]
     same("the dust", (dust.asset, dust.symbol, dust.q_dust), (asset, symbol, D(3)))
     same("its cost", dust.dust_cost, desk.balance(f"dust_cost:{asset}"))
+
+
+# the whole snapshot, and its health
+
+RUN = Proceso("run-1", "evaluation-1", True, True, True, None)
+
+
+def in_force(plazo: int = 3600) -> Conjunto:
+    """A set of the F4 whose execution deadline is ``plazo`` seconds."""
+    given = params(tau_exec_seconds=plazo, reservation_ttl_seconds=60)
+    return Conjunto(given, b"{}", "a" * 40, b"{}", {}, None)
+
+
+def known(desk: Desk, *symbols: str) -> None:
+    now = desk.now()
+    for symbol in symbols:
+        plaza = Plaza(desk.conn, "SPOT" if "-" in symbol else "FUTURES")
+        plaza.symbol, plaza.par = symbol, (plaza.par[0], symbol)
+        plaza.metadata(now, now)
+
+
+def whole(desk: Desk, plazo: int = 3600, run: Proceso = RUN, at: Any = None) -> Foto:
+    if at is not None:  # with the account already taken
+        return foto.leer(desk.conn, desk.paper, at, in_force(plazo), run, (), Trace())
+    with locked(desk.conn, desk.paper) as taken:
+        return whole(desk, plazo, run, taken)
+
+
+def test_the_whole_snapshot(desk: Desk) -> None:
+    future, spot, asked = future_symbol(), spot_symbol(), future_symbol()
+    short, held = desk.position(future, -1), desk.position(spot)
+    consumed, reservation, _ = desk.consumed(future_symbol())
+    known(desk, future, spot, consumed["symbol"], asked)
+    with locked(desk.conn, desk.paper) as at:
+        lives = leer(desk.conn, desk.paper, at, TTL)
+        got = foto.leer(desk.conn, desk.paper, at, in_force(), RUN, [("FUTURES", asked)], Trace())
+    snapshot, health = got.snapshot, got.snapshot.health
+    same("its instant", snapshot.at, at)
+    same("the account", snapshot.account, lives.account)
+    same("the positions", (snapshot.spot_positions, snapshot.futures_positions),
+         (lives.spot, lives.futures))  # fmt: skip
+    same("whose they are", (snapshot.futures_positions[0].position_id,
+                            snapshot.spot_positions[0].position_id), (short, held))  # fmt: skip
+    same("the reservations", [r.reservation_id for r in snapshot.reservations], [reservation])
+    symbols = {future, spot, consumed["symbol"], asked}
+    same("the instruments", {i.symbol for i in snapshot.instruments}, symbols)
+    same("what is left out", dict(got.fuera), {})
+    check("R13", set(got.sin_comision) == {(i.market, i.symbol) for i in snapshot.instruments},
+          f"without calibrated fees: {got.sin_comision}")  # fmt: skip
+    same("what is broken", (got.sin_reconciliar, got.rotos), ((), ()))
+    same(
+        "what is proved",
+        (health.ledger_consistent, health.invariants_ok, health.reconciled, health.account_new),
+        (True, True, True, False),
+    )
+    same("the run", (health.run_id, health.evaluation_id), ("run-1", "evaluation-1"))
+    same("no heartbeat yet", health.watchdog_heartbeat_at, None)
+    limits = call(
+        desk.conn, "SELECT limits_hash FROM config.risk_limits ORDER BY version DESC LIMIT 1"
+    )
+    same("the limits", health.limits_fingerprint, limits)
+
+
+def test_what_the_process_has_not_proved(desk: Desk) -> None:
+    beat = desk.now()
+    got = whole(desk, run=Proceso("run-2", "evaluation-2", False, False, False, beat))
+    health = got.snapshot.health
+    same("the ledger", health.ledger_consistent, False)
+    same("the audit", (health.invariants_ok, got.rotos), (False, ("auditoria",)))
+    same("the start", (health.reconciled, got.sin_reconciliar), (False, ("arranque",)))
+    same("the heartbeat", health.watchdog_heartbeat_at, beat)
+
+
+def test_a_halt_leaves_the_account_without_reconciling(desk: Desk) -> None:
+    halt(desk.conn, desk.paper, "watchdog", "watchdog", True)
+    halt(desk.conn, desk.paper, "propietario", "pausa_propietario", True)
+    both = ("parada:pausa_propietario", "parada:watchdog")
+    got = whole(desk)
+    same("two halts", (got.sin_reconciliar, got.snapshot.health.reconciled), (both, False))
+    halt(desk.conn, desk.paper, "riesgo", "watchdog", False)
+    same("one is cleared", whole(desk).sin_reconciliar, both[:1])
+    halt(desk.conn, desk.paper, "propietario", "pausa_propietario", False)
+    same("none", whole(desk).sin_reconciliar, ())
+
+
+def test_an_order_not_settled_in_time(desk: Desk) -> None:
+    symbol = future_symbol()
+    built, _, position = desk.entered(symbol)
+    known(desk, symbol)
+
+    def late(order: str) -> tuple[str, ...]:
+        return (f"orden_sin_asentar:{order}",)
+
+    entry = built[0]["order_id"]
+    same("an entry in time", whole(desk).sin_reconciliar, ())
+    same("an entry after its deadline", whole(desk, 0).sin_reconciliar, late(entry))
+    desk.settle(built)  # and its target, which waits for its price
+    same("a settled entry", whole(desk, 0).sin_reconciliar, ())
+    close = desk.closing(position, "2")
+    same("a close in time", whole(desk).sin_reconciliar, ())
+    same("a close after its deadline", whole(desk, 0).sin_reconciliar, late(close))
+    desk.settle(desk.exit(close, position, 1, symbol))
+    same("a close half settled", whole(desk, 0).sin_reconciliar, late(close))
+    desk.settle(desk.exit(close, position, 1, symbol))
+    same("a settled close", whole(desk, 0).sin_reconciliar, ())
+    desk.send(CROSSING, desk.crossing(position))
+    (stop,) = one(
+        desk.conn,
+        "SELECT order_id::text FROM trading.sim_orders WHERE position_id = %s AND class = 'stop'",
+        position,
+    )
+    same("a stop in time", whole(desk).sin_reconciliar, ())
+    same("a stop after its deadline", whole(desk, 0).sin_reconciliar, late(stop))
+    desk.settle(desk.exit(stop, position, 1, symbol))
+    same("a closed position", whole(desk, 0).sin_reconciliar, ())
+
+
+def test_an_uncertainty_without_a_bound(desk: Desk) -> None:
+    symbol = future_symbol()
+    position = desk.position(symbol)
+    known(desk, symbol)
+    same("a bounded one", whole(desk).sin_reconciliar, ())
+    why = (f"sin_cota:{desk.results[position]}",)
+
+    def evidence(**said: Any) -> tuple[str, ...]:
+        e = desk.evidence(position, **said)
+        call(
+            desk.conn,
+            "SELECT trading.add_evidence(%s, %s, %s, %s, %s, %s)",
+            desk.paper, e["result_id"], e["revision"], e["evidence"], e["evidence_sha256"],
+            e["available_until"],
+        )  # fmt: skip
+        return whole(desk).sin_reconciliar
+
+    same("one without a bound", evidence(sin_cota=True), why)
+    same("the last evidence decides", evidence(), ())
+    same("one that does not say it", evidence(sin_cota=None), why)
+    same("bounded again", evidence(), ())
+
+
+def test_the_watermark_is_the_last_one(desk: Desk) -> None:
+    symbol = future_symbol()
+    same("none yet", whole(desk).snapshot.health.stops_watermark_at, None)
+    built, _, position = desk.entered(symbol)
+    known(desk, symbol)
+    first = desk.now()
+    desk.settle((built[0] | {"watermark": moment(first)}, built[1]))
+    same("the first", whole(desk).snapshot.health.stops_watermark_at, first)
+    lot = desk.exit(desk.closing(position, "1"), position, 1, symbol)
+    last = desk.now()
+    desk.settle((lot[0] | {"watermark": moment(last)}, lot[1]))
+    same("the last", whole(desk).snapshot.health.stops_watermark_at, last)
+
+
+def test_a_failed_event_of_risk_blocks_its_instrument(desk: Desk) -> None:
+    """With an instrument of its own: a failed event of no account is of every one."""
+    symbol = future_symbol()
+
+    def failed() -> bool:
+        return symbol in whole(desk).snapshot.health.failed_risk_events
+
+    def fail(paper: int | None, risk: bool = True) -> Any:
+        to = consumer()
+        event = call(
+            desk.conn,
+            "SELECT ops.emit_event(%s, 'FUTURES', %s, 'prueba', %s, %s, 'c', NULL, '{}', %s)",
+            paper, symbol, to, f"prueba:{to}", risk,
+        )  # fmt: skip
+        ((_, attempt),) = claim(desk.conn, to)
+        same("one in flight", failed(), False)
+        ended(desk.conn, event, attempt, "fallido", "no puede")
+        return event
+
+    fail(desk.paper, risk=False)
+    same("one that is not of risk", failed(), False)
+    fail(Desk(desk.conn).paper)
+    same("one of another account", failed(), False)
+    for paper in (desk.paper, None):
+        event = fail(paper)
+        same("a failed one", failed(), True)
+        call(desk.conn, "SELECT ops.resolve_event(%s, 'prueba')", event)
+        same("a resolved one", failed(), False)
+
+
+def test_an_invariant_that_is_broken_is_seen_when_reading(desk: Desk) -> None:
+    """The checks at the commit are off, as if the base had been written by other means."""
+    symbol = future_symbol()
+    built, reservation, position = desk.entered(symbol)
+    desk.settle(built)
+    known(desk, symbol)
+    order = desk.closing(position, "2")
+    (close, intent) = one(
+        desk.conn,
+        "SELECT c.close_reservation_id::text, r.intent_id FROM trading.close_reservations c"
+        " JOIN trading.risk_reservations r USING (paper_account_id, position_id)"
+        " WHERE c.position_id = %s",
+        position,
+    )
+    released = (
+        "INSERT INTO trading.life_releases (reservation_id, paper_account_id, position_id,"
+        " interest_low, result_id, classification_seq, released_at)"
+        " VALUES (%s, %s, %s, -1, %s, 1, now())"
+    )
+    used = (
+        "INSERT INTO trading.close_reservation_moves (close_reservation_id, order_id, trigger,"
+        " kind, paper_account_id, quantity) VALUES (%s, %s, 'x', 'uso', %s, 2)"
+    )
+    early = (
+        "UPDATE trading.reservation_ends SET ended_at = ended_at - interval '1 day'"
+        " WHERE reservation_id = %s"
+    )
+    twice, _, _ = desk.consumed(future_symbol())
+    other, _, _ = desk.consumed(future_symbol())
+    known(desk, twice["symbol"], other["symbol"])
+    same_symbol = "UPDATE trading.risk_reservations SET symbol = %s WHERE intent_id = %s"
+    for what, sql, args, broken in (
+        ("two live entries in an instrument", same_symbol, (twice["symbol"], other["intent_id"]),
+         f"exclusion:{twice['symbol']}"),
+        ("a released life with its position open", released,
+         (reservation, desk.paper, position, desk.results[position]),
+         f"vida_liberada:{reservation}"),
+        ("a close with nothing pending", used, (close, order, desk.paper),
+         f"cierre_sin_pendiente:{close}"),
+        ("an entry consumed after its end", early, (reservation,),
+         f"consumo_tras_el_fin:{intent}"),
+    ):  # fmt: skip
+        with locked(desk.conn, desk.paper) as at:
+            desk.conn.execute("SET LOCAL session_replication_role = replica")
+            desk.conn.execute(sql, args)
+            got = whole(desk, at=at)
+            same(what, (got.rotos, got.snapshot.health.invariants_ok), ((broken,), False))
+            raise psycopg.Rollback
+    same("nothing is left of it", whole(desk).rotos, ())

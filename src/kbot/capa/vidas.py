@@ -29,6 +29,7 @@ from kbot.risk.snapshot import (
     FuturesPosition,
     Reservation,
     RiskTierTable,
+    SnapshotError,
     SpotPosition,
 )
 
@@ -93,7 +94,7 @@ ORDER BY c.seq
 """
 
 
-class VidaRota(Exception):
+class VidaRota(SnapshotError):
     """What the base keeps of a life does not fit: an invariant of §7.5.7 is broken."""
 
 

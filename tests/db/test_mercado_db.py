@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 from kbot.capa.captura import Par
 from kbot.capa.mercado import EPOCA, HORA, MINUTO, VIGENCIA_COMISION, Mercado, leer
 from kbot.market.store import write_instruments
-from kbot.risk.snapshot import FuturesMetadata, Instrument, SnapshotError, SpotMetadata
+from kbot.risk.snapshot import Book, FuturesMetadata, Instrument, SnapshotError, SpotMetadata
 from tests.db.test_alimento import Batch, after, batch_after, interest, just_before, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import future_symbol, spot_symbol
@@ -212,7 +212,8 @@ def test_the_metadata_in_force(admin: psycopg.Connection, futures: Plaza) -> Non
     assert metadata.risk_tiers is not None
     margins = [(t.level, t.maintain_margin) for t in metadata.risk_tiers.tiers]
     same("the tiers", margins, [(1, D("0.004")), (2, D("0.005"))])
-    same("nothing else", (read.book, read.quotes.last, read.atr_1m, read.funding), (None,) * 4)
+    same("no book", read.book, Book(valid=False))
+    same("nothing else", (read.quotes.last, read.atr_1m, read.funding), (None,) * 3)
 
 
 def test_spot_has_its_own_metadata(admin: psycopg.Connection) -> None:
@@ -339,7 +340,7 @@ def test_the_funding(admin: psycopg.Connection, futures: Plaza) -> None:
     )
     same("the settlements", [(s.at, s.rate) for s in funding.settlements], [(eight, D("0.0003"))])
     same("its history", funding.calendar.history_from, eight - 3 * HORA)
-    same("one period", [p.period_seconds for p in funding.calendar.periods], [28_800])
+    same("one period", [p.granularity_seconds for p in funding.calendar.periods], [28_800])
     metadata = read.metadata
     assert isinstance(metadata, FuturesMetadata)
     caps = (metadata.funding_rate_cap, metadata.funding_rate_floor)
@@ -404,22 +405,19 @@ class Feed:
         return only(market(self.conn, at, [self.plaza.par]))
 
     def bid(self, at: datetime) -> tuple[Any, Any]:
-        """Whether the book is valid, and its best bid."""
+        """Whether the book is valid (without one, it is not), and its best bid."""
         read = self.read(at)
         quote = read.quotes.bid
-        return (
-            None if read.book is None else read.book.valid,
-            None if quote is None else quote.price,
-        )
+        return read.book.valid, None if quote is None else quote.price
 
 
 def test_the_book_is_the_last_one_even_if_it_is_not_valid(admin: psycopg.Connection) -> None:
     feed = Feed(admin, l50=True)
     start = feed.now()
-    same("no book yet", feed.bid(start), (None, None))
+    same("no book yet", feed.bid(start), (False, None))
     moments = []
     for bid, valid in (("100", True), ("101", False), ("102", True)):
-        b = batch_after(admin, feed.now())
+        b = batch_after(admin, second(feed.now()) + SECOND)  # one valid book in each second
         feed.book(b, bid, valid=valid)
         feed.book(b, "50", depth=5)
         moments.append(feed.send(b))
@@ -427,7 +425,7 @@ def test_the_book_is_the_last_one_even_if_it_is_not_valid(admin: psycopg.Connect
     same("the last one", feed.bid(c), (True, D(102)))
     same("one that is not valid", feed.bid(broken), (False, None))
     same("nothing recorded later", feed.bid(a), (True, D(100)))
-    same("nor before the first", feed.bid(start), (None, None))
+    same("nor before the first", feed.bid(start), (False, None))
 
 
 def test_the_depth_is_the_one_of_the_coverage(admin: psycopg.Connection) -> None:
@@ -442,7 +440,7 @@ def test_the_depth_is_the_one_of_the_coverage(admin: psycopg.Connection) -> None
     b.coverage = [("FUTURES", feed.symbol, "cerrada", feed.alta, None, b.hasta, None)]
     after(b.hasta)
     write(admin, b)
-    same("without an open coverage", feed.bid(feed.now()), (None, None))
+    same("without an open coverage", feed.bid(feed.now()), (False, None))
     same("before its close", feed.bid(open_), (True, D(99)))
 
 
@@ -451,7 +449,7 @@ def test_a_later_batch_with_older_books_is_not_newer(admin: psycopg.Connection) 
     first = batch_after(admin, feed.now())
     late = Batch(hasta=first.hasta + 2 * SECOND)
     feed.book(first, "100", ms=100)
-    old = just_before(first, 800)
+    old = just_before(first, 1_100)  # in the second before
     feed.send(first)
     said = (5, old, Jsonb([["90", "9"]]), Jsonb([["200", "9"]]), None)
     late.books = [(second(old), old, "FUTURES", feed.symbol, 50, True, *said)]

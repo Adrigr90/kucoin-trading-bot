@@ -289,21 +289,25 @@ LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
 RECORD_EVALUATION = "trading.record_evaluation(bigint,jsonb)"
 SET_HALT = "ops.set_halt(bigint,text,boolean,text)"
+OWNER_ACTION = "trading.record_owner_action(bigint,jsonb)"
+OWNER_HALT = "ops.owner_halt(bigint,boolean,text)"
+RESOLVE_EVENT = "ops.resolve_event(uuid,text)"
 RISK_OWNED = (
+    "trading.assert_class(text)",
     LOCK_ACCOUNT,
     "trading.assert_lock(bigint,text[])",
     "ops.emit_event(bigint,text,text,text,text,text,text,uuid,text,boolean)",
     ACCOUNT_IS_NEW,
     "trading.write_evaluation(bigint,text,jsonb)",
     RECORD_EVALUATION,
-    "trading.record_owner_action(bigint,jsonb)",
+    OWNER_ACTION,
     "ops.write_halt(bigint,text,boolean,text)",
     SET_HALT,
-    "ops.owner_halt(bigint,boolean,text)",
+    OWNER_HALT,
     "ops.fail_event(uuid,integer,text)",
     "ops.claim_events(text,text,integer)",
     "ops.finish_event(uuid,integer,text,text)",
-    "ops.resolve_event(uuid,text)",
+    RESOLVE_EVENT,
 )
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *RISK_OWNED)
 FUNCTION_OWNED |= {name: "migrations/versions/0009_riesgo.sql" for name in RISK_OWNED}
@@ -320,6 +324,11 @@ FUNCTION_OWNER_GRANTS |= frozenset(
 )
 RISK_EXECUTABLE = frozenset({LOCK_ACCOUNT, ACCOUNT_IS_NEW, RECORD_EVALUATION, SET_HALT})
 WATCHDOG_EXECUTABLE = frozenset({LOCK_ACCOUNT, SET_HALT})
+# The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
+# functions, so it needs their EXECUTE, granted after their change of owner. No service has it
+# (but the lock, that each takes with its own class).
+OWNER_EXECUTABLE = frozenset({LOCK_ACCOUNT, OWNER_ACTION, OWNER_HALT, RESOLVE_EVENT})
+OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWNER_EXECUTABLE)
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
 DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
@@ -409,6 +418,8 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         Grant("kbot_strategy", "insert", TABLE, "trading.signals"),
         # The ledger (02 §5.8.6): only the owner of ledger.post_event.
         *FUNCTION_OWNER_GRANTS,
+        # The procedure of the owner (02 §7.5.11): four functions of kbot_fn_owner.
+        *OWNER_GRANTS,
     }
 )
 
@@ -438,6 +449,10 @@ def section_9_conflict(grant: Grant) -> str | None:
         if grant in FUNCTION_OWNER_GRANTS:
             return None
         return "kbot_fn_owner has only what its functions need (02 §5.8.6 and §7.2.9)"
+    if grant.role == roles.OWNER:
+        if grant in OWNER_GRANTS:
+            return None
+        return "kbot_owner has only the functions of its procedure (02 §7.5.11)"
     if grant.role not in roles.LOGIN_ROLES:
         return f"{grant.role} is not a login role and receives no grants"
     if grant.kind == COLUMN:

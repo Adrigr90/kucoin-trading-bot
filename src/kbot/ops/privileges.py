@@ -151,7 +151,8 @@ def schema_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[
 
 
 def function_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> list[str]:
-    """EXECUTE on every function of the project schemas, for every role and for PUBLIC."""
+    """EXECUTE on every function of the project schemas, for every role and for PUBLIC; of
+    kbot_owner, on those it does not own, that is, those of kbot_fn_owner (F5E5A-01)."""
     granted = conn.execute(
         """
         SELECT who.name, p.oid::regprocedure::text, 'EXECUTE'
@@ -159,8 +160,9 @@ def function_problems(conn: psycopg.Connection, allowed: Iterable[Grant]) -> lis
         CROSS JOIN pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = ANY(%s) AND has_function_privilege(who.name, p.oid, 'EXECUTE')
+          AND NOT (who.name = %s AND pg_get_userbyid(p.proowner) = %s)
         """,
-        (_checked(conn), sorted(SCHEMAS)),
+        ([*_checked(conn), OWNER], sorted(SCHEMAS), OWNER, OWNER),
     ).fetchall()
     expected = {
         (role, target, priv.upper()) for role, priv, kind, target in allowed if kind == "function"

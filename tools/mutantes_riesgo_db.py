@@ -44,6 +44,7 @@ from tools.mutantes_resultados_db import Run, classify
 REPO = Path(__file__).resolve().parents[1]
 MIGRATION = REPO / "migrations" / "versions" / "0009_riesgo.sql"
 TESTS = "tests/db/test_riesgo_db.py"
+ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
 ASSERT_LOCK = "trading.assert_lock(int8, text[])"
 EMIT = "ops.emit_event(int8, text, text, text, text, text, text, uuid, text, bool)"
@@ -59,6 +60,7 @@ CLAIM = "ops.claim_events(text, text, int4)"
 FINISH = "ops.finish_event(uuid, int4, text, text)"
 RESOLVE = "ops.resolve_event(uuid, text)"
 FUNCTIONS = (
+    ASSERT_CLASS,
     LOCK,
     ASSERT_LOCK,
     EMIT,
@@ -599,6 +601,95 @@ MUTANTS = (
     # R10: insert-only
     Mutant("K59", "las tablas sin su solo inserción", "R10", drop=ROW_TRIGGERS),
     Mutant("K60", "las tablas sin su protección del vaciado", "R10", drop=TRUNCATE_TRIGGERS),
+    # the corrections of the first review (F5E5A-02 to F5E5A-04)
+    _one(
+        "K61",
+        "el bloqueo con una clase que no es del rol",
+        "R13",
+        LOCK,
+        "    v_role := trading.assert_class(p_class);",
+        "    v_role := p_class;",
+    ),
+    _one(
+        "K62",
+        "un contexto con la clase de otro rol",
+        "R13",
+        ASSERT_LOCK,
+        "    v_role := trading.assert_class(split_part(v_held, '|', 2));",
+        "    v_role := split_part(v_held, '|', 2);",
+    ),
+    _one(
+        "K63",
+        "la clase del vigilante también para svc-risk",
+        "R13",
+        ASSERT_CLASS,
+        "WHEN 'watchdog' THEN ARRAY['kbot_watchdog']",
+        "WHEN 'watchdog' THEN ARRAY['kbot_watchdog', 'kbot_risk']",
+    ),
+    _one(
+        "K64",
+        "un evento repetido sin comparar la cuenta",
+        "R2",
+        EMIT,
+        "            OR v_existing.paper_account_id IS DISTINCT FROM p_paper_account\n",
+        "",
+    ),
+    _one(
+        "K65",
+        "un evento repetido sin comparar el mercado",
+        "R2",
+        EMIT,
+        "            OR v_existing.market IS DISTINCT FROM p_market\n",
+        "",
+    ),
+    _one(
+        "K66",
+        "un evento repetido sin comparar el símbolo",
+        "R2",
+        EMIT,
+        "            OR v_existing.symbol IS DISTINCT FROM p_symbol\n",
+        "",
+    ),
+    _one(
+        "K67",
+        "un evento repetido sin comparar la correlación",
+        "R2",
+        EMIT,
+        "            OR v_existing.correlation_id IS DISTINCT FROM p_correlation\n",
+        "",
+    ),
+    _one(
+        "K68",
+        "un evento repetido sin comparar el origen",
+        "R2",
+        EMIT,
+        "            OR v_existing.origin IS DISTINCT FROM p_origin\n",
+        "",
+    ),
+    _one(
+        "K69",
+        "un evento repetido sin comparar la marca de riesgo",
+        "R2",
+        EMIT,
+        "            OR v_existing.is_risk IS DISTINCT FROM p_is_risk\n",
+        "",
+    ),
+    _one(
+        "K70",
+        "la resolución de un evento sin tomar su fila",
+        "R9",
+        RESOLVE,
+        " WHERE e.event_id = p_event FOR UPDATE;",
+        " WHERE e.event_id = p_event;",
+    ),
+    _one(
+        "K71",
+        "la resolución de un evento en otro aislamiento",
+        "R9",
+        RESOLVE,
+        "    IF current_setting('transaction_isolation') <> 'read committed' THEN",
+        "    IF false THEN",
+    ),
 )
 
 

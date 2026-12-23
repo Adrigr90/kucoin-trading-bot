@@ -1915,6 +1915,22 @@ ASIENTO_MUTANTS = (
         "            * (v_event -> 'request' ->> 'multiplier')::numeric, 0\n",
         "            , 0\n",
     ),
+    _one(
+        "A78",
+        "una posición con una tabla de tramos vacía",
+        "R7",
+        SETTLE,
+        "                OR coalesce(jsonb_array_length(v_tiers -> 'tiers'), 0) = 0\n",
+        "",
+    ),
+    _one(
+        "A79",
+        "una posición con una tabla de tramos sin identificador",
+        "R7",
+        SETTLE,
+        "                coalesce(v_tiers ->> 'table_id', '') = ''\n                OR ",
+        "                ",
+    ),
 )
 GROUPS = {"estado": MUTANTS, "vidas": LIFE_MUTANTS, "asiento": ASIENTO_MUTANTS}
 

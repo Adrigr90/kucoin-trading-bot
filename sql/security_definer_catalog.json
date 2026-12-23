@@ -767,7 +767,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "40d02bebe8167973259c407d9d52690160e6d4945731b8dccefaf65de8a84bed"
+    "body_sha256": "e9661ac3e541fb44d51a347160ec22292f94de18379f383e69e8b081801bfa3d"
   },
   {
     "signature": "trading.start_life(bigint,timestamp with time zone,text,timestamp with time zone,boolean,jsonb)",

@@ -3063,6 +3063,7 @@ DECLARE
     v_part numeric;
     v_notional numeric;
     v_error numeric;
+    v_tiers jsonb := (p_request ->> 'risk_tiers')::jsonb;
     v_executes bool;
     v_dust bool;
     v_open numeric;
@@ -3303,6 +3304,14 @@ BEGIN
             CASE WHEN NOT v_executes THEN v_ids[1] END
         );
         IF v_executes THEN
+            -- the table of its tiers stays with it for its whole life
+            IF v_market = 'FUTURES' AND (
+                coalesce(v_tiers ->> 'table_id', '') = ''
+                OR coalesce(jsonb_array_length(v_tiers -> 'tiers'), 0) = 0
+            ) THEN
+                RAISE EXCEPTION 'tramos: % without the table of its tiers',
+                    v_reservation.position_id;
+            END IF;
             INSERT INTO trading.paper_positions (
                 paper_account_id, position_id, reservation_id, market, symbol, family,
                 strategy_version, parameter_seq, direction, opened_at, risk_tiers,

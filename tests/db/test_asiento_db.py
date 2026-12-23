@@ -62,6 +62,10 @@ D = Decimal
 SECOND = timedelta(seconds=1)
 CONFIRMATION = 1_000  # the c, in microseconds
 C = timedelta(microseconds=CONFIRMATION)
+# the table of the tiers that a position of Futures keeps
+TIER = {"level": 1, "min_risk_limit": "0", "max_risk_limit": "1000", "maintain_margin": "0.005"}
+TABLE = {"table_id": "t-1", "tiers": [TIER]}
+TIERS = canonical(TABLE)
 SETTLE = "SELECT trading.settle_lot(%s, %s)"
 CROSSING = "SELECT trading.record_crossing(%s, %s)"
 FUNDING = "SELECT trading.book_funding(%s, %s)"
@@ -246,7 +250,7 @@ class Desk(Layer):
         start = parts.pop("start", self.target(position, "110" if direction == 1 else "90"))
         built = self.lot(
             order, "entrada", "propia", max(acts, book[0]), events, position, book=book,
-            start=start, **({} if spot else {"risk_tiers": parts.pop("risk_tiers", "[]")}), **parts,
+            start=start, **({} if spot else {"risk_tiers": parts.pop("risk_tiers", TIERS)}), **parts,
         )  # fmt: skip
         return built, reservation, position
 
@@ -498,6 +502,9 @@ def test_what_a_lot_of_an_entry_must_say(desk: Desk) -> None:
         ("events.0.request.contracts", 4, "cantidad"),
         ("state.contracts", 2, "estado"),
         ("state.margin", "300.000001", "estado"),
+        ("risk_tiers", None, "tramos"),
+        ("risk_tiers", canonical(TABLE | {"tiers": []}), "tramos"),
+        ("risk_tiers", canonical(TABLE | {"table_id": ""}), "tramos"),
         ("start", None, "inicializacion: the entry"),
         ("start.request", "{}", "huella: the request"),
         ("start.crossing", desk.crossing(position), "beyond its stop"),
@@ -547,7 +554,7 @@ def test_the_notional_of_a_state_is_the_one_of_its_events(desk: Desk) -> None:
 
     built = desk.lot(
         order, "entrada", "propia", max(acts, book[0]), events, position, book=book,
-        start=desk.target(position, "110"), risk_tiers="[]",
+        start=desk.target(position, "110"), risk_tiers=TIERS,
     )  # fmt: skip
     check("R7", D(built[0]["state"]["entry_notional"]) == D("150.05"), "that of the library")
     refuses(built, "150.05000000000000001", "300.1", "0", None)

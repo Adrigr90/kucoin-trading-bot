@@ -18,6 +18,7 @@ from kbot.risk.quantize import Trace
 from kbot.risk.snapshot import RiskTier, RiskTierTable
 from tests.db.test_asiento_db import (
     CROSSING,
+    Connect,
     Desk,
     as_dust,
     dust_of,
@@ -26,7 +27,7 @@ from tests.db.test_asiento_db import (
     spot_symbol,
 )
 from tests.db.test_mercado_db import Plaza
-from tests.db.test_resultados import call, check
+from tests.db.test_resultados import accepted, call, check
 from tests.db.test_riesgo_db import canonical, claim, consumer, ended, halt, locked, one
 from tests.unit.risk.support import params
 
@@ -170,7 +171,7 @@ def whole(desk: Desk, plazo: int = 3600, run: Proceso = RUN, at: Any = None) -> 
         return whole(desk, plazo, run, taken)
 
 
-def test_the_whole_snapshot(desk: Desk) -> None:
+def test_the_whole_snapshot(desk: Desk, connect: Connect) -> None:
     future, spot, asked = future_symbol(), spot_symbol(), future_symbol()
     short, held = desk.position(future, -1), desk.position(spot)
     consumed, reservation, _ = desk.consumed(future_symbol())
@@ -203,6 +204,17 @@ def test_the_whole_snapshot(desk: Desk) -> None:
         desk.conn, "SELECT limits_hash FROM config.risk_limits ORDER BY version DESC LIMIT 1"
     )
     same("the limits", health.limits_fingerprint, limits)
+    # the same with the role of svc-risk and only its permissions (§7.5.11)
+    with connect("kbot_risk") as conn, locked(conn, desk.paper) as later:
+        asks = [("FUTURES", asked)]
+        own = accepted(
+            "R13",
+            "the snapshot of kbot_risk",
+            lambda: foto.leer(conn, desk.paper, later, in_force(), RUN, asks, Trace()),
+        )
+    for what in ("account", "spot_positions", "futures_positions", "reservations"):
+        same(f"{what} of kbot_risk", getattr(own.snapshot, what), getattr(snapshot, what))
+    same("the instruments of kbot_risk", {i.symbol for i in own.snapshot.instruments}, symbols)
 
 
 def test_what_the_process_has_not_proved(desk: Desk) -> None:

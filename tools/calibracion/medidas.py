@@ -1,4 +1,4 @@
-"""The samples and statistics of the measured parameters (``02`` §6.11.3 and §6.11.5).
+"""The samples and statistics of the measured parameters (``02`` §6.11.3, §6.11.5 and §6.11.13).
 
 All of it is exact (``Fraction``), and only the final value of an estimated parameter is
 rounded, upwards to 6 decimals, by the caller (``estadisticos.round_up_6``).
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
-from typing import Final
+from typing import ClassVar, Final
 
 from tools.calibracion.estadisticos import CENSURADA, Quantile, Sample, exact, quantile
 
@@ -158,47 +158,134 @@ def k_atr(ratios: Iterable[Sample]) -> Quantile:
     return quantile(ratios, P50)
 
 
-# --- g and g(tau) ---------------------------------------------------------------------
+# --- what a minute gives to g and g(tau) (§6.11.13) ----------------------------------------
 
 
 @dataclass(frozen=True)
 class Vela:
+    """A minute with its candle: also a point, whose only possible close is its own."""
+
     high: Fraction
     low: Fraction
     close: Fraction
 
+    regla: ClassVar[None] = None
+
+    @property
+    def cierres(self) -> tuple[Fraction, ...]:
+        return (self.close,)
+
+
+@dataclass(frozen=True)
+class Discrepante:
+    """A ``discrepante`` minute with every candle seen of it, the official one and the ones of
+    the WebSocket (rule C): nobody knows which one is right."""
+
+    velas: tuple[Vela, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.velas) < 2:
+            raise ValueError("a minute disagrees only between two candles or more")
+
+
+@dataclass(frozen=True)
+class Silencio:
+    """A minute accredited as one without trades: by the recorder (``A``) or the tape (``B``)."""
+
+    regla: str
+
+
+#: What a source has of a minute; ``None`` is a minute that nobody knows.
+Dato = Vela | Discrepante | Silencio | None
+
+
+@dataclass(frozen=True)
+class Punto:
+    """What a minute gives by a rule: its extremes and the closes it may have had (``S_i``)."""
+
+    high: Fraction
+    low: Fraction
+    cierres: tuple[Fraction, ...]
+    regla: str
+
+
+def puntos(datos: Iterable[Dato]) -> list[Vela | Punto | None]:
+    """``H_i``, ``L_i`` and ``S_i`` of each minute, or ``None`` if it gives nothing (§6.11.13).
+
+    A silent minute keeps the closes that the one before may have had, all of them; after a
+    minute that gives nothing nobody knows what the last price was, so the silent ones that
+    follow give nothing either, until the next candle."""
+    out: list[Vela | Punto | None] = []
+    cierres: tuple[Fraction, ...] = ()
+    for dato in datos:
+        punto: Vela | Punto | None = None
+        if isinstance(dato, Vela):
+            punto = dato
+        elif isinstance(dato, Discrepante):
+            punto = Punto(
+                max(v.high for v in dato.velas),
+                min(v.low for v in dato.velas),
+                tuple(sorted({v.close for v in dato.velas})),
+                "C",
+            )
+        elif isinstance(dato, Silencio) and cierres:
+            punto = Punto(max(cierres), min(cierres), cierres, dato.regla)
+        cierres = () if punto is None else punto.cierres
+        out.append(punto)
+    return out
+
+
+# --- g and g(tau) ---------------------------------------------------------------------
+
+REGLAS: Final = ("A", "B", "C")
+
+
+@dataclass(frozen=True)
+class Ventanas:
+    """The windows of a horizon that give a sample."""
+
+    muestras: list[Fraction]
+    limpias: list[Fraction]  # those of the windows without any minute given by a rule
+    con: dict[str, int]  # how many have some minute given by each rule
+
 
 def range_samples(
-    candles: Sequence[Vela | None], excluded: Sequence[bool], k: int
-) -> list[Fraction]:
+    minutes: Sequence[Vela | Punto | None], excluded: Sequence[bool], k: int
+) -> Ventanas:
     """The relative true range of each complete window ``[t, t+k)`` of a source (§6.11.5).
 
-    ``candles[i]`` is the usable candle of minute ``i`` of the window, or ``None``;
-    ``excluded[i]`` says that minute ``i`` is ``no_elegible``. A window counts when none of its
-    ``k+1`` minutes (``t-1`` to ``t+k-1``) is excluded, and gives a sample when all of them have
-    a candle: ``(max(H, C_{t-1}) - min(L, C_{t-1}))/min(L, C_{t-1})`` with the high and low of
-    the ``k`` minutes. Sliding maxima and minima keep it linear in the number of minutes."""
-    if k < 1 or len(candles) != len(excluded):
+    ``minutes[i]`` is what minute ``i`` of the window gives, or ``None``; ``excluded[i]`` says
+    that minute ``i`` is ``no_elegible``. A window counts when none of its ``k+1`` minutes
+    (``t-1`` to ``t+k-1``) is excluded, and gives a sample when all of them give something:
+    ``(max(H, C_{t-1}) - min(L, C_{t-1}))/min(L, C_{t-1})`` with the high and low of the ``k``
+    minutes, the largest over the closes that minute ``t-1`` may have had (§6.11.13). Sliding
+    maxima and minima keep it linear in the number of minutes."""
+    if k < 1 or len(minutes) != len(excluded):
         raise ValueError("k >= 1 and one exclusion flag per minute")
     # Every price over one common denominator, as integers: the comparisons of the sliding
     # extremes are then between integers, and each sample is the same exact fraction.
-    present = [c for c in candles if c is not None]
-    scale = math.lcm(*(x.denominator for c in present for x in (c.high, c.low, c.close)))
-    high = [0] * len(candles)
-    low = [0] * len(candles)
-    close = [0] * len(candles)
-    for i, c in enumerate(candles):
-        if c is not None:
-            high[i] = c.high.numerator * (scale // c.high.denominator)
-            low[i] = c.low.numerator * (scale // c.low.denominator)
-            close[i] = c.close.numerator * (scale // c.close.denominator)
+    present = [m for m in minutes if m is not None]
+    scale = math.lcm(*(x.denominator for m in present for x in (m.high, m.low, *m.cierres)))
+    high = [0] * len(minutes)
+    low = [0] * len(minutes)
+    closes: list[tuple[int, ...]] = [()] * len(minutes)
+    for i, m in enumerate(minutes):
+        if m is not None:
+            high[i] = m.high.numerator * (scale // m.high.denominator)
+            low[i] = m.low.numerator * (scale // m.low.denominator)
+            closes[i] = tuple(c.numerator * (scale // c.denominator) for c in m.cierres)
     samples: list[Fraction] = []
+    clean: list[Fraction] = []
+    con = dict.fromkeys(REGLAS, 0)
+    last = dict.fromkeys(REGLAS, -1)  # the last minute given by each rule
     highs: deque[int] = deque()
     lows: deque[int] = deque()
-    run = 0  # consecutive minutes with a candle and not excluded, ending at i
-    for i, candle in enumerate(candles):
-        run = run + 1 if candle is not None and not excluded[i] else 0
-        if candle is not None:
+    run = 0  # consecutive minutes that give something and are not excluded, ending at i
+    for i, minute in enumerate(minutes):
+        run = run + 1 if minute is not None and not excluded[i] else 0
+        if minute is not None:
+            if minute.regla is not None:
+                last[minute.regla] = i
             while highs and high[highs[-1]] <= high[i]:
                 highs.pop()
             highs.append(i)
@@ -212,11 +299,21 @@ def range_samples(
             lows.popleft()
         if start < 1 or run < k + 1:
             continue
-        top = max(high[highs[0]], close[start - 1])
-        bottom = min(low[lows[0]], close[start - 1])
-        if bottom > 0:
-            samples.append(Fraction(top - bottom, bottom))
-    return samples
+        top, bottom = 0, 1  # the largest top/bottom over the closes of the minute before
+        for close in closes[start - 1]:
+            this_top, this_bottom = max(high[highs[0]], close), min(low[lows[0]], close)
+            if this_bottom > 0 and this_top * bottom > top * this_bottom:
+                top, bottom = this_top, this_bottom
+        if top == 0:
+            continue
+        sample = Fraction(top - bottom, bottom)
+        samples.append(sample)
+        ruled = [regla for regla in REGLAS if last[regla] >= start - 1]
+        for regla in ruled:
+            con[regla] += 1
+        if not ruled:
+            clean.append(sample)
+    return Ventanas(samples, clean, con)
 
 
 def larger_of_sources(per_source: Sequence[Quantile]) -> Quantile:

@@ -173,8 +173,10 @@ def test_the_sliding_ranges_match_a_direct_computation(seed: int) -> None:
         candles.append(Vela(high, low, low + (high - low) * F(rng.randrange(0, 5), 4)))
     excluded = [rng.random() < 0.05 for _ in range(n)]
     for k in (1, 2, 5, 15):
-        got = range_samples(candles, excluded, k)
+        found = range_samples(candles, excluded, k)
+        got = found.muestras
         assert got == _brute(candles, excluded, k)
+        assert found.limpias == got and set(found.con.values()) == {0}  # no rule of §6.11.13
         states = [
             Minuto.NO_ELEGIBLE if x else Minuto.SIN_MUESTRA if c is None else Minuto.MUESTRA
             for c, x in zip(candles, excluded, strict=True)

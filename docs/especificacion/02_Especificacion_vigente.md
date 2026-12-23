@@ -3060,15 +3060,165 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 - **Las huellas:**
   - la extracción se comprueba contra su `huellas.txt`; si no coinciden, la herramienta se detiene;
   - **del histórico, solo los archivos que abrió el lector** (F4E4-15, segunda ronda). La herramienta anota cada tramo que pide al lector de la F3, también el motor de $T_{max}$. Recorre sus días como el lector y comprueba cada uno dentro del desarrollo **antes de abrir ninguno de sus archivos**; si no, se detiene. Por instrumento guarda sus días, el primero y el último, un SHA-256 de la lista ordenada de los nombres y el SHA-256 de sus `.parquet` y `.json`, y aparte el SHA-256 de su `solicitado.json`, estructural, que el lector también lee. Guarda además el del archivo de aperturas. Los días de la validación y de la prueba no se abren nunca. La prueba de principio a fin lo comprueba con un espía que falla al nombrar o abrir uno de sus archivos, también para su SHA-256, con esos días en el disco. Cambiar sus bytes no cambia ni la salida ni el registro;
-  - el commit de la extracción es un argumento (`--commit-extraccion`): el de la versión instalada en el servidor.
+  - el commit de la extracción es un argumento (`--commit-extraccion`): el del código con el que se ejecutó. En la v1, el de la versión instalada en el servidor; en la v2, el del commit aprobado (§6.11.13).
 - **Los recuentos del lector son lecturas,** no minutos distintos: el motor lee dos veces los minutos de un calentamiento que se solapa con el tramo anterior.
 - **Cada fila de libros pasa el lector antes de elegir su canal** (F4E4-16, segunda ronda): de los dos canales y de cualquier instrumento, también de uno fuera del universo. La elección del canal es estadística y va después del control. Un libro en C o antes del comienzo detiene la herramienta sin escribir nada, también si es del canal descartado. Los recuentos del lector incluyen las filas del canal descartado; las muestras de cada instrumento, en las cifras, solo las del elegido.
+- **De la captura solo se leen los contratos y los pares del universo** (F4E4-19, hallazgo propio en la primera ejecución con la captura del 22 dic 2026). KuCoin publica en la misma lista contratos inversos, con el multiplicador −1, y la herramienta los rechazaba aunque no son del universo.
+  - **Lo que está fuera se omite antes de leer sus campos**, así que ningún valor suyo detiene la calibración ni entra en el conjunto.
+  - **Un miembro no se omite nunca:** con un multiplicador que no sea finito y mayor que cero, la herramienta se detiene con error.
 - **Sin ningún instrumento dentro, no hay conjunto:** se escriben el registro y las cifras, y la herramienta termina con un error. Nunca escribe sobre un archivo que ya existe: una versión se escribe una sola vez.
 - **El orden de lectura:** primero el motor de $T_{max}$, después el grabador, después el desarrollo de cada instrumento. No cambia ningún resultado: el minuto que detiene la herramienta la detiene antes.
 - **Los mismos cálculos exactos, por un camino más rápido.** Las pruebas los comparan con el cálculo directo:
   - para ordenar las muestras, primero por su valor en coma flotante, que nunca invierte dos valores (el redondeo correcto es monótono), y exacto dentro de cada grupo de iguales;
   - los máximos y mínimos móviles de $g(\tau)$, sobre enteros con un denominador común;
   - cada lado del libro se lee hasta el nivel que cubre $X_{ref}$, y cada nivel leído se comprueba igual.
+
+#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [diseño APROBADO en `abf7572`, 23 dic 2026, cuarta versión; código del 23 dic 2026, sin aprobar]
+
+**Lo que pasó.** La primera calibración con datos reales (conjunto v1, huella `39b0e6c6…52f`, sin publicar) dejó dentro **un solo instrumento de 40**, ETH-USDT. Las reglas se aplicaron bien. Lo que no era cierto es lo que suponían: que un minuto sin vela es un minuto que no conocemos.
+
+**Lo medido:**
+- **El grabador no perdió ninguna vela.** Del 5 al 14 de diciembre, los 981 minutos sin vela de SOL-USDT, XRP-USDT, BNB-USDT, DOT-USDT, LTC-USDT, HYPEUSDTM y XRPUSDTM son, en la API pública de KuCoin, minutos con volumen 0 (Spot, 828) o ausentes (Futures, 153). Ninguno tiene volumen.
+- **El servidor ya lo sabía:** su `minute_status` (§3.5) los guarda como `sin_operaciones_probable`, que exige el flujo en S1 todo el minuto. En la ventana entera: 40 de 40 en XBTUSDTM, 148 de 148 en HYPEUSDTM, 158 de 159 en SOL-USDT y 1.008 de 1.013 en DOT-USDT. El resto son `hueco`.
+- **Las dos fuentes no dicen lo mismo de lo mismo.** En el desarrollo, el histórico de Spot trae esos minutos como velas de volumen 0, y ya cuentan como presentes. El de Futures los omite, y el grabador también.
+- **Las `discrepante`** son del 0,4 % al 0,8 % de los minutos de los cuatro contratos mayores (177 a 359). Con una cada pocas horas, la mitad de las ventanas de 4 h se quedan sin muestra: la cobertura de ETHUSDTM a 4 h es del 52 %. La diferencia entre las dos velas no pasa del 0,2004 % en el máximo o el mínimo, ni del 0,193 % en el cierre.
+- **El canal de 50 niveles** se exige en toda la ventana. XRPUSDTM lo tuvo el 96,7 % y se midió con el de 5, que en el 98 % de sus minutos no cubre $X_{ref}$.
+- **La cinta de operaciones de Futures es pública.** KuCoin publica un archivo diario por contrato en `historical-data.kucoin.com` (`data/futures/daily/trades`), con su suma MD5, para todos los contratos del universo y todos los días del desarrollo en que existían. XBTUSDTM se llama allí `BTCUSDTM`.
+- **El piloto de la cinta,** solo con contratos que no se calibran (ADAUSDTM, ATOMUSDTM y ALGOUSDTM; los días 10 dic 2024, 15 abr, 10 jun y 11 oct 2025 y 20 ene 2026):
+  - los 3.303 minutos sin vela en la API no tienen ninguna operación en la cinta;
+  - los 18.297 minutos con vela tienen todos alguna;
+  - el máximo o el mínimo difieren en 2 minutos, y el cierre en 21.
+
+**Las reglas nuevas.** Solo cambian qué cuenta como muestra. No cambian los cuantiles, ni la cobertura mínima del 80 %, ni los horizontes, ni $X_{ref}$, ni la ventana.
+
+**Qué da cada minuto de $g$ y $g(\tau)$.** Cada minuto $i$ de una fuente da un máximo $H_i$, un mínimo $L_i$ y un conjunto de **cierres posibles** $S_i$ (F4E4-21), o no da nada y entonces $S_i=\varnothing$:
+
+| Minuto | $H_i$, $L_i$ | $S_i$ |
+|---|---|---|
+| Con vela | Los de la vela | Su cierre |
+| `discrepante` con la oficial y alguna del WebSocket (regla C) | El máximo mayor y el mínimo menor de todas | Todos sus cierres distintos |
+| Sin operaciones, acreditado (reglas A y B), con $S_{i-1}\neq\varnothing$ | $\max S_{i-1}$ y $\min S_{i-1}$ | $S_{i-1}$ |
+| Sin operaciones, acreditado, con $S_{i-1}=\varnothing$ | Sin muestra | $\varnothing$ |
+| Cualquier otro: `hueco`, `sin_explicar`, `no_descargado`, `en_conflicto`, `no_elegible`, `ausente` sin acreditar, `discrepante` con solo la oficial | Sin muestra | $\varnothing$ |
+
+- **Un hueco corta el ancla.** Los minutos sin operaciones que lo siguen no dan muestra hasta la siguiente vela: no se sabe qué last mantuvieron.
+- **La muestra de una ventana** $[t,t+k)$ es el rango de §6.11.5 calculado con cada cierre de $S_{t-1}$, y se toma el mayor. Sigue pidiendo que los $k+1$ minutos den algo.
+- **Tras una `discrepante`,** todos los candidatos siguen vivos durante toda la racha sin operaciones, y cada minuto de la racha los abarca. Da a veces un rango mayor que el real, nunca menor que el de cualquiera de ellos.
+
+**Las cuatro reglas:**
+- **A. En el grabador,** un minuto está sin operaciones si su estado es `sin_operaciones_probable`. Es lo que ya hace el histórico de Spot.
+- **B. En el desarrollo de Futures,** un minuto `ausente` está sin operaciones **solo si la cinta lo acredita** (F4E4-22). Ya no se supone nada por la longitud de la racha. Tienen que cumplirse las tres cosas:
+  1. **La cinta del día vale para ese contrato:** su MD5 coincide, y cada minuto con vela de volumen mayor que 0 en el histórico tiene alguna operación en ella. Si falla en un solo minuto, ningún `ausente` de ese contrato y día se acredita.
+  2. **La cinta no tiene ninguna operación en ese minuto.** Si tiene alguna, el minuto sigue sin muestra: el histórico perdió una vela, y no se reconstruye.
+  3. **Su racha no es dudosa** (F4E4-23). Una racha es una serie máxima de minutos seguidos sin vela de un contrato, sea cual sea su estado. Los `no_elegible`, de antes de su apertura, no forman parte de ninguna. Se cuenta en la ventana entera del desarrollo, así que cruza la medianoche. Si es dudosa, **no se acredita ninguno de sus minutos**, tampoco los que quedan fuera de la avería. Lo es si:
+     - dura más de 60 minutos; o
+     - tiene algún minuto dentro de una **interrupción común**, ampliada 60 minutos por cada lado.
+- **La interrupción común** sale de una referencia, XBTUSDTM. Es una racha suya en la que pasa alguna de estas cosas:
+  - dura más de 5 minutos;
+  - algún minuto no es `ausente`, sino `no_descargado`, `en_conflicto` u otro estado sin vela: sin referencia no se puede descartar una avería, y se trata como si la hubiera;
+  - toca el principio o el final de la ventana: no se sabe cuánto dura.
+- **C. Un minuto `discrepante` del grabador** da la envolvente de la vela oficial y de **todas** las que dio el WebSocket de ese minuto, también las tardías, como en la tabla (F4E4-26, en las precisiones del código).
+- **D. El canal de libros** es el de 50 niveles si tiene un estado en al menos el 80 % de los intervalos de la ventana, y si no, el de 5.
+  - Sigue siendo uno solo, y la elección no mira ningún libro.
+  - Un minuto sin el canal elegido sigue en la población, sin muestra, así que la cobertura de $s_{min}$, $\kappa$ y $k_{ATR}$ lo cuenta.
+
+**Hasta dónde llega cada una:**
+- **B usa otra publicación de la misma bolsa.** No es una fuente ajena a KuCoin. La suma MD5, el cruce con las velas y los dos límites del 1 % son controles de calidad: no prueban que la cinta sea exhaustiva ni acotan el error del percentil 99.
+- **Lo que B no detecta, y se acepta expresamente (F4E4-23):** que las velas y la cinta pierdan las mismas operaciones durante 60 minutos o menos sin que la racha llegue a la interrupción ampliada. Puede ser de un contrato, de un grupo sin XBTUSDTM, o de todos durante 5 minutos o menos. Parecería un silencio. **No se da ninguna cota de las muestras que cambiaría (F4E4-25):** el cierre equivocado se arrastra por los minutos sin operaciones que vengan después, y el salto aparece en la primera vela recibida, en otras ventanas. Una pérdida de un solo minuto puede cambiar diez muestras del horizonte de 5 minutos, como en la traza de las pruebas.
+- **Los dos límites de tiempo son convenciones prudentes [R]:** dejan sin muestra minutos que quizá no tuvieron operaciones.
+  - **Los 5 minutos** que empiezan una interrupción salen de una medida ya hecha: 3.197 de las 3.199 rachas de XBTUSDTM que caben en el histórico descargado son de 5 minutos o menos.
+  - **Los 60 minutos** son casi el doble de la mayor pérdida compartida que se ha visto: el 15 abr 2025 a las 07:41–07:42, los cuatro contratos mirados pierden entre 23 y 31 minutos a la vez.
+- **C domina las velas observadas, no el recorrido real.** Un extremo que no vio ninguna no aparece.
+- **D es una convención para elegir un canal.** No acredita que el percentil 99 represente al 20 % que falta. El coste sigue siendo condicional a las muestras disponibles (§6.11.5).
+
+**Lo que no cambia:** $b_d$ exige vela de last y de mark. El $ATR_t$ de $k_{ATR}$ usa solo velas, como la foto de la F5, y su cobertura ya se cumple sin esto.
+
+**La extracción** añade el `minute_status` de los minutos sin vela y las velas del WebSocket de los minutos `discrepante`, en la misma sentencia que las velas (abajo, en las precisiones del código). Sus filas pasan el lector como las demás.
+
+**La cinta entra como la captura de comisiones** (§6.11.7): se descarga una vez, con su propio programa, y la herramienta no usa la red.
+- **Qué se descarga:** un archivo por cada contrato de Futures del universo y cada día del desarrollo con algún minuto elegible suyo, tenga o no minutos `ausente`. Así la descarga no depende del histórico. Solo días enteros dentro de la ventana del desarrollo; el programa rechaza cualquier otro.
+- **El resumen dice solo lo que dice la cinta (F4E4-24).** Lleva, por contrato y día:
+  - la dirección del archivo, su tamaño, la suma MD5 publicada y la calculada, y cuántas operaciones tiene;
+  - **un mapa de presencia** de 1.440 marcas, una por minuto UTC: 1 si alguna operación tiene su `trade_time` en ese minuto. Sin precios ni cantidades;
+  - si no hay archivo, si la suma no coincide, si una fila no se puede leer o si una operación es de otro día: la causa, y ningún mapa.
+
+  Su cabecera lleva la versión del formato, la ventana, los contratos, la hora de la descarga y la identidad del código que lo hizo.
+- **Si el día vale se decide en cada calibración, con el histórico que se calibra.** El resumen no guarda ningún veredicto sobre las velas. El calibrador cruza el mapa con sus propias velas, minuto a minuto, y de ahí salen las condiciones 1 y 2 de B. Un resumen no puede traer la validación hecha con otro histórico.
+- **Un contrato o un día que no esté en el resumen no acredita nada,** y cuenta como no válido. Un resumen con otra versión del formato o con otra ventana se rechaza entero.
+- **El registro** lleva la huella del resumen junto a las del histórico. Repetir la calibración con los mismos archivos no usa la red y da los mismos bytes.
+
+**El informe separa lo observado de lo que depende de estas reglas:**
+- por instrumento, fuente y horizonte: las ventanas con muestra, y cuántas incluyen algún minuto de A, de B o de C;
+- $g$ y $g(\tau)$ calculados también solo con las ventanas sin ninguno de los tres, para ver cuánto pesan. Es una información: esas ventanas excluyen los ratos con poca actividad, así que no son una muestra mejor;
+- de la cinta, por contrato: los días con algún `ausente`, los que valen, los minutos acreditados, los que tenían operaciones, los de rachas dudosas por cada motivo, y la racha acreditada más larga;
+- las interrupciones comunes, con su principio, su final y su motivo;
+- del canal de libros: su cobertura por día, y cuántos días no llegan al 80 %.
+
+**Qué pasa si la cinta no respalda las velas.** Si más del 1 % de los días de un contrato con algún `ausente` no valen, o más del 1 % de sus `ausente` tienen operaciones, la regla B no se aplica a ese contrato, y se calibra con su cobertura sin ella. Estos dos límites quedan fijados antes de descargar ningún día de un contrato del universo.
+
+**Lo que se espera,** con las medidas de arriba y antes de escribir el código: entran ETHUSDTM, SOLUSDTM, XBTUSDTM, XRPUSDTM, ETH-USDT, SOL-USDT y XRP-USDT. Puede entrar algún contrato más, porque B ya no se limita a las rachas cortas. Siguen fuera:
+- **BTC-USDT:** ni sus 50 niveles cubren $X_{ref}$ en el 10 % de los minutos;
+- **los que tienen el canal de 5** o llevan poco en el universo.
+
+**Cuándo se decidió, y qué vale la v2:**
+- Estas reglas se escriben después de ver las coberturas de la v1, y así consta. Los datos de esta ventana pasan a ser también datos de desarrollo del método.
+- **Antes de ejecutar la v2** quedan fijados las reglas, sus umbrales, el código y lo que se acepta: las mismas coberturas de §6.11.4 y la repetición byte a byte. Si la v2 deja fuera más instrumentos de los que se esperan, se informa así. No se cambia otra regla sin otra enmienda.
+- **El informe compara la v1 y la v2** y no presenta la misma ventana como una validación independiente. No se mueve $C$ ni se toca la prueba sellada.
+- **La v1 se conserva como ensayo:** sus cifras y su registro van en un anexo del informe. Su archivo de parámetros no entra en el repositorio, ni se publica. El conjunto que se publique lleva otra versión.
+
+**Se descartó:**
+- **bajar la cobertura mínima:** admitiría huecos de verdad;
+- **rellenar las rachas cortas por su longitud** (la primera versión de B): puede mover en el tiempo un salto que no vuelve y bajar el cuantil (F4E4-22);
+- **excluir solo los minutos que coinciden con la interrupción** (la segunda): deja dentro los bordes de una avería que no empieza o no acaba a la vez en todos los contratos (F4E4-23);
+- **seguir las rachas de contrato en contrato** hasta que ninguna toque a otra: con contratos de poca actividad, la cadena se aleja de la avería sin ningún límite. Los 60 minutos por cada lado sí lo tienen;
+- **guardar en el resumen los minutos ya cruzados con el histórico** (la segunda): no dice con qué histórico se cruzaron (F4E4-24);
+- **deducir de los identificadores de las operaciones que no falta ninguna:** en dos días de ADAUSDTM crecen con el tiempo, pero solo el 37 % sigue al anterior de uno en uno;
+- **reconstruir con la cinta las velas perdidas:** los cierres no coinciden siempre, y en el piloto no hizo falta ninguna;
+- **bajar $X_{ref}$:** con 1.000 USDT, el canal de 5 sigue sin cubrirlo en más del 1 % de los libros en 17 de los 18 contratos y en 16 de los 19 pares que aparecen en una muestra de seis días;
+- **grabar 50 niveles para todo el universo:** es lo que haría entrar a más instrumentos, pero cambia el grabador y su consumo de disco. Se decide aparte, para una calibración posterior.
+
+**Las pruebas:**
+- **el ancla (F4E4-21):** cierre 100, `hueco`, varios minutos sin operaciones y una vela plana en 100: sin muestra hasta después de esa vela. Una `discrepante` con cierres 100 y 110, varios minutos sin operaciones y una vela plana en 100: 0,1. Las dos, para $g$ y para varios horizontes de $g(\tau)$;
+- **la cinta (F4E4-22):** el contraejemplo del salto que no vuelve, con la operación del salto en la cinta: ese minuto y los siguientes de la racha no dan muestra. Un MD5 distinto, un día sin archivo, un minuto con vela y sin operaciones, un `ausente` con operaciones, y los dos límites del 1 % en el valor exacto y justo encima;
+- **la interrupción (F4E4-23):**
+  - el contraejemplo del revisor: XBTUSDTM sin velas en los minutos 10–15 y otro contrato en 4–15. Ninguno de los doce da muestra, y el ancla se corta en el 4;
+  - una racha de XBTUSDTM de 5 minutos y otra de 6; rachas que empiezan antes, que acaban después, y a 60 y a 61 minutos de la interrupción;
+  - una racha de 60 minutos y otra de 61 sin que XBTUSDTM pierda nada;
+  - la referencia con un solo minuto `no_descargado` o `en_conflicto`, y con una racha en cada borde de la ventana;
+  - una racha que cruza la medianoche. La exclusión y las muestras salen iguales calculadas sobre la ventana entera y día a día, con la racha abierta de un día al siguiente;
+- **el resumen (F4E4-24):** una cinta con operaciones en el minuto 0 y ninguna en el 1.
+  - Con un histórico que tiene vela en 0 y nada en 1, el 1 se acredita. Con el mismo resumen y otro histórico que tiene una vela con volumen en 1, el día no vale y ningún `ausente` suyo se acredita;
+  - el resumen de otro contrato, de otro día, de otra ventana o de otro formato no acredita nada;
+- **el riesgo aceptado (F4E4-25):** hasta el minuto −1 el last es 100. En el 0 hay una operación a 110 que falta en la vela y en la cinta. De 1 a 59 no hay operaciones, y en el 60 vuelve una vela plana en 110. B acredita la racha entera, de 60 minutos. Las muestras del horizonte de 5 minutos difieren de las verdaderas en las ventanas que empiezan de −4 a 0 y de 56 a 60: diez. La prueba deja constancia de lo que no se detecta; no lo evita;
+- cada estado de la tabla con su caso y su contrario; `no_descargado` y `en_conflicto` dentro de una racha; una `discrepante` con y sin vela del WebSocket, también como minuto de referencia; el canal en el 80 % exacto y justo debajo;
+- **el caso de F4E4-04 sigue fuera:** un instrumento con un `hueco` cada seis horas no llega al 80 % en 4 h, y el mismo con minutos sin operaciones acreditados, sí;
+- **un oráculo aparte** de $g$ y $g(\tau)$, escrito de otra forma: enumera los recorridos del last compatibles con cada serie corta al azar, y comprueba que ninguna muestra es menor que el rango de ninguno de ellos;
+- mutantes de cada regla y de la propagación.
+
+**Precisiones del código:**
+
+- **La regla C mira todas las velas del WebSocket de ese minuto** (F4E4-26, hallazgo propio al escribir la consulta). El diseño hablaba de dos velas, la oficial y la del WebSocket. El grabador guarda además las que KuCoin publicó tarde (`late_ws_candles`), y pueden ser otras.
+  - **Lo medido en el servidor,** en la ventana del grabador: 2.945 minutos `discrepante` de Futures y 10 de Spot, todos con su vela en `ws_candles`. De los de Futures, 2.378 tienen además alguna tardía. De esas 2.382 velas tardías, 2.318 son iguales a la oficial, 16 tienen un extremo fuera de la envolvente de las otras dos (0,0243 % como mucho), 38 traen otro cierre, y 25 un cierre fuera del intervalo.
+  - **Lo que cambia:** más velas solo pueden subir el máximo, bajar el mínimo o añadir un cierre posible, así que ninguna muestra baja.
+- **Cada minuto llega una sola vez, y en una sola sentencia.** `extraer.sh` ejecuta cada consulta en su propia transacción, así que «en la misma transacción» tiene que ser la misma sentencia: `velas_last`.
+  - Trae las velas y, en la columna `otras`, las del WebSocket de las `discrepante`: el máximo, el mínimo y el cierre como textos exactos, en el orden en que KuCoin las publicó. Después, los minutos sin vela, con su estado y sin precios.
+  - Un minuto con vela no trae además su estado. La herramienta se detiene si un minuto llega dos veces, o si uno sin vela viene en un estado que no conoce.
+  - Una vela en un estado que no es ni `cerrada_*` ni `discrepante` no da nada, tampoco si trae otras.
+- **El canal de libros:** la ventana tiene 259.860 intervalos de 10 s, así que el 80 % son 207.888 justos. La cobertura de cada día solo informa. La herramienta se detiene con un recuento de un día que no es de la ventana, repetido o con más intervalos de los que tiene ese día.
+- **La referencia,** XBTUSDTM, se lee siempre del histórico, esté o no en el universo. Con algún minuto `no_elegible` no sirve, y la herramienta se detiene.
+- **El resumen de la cinta** (`tools/calibracion/cinta.py`):
+  - las causas de un día sin mapa son `sin_archivo`, `sin_suma`, `suma_distinta`, `fila_ilegible` y `de_otro_dia`. El calibrador añade las suyas: `no_esta_en_el_resumen` y `vela_sin_operaciones`;
+  - además del formato y de la ventana, se rechaza entero si le falta o le sobra un campo, si no dice el commit que lo hizo ni una hora con zona, si sus contratos no son los de sus días, si un día no es entero de la ventana o lleva la dirección de otro contrato o de otro día, o si el mapa y el número de operaciones se contradicen;
+  - **también si el tamaño y las sumas de un día no son los que deja la descarga con ese resultado** (F4E4-28): sin archivo, ninguno de los tres; con archivo, un tamaño entero y su propia suma, y la publicada, que falta (`sin_suma`), es otra (`suma_distinta`) o es la misma (los demás). Solo puede medir 0 bytes un archivo que no se llegó a leer.
+- **La descarga** (`tools/calibracion/descargar_cinta.py`):
+  - los contratos son los de Futures del último universo antes de $C$, y los días, los que tienen algún minuto desde su apertura, también el de la propia apertura;
+  - **solo un 404 dice que no hay archivo.** Cualquier otro fallo, tras seis intentos, detiene el programa sin anotar ese día. Repetirlo sigue por donde iba, si el código y los contratos son los mismos;
+  - una fila es ilegible con otras columnas, con un valor vacío, también el identificador de la operación (F4E4-27), con un precio o una cantidad que no sea finito y mayor que 0, o con un lado que no sea `buy` ni `sell`, en minúsculas o en mayúsculas;
+  - **el programa se ha probado entero con los tres contratos del piloto,** que no se calibran, en los 439 días del desarrollo: lee sus 1.317 archivos (322,7 MB, en 340 s). En la primera prueba daba uno por ilegible: KuCoin escribe en mayúsculas el lado de una parte de las filas en 49 de esos archivos, 47 de enero de 2026 y 2 de diciembre de 2025. Con esos días sin mapa, los tres contratos habrían pasado del 1 % de días que no valen, y la regla B no se les habría aplicado;
+  - los archivos no se guardan. El resumen, antes de tener su nombre, se vuelve a leer con las reglas del calibrador.
+- **La extracción de la v2** se ejecuta con los archivos del commit aprobado, copiados a una carpeta temporal del servidor y comprobados allí contra su SHA-256. No instala ninguna versión ni escribe en la base, como la primera. `--commit-extraccion` es ese commit.
+- **Las cifras y el registro** pasan al formato 2, con lo que pide «El informe separa lo observado», arriba.
+- **Los mutantes** (`tools/mutantes_calibracion.py`): 103, todos cazados: 15 de la propagación, 16 del grabador, 27 de la cinta y sus interrupciones, 22 del resumen, 15 de la descarga, 1 de la herramienta entera y 7 de la consulta. Cada uno nombra la prueba escrita para su regla, y solo cuenta como cazado si falla esa prueba, por lo que compara o porque algo que debía rechazarse no se rechaza. Cualquier otra excepción, una prueba omitida o una línea base que no pasa entera no miden nada.
 
 ## 7. Simulador
 
@@ -8546,9 +8696,17 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 22 dic 2026 | **El diseño de F5-E5** (la capa transaccional del riesgo, §7.5): **APROBADO en `98170f5`** tras seis revisiones, con F5E5-01 a F5E5-19 cerrados y la precisión de §7.2.4 conforme. La aprobación es del diseño: las comprobaciones, la atomicidad, la concurrencia, los permisos, la restauración y las aceptaciones de §7.5.13 las acredita el código |
 | 22 dic 2026 | **Las estadísticas de las tablas partidas** (E4D-05, §13.1, punto 5): tras un reinicio, el grabador no arrancó porque las tablas partidas nunca se habían analizado. Una tarea diaria (`kbot-estadisticas`) hace el `ANALYZE ONLY` de todas, y `04_verificar.sh` lo vigila |
 | 23 dic 2026 | **Las estadísticas de las tablas partidas: APROBADO en `396c173`** (E4D-05, con E4D-06 resuelto) tras dos revisiones ligeras. Falta instalarlas y comprobar la primera pasada programada |
+| 22 dic 2026 | **F4E4-19** (hallazgo propio, §6.11.12): la calibración se detenía con los contratos inversos de KuCoin (multiplicador −1), que no son del universo. La herramienta lee primero el universo y omite lo demás antes de leer sus campos; un miembro con un multiplicador no positivo o no finito sigue deteniéndola. |
 | 22 dic 2026 | **F5-E5a, parte 1** (§7.5.15): la migración `0009` se entrega en tres partes. La primera lleva el bloqueo de la cuenta, el estado del riesgo con su cadena propia, los efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes. La CI mide los mutantes de PostgreSQL en paralelo |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 1: APROBABLE CON CORRECCIONES** (F5E5A-01 a F5E5A-04). Corregido (§7.5.15): `kbot_owner` puede ejecutar las funciones de su procedimiento; la clase del bloqueo es del rol que llama; un evento repetido compara todo lo que lo define; y la resolución de un evento toma su fila. 11 mutantes más |
 | 23 dic 2026 | **F5-E5a, parte 1: código APROBADO en `21e3664`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-01 a F5E5A-04 cerrados. Integrada en `main`; no se instala antes de F5-E7. Las partes 2 y 3 llevan cada una su ronda. |
 | 23 dic 2026 | **F5-E5a, parte 2** (§7.5.15): las intenciones, su cobertura, las decisiones, las reservas, el consumo y los fines, en la misma migración `0009`. Con sus precisiones al diseño, sus pruebas en `tests/db/test_intenciones_db.py` y 67 mutantes. Sin instalar. |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 2: APROBABLE CON CORRECCIONES** (F5E5A-05 a F5E5A-07, las tres de gravedad media). Corregido (§7.5.15): sin bid nada es polvo, tampoco por debajo del paso o del mínimo; la $\lambda$ es parte de la petición de un consumo; y un cierre se consume con lo que le queda pendiente, o sin efecto si su reserva ya terminó. Tres mutantes más. |
 | 23 dic 2026 | **F5-E5a, parte 2: código APROBADO en `83ab12d`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-05 a F5E5A-07 cerrados. Integrada en `main`; no se instala antes de F5-E7. La parte 3 lleva su propia ronda. |
+| 23 dic 2026 | **F4E4-20** (propuesta, §6.11.13): los minutos sin operaciones, las velas discrepantes y el canal de libros en la calibración. La v1 dejó dentro un solo instrumento de 40, y los minutos que faltaban eran minutos sin operaciones. Sin aprobar. |
+| 23 dic 2026 | **La enmienda F4E4-20, segunda versión** (§6.11.13, F4E4-21 y F4E4-22): los minutos sin vela de Futures se comprueban con la cinta pública de operaciones de KuCoin, en vez de suponerse; y la referencia de cada ventana se propaga con sus candidatos y se corta en cada hueco |
+| 23 dic 2026 | **Segunda revisión de la enmienda F4E4-20 (`2c98e45`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-21 queda cerrado, y la regla por longitud de F4E4-22, sustituida. Dos hallazgos nuevos, los dos MEDIO, corregidos en §6.11.13: una racha dudosa se excluye entera, con la interrupción ampliada 60 minutos por cada lado, y ninguna de más de 60 se acredita (F4E4-23); el resumen de la cinta guarda solo un mapa de presencia, y si un día vale se decide en cada calibración con su propio histórico (F4E4-24). El riesgo que queda se acepta expresamente. |
+| 23 dic 2026 | **Tercera revisión de la enmienda F4E4-20 (`9de1d5f`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-23 y F4E4-24 quedan cerrados, y se aceptan las convenciones de 60 minutos y el riesgo residual. Un hallazgo nuevo, BAJO, corregido en §6.11.13: la cota de las muestras que cambia una pérdida conjunta era falsa y se retira, y su contraejemplo pasa a las pruebas (F4E4-25). |
+| 23 dic 2026 | **Cuarta revisión de la enmienda F4E4-20 (`abf7572`): APROBADO el diseño.** F4E4-25 queda cerrado. El código, su oráculo, los mutantes y los resultados de la v2 llevan sus propias revisiones. |
+| 23 dic 2026 | **El código de la enmienda F4E4-20** (§6.11.13, «Precisiones del código»), pendiente de su revisión: la propagación de los cierres posibles, los minutos sin vela del grabador, la cinta de Futures con su descarga y su resumen, y las cifras separadas por reglas. Un hallazgo propio: la regla C mira todas las velas del WebSocket de un minuto `discrepante`, también las tardías (F4E4-26). |
+| 23 dic 2026 | **Primera revisión del código de la enmienda F4E4-20 (en `de9f5df`): APROBABLE CON CORRECCIONES.** F4E4-26, conforme. Dos hallazgos BAJO, de validación de entradas, corregidos: F4E4-27, una operación de la cinta sin identificador se admitía; F4E4-28, el tamaño del archivo que guarda el resumen no se comprobaba. Ahora el tamaño y las dos sumas de cada día se comparan con lo que deja la descarga con ese resultado. Ocho mutantes nuevos |

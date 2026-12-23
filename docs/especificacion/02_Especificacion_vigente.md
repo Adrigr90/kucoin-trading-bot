@@ -3060,7 +3060,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 - **Las huellas:**
   - la extracción se comprueba contra su `huellas.txt`; si no coinciden, la herramienta se detiene;
   - **del histórico, solo los archivos que abrió el lector** (F4E4-15, segunda ronda). La herramienta anota cada tramo que pide al lector de la F3, también el motor de $T_{max}$. Recorre sus días como el lector y comprueba cada uno dentro del desarrollo **antes de abrir ninguno de sus archivos**; si no, se detiene. Por instrumento guarda sus días, el primero y el último, un SHA-256 de la lista ordenada de los nombres y el SHA-256 de sus `.parquet` y `.json`, y aparte el SHA-256 de su `solicitado.json`, estructural, que el lector también lee. Guarda además el del archivo de aperturas. Los días de la validación y de la prueba no se abren nunca. La prueba de principio a fin lo comprueba con un espía que falla al nombrar o abrir uno de sus archivos, también para su SHA-256, con esos días en el disco. Cambiar sus bytes no cambia ni la salida ni el registro;
-  - el commit de la extracción es un argumento (`--commit-extraccion`): el de la versión instalada en el servidor.
+  - el commit de la extracción es un argumento (`--commit-extraccion`): el del código con el que se ejecutó. En la v1, el de la versión instalada en el servidor; en la v2, el del commit aprobado (§6.11.13).
 - **Los recuentos del lector son lecturas,** no minutos distintos: el motor lee dos veces los minutos de un calentamiento que se solapa con el tramo anterior.
 - **Cada fila de libros pasa el lector antes de elegir su canal** (F4E4-16, segunda ronda): de los dos canales y de cualquier instrumento, también de uno fuera del universo. La elección del canal es estadística y va después del control. Un libro en C o antes del comienzo detiene la herramienta sin escribir nada, también si es del canal descartado. Los recuentos del lector incluyen las filas del canal descartado; las muestras de cada instrumento, en las cifras, solo las del elegido.
 - **De la captura solo se leen los contratos y los pares del universo** (F4E4-19, hallazgo propio en la primera ejecución con la captura del 22 dic 2026). KuCoin publica en la misma lista contratos inversos, con el multiplicador −1, y la herramienta los rechazaba aunque no son del universo.
@@ -3073,7 +3073,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
   - los máximos y mínimos móviles de $g(\tau)$, sobre enteros con un denominador común;
   - cada lado del libro se lee hasta el nivel que cubre $X_{ref}$, y cada nivel leído se comprueba igual.
 
-#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [propuesta del 23 dic 2026, cuarta versión, sin aprobar]
+#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [diseño APROBADO en `abf7572`, 23 dic 2026, cuarta versión; código del 23 dic 2026, sin aprobar]
 
 **Lo que pasó.** La primera calibración con datos reales (conjunto v1, huella `39b0e6c6…52f`, sin publicar) dejó dentro **un solo instrumento de 40**, ETH-USDT. Las reglas se aplicaron bien. Lo que no era cierto es lo que suponían: que un minuto sin vela es un minuto que no conocemos.
 
@@ -3096,14 +3096,14 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 | Minuto | $H_i$, $L_i$ | $S_i$ |
 |---|---|---|
 | Con vela | Los de la vela | Su cierre |
-| `discrepante` con las dos velas (regla C) | El máximo mayor y el mínimo menor | Los dos cierres |
+| `discrepante` con la oficial y alguna del WebSocket (regla C) | El máximo mayor y el mínimo menor de todas | Todos sus cierres distintos |
 | Sin operaciones, acreditado (reglas A y B), con $S_{i-1}\neq\varnothing$ | $\max S_{i-1}$ y $\min S_{i-1}$ | $S_{i-1}$ |
 | Sin operaciones, acreditado, con $S_{i-1}=\varnothing$ | Sin muestra | $\varnothing$ |
-| Cualquier otro: `hueco`, `sin_explicar`, `no_descargado`, `en_conflicto`, `no_elegible`, `ausente` sin acreditar, `discrepante` con una sola vela | Sin muestra | $\varnothing$ |
+| Cualquier otro: `hueco`, `sin_explicar`, `no_descargado`, `en_conflicto`, `no_elegible`, `ausente` sin acreditar, `discrepante` con solo la oficial | Sin muestra | $\varnothing$ |
 
 - **Un hueco corta el ancla.** Los minutos sin operaciones que lo siguen no dan muestra hasta la siguiente vela: no se sabe qué last mantuvieron.
 - **La muestra de una ventana** $[t,t+k)$ es el rango de §6.11.5 calculado con cada cierre de $S_{t-1}$, y se toma el mayor. Sigue pidiendo que los $k+1$ minutos den algo.
-- **Tras una `discrepante`,** los dos candidatos siguen vivos durante toda la racha sin operaciones, y cada minuto de la racha los abarca. Da a veces un rango mayor que el real, nunca menor que el de cualquiera de los dos.
+- **Tras una `discrepante`,** todos los candidatos siguen vivos durante toda la racha sin operaciones, y cada minuto de la racha los abarca. Da a veces un rango mayor que el real, nunca menor que el de cualquiera de ellos.
 
 **Las cuatro reglas:**
 - **A. En el grabador,** un minuto está sin operaciones si su estado es `sin_operaciones_probable`. Es lo que ya hace el histórico de Spot.
@@ -3117,7 +3117,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
   - dura más de 5 minutos;
   - algún minuto no es `ausente`, sino `no_descargado`, `en_conflicto` u otro estado sin vela: sin referencia no se puede descartar una avería, y se trata como si la hubiera;
   - toca el principio o el final de la ventana: no se sabe cuánto dura.
-- **C. Un minuto `discrepante` del grabador** da la envolvente de sus dos velas, la oficial y la del WebSocket, como en la tabla.
+- **C. Un minuto `discrepante` del grabador** da la envolvente de la vela oficial y de **todas** las que dio el WebSocket de ese minuto, también las tardías, como en la tabla (F4E4-26, en las precisiones del código).
 - **D. El canal de libros** es el de 50 niveles si tiene un estado en al menos el 80 % de los intervalos de la ventana, y si no, el de 5.
   - Sigue siendo uno solo, y la elección no mira ningún libro.
   - Un minuto sin el canal elegido sigue en la población, sin muestra, así que la cobertura de $s_{min}$, $\kappa$ y $k_{ATR}$ lo cuenta.
@@ -3128,12 +3128,12 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 - **Los dos límites de tiempo son convenciones prudentes [R]:** dejan sin muestra minutos que quizá no tuvieron operaciones.
   - **Los 5 minutos** que empiezan una interrupción salen de una medida ya hecha: 3.197 de las 3.199 rachas de XBTUSDTM que caben en el histórico descargado son de 5 minutos o menos.
   - **Los 60 minutos** son casi el doble de la mayor pérdida compartida que se ha visto: el 15 abr 2025 a las 07:41–07:42, los cuatro contratos mirados pierden entre 23 y 31 minutos a la vez.
-- **C domina las dos fuentes observadas, no el recorrido real.** Un extremo que no vio ninguna de las dos no aparece.
+- **C domina las velas observadas, no el recorrido real.** Un extremo que no vio ninguna no aparece.
 - **D es una convención para elegir un canal.** No acredita que el percentil 99 represente al 20 % que falta. El coste sigue siendo condicional a las muestras disponibles (§6.11.5).
 
 **Lo que no cambia:** $b_d$ exige vela de last y de mark. El $ATR_t$ de $k_{ATR}$ usa solo velas, como la foto de la F5, y su cobertura ya se cumple sin esto.
 
-**La extracción** añade dos consultas en la misma transacción: `minute_status` de los minutos sin vela, y `ws_candles` de los minutos `discrepante`. Sus filas pasan el lector como las demás.
+**La extracción** añade el `minute_status` de los minutos sin vela y las velas del WebSocket de los minutos `discrepante`, en la misma sentencia que las velas (abajo, en las precisiones del código). Sus filas pasan el lector como las demás.
 
 **La cinta entra como la captura de comisiones** (§6.11.7): se descarga una vez, con su propio programa, y la herramienta no usa la red.
 - **Qué se descarga:** un archivo por cada contrato de Futures del universo y cada día del desarrollo con algún minuto elegible suyo, tenga o no minutos `ausente`. Así la descarga no depende del histórico. Solo días enteros dentro de la ventana del desarrollo; el programa rechaza cualquier otro.
@@ -3194,6 +3194,30 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 - **el caso de F4E4-04 sigue fuera:** un instrumento con un `hueco` cada seis horas no llega al 80 % en 4 h, y el mismo con minutos sin operaciones acreditados, sí;
 - **un oráculo aparte** de $g$ y $g(\tau)$, escrito de otra forma: enumera los recorridos del last compatibles con cada serie corta al azar, y comprueba que ninguna muestra es menor que el rango de ninguno de ellos;
 - mutantes de cada regla y de la propagación.
+
+**Precisiones del código:**
+
+- **La regla C mira todas las velas del WebSocket de ese minuto** (F4E4-26, hallazgo propio al escribir la consulta). El diseño hablaba de dos velas, la oficial y la del WebSocket. El grabador guarda además las que KuCoin publicó tarde (`late_ws_candles`), y pueden ser otras.
+  - **Lo medido en el servidor,** en la ventana del grabador: 2.945 minutos `discrepante` de Futures y 10 de Spot, todos con su vela en `ws_candles`. De los de Futures, 2.378 tienen además alguna tardía. De esas 2.382 velas tardías, 2.318 son iguales a la oficial, 16 tienen un extremo fuera de la envolvente de las otras dos (0,0243 % como mucho), 38 traen otro cierre, y 25 un cierre fuera del intervalo.
+  - **Lo que cambia:** más velas solo pueden subir el máximo, bajar el mínimo o añadir un cierre posible, así que ninguna muestra baja.
+- **Cada minuto llega una sola vez, y en una sola sentencia.** `extraer.sh` ejecuta cada consulta en su propia transacción, así que «en la misma transacción» tiene que ser la misma sentencia: `velas_last`.
+  - Trae las velas y, en la columna `otras`, las del WebSocket de las `discrepante`: el máximo, el mínimo y el cierre como textos exactos, en el orden en que KuCoin las publicó. Después, los minutos sin vela, con su estado y sin precios.
+  - Un minuto con vela no trae además su estado. La herramienta se detiene si un minuto llega dos veces, o si uno sin vela viene en un estado que no conoce.
+  - Una vela en un estado que no es ni `cerrada_*` ni `discrepante` no da nada, tampoco si trae otras.
+- **El canal de libros:** la ventana tiene 259.860 intervalos de 10 s, así que el 80 % son 207.888 justos. La cobertura de cada día solo informa. La herramienta se detiene con un recuento de un día que no es de la ventana, repetido o con más intervalos de los que tiene ese día.
+- **La referencia,** XBTUSDTM, se lee siempre del histórico, esté o no en el universo. Con algún minuto `no_elegible` no sirve, y la herramienta se detiene.
+- **El resumen de la cinta** (`tools/calibracion/cinta.py`):
+  - las causas de un día sin mapa son `sin_archivo`, `sin_suma`, `suma_distinta`, `fila_ilegible` y `de_otro_dia`. El calibrador añade las suyas: `no_esta_en_el_resumen` y `vela_sin_operaciones`;
+  - además del formato y de la ventana, se rechaza entero si le falta o le sobra un campo, si no dice el commit que lo hizo ni una hora con zona, si sus contratos no son los de sus días, si un día no es entero de la ventana o lleva la dirección de otro contrato o de otro día, si un mapa no trae las dos sumas iguales, o si el mapa y el número de operaciones se contradicen.
+- **La descarga** (`tools/calibracion/descargar_cinta.py`):
+  - los contratos son los de Futures del último universo antes de $C$, y los días, los que tienen algún minuto desde su apertura, también el de la propia apertura;
+  - **solo un 404 dice que no hay archivo.** Cualquier otro fallo, tras seis intentos, detiene el programa sin anotar ese día. Repetirlo sigue por donde iba, si el código y los contratos son los mismos;
+  - una fila es ilegible con otras columnas, con un valor vacío, con un precio o una cantidad que no sea finito y mayor que 0, o con un lado que no sea `buy` ni `sell`, en minúsculas o en mayúsculas;
+  - **el programa se ha probado entero con los tres contratos del piloto,** que no se calibran, en los 439 días del desarrollo: lee sus 1.317 archivos (322,7 MB, en 340 s). En la primera prueba daba uno por ilegible: KuCoin escribe en mayúsculas el lado de una parte de las filas en 49 de esos archivos, 47 de enero de 2026 y 2 de diciembre de 2025. Con esos días sin mapa, los tres contratos habrían pasado del 1 % de días que no valen, y la regla B no se les habría aplicado;
+  - los archivos no se guardan. El resumen, antes de tener su nombre, se vuelve a leer con las reglas del calibrador.
+- **La extracción de la v2** se ejecuta con los archivos del commit aprobado, copiados a una carpeta temporal del servidor y comprobados allí contra su SHA-256. No instala ninguna versión ni escribe en la base, como la primera. `--commit-extraccion` es ese commit.
+- **Las cifras y el registro** pasan al formato 2, con lo que pide «El informe separa lo observado», arriba.
+- **Los mutantes** (`tools/mutantes_calibracion.py`): 95, todos cazados: 15 de la propagación, 16 del grabador, 27 de la cinta y sus interrupciones, 15 del resumen, 14 de la descarga, 1 de la herramienta entera y 7 de la consulta. Cada uno nombra la prueba escrita para su regla, y solo cuenta como cazado si falla esa prueba, por lo que compara o porque algo que debía rechazarse no se rechaza. Cualquier otra excepción, una prueba omitida o una línea base que no pasa entera no miden nada.
 
 ## 7. Simulador
 
@@ -8622,3 +8646,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 23 dic 2026 | **La enmienda F4E4-20, segunda versión** (§6.11.13, F4E4-21 y F4E4-22): los minutos sin vela de Futures se comprueban con la cinta pública de operaciones de KuCoin, en vez de suponerse; y la referencia de cada ventana se propaga con sus candidatos y se corta en cada hueco |
 | 23 dic 2026 | **Segunda revisión de la enmienda F4E4-20 (`2c98e45`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-21 queda cerrado, y la regla por longitud de F4E4-22, sustituida. Dos hallazgos nuevos, los dos MEDIO, corregidos en §6.11.13: una racha dudosa se excluye entera, con la interrupción ampliada 60 minutos por cada lado, y ninguna de más de 60 se acredita (F4E4-23); el resumen de la cinta guarda solo un mapa de presencia, y si un día vale se decide en cada calibración con su propio histórico (F4E4-24). El riesgo que queda se acepta expresamente. |
 | 23 dic 2026 | **Tercera revisión de la enmienda F4E4-20 (`9de1d5f`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-23 y F4E4-24 quedan cerrados, y se aceptan las convenciones de 60 minutos y el riesgo residual. Un hallazgo nuevo, BAJO, corregido en §6.11.13: la cota de las muestras que cambia una pérdida conjunta era falsa y se retira, y su contraejemplo pasa a las pruebas (F4E4-25). |
+| 23 dic 2026 | **Cuarta revisión de la enmienda F4E4-20 (`abf7572`): APROBADO el diseño.** F4E4-25 queda cerrado. El código, su oráculo, los mutantes y los resultados de la v2 llevan sus propias revisiones. |
+| 23 dic 2026 | **El código de la enmienda F4E4-20** (§6.11.13, «Precisiones del código»), pendiente de su revisión: la propagación de los cierres posibles, los minutos sin vela del grabador, la cinta de Futures con su descarga y su resumen, y las cifras separadas por reglas. Un hallazgo propio: la regla C mira todas las velas del WebSocket de un minuto `discrepante`, también las tardías (F4E4-26). |

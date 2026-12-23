@@ -3059,7 +3059,10 @@ DECLARE
     v_ids text[] := '{}';
     v_quantity numeric := 0;
     v_value numeric := 0;
+    v_worth numeric := 0;
     v_part numeric;
+    v_notional numeric;
+    v_error numeric;
     v_executes bool;
     v_dust bool;
     v_open numeric;
@@ -3261,6 +3264,10 @@ BEGIN
             ELSE 0 END;
         v_quantity := v_quantity + v_part;
         v_value := v_value + v_part * coalesce((v_event -> 'request' ->> 'price')::numeric, 0);
+        v_worth := v_worth + v_part * coalesce(
+            (v_event -> 'request' ->> 'price')::numeric
+            * (v_event -> 'request' ->> 'multiplier')::numeric, 0
+        );
         v_posted := ledger.post_event(p_paper_account, v_event);
         v_ids := v_ids || (v_posted ->> 'event_id');
     END LOOP;
@@ -3331,10 +3338,19 @@ BEGIN
         ELSE
             v_open := CASE v_class WHEN 'entrada' THEN v_quantity WHEN 'liquidacion' THEN 0
                 ELSE v_before - v_quantity END;
+            -- the notional of what stays open is no account of the ledger (§5.5.1), and it is
+            -- also its opening value (§6.3): that of the events of the entry and, after it,
+            -- its part of the one before, within a step of 18 decimals for each event
+            v_notional := (v_state ->> 'entry_notional')::numeric;
+            v_error := CASE v_class WHEN 'entrada' THEN v_notional - v_worth
+                ELSE v_notional * v_before - v_last.entry_notional * v_open END;
             IF (v_state ->> 'contracts')::numeric IS DISTINCT FROM v_open
                 OR (v_state ->> 'margin')::numeric IS DISTINCT FROM trading.position_balance(
                     p_paper_account, 'futures_margin', v_order.position_id
                 )
+                OR sign(v_notional) IS DISTINCT FROM sign(v_open)
+                OR (v_state ->> 'opening_value')::numeric IS DISTINCT FROM v_notional
+                OR abs(v_error) > v_total * greatest(v_before, 1) * 0.000000000000000001
             THEN
                 RAISE EXCEPTION 'estado: it is not the one of the ledger for %',
                     v_order.position_id;
@@ -3348,7 +3364,7 @@ BEGIN
         VALUES (
             p_paper_account, v_order.position_id, coalesce(v_last.seq, 0) + 1, v_status,
             CASE WHEN v_market = 'FUTURES' THEN v_open END,
-            (v_state ->> 'entry_notional')::numeric, (v_state ->> 'opening_value')::numeric,
+            v_notional, v_notional,
             CASE WHEN v_market = 'FUTURES'
                 THEN coalesce(v_last.funding_booked_through, v_economic) END
         );

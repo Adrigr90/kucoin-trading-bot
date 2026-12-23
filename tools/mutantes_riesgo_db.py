@@ -1874,6 +1874,47 @@ ASIENTO_MUTANTS = (
         "R10",
         drop=BOOKING_TRUNCATE_TRIGGERS,
     ),
+    _one(
+        "A73",
+        "el nocional del estado, sin mirar",
+        "R7",
+        SETTLE,
+        "                OR abs(v_error) > v_total * greatest(v_before, 1) * "
+        "0.000000000000000001\n",
+        "",
+    ),
+    _one(
+        "A74",
+        "el nocional del estado, sin el redondeo de cada cierre",
+        "R7",
+        SETTLE,
+        "v_total * greatest(v_before, 1) * 0.000000000000000001",
+        "0",
+    ),
+    _one(
+        "A75",
+        "un estado sin su nocional",
+        "R7",
+        SETTLE,
+        "                OR sign(v_notional) IS DISTINCT FROM sign(v_open)\n",
+        "",
+    ),
+    _one(
+        "A76",
+        "el valor de apertura del estado, sin mirar",
+        "R7",
+        SETTLE,
+        "                OR (v_state ->> 'opening_value')::numeric IS DISTINCT FROM v_notional\n",
+        "",
+    ),
+    _one(
+        "A77",
+        "el nocional de una entrada, sin su multiplicador",
+        "R7",
+        SETTLE,
+        "            * (v_event -> 'request' ->> 'multiplier')::numeric, 0\n",
+        "            , 0\n",
+    ),
 )
 GROUPS = {"estado": MUTANTS, "vidas": LIFE_MUTANTS, "asiento": ASIENTO_MUTANTS}
 

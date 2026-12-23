@@ -1005,7 +1005,7 @@ def test_a_lot_does_not_hide_a_funding_not_booked(desk: Desk) -> None:
 # R11: the release of a life ---------------------------------------------------------------
 
 
-def classified(desk: Desk, position: str, f1: str = "pasa") -> None:
+def classified(desk: Desk, position: str, f1: str = "cumple") -> None:
     """The last revision of its result, classified as final, with what the ledger of the results
     retains of the ones before it."""
     row = one(
@@ -1019,16 +1019,16 @@ def classified(desk: Desk, position: str, f1: str = "pasa") -> None:
         " WHERE result_id = %s ORDER BY seq DESC LIMIT 1",
         (desk.results[position],),
     ).fetchone()
-    ok = f1 == "pasa"
+    ok = f1 == "cumple"
     good = ok and (before is None or before[0] == "final_modelo")
     worst = ok or (before is not None and before[1] is not None)
     res = {"id": "e", "res": "1"}
     c = {
         "evidence_sha256": row[1],
         "f1": f1,
-        "f2v": "pasa",
-        "f2m": "pasa",
-        "f3": "pasa",
+        "f2v": "cumple",
+        "f2m": "cumple",
+        "f3": "cumple",
         "state": "final_modelo" if ok else "no_verificable",
         "range": ["1", "1"] if ok else None,
         "branch": res,

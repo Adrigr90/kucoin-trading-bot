@@ -1442,6 +1442,7 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.REFUSE_INTENT,
             grant_policy.AUTHORIZE,
             grant_policy.EXPIRE_RESERVATION,
+            grant_policy.RECORD_BRIDGE,
         },
         "kbot_watchdog": {grant_policy.LOCK_ACCOUNT, grant_policy.SET_HALT},
         "kbot_broker": {
@@ -1449,6 +1450,10 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.REGISTER_INTENT,
             grant_policy.CONSUME,
             grant_policy.EXPIRE_RESERVATION,
+            grant_policy.SETTLE_LOT,
+            grant_policy.RECORD_CROSSING,
+            grant_policy.BOOK_FUNDING,
+            grant_policy.RELEASE_LIFE,
         },
         "kbot_owner": {
             grant_policy.LOCK_ACCOUNT,

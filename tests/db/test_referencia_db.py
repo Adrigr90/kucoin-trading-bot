@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import random
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -20,7 +20,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-from kbot.capa.alimento import Corte, corte, referencia
+from kbot.capa.alimento import Corte, Lectura, corte, huecos, referencia, unidos
 from kbot.capa.captura import Par
 from kbot.capa.mercado import EPOCA
 from kbot.puente.senales import Referencia
@@ -89,9 +89,10 @@ def _incidentes(
             desde, parado = _floor(t), rng.random() < 0.5
             hasta = desde + _secs(rng, 0.5, rng.choice((3, 40, 200)))
             perdidas.append((desde, hasta, parado))
-            if parado:  # its connection is a new one
-                caidas.append((desde, hasta, hasta + _secs(rng, 0.1, 4)))
             t = hasta
+            if parado:  # its connection is a new one, and falls only after it began
+                t += _secs(rng, 0.1, 4)
+                caidas.append((desde, hasta, t))
         t += _secs(rng, 0, rng.choice((2, 60, 400)))
     return caidas, perdidas
 
@@ -323,24 +324,30 @@ def _unidos(
             return sorted(huecos, key=lambda h: h[0])
 
 
-def _leida(base: psycopg.Connection, leido: Corte, par: Par) -> object:
-    """The reference that the layer reads; what makes it fail is another answer, a wrong one."""
+def _leida[T](read: Callable[[], T]) -> T | str:
+    """What the layer reads; what makes it fail is another answer, a wrong one."""
     try:
-        return referencia(base, leido, par, L, V)
+        return read()
     except Exception as error:
         return repr(error)
 
 
-def esperado(m: Mundo, numero: int) -> tuple[Referencia | None, str | None]:
-    """The reference with every row up to the batch, read whole."""
-    h = next(hasta for n, hasta, _ in m.lotes if n == numero)
-    abiertas = sorted(
+def _corte(m: Mundo, numero: int) -> Corte:
+    return Corte(numero, next(hasta for n, hasta, _ in m.lotes if n == numero))
+
+
+def _abiertas(m: Mundo, numero: int) -> list[datetime]:
+    """The coverages open at the batch, from when each."""
+    return sorted(
         desde
         for _, desde, abre, cierra in m.coberturas
         if abre <= numero and (cierra is None or cierra > numero)
     )
-    if not abiertas:
-        return None, "sin_cobertura"
+
+
+def _huecos(m: Mundo, numero: int) -> list[Hueco]:
+    """The gaps of the connection known at the batch, with the candles known then."""
+    h = _corte(m, numero).hasta
     pruebas = [t for t, n in m.pruebas if n <= numero]
     crudos = [
         (a, d, next((t for t in pruebas if t > d), None)) for a, d, n in m.caidas if n <= numero
@@ -350,15 +357,24 @@ def esperado(m: Mundo, numero: int) -> tuple[Referencia | None, str | None]:
             antes = [t for t in pruebas if t <= lost[0]]
             despues = next((t for t in pruebas if t >= lost[1]), None)
             crudos.append((antes[-1] if antes else lost[0], lost[0], despues))
-    huecos = []
+    found = []
     for a, d, r in _unidos(crudos):
         velas: tuple[tuple[datetime, datetime], ...] = ()
         if r is not None:
             dentro = Hueco(a, d, r).minutos(L)
             velas = tuple((o, v) for o, v in m.velas if dentro[0] <= o <= r and v <= h)
-        huecos.append(Hueco(a, d, r, velas))
+        found.append(Hueco(a, d, r, velas))
+    return found
+
+
+def esperado(m: Mundo, numero: int) -> tuple[Referencia | None, str | None]:
+    """The reference with every row up to the batch, read whole."""
+    h = _corte(m, numero).hasta
+    if not (abiertas := _abiertas(m, numero)):
+        return None, "sin_cobertura"
+    pruebas = [t for t, n in m.pruebas if n <= numero]
     for desde in abiertas:
-        mios = tuple(g for g in huecos if g.r is None or g.r > desde)
+        mios = tuple(g for g in _huecos(m, numero) if g.r is None or g.r > desde)
         if all(g.resuelto(h, L) for g in mios):
             break
     else:
@@ -401,9 +417,21 @@ def base(connect: Connect, partitions: Partitions) -> Iterator[psycopg.Connectio
         conn.rollback()
 
 
+def _comparado(base: psycopg.Connection, m: Mundo, numero: int, what: str) -> Any:
+    """What the layer reads at a batch, equal to what every row says."""
+    leido, buena = _corte(m, numero), esperado(m, numero)
+    encontrada = _leida(lambda: referencia(base, leido, m.par, L, V))
+    check("R12", encontrada == buena, f"{what}, {numero}: {encontrada}, not {buena}")
+    if abiertas := _abiertas(m, numero):
+        suyos = tuple(g for g in _huecos(m, numero) if g.r is None or g.r > abiertas[0])
+        leidos = _leida(lambda: huecos(Lectura(base, leido, m.par), abiertas[0], L))
+        check("R12", leidos == suyos, f"{what}, {numero}: the gaps {leidos}, not {suyos}")
+    return buena
+
+
 def test_the_reference_is_the_last_one_released(base: psycopg.Connection) -> None:
     """The layer reads a few rows and the oracle, all of them: the same price, the same instant,
-    the same release, and the same reason when there is none."""
+    the same release, the same reason when there is none, and the same gaps."""
     vaciar(base)
     vistos: Counter[str] = Counter()
     hoy = datetime.now(UTC).replace(hour=6, minute=0, second=0, microsecond=0)
@@ -415,10 +443,7 @@ def test_the_reference_is_the_last_one_released(base: psycopg.Connection) -> Non
         base.execute("SET LOCAL ROLE kbot_risk")
         numeros = [n for n, _, _ in m.lotes]
         for numero in {rng.choice(numeros), rng.choice(numeros[len(numeros) // 2 :]), numeros[-1]}:
-            leido = Corte(numero, next(hasta for n, hasta, _ in m.lotes if n == numero))
-            encontrada = _leida(base, leido, m.par)
-            buena = esperado(m, numero)
-            check("R12", encontrada == buena, f"{SEED}-{case}, {numero}: {encontrada}, not {buena}")
+            buena = _comparado(base, m, numero, f"{SEED}-{case}")
             vistos[buena[1] or "referencia"] += 1
             if buena[0] is not None:
                 vistos["liberada tarde"] += buena[0].t_lib > buena[0].tau + V
@@ -445,3 +470,210 @@ def test_the_cut_is_the_last_batch_known(base: psycopg.Connection) -> None:
     ):
         encontrado = corte(base, at)
         check("R12", encontrado == buena, f"the cut of {at}: {encontrado}, not {buena}")
+
+
+PRIMERO: Final = 8  # the first batch of a fixed world: the one of before is not in it
+
+
+def _t(seconds: float) -> timedelta:
+    return timedelta(microseconds=round(seconds * 1_000_000))
+
+
+def fijo(
+    t0: datetime,
+    marcas: Sequence[int],
+    *,
+    coberturas: Sequence[tuple[float, float | None]] = ((1, None),),
+    pruebas: Sequence[float] = (),
+    trades: Sequence[tuple[float, float, int]] = (),
+    marks: Sequence[tuple[float, float]] | None = None,
+    caidas: Sequence[tuple[float, float]] = (),
+    perdidas: Mapping[int, tuple[float, float]] | None = None,
+    velas: Sequence[tuple[int, float]] = (),
+) -> Mundo:
+    """A world given row by row, in seconds from ``t0``: the batches end at ``marcas``; a
+    coverage goes from one instant to another; a trade has its reception, its time and its price,
+    and a mark its reception and its time (without marks it is of Spot); a fall, its last
+    reception and its detection; ``perdidas`` by the mark of the first batch after them; and a
+    candle, its minute and when it was known."""
+
+    def lote(s: float) -> int:
+        return next(n for n, marca in enumerate(marcas, PRIMERO) if marca > s)
+
+    return Mundo(
+        ("SPOT", "REF-USDT") if marks is None else ("FUTURES", "REFUSDTM"),
+        trades=[
+            # at the end of its microsecond: that of W has all of its nanoseconds
+            (t0 + _t(s), (t0 + _t(tau) - EPOCA) // _t(1e-6) * 1000 + 999, k, str(price), 0, lote(s))
+            for k, (s, tau, price) in enumerate(trades, 5)
+        ],
+        marks=[
+            (t0 + _t(s), (t0 + _t(tau) - EPOCA) // timedelta(milliseconds=1), lote(s))
+            for s, tau in marks or ()
+        ],
+        pruebas=[(t0 + _t(s), lote(s)) for s in pruebas],
+        caidas=[(t0 + _t(a), t0 + _t(d), lote(d)) for a, d in caidas],
+        lotes=[
+            (n, t0 + _t(marca), (t0 + _t(lost[0]), t0 + _t(lost[1])) if lost else None)
+            for n, marca in enumerate(marcas, PRIMERO)
+            for lost in [(perdidas or {}).get(marca)]
+        ],
+        coberturas=[
+            (k, t0 + _t(desde), lote(desde), None if hasta is None else lote(hasta))
+            for k, (desde, hasta) in enumerate(coberturas, 1)
+        ],
+        velas=[(t0 + minuto * MIN, t0 + _t(sabida)) for minuto, sabida in velas],
+    )
+
+
+# Each one with what its marks give: the price, its instant and its release, or why there is none.
+FIJOS: Final[dict[str, tuple[dict[str, Any], dict[int, tuple[int, float, float] | str]]]] = {
+    "a proof at the very mark belongs to the next batch": (
+        {"marcas": (10, 40, 45), "pruebas": (5, 40), "trades": [(5, 30, 9)]},
+        {40: "sin_operaciones", 45: (9, 30, 40)},
+    ),
+    "a mark at the very mark belongs to the next batch": (
+        {
+            "marcas": (10, 40, 45), "pruebas": (5, 20.1, 39.5, 40.5), "trades": [(20.1, 20, 9)],
+            "marks": [(10.1, 10), (40, 39.9)],
+        },
+        {40: "sin_operaciones", 45: (9, 20, 40)},
+    ),
+    "an operation at the very mark belongs to the next batch": (
+        {
+            "marcas": (20, 400, 405), "pruebas": (10.1, 399.5, 404),
+            "trades": [(10.1, 10, 9), (400, 397, 11)],
+        },
+        {400: (9, 10, 12), 405: (11, 397, 400)},
+    ),
+    "the marks of a coverage that closed are not of the next one": (
+        {
+            "marcas": (10, 32, 42, 45), "coberturas": ((1, 30), (40.1, None)),
+            "pruebas": (5, 29, 40.2, 44), "trades": [(40.1, 28, 9)],
+            "marks": [(5.1, 5), (29.1, 29), (43.1, 43)],
+        },
+        {42: "sin_progreso", 45: (9, 28, 43.1)},
+    ),
+    "the microsecond of the progress is whole": (
+        {"marcas": (20, 40), "pruebas": (10.1, 39), "trades": [(10.1, 10, 9), (38.2, 38, 11)]},
+        {40: (11, 38, 40)},
+    ),
+    "an operation received before its own time, after the return": (
+        {
+            "marcas": (10, 22, 35, 70), "caidas": [(19.5, 21)],
+            "pruebas": (9, 19.5, 30.5, 45, 59.9, 69), "trades": [(9, 8.9, 9), (59.9, 60.1, 11)],
+            "velas": [(0, 62)],
+        },
+        {22: "hueco", 35: "hueco", 70: (11, 60.1, 62.1)},
+    ),
+    "an operation far ahead of its reception is the last when its time comes": (
+        {
+            "marcas": (20, 340, 420), "pruebas": (10.1, 330.1, 419),
+            "trades": [(10.1, 410, 9), (330.1, 330, 11)],
+        },
+        {340: (11, 330, 332), 420: (9, 410, 419)},
+    ),
+    "an operation far ahead of its reception is the only one after a gap": (
+        {
+            "marcas": (20, 402, 410, 520), "caidas": [(399.5, 401)],
+            "pruebas": (10.1, 399.5, 405.5, 519), "trades": [(10.1, 510, 9)], "velas": [(6, 423)],
+        },
+        {402: "hueco", 520: (9, 510, 519)},
+    ),
+    "the recorder stops less than a second": (
+        {
+            "marcas": (10, 20, 22, 25, 70), "perdidas": {22: (20, 20.5)},
+            "pruebas": (5, 19.5, 20.7, 24.4, 40.1, 55, 69.9),
+            "trades": [(8, 7.9, 9), (65, 64.9, 11)], "velas": [(0, 62)],
+        },
+        {20: (9, 7.9, 9.9), 25: "hueco", 70: (11, 64.9, 66.9)},
+    ),
+    "a coverage opens with the first reception after a stop": (
+        {
+            "marcas": (10, 20, 32, 35, 70), "perdidas": {32: (20, 30.2)},
+            "coberturas": ((30.4, None),), "pruebas": (5, 19.5, 30.9, 34, 50, 65, 69.5),
+            "trades": [(31, 30.95, 9), (66, 65.9, 11)], "velas": [(0, 62.5)],
+        },
+        {20: "sin_cobertura", 35: "hueco", 70: (11, 65.9, 67.9)},
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("caso", FIJOS)
+def test_a_fixed_world(base: psycopg.Connection, caso: str) -> None:
+    """The edges that the worlds at random hardly ever touch, with what each mark gives."""
+    vaciar(base)
+    t0 = datetime.now(UTC).replace(hour=6, minute=0, second=0, microsecond=0)
+    filas, buenas = FIJOS[caso]
+    m = fijo(t0, **filas)
+    escribir(base, m)
+    base.execute("SET LOCAL ROLE kbot_risk")
+    for marca_, buena in buenas.items():
+        precio, motivo = _comparado(base, m, filas["marcas"].index(marca_) + PRIMERO, caso)
+        dicho = (
+            motivo
+            if precio is None
+            else (int(precio.precio), *((x - t0) / S for x in (precio.tau, precio.t_lib)))
+        )
+        check("R12", dicho == buena, f"{caso}, at {marca_}: {dicho}, not {buena}")
+
+
+def test_the_gaps_are_those_known_at_the_cut(base: psycopg.Connection) -> None:
+    """A fall of the connection and a stop of the recorder before its return are one gap, known
+    with the first; its return and its candles, when they are written."""
+    vaciar(base)
+    t0 = datetime.now(UTC).replace(hour=6, minute=0, second=0, microsecond=0)
+    m = fijo(
+        t0,
+        (10, 16, 20, 31, 35, 70),
+        caidas=[(12.5, 15)],
+        perdidas={31: (20, 30.2)},
+        pruebas=(5, 12.5, 31.5, 40),
+        velas=[(0, 62)],
+    )
+    escribir(base, m)
+    a, d, r, vela = t0 + 12.5 * S, t0 + 15 * S, t0 + 31.5 * S, t0 + 62 * S
+    for numero, suyos in (
+        (8, ()),
+        (9, (Hueco(a, d),)),
+        (11, (Hueco(a, d),)),
+        (12, (Hueco(a, d, r),)),
+        (13, (Hueco(a, d, r, ((t0, vela),)),)),
+    ):
+        lectura = Lectura(base, _corte(m, numero), m.par)
+        leidos = _leida(lambda lectura=lectura: huecos(lectura, t0 + S, L))  # type: ignore[misc]
+        check("R12", leidos == suyos, f"the gaps at {numero}: {leidos}, not {suyos}")
+
+
+def test_the_gaps_of_a_stop_are_known_from_its_last_mark(
+    base: psycopg.Connection,
+) -> None:
+    """What was read before it was all released by then: its gap is known from what was written
+    last, not from the return."""
+    vaciar(base)
+    t0 = datetime.now(UTC).replace(hour=6, minute=0, second=0, microsecond=0)
+    m = fijo(t0, (10, 20, 31, 35), perdidas={31: (20, 30.2)}, pruebas=(5, 19.5, 31.5))
+    escribir(base, m)
+    a, d, r = t0 + 19.5 * S, t0 + 20 * S, t0 + 31.5 * S
+    for numero, suyos in ((9, ()), (10, (Hueco(a, d),)), (11, (Hueco(a, d, r),))):
+        lectura = Lectura(base, _corte(m, numero), m.par)
+        leidos = _leida(lambda lectura=lectura: huecos(lectura, t0 + S, L))  # type: ignore[misc]
+        check("R12", leidos == suyos, f"the gaps at {numero}: {leidos}, not {suyos}")
+
+
+def test_the_gaps_that_overlap_are_one() -> None:
+    """Known with the first of them and over with the last, whatever their order."""
+    t = datetime(2026, 12, 24, 6, tzinfo=UTC)
+
+    def h(a: int, d: int, r: int | None) -> tuple[datetime, datetime, datetime | None]:
+        return t + a * S, t + d * S, None if r is None else t + r * S
+
+    for partes, enteros in (
+        ([h(0, 5, 9), h(3, 4, 7)], [h(0, 4, 9)]),
+        ([h(0, 2, 6), h(5, 7, 9)], [h(0, 2, 9)]),
+        ([h(0, 2, 5), h(5, 7, 9)], [h(0, 2, 5), h(5, 7, 9)]),
+        ([h(0, 2, None), h(5, 7, 9)], [h(0, 2, None)]),
+        ([h(0, 2, 6), h(5, 7, None), h(20, 21, 22)], [h(0, 2, None)]),
+    ):
+        for orden in (partes, partes[::-1]):
+            check("R12", unidos(orden) == enteros, f"{orden}: {unidos(orden)}, not {enteros}")

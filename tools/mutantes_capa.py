@@ -1966,7 +1966,7 @@ REFERENCIA = (
         ALIMENTO,
         "      AND p.recibido > d.recibido AND p.batch_id <= %(lote)s\n",
         "      AND p.recibido > d.recibido\n",
-        "released",
+        "gaps",
     ),
     M(
         "G08",
@@ -2004,7 +2004,7 @@ REFERENCIA = (
         ALIMENTO,
         "), b.lost_from), b.lost_from, (",
         "), b.lost_from), b.lost_to, (",
-        "released",
+        "gaps",
     ),
     M(
         "G11",
@@ -2016,7 +2016,7 @@ REFERENCIA = (
             " b.lost_from\n"
         ),
         "    WHERE p.market = %(market)s AND p.segundo <= b.lost_from\n",
-        "released",
+        "fixed",
     ),
     M(
         "G12",
@@ -2040,7 +2040,7 @@ REFERENCIA = (
             "  ), '-infinity')\n"
         ),
         "  AND b.lost_to >= %(desde)s\n",
-        "released",
+        "fixed",
     ),
     M(
         "G14",
@@ -2067,7 +2067,7 @@ REFERENCIA = (
         ALIMENTO,
         "(first, min(known, d), last)",
         "(first, max(known, d), last)",
-        "released",
+        "gaps",
     ),
     M(
         "G17",
@@ -2076,7 +2076,7 @@ REFERENCIA = (
         ALIMENTO,
         "max(over, r)",
         "min(over, r)",
-        "released",
+        "gaps",
     ),
     M(
         "G18",
@@ -2085,7 +2085,7 @@ REFERENCIA = (
         ALIMENTO,
         "  AND c.open_time BETWEEN %(primero)s AND %(ultimo)s AND c.recorded_at <= %(hasta)s\n",
         "  AND c.open_time BETWEEN %(primero)s AND %(ultimo)s\n",
-        "released",
+        "gaps",
     ),
     M(
         "G19",
@@ -2103,7 +2103,7 @@ REFERENCIA = (
         ALIMENTO,
         "WHERE p.market = %(market)s AND p.batch_id <= %(lote)s\n",
         "WHERE p.market = %(market)s\n",
-        "released",
+        "fixed",
     ),
     M(
         "G21",
@@ -2121,7 +2121,7 @@ REFERENCIA = (
         ALIMENTO,
         "WHERE m.symbol = %(symbol)s AND m.batch_id <= %(lote)s\n",
         "WHERE m.symbol = %(symbol)s\n",
-        "released",
+        "fixed",
     ),
     M(
         "G23",
@@ -2139,7 +2139,7 @@ REFERENCIA = (
         ALIMENTO,
         "  AND m.recibido BETWEEN %(desde)s AND %(fin)s\n",
         "  AND m.recibido <= %(fin)s\n",
-        "released",
+        "fixed",
     ),
     M(
         "G25",
@@ -2229,7 +2229,7 @@ REFERENCIA = (
         ALIMENTO,
         '"techo": _nanos(W) + 999}',
         '"techo": _nanos(W)}',
-        "released",
+        "fixed",
     ),
     M(
         "G35",
@@ -2238,7 +2238,7 @@ REFERENCIA = (
         ALIMENTO,
         "max(desde, suelo - VENTANA)",
         "max(desde, suelo)",
-        "released",
+        "fixed",
     ),
     M(
         "G36",
@@ -2256,7 +2256,7 @@ REFERENCIA = (
         ALIMENTO,
         "WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s\n",
         "WHERE t.market = %(market)s AND t.symbol = %(symbol)s\n",
-        "released",
+        "fixed",
     ),
     M(
         "G38",
@@ -2265,7 +2265,7 @@ REFERENCIA = (
         ALIMENTO,
         "      AND a.adelantada AND",
         "      AND false AND",
-        "released",
+        "fixed",
     ),
     M(
         "G39",
@@ -2274,7 +2274,7 @@ REFERENCIA = (
         ALIMENTO,
         "        fin = inicio  # only one far ahead of its time may be left\n",
         '        return None, "sin_operaciones"\n',
-        "released",
+        "fixed",
     ),
     M(
         "G40",

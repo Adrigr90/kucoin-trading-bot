@@ -175,7 +175,7 @@ def corte(conn: psycopg.Connection, at: datetime) -> Corte | None:
     return None if found is None else Corte(*found)
 
 
-class _Lectura:
+class Lectura:
     """The queries of one instrument, all up to the same batch."""
 
     def __init__(self, conn: psycopg.Connection, corte: Corte, par: Par) -> None:
@@ -210,11 +210,13 @@ def unidos(
     return done
 
 
-def huecos(lectura: _Lectura, desde: datetime, L: timedelta) -> tuple[Hueco, ...]:
+def huecos(lectura: Lectura, desde: datetime, L: timedelta) -> tuple[Hueco, ...]:
     """The gaps of the channel of the last that reach beyond ``desde``, with the candles known."""
     found = lectura.rows(DESCONEXIONES, desde=desde) + lectura.rows(PERDIDOS, desde=desde)
     gaps = []
-    for a, d, r in unidos([(a, d, r) for a, d, r in found if r is None or r > desde]):
+    for a, d, r in unidos([(a, d, r) for a, d, r in found]):
+        if r is not None and r <= desde:
+            continue
         velas: tuple[tuple[datetime, datetime], ...] = ()
         if r is not None:
             primero, ultimo = Hueco(a, d, r).minutos(L)
@@ -224,7 +226,7 @@ def huecos(lectura: _Lectura, desde: datetime, L: timedelta) -> tuple[Hueco, ...
 
 
 def _marks(
-    lectura: _Lectura, desde: datetime, antes: datetime, fin: datetime
+    lectura: Lectura, desde: datetime, antes: datetime, fin: datetime
 ) -> tuple[tuple[datetime, datetime], ...]:
     return tuple(
         (EPOCA + timedelta(milliseconds=int(time)), recibido)
@@ -240,7 +242,7 @@ def referencia(
     conn: psycopg.Connection, corte: Corte, par: Par, L: timedelta, V: timedelta
 ) -> tuple[Referencia | None, str | None]:
     """The reference price at the mark of the batch, or why there is none."""
-    lectura, h = _Lectura(conn, corte, par), corte.hasta
+    lectura, h = Lectura(conn, corte, par), corte.hasta
     inicios = [desde for (desde,) in lectura.rows(COBERTURAS)]
     if not inicios:
         return None, "sin_cobertura"
@@ -286,4 +288,4 @@ def referencia(
     raise RuntimeError(f"{par[1]}: an operation up to the progress of its channels is released")
 
 
-__all__ = ["VENTANA", "Corte", "corte", "huecos", "referencia", "unidos"]
+__all__ = ["VENTANA", "Corte", "Lectura", "corte", "huecos", "referencia", "unidos"]

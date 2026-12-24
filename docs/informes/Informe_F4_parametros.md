@@ -1,6 +1,6 @@
 # Informe de los parámetros del riesgo: la calibración v2 (F4-E4)
 
-**Etapa:** F4-E4 de la Fase 4 (`02` §6.11), nivel de revisión a fondo. **Fecha:** 23 dic 2026. **Revisión:** pendiente.
+**Etapa:** F4-E4 de la Fase 4 (`02` §6.11), nivel de revisión a fondo. **Fecha:** 23 dic 2026. **Revisión:** **APROBADO** en `07bee0d` (24 dic 2026). Fue la segunda revisión; la primera, en `80ed024`, dejó un hallazgo de redacción (F4E4-29), corregido.
 
 **Qué propone:** el conjunto de parámetros **v2**, `config/riesgo/parametros_v2.json`, con la huella `a94583c7c8bf0c79e2c4dfea3dd606361ec9d6248d9270484fef4a1f5b5845bf`. Con él quedan decididas D22 y D30.
 

@@ -1361,7 +1361,7 @@ Los decimales se generan dentro de sus pasos y *ticks*, y también con más deci
 - D21: sin reducción automática, con el riesgo residual declarado;
 - D14 y D34: solo medidas hasta la F8; D15: sin filtros en la F4; D07: aceptada.
 
-D22 y D30 se fijan en F4-E4 (§6.11, con los métodos; los valores, con su informe). Los apartados 6.1 a 6.7 conservan el texto de la Fase 0: donde dicen que una de estas decisiones está pendiente, rige la decisión, y los diseños de la F4, desde §6.8, la recogen en su lugar.
+**D22 y D30, decididas** en F4-E4: los métodos son los de §6.11 y los valores, los del conjunto v2 y su informe (`docs/informes/Informe_F4_parametros.md`), APROBADOS en `07bee0d`, 24 dic 2026. El conjunto que se instale en la F5 será otra versión, medida con el código final y con su propia revisión. Los apartados 6.1 a 6.7 conservan el texto de la Fase 0: donde dicen que una de estas decisiones está pendiente, rige la decisión, y los diseños de la F4, desde §6.8, la recogen en su lugar.
 
 | Hallazgo | Tema | Estado | Dónde |
 |---|---|---|---|
@@ -2788,7 +2788,7 @@ Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisió
   - Es informativa, como D34: no cambia ningún resultado.
   - Probado con el caso del revisor (una reserva corta de ETH vigente, sin mark), con un mark más antiguo que $\tau_{indet}$ y otro justo en $\tau_{indet}$, con la vuelta del precio, con la caducidad antes, en y después del vencimiento, con un largo de Spot sin precio y con una posición corta abierta.
 
-### 6.11 Los parámetros y las comisiones (F4-E4) [diseño de detalle del 10 dic 2026, rama `fase-4-e4`. Primera revisión en `c0e8ff9`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E4-01 a F4E4-11, corregidos abajo. Segunda en `ddaa0ea`: APROBABLE CON CORRECCIONES DE DISEÑO, con los residuales de F4E4-04 y F4E4-05 y F4E4-12 a F4E4-14, corregidos abajo. Tercera en `c64fe11`: **APROBADO**, con F4E4-01 a F4E4-14 cerrados; sigue el código; nivel a fondo (§18, «Niveles de revisión»). Código: primera revisión en `e4aa120`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E4-15 a F4E4-17, corregidos en §6.11.12; segunda revisión en `62d86f8`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E4-18, corregido en §6.11.12; tercera revisión en `56bcc54`: **APROBADO**, integrado en `main`. Quedan los valores medidos y su informe]
+### 6.11 Los parámetros y las comisiones (F4-E4) [diseño de detalle del 10 dic 2026, rama `fase-4-e4`. Primera revisión en `c0e8ff9`: APROBABLE CON CORRECCIONES DE DISEÑO, con F4E4-01 a F4E4-11, corregidos abajo. Segunda en `ddaa0ea`: APROBABLE CON CORRECCIONES DE DISEÑO, con los residuales de F4E4-04 y F4E4-05 y F4E4-12 a F4E4-14, corregidos abajo. Tercera en `c64fe11`: **APROBADO**, con F4E4-01 a F4E4-14 cerrados; sigue el código; nivel a fondo (§18, «Niveles de revisión»). Código: primera revisión en `e4aa120`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E4-15 a F4E4-17, corregidos en §6.11.12; segunda revisión en `62d86f8`: APROBABLE CON CORRECCIONES DE CÓDIGO, con F4E4-18, corregido en §6.11.12; tercera revisión en `56bcc54`: **APROBADO**, integrado en `main`. Los valores medidos (la v2) y su informe: **APROBADO** en `07bee0d`, 24 dic 2026]
 
 Desarrolla F4-E4 del alcance (`09` §4): los valores de `RiskParameters` (§6.9.3), es decir, D22 y D30, la tabla de comisiones de Spot (B29), la caducidad de las reservas (D07) y $\tau_{ejec}$. Este diseño fija **los métodos**, y los valores de los parámetros que no salen de datos, como convenciones razonadas. Los valores medidos los da el informe de calibración (`docs/informes/Informe_F4_parametros.md`), con su propia revisión. D22 y D30 quedan decididas con ese informe aprobado.
 
@@ -3073,7 +3073,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
   - los máximos y mínimos móviles de $g(\tau)$, sobre enteros con un denominador común;
   - cada lado del libro se lee hasta el nivel que cubre $X_{ref}$, y cada nivel leído se comprueba igual.
 
-#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [diseño APROBADO en `abf7572`, 23 dic 2026, cuarta versión; código APROBADO en `f214542`, 23 dic 2026, tras dos revisiones]
+#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [diseño APROBADO en `abf7572`, 23 dic 2026, cuarta versión; código APROBADO en `f214542`, 23 dic 2026, tras dos revisiones; la v2 y su informe, APROBADOS en `07bee0d`, 24 dic 2026, tras dos revisiones]
 
 **Lo que pasó.** La primera calibración con datos reales (conjunto v1, huella `39b0e6c6…52f`, sin publicar) dejó dentro **un solo instrumento de 40**, ETH-USDT. Las reglas se aplicaron bien. Lo que no era cierto es lo que suponían: que un minuto sin vela es un minuto que no conocemos.
 
@@ -3220,7 +3220,7 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 - **Las cifras y el registro** pasan al formato 2, con lo que pide «El informe separa lo observado», arriba.
 - **Los mutantes** (`tools/mutantes_calibracion.py`): 103, todos cazados: 15 de la propagación, 16 del grabador, 27 de la cinta y sus interrupciones, 22 del resumen, 15 de la descarga, 1 de la herramienta entera y 7 de la consulta. Cada uno nombra la prueba escrita para su regla, y solo cuenta como cazado si falla esa prueba, por lo que compara o porque algo que debía rechazarse no se rechaza. Cualquier otra excepción, una prueba omitida o una línea base que no pasa entera no miden nada.
 
-**La v2, calculada el 23 dic 2026** (en revisión): `config/riesgo/parametros_v2.json`, con la huella `a94583c7…`, y su informe, `docs/informes/Informe_F4_parametros.md`. Dos ejecuciones enteras dan los mismos archivos, byte a byte. Entran 8 instrumentos de 40: los siete que la enmienda esperaba y ZECUSDTM. A los otros 32 les falta profundidad en sus libros para la cantidad de referencia. En Futures solo tiene $T_{max}$ la reversión a la media. **No es el conjunto que se instalará:** $T_{max}$ va unido al código de `src/`, que todavía cambia, y se vuelve a medir antes de F5-E7, en otra versión.
+**La v2, calculada el 23 dic 2026 y APROBADA el 24 en `07bee0d`**: `config/riesgo/parametros_v2.json`, con la huella `a94583c7…`, y su informe, `docs/informes/Informe_F4_parametros.md`. Dos ejecuciones enteras dan los mismos archivos, byte a byte. Entran 8 instrumentos de 40: los siete que la enmienda esperaba y ZECUSDTM. A los otros 32 les falta profundidad en sus libros para la cantidad de referencia. En Futures solo tiene $T_{max}$ la reversión a la media. **No es el conjunto que se instalará:** $T_{max}$ va unido al código de `src/`, que todavía cambia, y se vuelve a medir antes de F5-E7, en otra versión. Figura en `config/riesgo/aprobados.json` como versión histórica aprobada.
 
 ## 7. Simulador
 
@@ -8715,3 +8715,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 23 dic 2026 | **Segunda revisión del código de la enmienda F4E4-20 (`f214542`): APROBADO.** F4E4-27 y F4E4-28 quedan cerrados, sin hallazgos nuevos. Integrado en `main`. La descarga de la cinta, la extracción nueva, la v2 y su informe llevan su propia revisión. |
 | 24 dic 2026 | **La calibración v2 y su informe** (§6.11.13, `docs/informes/Informe_F4_parametros.md`), pendientes de su revisión: 8 instrumentos dentro de 40, ejecutada dos veces con el mismo resultado. Si se aprueba, D22 y D30 quedan decididas. |
 | 24 dic 2026 | **Primera revisión de la calibración v2 y de su informe (`80ed024`): APROBABLE CON CORRECCIONES.** El conjunto, la selección y la procedencia son conformes, y no hay que recalibrar. Un hallazgo BAJO, de redacción, corregido: F4E4-29, el informe decía que un solo episodio breve no llega nunca al percentil 99, y el número de ventanas que toca no lo demuestra. |
+| 24 dic 2026 | **Segunda revisión de la calibración v2 y de su informe (`07bee0d`): APROBADO.** F4E4-29 queda cerrado, sin hallazgos nuevos. D22 y D30 quedan decididas con la v2, y F4-A9 y F4-A12, cumplidos. `config/riesgo/aprobados.json` la recoge como versión histórica: no es la que se instalará, porque $T_{max}$ se mide otra vez con el código final de la F5, en otra versión con su revisión. |

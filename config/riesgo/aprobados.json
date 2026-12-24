@@ -1,1 +1,10 @@
-{"aprobados":[]}
+{
+  "aprobados": [
+    {
+      "version": "v2",
+      "huella": "a94583c7c8bf0c79e2c4dfea3dd606361ec9d6248d9270484fef4a1f5b5845bf",
+      "dictamen": "07bee0d629dd1ac9960ec0ac770b50199dd2b473",
+      "huella_registro": "7ad29bcaf05682c618c88dcc966d3bdcd275f9944e2ee30bee43906a328f8171"
+    }
+  ]
+}

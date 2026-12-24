@@ -38,7 +38,14 @@ from kbot.market.last_candles import (
     trade_changes,
 )
 from kbot.market.mark_candles import Evidence, FlowState, IndexMinute, OwnCandle
-from kbot.market.reference import FundingRow, InstrumentRow, RiskTierRow, changed_instruments
+from kbot.market.reference import (
+    ORDER_LIMITS,
+    FundingRow,
+    InstrumentRow,
+    RiskTierRow,
+    changed_instruments,
+    order_limit,
+)
 from kbot.market.universe import UniverseEntry
 
 _log = structlog.get_logger()
@@ -890,14 +897,14 @@ def write_instruments(
     rows = list(rows)
     with conn.transaction():
         latest = {
-            (row[0], row[1]): tuple(row[2:])
+            (row[0], row[1]): (*row[2:12], *(order_limit(value) for value in row[12:]))
             for row in conn.execute(
                 "SELECT DISTINCT ON (market, symbol) market, symbol, base_currency,"
                 " quote_currency, settle_currency, tick_size, quantity_step, multiplier,"
-                " min_quantity, min_funds, trading_status, is_trading"
+                " min_quantity, min_funds, trading_status, is_trading, raw ->> %s, raw ->> %s"
                 " FROM market.instruments WHERE symbol = ANY(%s)"
                 " ORDER BY market, symbol, observed_at DESC",
-                ([row.symbol for row in rows],),
+                (*ORDER_LIMITS, [row.symbol for row in rows]),
             ).fetchall()
         }
         changed = changed_instruments(rows, latest)

@@ -249,9 +249,10 @@ MUTANTS = (
         (
             Edit(
                 RECONCILE,
-                "            replayed, book = aplicar(book, event)\n",
-                '            for _ in saved["entries"]:\n'
-                "                replayed, book = aplicar(book, event)\n",
+                "        replayed, after = aplicar(book, event)\n",
+                "        after = book\n"
+                '        for _ in saved["entries"]:\n'
+                "            replayed, after = aplicar(after, event)\n",
             ),
         ),
     ),

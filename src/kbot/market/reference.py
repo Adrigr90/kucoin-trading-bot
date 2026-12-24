@@ -10,7 +10,7 @@ import itertools
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import ValidationError
@@ -25,6 +25,18 @@ from kbot.kucoin.models import (
 from kbot.market.timeutil import as_utc, from_milliseconds
 
 TRADING = {"SPOT": "TradingEnabled", "FUTURES": "Open"}
+
+
+ORDER_LIMITS = ("maxBaseOrderSize", "maxMarketOrderSize")
+
+
+def order_limit(value: object) -> Decimal | None:
+    """One of ORDER_LIMITS, or None if it is not a finite number."""
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
 
 
 @dataclass(frozen=True)
@@ -44,8 +56,9 @@ class InstrumentRow:
     raw: Mapping[str, Any]
 
     def key_fields(self) -> tuple[object, ...]:
-        """What makes a new row worth storing: every field except the raw answer, whose
-        volatile values (for example price limits) change all the time."""
+        """What makes a new row worth storing: every field and the largest orders, which the
+        risk reads from the raw answer (02 §7.5.9). The rest of it stays out: some of its values
+        (for example price limits) change all the time."""
         return (
             self.base_currency,
             self.quote_currency,
@@ -57,6 +70,7 @@ class InstrumentRow:
             self.min_funds,
             self.trading_status,
             self.is_trading,
+            *(order_limit(self.raw.get(name)) for name in ORDER_LIMITS),
         )
 
 

@@ -4953,6 +4953,87 @@ El segundo, `tests/db/test_sucesos_db.py`, mira qué es cada suceso y qué deja:
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 
+#### 7.5.16 El código de F5-E5b: tres partes, y las precisiones de la primera [24 dic 2026, rama `fase-5-e5b`. **Parte 1: código APROBADO en `38956e7`, 24 dic 2026**, segunda revisión, sin hallazgos nuevos (F5E5B-01 y 02, cerrados)]
+
+**La capa en Python (`kbot.capa`) se entrega en tres partes, cada una con su revisión:**
+1. **la foto y el ciclo del riesgo:** la transacción tipo, el conjunto de parámetros con su captura, la foto, la evaluación, la decisión de una intención y la auditoría;
+2. **el puente:** la lectura de las señales y de las velas, el registro de cada evaluación y su recuperación;
+3. **lo que pide el bróker:** las solicitudes de consumos, lotes, componentes, cruces, funding y liberación, y el consumidor de los eventos. Necesita antes la enmienda del simulador que anuncia §7.5.15 (F5-E2c).
+
+| Módulo de la parte 1 | Qué hace |
+|---|---|
+| `cuenta` | `en_cuenta`: una transacción con la cuenta tomada, y sus reintentos (§7.5.2) |
+| `captura`, `parametros` | La identidad de comisión de cada par, y la cadena que lleva de un conjunto aprobado a la suya (§7.5.9) |
+| `mercado` | Lo de mercado de la foto: metadatos, tramos, comisión observada, libro, cotizaciones, ATR, cierres horarios y funding |
+| `libro`, `vidas`, `foto` | El ledger repetido, las vidas abiertas con sus reservas, y la foto entera con su `health` |
+| `riesgo` | `evaluar_cuenta` y `decidir_intencion`: la foto, la F4 y la función de registro |
+| `auditoria` | `auditar`: la F4 vuelve a decidir sobre lo guardado |
+
+**Dos reglas nuevas,** además de las de §7.5.13, para lo que esta etapa añade:
+- **R14, la auditoría:** cada evaluación que guardó su foto se vuelve a decidir una vez y en orden. Una diferencia llega a la F4 en la primera evaluación con foto que se guarda después, con su parada y su alerta. Lo que decidió otro código, o con otros límites, se cuenta y no se compara.
+- **R15, la decisión:** cada pasada sobre una intención da lo que le toca por la tabla de §7.5.6: la espera y su porqué, el rechazo de la capa o la decisión de la F4. Lo que se pide autorizar es lo que dijo la F4, con su registro, su cantidad, su efectivo redondeado hacia arriba e identificadores que salen de la intención.
+
+**Precisiones de la parte 1 al diseño aprobado. La foto (§7.5.9):**
+- **La F4 recibe lo que se guarda.** La foto, el estado y la intención le llegan leídos de vuelta desde sus bytes canónicos, así que la auditoría decide sobre la misma entrada.
+- **El ATR se guarda como el texto exacto de su valor binario.** Es el único número en coma flotante de la foto. Es un cambio pequeño en la biblioteca aprobada de la F4 (`BINARY_FIELDS`, en `kbot.risk.snapshot`). Un texto que no sea el valor exacto de un número binario se rechaza.
+- **Los instrumentos** son los de las vidas, las reservas y la intención que se decide. No van los demás del universo vigente: la F4 no los usa, y cada uno costaría sus lecturas.
+- **La aritmética de la foto es exacta (F5E5B-01).** Toda la lectura corre en el contexto contable de §5.7: las sumas de lo pendiente, el signo del déficit y la exposición de cada reserva, antes de `up18` y de guardarse. Las mismas filas dan los mismos bytes, los mismos redondeos y la misma decisión, sea cual sea el contexto decimal del llamante. Un importe que no cabe en ese contexto no se redondea: no hay foto (`SnapshotError`), y se evalúa como `foto_invalida`.
+- **El libro de la foto sale de la cobertura abierta del instrumento,** con tres casos (F5E5B-02): si alguna promete 50 niveles, el último libro de 50; si hay alguna y ninguna los promete, el último de 5; si no hay ninguna, no se lee ningún libro y la foto lo lleva sin valor (`valid` falso, sin compra ni venta), aunque quede uno reciente en la base. Es el caso, por ejemplo, de un polvo cuya vida ya se liberó. Es un criterio solo de la foto: un lote usa la profundidad de la cobertura de su propia vida (§7.5.15).
+- **Cada cotización lleva el más antiguo de dos instantes,** el de KuCoin y el de la recepción. Dos operaciones de la misma recepción se ordenan por su secuencia, y dos marks, por su hora de KuCoin, siempre como números.
+- **El ATR es de 14 minutos cerrados,** sobre 24 h. Un hueco o una vela `discrepante` lo empiezan de nuevo. Falta si su última vela abrió antes de los 2 minutos previos al minuto de `at`.
+- **Los cierres horarios** salen de la vela del minuto 59 de cada hora, de los últimos 30 días.
+- **El calendario del funding** sigue la regla de `trading.funding_instants` y sale solo de los anuncios. La historia empieza en el primer anuncio vigente en el menor de `at` − $W_\rho$ y lo ya asentado. Un anuncio sin su periodo deja al contrato sin calendario.
+- **Un par que falta en la observación vigente** no tiene comisión, aunque la observación esté al día.
+- **El tamaño máximo de una orden de Futures** es el menor de `maxBaseOrderSize` y `maxMarketOrderSize`. El grabador vuelve a guardar un instrumento cuando cambia cualquiera de los dos. Antes no lo hacía, y la F4 habría usado uno antiguo (cambio en `kbot.market`).
+- **Una orden está sin asentar** cuando pasa, estrictamente, de su `acts_at` + $\tau_{ejec}$ con su reserva sin fin o su posición abierta (un stop o un polvo). Un objetivo no cuenta: puede esperar siempre.
+- **Una evidencia sin el campo `sin_cota`** cuenta como sin cota.
+- **Un evento de riesgo fallido sin cuenta** bloquea su instrumento en todas.
+- **Una reserva preparada y ya caducada** sigue en la foto hasta que la evaluación que la ve la termina.
+- **Una vida que no cuadra** (lo reservado por encima de lo abierto, el nocional que no es el del estado, un cierre vivo sin posición abierta) no da una foto: es `SnapshotError`, y se evalúa como `foto_invalida`.
+
+**El ciclo (§7.5.4 y §7.5.6):**
+- **Lo que solo sabe el proceso** le llega de él: la reconciliación de arranque, el latido del watchdog y el ledger repetido. La repetición es incremental: cada pasada aplica solo los eventos nuevos sobre el libro de la anterior.
+- **Una propuesta de conjunto se mira en las evaluaciones,** no en las decisiones. Si cubre todas las vidas, entra en vigor en esa misma evaluación.
+- **Una foto sin forma se evalúa y se guarda,** pero no pone en vigor ningún conjunto, y una cuenta nueva sigue siéndolo. Una entrada se rechaza (`foto_invalida`). Una salida o un acercamiento de stop esperan a una foto con forma, porque su rechazo sería definitivo.
+- **La alerta de la capa** dice por qué la foto tiene algo sin acreditar (una comisión cambiada, una propuesta que no vale, una foto sin forma). Hay una por cada cambio de esos motivos, y solo en las evaluaciones sin intención.
+- **Una solicitud guardada que no es canónica** se rechaza por su forma (`intencion_invalida`).
+
+**La auditoría (§7.5.1):**
+- **Cada evaluación guarda desde dónde y hasta dónde llegó,** y con qué código decide (la huella de los módulos de la F4 y las versiones de Python y de sus bibliotecas). La siguiente, de este proceso o de otro, sigue desde ahí.
+- **Una diferencia llega a la F4 en la primera evaluación con foto que se guarda después,** también si es una decisión, y siempre con su alerta crítica. Es un hallazgo propio del modelo de averías: una diferencia vista en una evaluación con la foto sin forma se perdía, y la que llevaba primero una decisión no dejaba alerta.
+- **La parada que causa** (`invariants_ok` falso) queda en el estado hasta que la quita el propietario.
+- **Como mucho 100 evaluaciones por llamada [R].** El proceso de F5-E6 la llama antes de cada pasada.
+
+**Cambios en lo ya aprobado, sin tocar lo que decide:**
+- `kbot.risk.params`: `approved_set` comprueba un conjunto desde sus bytes y devuelve también la huella de su registro, que pide §7.5.9. `load_approved` la usa y comprueba lo mismo que antes.
+- `kbot.ledger`: `comprobar` repite un solo evento sobre un libro. Es el mismo código que recorría `reconciliar`, sacado de su bucle, y `NEW_GROUPS_SQL` lee los eventos posteriores a un asiento.
+- `tools/calibracion/comisiones.py` lee la captura con `kbot.capa.captura`, para que la calibración y la capa saquen la misma identidad.
+
+**El coste, medido** el 23 dic 2026 en el PC de desarrollo (PostgreSQL 18.7, sin otra carga). La base tiene datos inventados: 14 días de alimento con 1,65 millones de operaciones, 2,85 millones de marks y 86.000 libros, 1,73 millones de velas, 3.000 vidas cerradas y 100.000 evaluaciones; en total, 2,7 GB.
+
+| Qué | Mediana | Máximo | Veces |
+|---|---|---|---|
+| Una evaluación de la cuenta, con la llamada a la auditoría | 134 ms | 309 ms | 15 |
+| La primera evaluación de un proceso | 239 ms | | 1 |
+| Decidir una entrada que se aprueba | 199 ms | 376 ms | 8 |
+| La primera decisión de un proceso | 483 ms | | 1 |
+| Decidir un cierre | 163 ms | 191 ms | 9 |
+| `settle_lot` | 20 ms | 220 ms | 6 |
+| `consume` | 4,4 ms | 8,9 ms | 6 |
+| `register_intent` | 3,3 ms | 40 ms | 6 |
+| `lock_account` | 0,4 ms | 3,7 ms | 18 |
+
+De una evaluación, 53 ms son las sentencias en la base. **Son tiempos de un PC, no del servidor:** F5-E6 y F5-E7 los miden allí.
+
+**Las pruebas de la parte 1:**
+- `tests/unit/capa`: lo que no necesita la base. Cada prueba dice su regla con un marcador, y su fallo la nombra.
+- `tests/db/test_capa_db.py`, `test_foto_db.py`, `test_mercado_db.py` y `test_ciclo_db.py`: cada campo de la foto contra su fuente, con lo confirmado y conocido justo antes y justo después de `at`; las evaluaciones, las decisiones y la auditoría contra PostgreSQL, con el rol de `svc-risk`.
+- **El modelo de averías** (`tests/db/test_ciclo_averias.py`): secuencias al azar, con semilla fija, de evaluaciones, señales, coberturas, decisiones, consumos, lotes, cierres, stops y acciones del propietario. Entre ellas mete respuestas perdidas, interbloqueos, reinicios, fotos sin forma, conjuntos que no cubren y registros alterados. Un modelo de referencia dice qué tiene que quedar tras cada paso.
+
+**Los mutantes** (`tools/mutantes_capa.py`): 209: 80 de lo que no necesita la base, 4 de la transacción y el conjunto, 55 de la foto, 33 del mercado, 30 del ciclo y 7 que mide el modelo de averías. **Medida:** las pruebas cazan los 209, cada uno con su regla. En la CI van en tres trabajos. El modelo de averías no veía uno al principio (la alerta que se pierde cuando una intención se decide entre dos evaluaciones, que sí cazaba una prueba fija): contaba las alertas en vez de mirar qué evaluación deja cada una. Ahora lo ve.
+
+**Lo que no hace la parte 1:** el puente (parte 2), lo que pide el bróker y los eventos (parte 3), y los procesos con su cadencia (F5-E6).
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.
@@ -8843,9 +8924,13 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 23 dic 2026 | **F5-E5a, parte 3** (§7.5.15): los lotes, los cruces, el funding, la liberación de vidas, el registro del puente, las comisiones observadas y las lecturas de los servicios, con lo que se cierra la migración `0009`. Tres hallazgos propios al preparar la F5-E5b, ya corregidos: el nocional y el valor de apertura de Futures, la tabla de tramos y la alerta de la parada `parametros`. Pruebas en `tests/db/test_asiento_db.py` y 79 mutantes, más uno de la parte 1. Sin instalar. |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES** (F5E5A-08 a F5E5A-12, las cinco de gravedad media). Corregido (§7.5.7 y §7.5.15): una ejecución propia usa el libro vigente en su instante, con la regla del simulador; ningún lote deja atrás un funding esperado, aunque aún no tenga tasa; la $\lambda$ de un cruce es obligatoria y parte de su petición; una observación de comisiones es su respuesta y sus pares; y ninguna liberación es anterior a su suceso. Con ello, una enmienda propia: la base admite el orden y el instante con que el simulador asienta una componente. Y tras medir una evaluación y una decisión con volúmenes como los del servidor, dos índices para la foto y la apertura de una retención sin recorrer los 14 días. Pruebas en `tests/db/test_asiento_reglas_db.py` y 64 mutantes más. |
 | 23 dic 2026 | **Segunda revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES.** F5E5A-08 a F5E5A-12, cerrados. Dos hallazgos nuevos en la enmienda de las componentes, de gravedad media: se podía confirmar una componente a medias (F5E5A-13), y un lote puede competir con más de un $T_k$ (F5E5A-14). Corregido (§7.5.7 y §7.5.15): `trading.settle_component` asienta la componente entera en una transacción, con una comprobación diferida de que no le falta nada, y con todos los $T_k$ que su rama deja detrás. Hallazgos propios, corregidos: la evidencia nombra las componentes asentadas y la base lo comprueba, así que ningún servicio puede asentar por separado lo que el motor resolvió junto; el simulador comprueba que $\delta$ es menor que medio minuto, que ya suponía; y la guarda del SQL mira las claves diferidas. Pruebas en `tests/db/test_componentes_db.py` y 41 mutantes. |
+| 23 dic 2026 | **F5-E5b, parte 1** (§7.5.16): la transacción tipo, la foto desde la base, el ciclo del riesgo y su auditoría (`kbot.capa`), con sus pruebas contra PostgreSQL, su modelo de averías y sus mutantes. Pendiente de su revisión |
 | 23 dic 2026 | **Tercera revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES.** F5E5A-13 y F5E5A-14, cerrados. Un hallazgo, de gravedad media: un funding podía ocultarse en una componente con el desenlace genérico `sin_efecto` (F5E5A-15). Corregido (§7.5.7 y §7.5.15): la base reconstruye el nombre de cada suceso con lo que tiene grabado y calcula lo que tiene que dejar, sea cual sea el desenlace que traiga; y ningún $T_k$ que cambie el resultado de una componente puede faltar en ella. Pruebas en `tests/db/test_sucesos_db.py` y 60 mutantes más. Al contrastar la base con el motor del simulador, cinco defectos en él, hallazgos propios que irán en su enmienda. |
 | 23 dic 2026 | **Cuarta revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES.** F5E5A-15, cerrado. Un hallazgo, de gravedad media: al buscar los $T_k$ que faltan en una componente, la base no contaba una liquidación entre las ejecuciones, porque lleva el nombre de un mark (F5E5A-16). Corregido (§7.5.7 y §7.5.15): cuenta todo lote, sea cual sea su nombre. Dos pruebas y un mutante más. |
 | 24 dic 2026 | **Quinta revisión del código de F5-E5a, parte 3 (`255387f`): APROBADO.** F5E5A-16 queda cerrado, sin hallazgos nuevos. Con las partes 1 y 2, cierra esta entrega de la migración `0009`. Integrada en `main`; no se instala antes de F5-E7. La aprobación no cubre lo que el motor del simulador enviará a la base: va en su enmienda (F5-E2c) y en F5-E5b. |
 | 24 dic 2026 | **La calibración v2 y su informe** (§6.11.13, `docs/informes/Informe_F4_parametros.md`), pendientes de su revisión: 8 instrumentos dentro de 40, ejecutada dos veces con el mismo resultado. Si se aprueba, D22 y D30 quedan decididas. |
 | 24 dic 2026 | **Primera revisión de la calibración v2 y de su informe (`80ed024`): APROBABLE CON CORRECCIONES.** El conjunto, la selección y la procedencia son conformes, y no hay que recalibrar. Un hallazgo BAJO, de redacción, corregido: F4E4-29, el informe decía que un solo episodio breve no llega nunca al percentil 99, y el número de ventanas que toca no lo demuestra. |
 | 24 dic 2026 | **Segunda revisión de la calibración v2 y de su informe (`07bee0d`): APROBADO.** F4E4-29 queda cerrado, sin hallazgos nuevos. D22 y D30 quedan decididas con la v2, y F4-A9 y F4-A12, cumplidos. `config/riesgo/aprobados.json` la recoge como versión histórica: no es la que se instalará, porque $T_{max}$ se mide otra vez con el código final de la F5, en otra versión con su revisión. |
+| 24 dic 2026 | **F5-E5b, en tres partes** (§7.5.16): la foto y el ciclo del riesgo, el puente, y lo que pide el bróker. El bróker va aparte porque necesita la enmienda del simulador (F5-E2c). La parte 1, sobre `main` con la `0009` completa, va a su revisión. |
+| 24 dic 2026 | **Primera revisión del código de F5-E5b, parte 1 (`ede8e0c`): APROBABLE CON CORRECCIONES** (§7.5.16). F5E5B-01: las sumas de lo pendiente, el déficit y la exposición de un cierre dependían del contexto decimal del llamante; toda la foto se lee ahora en el contexto contable, y un importe que no cabe en él la deja sin forma. F5E5B-02: el texto declara los tres casos del libro de la foto, también el de un instrumento sin ninguna cobertura abierta. Cuatro mutantes nuevos (209). |
+| 24 dic 2026 | **Segunda revisión del código de F5-E5b, parte 1 (`38956e7`): APROBADO.** F5E5B-01 y F5E5B-02 quedan cerrados, sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7. |

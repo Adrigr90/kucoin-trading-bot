@@ -45,6 +45,7 @@ addopts = ["-ra", "--strict-markers", "--import-mode=importlib"]
 markers = [
     "db: needs the ephemeral PostgreSQL 18 of the CI (KBOT_TEST_DB=1)",
     "tools: needs external CI tools such as gitleaks or openssl",
+    "regla(id): the rule of the specification that a test of the layer checks",
 ]
 filterwarnings = ["error"]
 

@@ -27,7 +27,9 @@ safe_title="${safe_title//','/'%2C'}"
 if [ "$status" -eq 0 ]; then
   echo "::notice title=${safe_title}::$(escape_data "$(tail -n 4 "$log")")"
 else
-  echo "::error title=${safe_title} (exit ${status})::$(escape_data "$(tail -n 60 "$log")")"
+  # GitHub keeps the first 4096 characters of an annotation: the end of the log must fit
+  end="$(tail -n 60 "$log" | tail -c 3900 | iconv -c -f UTF-8 -t UTF-8)"
+  echo "::error title=${safe_title} (exit ${status})::$(escape_data "$end")"
 fi
 rm -f "$log"
 exit "$status"

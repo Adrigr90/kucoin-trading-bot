@@ -440,11 +440,24 @@ def test_the_one_answer_index_of_the_feed_is_exactly_its_condition(
         ("UNIQUE INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido)", False),
         ("INDEX feed_marks_otro ON market.feed_marks (symbol, recibido)", False),
         ("INDEX feed_marks_recibido ON trading.feed_marks (symbol, recibido)", False),
+        ("INDEX feed_coverage_par ON market.feed_coverage (market, symbol)", True),
+        ("INDEX feed_coverage_par ON market.feed_coverage (symbol)", False),
+        (
+            "INDEX feed_batches_perdidos ON market.feed_batches (lost_to)"
+            " WHERE lost_from IS NOT NULL",
+            True,
+        ),
+        ("INDEX feed_batches_perdidos ON market.feed_batches (lost_to)", False),
+        (
+            "INDEX feed_batches_perdidos ON market.feed_batches (lost_to)"
+            " WHERE lost_to IS NOT NULL",
+            False,
+        ),
         # the ones of 0008 stay in 0008
         ("INDEX feed_marks_lote ON market.feed_marks (batch_id)", False),
     ],
 )
-def test_the_risk_migration_only_adds_the_two_indexes_of_the_snapshot(
+def test_the_risk_migration_only_adds_the_indexes_of_what_the_layer_reads(
     sql: str, accepted: bool
 ) -> None:
     from tools.sql_guard import RISK_INDEXES, _create_index

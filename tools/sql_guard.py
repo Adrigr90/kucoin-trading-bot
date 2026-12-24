@@ -132,11 +132,14 @@ FEED_INDEXES: Indexes = {
     ),
 }
 # F5-E5a (02 §7.5.15): the last trade and the last mark of a contract by their reception, which
-# the snapshot reads at every evaluation.
+# the snapshot reads at every evaluation. F5-E5b (02 §7.5.17): the coverages of an instrument
+# and the batches with a lost interval, for the reference price of the bridge.
 RISK_MIGRATION = "migrations/versions/0009_riesgo.sql"
 RISK_INDEXES: Indexes = {
     ("feed_trades", "feed_trades_recibido"): (("market", "symbol", "recibido"), False, None),
     ("feed_marks", "feed_marks_recibido"): (("symbol", "recibido"), False, None),
+    ("feed_coverage", "feed_coverage_par"): (("market", "symbol"), False, None),
+    ("feed_batches", "feed_batches_perdidos"): (("lost_to",), False, "lost_from IS NOT NULL"),
 }
 INDEXES: Mapping[str, Indexes] = {FEED_MIGRATION: FEED_INDEXES, RISK_MIGRATION: RISK_INDEXES}
 # F5-E3b (02 §7.3.4): the rows of a batch enter before the row of their batch, in the same

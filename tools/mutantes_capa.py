@@ -9,7 +9,8 @@ the ones that must catch it, and only those run.
 
 * ``unidad``: without a database;
 * ``capa``, ``foto``, ``mercado`` and ``ciclo``: the tests over PostgreSQL;
-* ``averias``: the fault model.
+* ``averias``: the fault model;
+* ``referencia``: the reference price of the bridge (§7.5.17).
 
 It edits the files of the checkout and restores them: never while something else runs on it. The
 groups that need a database run only against one said to be the one of the tests:
@@ -44,6 +45,7 @@ TESTS = {
     "mercado": "tests/db/test_mercado_db.py",
     "ciclo": "tests/db/test_ciclo_db.py",
     "averias": "tests/db/test_ciclo_averias.py",
+    "referencia": "tests/db/test_referencia_db.py",
 }
 CUENTA = "capa/cuenta.py"
 LIBRO = "capa/libro.py"
@@ -53,6 +55,7 @@ PARAMETROS = "capa/parametros.py"
 MERCADO = "capa/mercado.py"
 CAPTURA = "capa/captura.py"
 RIESGO = "capa/riesgo.py"
+ALIMENTO = "capa/alimento.py"
 AUDITORIA = "capa/auditoria.py"
 LEDGER = "ledger/db.py"
 QUANTIZE = "risk/quantize.py"
@@ -1869,6 +1872,433 @@ AVERIAS = (
         "            if False:\n",
     ),
 )
+REFERENCIA = (
+    M(
+        "G01",
+        "un lote que aún no se conocía",
+        "R12",
+        ALIMENTO,
+        "WHERE b.recorded_at <= %(at)s\n",
+        "WHERE b.hasta <= %(at)s\n",
+        "cut",
+    ),
+    M(
+        "G02",
+        "el primer lote",
+        "R12",
+        ALIMENTO,
+        "ORDER BY b.batch_id DESC\nLIMIT 1\n",
+        "ORDER BY b.batch_id\nLIMIT 1\n",
+        "cut",
+    ),
+    M(
+        "G03",
+        "una cobertura posterior al lote",
+        "R12",
+        ALIMENTO,
+        "  AND a.batch_id <= %(lote)s\n  AND NOT EXISTS (",
+        "  AND NOT EXISTS (",
+        "released",
+    ),
+    M(
+        "G04",
+        "una cobertura ya cerrada",
+        "R12",
+        ALIMENTO,
+        "c.kind = 'cerrada' AND c.batch_id <= %(lote)s",
+        "c.kind = 'cerrada' AND false",
+        "released",
+    ),
+    M(
+        "G05",
+        "un cierre posterior al lote",
+        "R12",
+        ALIMENTO,
+        "c.kind = 'cerrada' AND c.batch_id <= %(lote)s",
+        "c.kind = 'cerrada'",
+        "released",
+    ),
+    M(
+        "G06",
+        "una desconexión posterior al lote",
+        "R12",
+        ALIMENTO,
+        "WHERE d.market = %(market)s AND d.batch_id <= %(lote)s\n  AND d.started_at",
+        "WHERE d.market = %(market)s\n  AND d.started_at",
+        "released",
+    ),
+    M(
+        "G07",
+        "la vuelta, con una prueba posterior al lote",
+        "R12",
+        ALIMENTO,
+        "      AND p.recibido > d.recibido AND p.batch_id <= %(lote)s\n",
+        "      AND p.recibido > d.recibido\n",
+        "released",
+    ),
+    M(
+        "G08",
+        "solo las desconexiones de después de la cobertura",
+        "R12",
+        ALIMENTO,
+        (
+            "  AND d.started_at >= coalesce((\n"
+            "      SELECT max(e.started_at) FROM market.feed_disconnections e\n"
+            "      WHERE e.market = %(market)s AND e.batch_id <= %(lote)s AND e.started_at <="
+            " %(desde)s\n"
+            "  ), '-infinity')\n"
+        ),
+        "  AND d.started_at >= %(desde)s\n",
+        "released",
+    ),
+    M(
+        "G09",
+        "lo perdido no empieza en la última prueba",
+        "R12",
+        ALIMENTO,
+        "    ORDER BY p.segundo DESC\n    LIMIT 1\n), b.lost_from), b.lost_from, (",
+        (
+            "      AND false\n"
+            "    ORDER BY p.segundo DESC\n"
+            "    LIMIT 1\n"
+            "), b.lost_from), b.lost_from, ("
+        ),
+        "released",
+    ),
+    M(
+        "G10",
+        "lo perdido se conoce al volver",
+        "R12",
+        ALIMENTO,
+        "), b.lost_from), b.lost_from, (",
+        "), b.lost_from), b.lost_to, (",
+        "released",
+    ),
+    M(
+        "G11",
+        "una prueba del segundo del corte, posterior a él",
+        "R12",
+        ALIMENTO,
+        (
+            "    WHERE p.market = %(market)s AND p.segundo <= b.lost_from AND p.recibido <="
+            " b.lost_from\n"
+        ),
+        "    WHERE p.market = %(market)s AND p.segundo <= b.lost_from\n",
+        "released",
+    ),
+    M(
+        "G12",
+        "lo perdido de un lote posterior",
+        "R12",
+        ALIMENTO,
+        "WHERE b.batch_id <= %(lote)s AND b.lost_from IS NOT NULL\n",
+        "WHERE b.lost_from IS NOT NULL\n",
+        "released",
+    ),
+    M(
+        "G13",
+        "solo lo perdido después de la cobertura",
+        "R12",
+        ALIMENTO,
+        (
+            "  AND b.lost_to >= coalesce((\n"
+            "      SELECT max(e.lost_to) FROM market.feed_batches e\n"
+            "      WHERE e.batch_id <= %(lote)s AND e.lost_from IS NOT NULL AND e.lost_to <="
+            " %(desde)s\n"
+            "  ), '-infinity')\n"
+        ),
+        "  AND b.lost_to >= %(desde)s\n",
+        "released",
+    ),
+    M(
+        "G14",
+        "nada de lo que se perdió",
+        "R12",
+        ALIMENTO,
+        " + lectura.rows(PERDIDOS, desde=desde)",
+        "",
+        "released",
+    ),
+    M(
+        "G15",
+        "ninguna desconexión",
+        "R12",
+        ALIMENTO,
+        "lectura.rows(DESCONEXIONES, desde=desde) + ",
+        "",
+        "released",
+    ),
+    M(
+        "G16",
+        "dos huecos juntos, conocidos con el segundo",
+        "R12",
+        ALIMENTO,
+        "(first, min(known, d), last)",
+        "(first, max(known, d), last)",
+        "released",
+    ),
+    M(
+        "G17",
+        "dos huecos juntos acaban con el primero",
+        "R12",
+        ALIMENTO,
+        "max(over, r)",
+        "min(over, r)",
+        "released",
+    ),
+    M(
+        "G18",
+        "una vela que aún no se conocía",
+        "R12",
+        ALIMENTO,
+        "  AND c.open_time BETWEEN %(primero)s AND %(ultimo)s AND c.recorded_at <= %(hasta)s\n",
+        "  AND c.open_time BETWEEN %(primero)s AND %(ultimo)s\n",
+        "released",
+    ),
+    M(
+        "G19",
+        "una vela del mark",
+        "R12",
+        ALIMENTO,
+        "WHERE c.series = 'last' AND",
+        "WHERE c.series = 'mark' AND",
+        "released",
+    ),
+    M(
+        "G20",
+        "una prueba posterior al lote",
+        "R12",
+        ALIMENTO,
+        "WHERE p.market = %(market)s AND p.batch_id <= %(lote)s\n",
+        "WHERE p.market = %(market)s\n",
+        "released",
+    ),
+    M(
+        "G21",
+        "una prueba del mismo segundo por la anterior",
+        "R12",
+        ALIMENTO,
+        "        AND q.segundo <= %(antes)s AND q.recibido <= %(antes)s\n",
+        "        AND q.segundo <= %(antes)s\n",
+        "released",
+    ),
+    M(
+        "G22",
+        "un mark posterior al lote",
+        "R12",
+        ALIMENTO,
+        "WHERE m.symbol = %(symbol)s AND m.batch_id <= %(lote)s\n",
+        "WHERE m.symbol = %(symbol)s\n",
+        "released",
+    ),
+    M(
+        "G23",
+        "solo el último mark recibido",
+        "R12",
+        ALIMENTO,
+        "  ) - %(ventana)s, '-infinity')\n",
+        "  ), '-infinity')\n",
+        "released",
+    ),
+    M(
+        "G24",
+        "los marks de otra cobertura",
+        "R12",
+        ALIMENTO,
+        "  AND m.recibido BETWEEN %(desde)s AND %(fin)s\n",
+        "  AND m.recibido <= %(fin)s\n",
+        "released",
+    ),
+    M(
+        "G25",
+        "un Futures sin su mark",
+        "R12",
+        ALIMENTO,
+        'if par[0] == "SPOT":',
+        "if True:",
+        "released",
+    ),
+    M(
+        "G26",
+        "el mark, también en Spot",
+        "R12",
+        ALIMENTO,
+        'if par[0] == "SPOT":',
+        "if False:",
+        "released",
+    ),
+    M(
+        "G27",
+        "solo la cobertura más antigua",
+        "R12",
+        ALIMENTO,
+        "    desde = next((i for i in inicios if",
+        "    desde = next((i for i in inicios[:1] if",
+        "released",
+    ),
+    M(
+        "G28",
+        "la cobertura más nueva",
+        "R12",
+        ALIMENTO,
+        "    inicios = [desde for (desde,) in lectura.rows(COBERTURAS)]\n",
+        "    inicios = [desde for (desde,) in lectura.rows(COBERTURAS)][-1:]\n",
+        "released",
+    ),
+    M(
+        "G29",
+        "un hueco sin resolver",
+        "R12",
+        ALIMENTO,
+        "    abiertos = [g for g in gaps if not g.resuelto(h, L)]\n",
+        "    abiertos = [g for g in gaps if g.r is None]\n",
+        "released",
+    ),
+    M(
+        "G30",
+        "los huecos de antes de la cobertura",
+        "R12",
+        ALIMENTO,
+        "if g.r is not None and g.r > desde)",
+        "if g.r is not None)",
+        "released",
+    ),
+    M(
+        "G31",
+        "una operación de antes del hueco",
+        "R12",
+        ALIMENTO,
+        '"suelo": 0 if suelo is None else _nanos(suelo)',
+        '"suelo": 0',
+        "released",
+    ),
+    M(
+        "G32",
+        "una operación del minuto de la vuelta",
+        "R12",
+        ALIMENTO,
+        "(g.r.replace(second=0, microsecond=0) + MINUTO for",
+        "(g.r.replace(second=0, microsecond=0) for",
+        "released",
+    ),
+    M(
+        "G33",
+        "una operación aún sin liberar",
+        "R12",
+        ALIMENTO,
+        '"techo": _nanos(W) + 999}',
+        '"techo": _nanos(h)}',
+        "released",
+    ),
+    M(
+        "G34",
+        "el microsegundo de W, a medias",
+        "R12",
+        ALIMENTO,
+        '"techo": _nanos(W) + 999}',
+        '"techo": _nanos(W)}',
+        "released",
+    ),
+    M(
+        "G35",
+        "sin las recibidas antes de su hora",
+        "R12",
+        ALIMENTO,
+        "max(desde, suelo - VENTANA)",
+        "max(desde, suelo)",
+        "released",
+    ),
+    M(
+        "G36",
+        "la última recibida es la última del canal",
+        "R12",
+        ALIMENTO,
+        "// 1000 * MICRO - VENTANA)",
+        "// 1000 * MICRO + VENTANA)",
+        "released",
+    ),
+    M(
+        "G37",
+        "una operación posterior al lote",
+        "R12",
+        ALIMENTO,
+        "WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s\n",
+        "WHERE t.market = %(market)s AND t.symbol = %(symbol)s\n",
+        "released",
+    ),
+    M(
+        "G38",
+        "sin las muy adelantadas",
+        "R12",
+        ALIMENTO,
+        "      AND a.adelantada AND",
+        "      AND false AND",
+        "released",
+    ),
+    M(
+        "G39",
+        "solo si hay otra que no lo sea",
+        "R12",
+        ALIMENTO,
+        "        fin = inicio  # only one far ahead of its time may be left\n",
+        '        return None, "sin_operaciones"\n',
+        "released",
+    ),
+    M(
+        "G40",
+        "la secuencia, como un texto",
+        "R12",
+        ALIMENTO,
+        "t.sequence::numeric DESC",
+        "t.sequence DESC",
+        "released",
+    ),
+    M(
+        "G41",
+        "los nanosegundos, antes que la secuencia",
+        "R12",
+        ALIMENTO,
+        "ORDER BY div(t.kucoin_time::numeric, 1000) DESC",
+        "ORDER BY t.kucoin_time::numeric DESC",
+        "released",
+    ),
+    M(
+        "G42",
+        "la repetida más tarde",
+        "R12",
+        ALIMENTO,
+        "t.sequence::numeric DESC, t.recibido, t.orden",
+        "t.sequence::numeric DESC, t.recibido DESC, t.orden",
+        "released",
+    ),
+    M(
+        "G43",
+        "un precio que no vale",
+        "R12",
+        ALIMENTO,
+        '    if precio is None:\n        return None, "precio_invalido"\n',
+        "",
+        "released",
+    ),
+    M(
+        "G44",
+        "liberada con lo que llega después",
+        "R12",
+        ALIMENTO,
+        "canales(recibido, limite), L, V)",
+        "canales(limite, limite), L, V)",
+        "released",
+    ),
+    M(
+        "G45",
+        "liberada antes de recibirse",
+        "R12",
+        ALIMENTO,
+        "t_lib(tau, recibido, canales",
+        "t_lib(tau, tau, canales",
+        "released",
+    ),
+)
 GROUPS = {
     "unidad": UNIDAD,
     "capa": CAPA,
@@ -1876,6 +2306,7 @@ GROUPS = {
     "mercado": MERCADO_DB,
     "ciclo": CICLO,
     "averias": AVERIAS,
+    "referencia": REFERENCIA,
 }
 
 

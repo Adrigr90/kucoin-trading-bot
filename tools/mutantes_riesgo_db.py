@@ -1868,8 +1868,8 @@ ASIENTO_MUTANTS = (
         "los efectos al revés",
         "R12",
         BRIDGE,
-        "        ORDER BY t.n\n",
-        "        ORDER BY t.n DESC\n",
+        "(p_request -> 'effects') WITH ORDINALITY AS t (value, n)\n        ORDER BY t.n\n",
+        "(p_request -> 'effects') WITH ORDINALITY AS t (value, n)\n        ORDER BY t.n DESC\n",
     ),
     _one(
         "A61",
@@ -2076,6 +2076,43 @@ ASIENTO_MUTANTS = (
         '            v_economic, \'YYYYMMDD"T"HH24MISSUS"Z"\'\n'
         "        ))\n",
         "",
+    ),
+    # the interest of a pending signal (§7.3.3)
+    _one(
+        "A90",
+        "una señal pendiente cuyo instrumento no se alimenta",
+        "R11",
+        BRIDGE,
+        "            SELECT 1 FROM trading.bridge_signal_states b\n"
+        "            WHERE b.paper_account_id = p_paper_account AND b.signal_id = v_signal\n"
+        "              AND NOT b.terminal\n        ) THEN",
+        "            SELECT 1 FROM trading.bridge_signal_states b\n"
+        "            WHERE b.paper_account_id = p_paper_account AND b.signal_id = v_signal\n"
+        "              AND NOT b.terminal\n        ) AND NOT v_pending THEN",
+    ),
+    _one(
+        "A91",
+        "una señal terminada que se sigue alimentando",
+        "R11",
+        BRIDGE,
+        "                v_pending\n            );",
+        "                true\n            );",
+    ),
+    _one(
+        "A92",
+        "el fin de una señal que nunca esperó baja un interés",
+        "R11",
+        BRIDGE,
+        "              AND NOT b.terminal\n        ) THEN",
+        "        ) THEN",
+    ),
+    _one(
+        "A93",
+        "una señal que vuelve a esperar después de su fin",
+        "R12",
+        BRIDGE,
+        "b.signal_id = v_signal AND b.terminal\n        ) THEN",
+        "b.signal_id = v_signal AND b.terminal AND false\n        ) THEN",
     ),
 )
 RULE_MUTANTS = (

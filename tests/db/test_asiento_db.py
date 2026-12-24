@@ -51,6 +51,7 @@ from tests.db.test_intenciones_db import (
 from tests.db.test_resultados import accepted, call, check, refused
 from tests.db.test_resultados import request as result_request
 from tests.db.test_riesgo_db import BOOKING_TABLES, canonical, locked, one, sha
+from tests.db.test_signals import PLAIN_INSERT, signal
 
 pytestmark = pytest.mark.db
 
@@ -1390,14 +1391,40 @@ def evaluation(desk: Desk, *intents: dict[str, Any], **parts: Any) -> dict[str, 
     } | parts
 
 
+def signal_of(desk: Desk, symbol: str, **changes: Any) -> str:
+    """A signal of svc-strategy in this instrument, of an approved version of these tests."""
+    version = "7c" * 32
+    desk.conn.execute(
+        "INSERT INTO config.strategy_versions (family, params_hash, params, ficha, approved_on,"
+        " approval) VALUES ('tendencia', %s, '{}', '§12.3.4', '2026-12-23', 'prueba')"
+        " ON CONFLICT DO NOTHING",
+        (version,),
+    )
+    row = signal(params_hash=version, symbol=symbol, **changes)
+    desk.conn.execute(PLAIN_INSERT, row)
+    return str(row["signal_id"])
+
+
+def fed(desk: Desk, signal_id: str) -> list[tuple[str, str, str, bool]]:
+    """The interests that a signal raised, each with whether it is still raised."""
+    return desk.conn.execute(
+        "SELECT a.market, a.symbol, a.reason,"
+        " NOT EXISTS (SELECT 1 FROM market.feed_interest b WHERE b.alta = a.interest_id)"
+        " FROM market.feed_interest a WHERE a.kind = 'alta' AND a.owner = %s"
+        " ORDER BY a.interest_id",
+        (f"senal:{desk.paper}:{signal_id}",),
+    ).fetchall()
+
+
 def test_an_evaluation_of_the_bridge_is_whole(desk: Desk) -> None:
-    position = desk.position()
+    position, symbol = desk.position(), future_symbol()
+    seen = signal_of(desk, symbol)
     manifest = canonical({"velas": []})
-    entry = desk.entry(future_symbol())
+    entry = desk.entry(symbol)
     first, then = desk.tighten(position, "96"), desk.tighten(position, "97")
     data = evaluation(
         desk, entry, first, then,
-        signals=[{"signal_id": "s-1", "state": "pendiente"}],
+        signals=[{"signal_id": seen, "state": "pendiente"}],
         cursors=[{"position_id": position, "kind": "arrastre",
                   "open_time": "2026-12-22T00:00:00Z"}],
         readings=[{"position_id": position, "manifest": manifest,
@@ -1444,13 +1471,40 @@ def test_an_evaluation_of_the_bridge_is_whole(desk: Desk) -> None:
     known = {"kind": "objetivo", "key": f"objetivo:{position}", "deadline": None} | {
         k: text[k] for k in ("request", "request_sha256")
     }
-    after_it = evaluation(desk, signals=[{"signal_id": "s-1", "state": "caducada"}])
+    after_it = evaluation(desk, signals=[{"signal_id": seen, "state": "caducada"}])
     after_it["effects"] = [known, data["effects"][1]]
     other = changed(after_it, "effects.1.request_sha256", sha("otra"))
     refused("R12", "an effect with another request", lambda: send(other), conflict=True)
     accepted("R12", "effects already recorded", lambda: send(after_it))
-    second_end = evaluation(desk, signals=[{"signal_id": "s-1", "state": "sin_entrada"}])
+    second_end = evaluation(desk, signals=[{"signal_id": seen, "state": "sin_entrada"}])
     untouched(desk, "R12", "a second end of a signal", lambda: send(second_end), "bridge_signal")
+
+
+def test_a_pending_signal_is_fed(desk: Desk) -> None:
+    """§7.3.3: the instrument of a signal is recorded from its pendiente to its end."""
+    symbol = future_symbol()
+    waits, ends = signal_of(desk, symbol), signal_of(desk, symbol, direction=-1)
+
+    def steps(*signals: tuple[str, str]) -> dict[str, Any]:
+        return evaluation(desk, signals=[{"signal_id": s, "state": e} for s, e in signals])
+
+    def send(given: dict[str, Any]) -> Any:
+        return desk.send(BRIDGE, given, kind="riesgo")
+
+    first = steps((waits, "pendiente"), (ends, "caducada"))
+    accepted("R11", "a signal that waits and one that ends as it is read", lambda: send(first))
+    check("R11", fed(desk, waits) == [("FUTURES", symbol, "senal", True)], "not fed while it waits")
+    check("R11", fed(desk, ends) == [], "a signal that never waited is fed")
+    send(first)
+    accepted("R11", "it goes on waiting", lambda: send(steps()))
+    check("R11", len(fed(desk, waits)) == 1, "the interest is raised again")
+    unknown = steps((str(uuid.uuid4()), "pendiente"))
+    untouched(desk, "R12", "a signal that does not exist", lambda: send(unknown), "bridge_signal")
+    accepted("R11", "its end", lambda: send(steps((waits, "tarde"))))
+    check("R11", fed(desk, waits) == [("FUTURES", symbol, "senal", False)], "fed after its end")
+    for name, signal_id in (("a signal that waited", waits), ("one that did not", ends)):
+        again = steps((signal_id, "pendiente"))
+        untouched(desk, "R12", f"{name}, after its end", lambda d=again: send(d), "already ended")
 
 
 def test_the_effects_of_a_life_are_applied_in_order(desk: Desk) -> None:
@@ -1694,7 +1748,7 @@ def settled_life(desk: Desk) -> None:
     text = canonical({"velas": []})
     bridge = evaluation(
         desk,
-        signals=[{"signal_id": "s-1", "state": "pendiente"}],
+        signals=[{"signal_id": signal_of(desk, symbol), "state": "pendiente"}],
         cursors=[{"position_id": position, "kind": "arrastre",
                   "open_time": "2026-12-22T00:00:00Z"}],
         readings=[{"position_id": position, "manifest": text, "manifest_sha256": sha(text)}],

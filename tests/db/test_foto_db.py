@@ -20,6 +20,7 @@ from kbot.capa.parametros import Conjunto
 from kbot.capa.vidas import Vidas, leer
 from kbot.risk.quantize import Trace
 from kbot.risk.snapshot import RiskTier, RiskTierTable, SnapshotError
+from tests.db.test_alimento import after
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
     CROSSING,
@@ -344,19 +345,21 @@ def test_an_order_not_settled_in_time(desk: Desk) -> None:
     built, _, position = desk.entered(symbol)
     known(desk, symbol)
 
-    def late(order: str) -> tuple[str, ...]:
-        return (f"orden_sin_asentar:{order}",)
+    def late(what: str, order: str) -> None:
+        """The order waits, without any margin, once its instant has gone by."""
+        after(call(desk.conn, "SELECT acts_at FROM trading.sim_orders WHERE order_id = %s", order))
+        same(what, whole(desk, 0).sin_reconciliar, (f"orden_sin_asentar:{order}",))
 
     entry = built[0]["order_id"]
     same("an entry in time", whole(desk).sin_reconciliar, ())
-    same("an entry after its deadline", whole(desk, 0).sin_reconciliar, late(entry))
+    late("an entry after its deadline", entry)
     desk.settle(built)  # and its target, which waits for its price
     same("a settled entry", whole(desk, 0).sin_reconciliar, ())
     close = desk.closing(position, "2")
     same("a close in time", whole(desk).sin_reconciliar, ())
-    same("a close after its deadline", whole(desk, 0).sin_reconciliar, late(close))
+    late("a close after its deadline", close)
     desk.settle(desk.exit(close, position, 1, symbol))
-    same("a close half settled", whole(desk, 0).sin_reconciliar, late(close))
+    late("a close half settled", close)
     desk.settle(desk.exit(close, position, 1, symbol))
     same("a settled close", whole(desk, 0).sin_reconciliar, ())
     desk.send(CROSSING, desk.crossing(position))
@@ -366,7 +369,7 @@ def test_an_order_not_settled_in_time(desk: Desk) -> None:
         position,
     )
     same("a stop in time", whole(desk).sin_reconciliar, ())
-    same("a stop after its deadline", whole(desk, 0).sin_reconciliar, late(stop))
+    late("a stop after its deadline", stop)
     desk.settle(desk.exit(stop, position, 1, symbol))
     same("a closed position", whole(desk, 0).sin_reconciliar, ())
 

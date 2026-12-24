@@ -446,6 +446,7 @@ def test_a_life_from_a_new_account(mesa: Mesa) -> None:
 def test_the_layer_refuses_before_the_f4(mesa: Mesa) -> None:
     mesa.evaluated()
     late = mesa.signal(window=0.05)
+    after(mesa.now() + timedelta(seconds=0.05))
     never = mesa.signal()
     mesa.cover(never, kind="imposible")
     before = mesa.count()

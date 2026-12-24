@@ -6,7 +6,7 @@ F5E5A-13: the base keeps the whole component or nothing of it, also when one of 
 refused, when the broker dies between two of them and when something is missing at the commit;
 and nobody ever sees a part. F5E5A-14: a lot may go before every T_k that competes with it, and
 never before one whose order is known. What is a branch is compared here with the order of the
-simulator (``kbot.sim.orden``).
+simulator (``kbot.sim.orden``); what each event is, in ``tests/db/test_sucesos_db.py``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import math
 import random
 import threading
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -49,6 +49,7 @@ from tests.db.test_asiento_db import (
     future_metadata,
     future_symbol,
     rows,
+    stamp,
     untouched,
 )
 from tests.db.test_asiento_db import desk as desk
@@ -61,6 +62,7 @@ pytestmark = pytest.mark.db
 
 # The rules of these tests, as "Rn | what failed": R7, the settlement; R2, the idempotency.
 
+HALF = 500_000  # half a second, in microseconds
 ORDERS = [
     "zero one exit",
     "zero exit one",
@@ -81,17 +83,19 @@ class Due(Settled):
         at: datetime,
         announced: bool = False,
         mark: datetime | None = None,
+        rate: str = "0.0001",
     ) -> None:
-        super().__init__(desk, symbol, at=at, announced=announced)
+        super().__init__(desk, symbol, rate, at=at, announced=announced)
         self.inputs = self.write_rate(), mark or self.write_mark()
         self.released = max(at, *self.inputs)
-        self.name = f"funding:{at:%Y%m%dT%H%M%SZ}"
+        self.name = f"funding:{stamp(at)}"
 
     def alone(self, position: str, contracts: int) -> tuple[dict[str, Any], Any]:
         return self.request(position, self.amount(contracts), *self.inputs)
 
-    def amount(self, contracts: int) -> str:
-        return str(D(self.rate) * contracts * D(self.mark))
+    def amount(self, contracts: int) -> str | None:
+        paid = D(self.rate) * contracts * D(self.mark)
+        return str(paid) if paid else None
 
     def paid(self, position: str, contracts: int) -> Step:
         def build(latest: datetime) -> tuple[dict[str, Any], Any]:
@@ -104,10 +108,17 @@ class Due(Settled):
 
 
 class Trace:
-    """A position of 3 contracts, open 20 s before T_0, and T_1 a minute after T_0; its target
-    may cross at any instant since. After T_1, no other funding for hours."""
+    """A position of 3 contracts, open 20 s before T_0, and T_1 a minute after T_0. The trades
+    that may cross its target, and the marks, are recorded at some instants, in seconds from T_0;
+    there is a trade before the target acts, and two at once. After T_1, no other funding for
+    hours."""
 
-    def __init__(self, desk: Desk, at: datetime | None = None) -> None:
+    TRADES = (-25, -5, -1.5, -1, -0.5, 1, 59, 60.5, 61, 61, 62)
+    MARKS = (-1.5, -1, -0.5, 0, 1, 59, 60, 61, 62)
+
+    def __init__(
+        self, desk: Desk, at: datetime | None = None, rates: tuple[str, str] = ("0.0001",) * 2
+    ) -> None:
         self.desk, self.symbol = desk, future_symbol()
         future_metadata(desk, self.symbol, desk.now() - timedelta(minutes=10))
         self.position = desk.position(self.symbol)
@@ -121,19 +132,60 @@ class Trace:
         # KuCoin says that it pays every minute and, before T_1, that it does in seven hours
         desk.announce(self.symbol, at, at - 30 * SECOND, MINUTE)
         desk.announce(self.symbol, at + timedelta(hours=7), at + 55 * SECOND)
-        mark = Settled(desk, self.symbol, at=at, announced=False).write_mark(at + MINUTE)
-        self.zero, self.one = (Due(desk, self.symbol, at + n * MINUTE, mark=mark) for n in range(2))
+        trades = [(next(desk.sequence), at + s * SECOND) for s in self.TRADES]
+        self.known = desk.observed(self.symbol, trades, [at + s * SECOND for s in self.MARKS])
+        self.trades: dict[datetime, list[int]] = defaultdict(list)
+        for sequence, when in trades:
+            self.trades[when].append(sequence)
+        self.zero, self.one = (
+            Due(desk, self.symbol, at + n * MINUTE, mark=self.known, rate=rate)
+            for n, rate in enumerate(rates)
+        )
         self.latest = max(self.zero.released, self.one.released)
+        self.target, self.acts = desk.order(f"objetivo:{self.position}", "objetivo")
 
-    def sold(self, quantity: int, at: datetime, name: str = "op:5") -> Step:
-        """A lot of the target."""
-        target, _ = self.desk.order(f"objetivo:{self.position}", "objetivo")
+    def crossed(self, at: datetime, which: int = 0) -> str:
+        """The name of the crossing of the target by the trade of an instant."""
+        return f"objetivo:op:{self.trades[at][which]}"
+
+    def sold(self, quantity: int, at: datetime, which: int = 0) -> Step:
+        """A lot of the target, by the trade of that instant."""
+        name = self.crossed(at, which)
+        return name, "lote", self.lot(quantity, at, name.removeprefix("objetivo:"))
+
+    def lot(
+        self, quantity: int, at: datetime, trigger: str, released: datetime | None = None
+    ) -> Any:
+        """What gives the request of a lot of the target."""
 
         def build(latest: datetime | None) -> tuple[dict[str, Any], Any]:
             events = self.desk.sold(self.position, quantity, "110")
-            return self.desk.lot(target, name, "limitada", at, events, self.position, latest=latest)
+            return self.desk.lot(
+                self.target, trigger, "limitada", at, events, self.position,
+                released=released or self.known, latest=latest,
+            )  # fmt: skip
 
-        return name, "lote", build
+        return build
+
+    def mark(self, at: datetime, released: datetime | None = None) -> Step:
+        """A mark that liquidates nothing."""
+        return f"mark:{stamp(at)}", "sin_efecto", (at, released or self.known)
+
+    def liquidation(self, at: datetime, of: str | None = None) -> Step:
+        """The liquidation of the position (or of another) by the mark of an instant."""
+        order, position = str(uuid.uuid4()), of or self.position
+
+        def events(known: datetime, key: str) -> list[Event]:
+            return [Liquidacion(known, f"{position}:liquidacion", position)]
+
+        def build(latest: datetime) -> tuple[dict[str, Any], Any]:
+            return self.desk.lot(
+                order, f"mark:{stamp(at)}", "liquidacion", at, events, position,
+                released=self.known, latest=latest,
+                order={"class": "liquidacion", "position_id": position, "asset": None},
+            )  # fmt: skip
+
+        return f"mark:{stamp(at)}", "lote", build
 
     def branch(
         self, order: str, at: datetime, quantity: int = 3, **parts: Any
@@ -314,7 +366,8 @@ def check_branch(
     """What a branch leaves, whose execution is of so many contracts."""
     desk = trace.desk
     last = trace.latest + C
-    names = {"zero": trace.zero.name, "one": trace.one.name, "exit": "op:5"}
+    crossed = trace.crossed(trace.one.at + SECOND)
+    names = {"zero": trace.zero.name, "one": trace.one.name, "exit": crossed}
     held, want, paid = 3, [], D(0)
     for name in order.split():
         if name == "exit":
@@ -360,23 +413,12 @@ def check_branch(
 
 
 def test_a_liquidation_competes_with_a_funding(desk: Desk) -> None:
+    # half a second: with more, T_1 competes with the liquidation too, and it has to be in it
     trace = Trace(desk)
-    at = trace.zero.at - SECOND
-    order = str(uuid.uuid4())
-
-    def liquidation(known: datetime, key: str) -> list[Event]:
-        return [Liquidacion(known, f"{trace.position}:liquidacion", trace.position)]
-
-    def build(latest: datetime) -> tuple[dict[str, Any], Any]:
-        return desk.lot(
-            order, "mark:1", "liquidacion", at, liquidation, trace.position, latest=latest,
-            order={"class": "liquidacion", "position_id": trace.position, "asset": None},
-        )  # fmt: skip
-
-    lot: Step = ("mark:1", "lote", build)
-    last = trace.zero.released
-    first = desk.component(trace.position, last, lot, trace.zero.nothing())
-    after_it = desk.component(trace.position, last, trace.zero.paid(trace.position, 3), lot)
+    lot = trace.liquidation(trace.zero.at - SECOND)
+    last, paid = trace.zero.released, trace.zero.paid(trace.position, 3)
+    first = desk.component(trace.position, last, lot, trace.zero.nothing(), delta_us=HALF)
+    after_it = desk.component(trace.position, last, paid, lot, delta_us=HALF)
     with desk.conn.transaction(force_rollback=True):
         accepted("R7", "the liquidation, and then T_k", lambda: sent(desk, first[0]))
         check("R7", desk.last(trace.position)[1:] == ("cerrada", 0), "it is still open")
@@ -410,7 +452,7 @@ class Pair:
                 self.orders[n], self.position, 1, self.symbol, book=self.books[n], latest=latest
             )
 
-        return f"salida:{n}", "lote", build
+        return f"{self.orders[n]}:1", "lote", build
 
     def branch(self, order: str, **parts: Any) -> tuple[dict[str, Any], Any]:
         held, steps, latest = 3, [], self.books[1][0]
@@ -569,11 +611,12 @@ def test_nobody_sees_a_part_of_a_component(
 def test_the_commit_refuses_a_component_with_something_missing(desk: Desk) -> None:
     # as a function with an error would write it: what it is made of, and not what it books
     trace = Trace(desk)
-    target, _ = desk.order(f"objetivo:{trace.position}", "objetivo")
-    at = trace.zero.at
-    whole = {
-        "lote": {"order_id": target, "trigger": "op:5"},
-        "funding": {"funding_time": at},
+    at, bare = trace.zero.at, {"order_id": None, "trigger": None, "funding_time": None}
+    whole: dict[str, dict[str, Any]] = {
+        "lote": {"name": "objetivo:op:5", "order_id": trace.target, "trigger": "op:5"},
+        "funding": {"name": trace.zero.name, "funding_time": at},
+        "funding_sin_efecto": {"name": trace.one.name},
+        "sin_efecto": {"name": trace.mark(at)[0]},
     }
 
     def write(*outcomes: str, book: bool = False) -> None:
@@ -582,21 +625,20 @@ def test_the_commit_refuses_a_component_with_something_missing(desk: Desk) -> No
             desk.conn.execute(
                 "INSERT INTO trading.components (component_id, paper_account_id, position_id,"
                 " name, delta_us, confirmation_us, request_sha256)"
-                " VALUES (%s, %s, %s, 'prueba', 0, 0, repeat('0', 64))",
-                (component, desk.paper, trace.position),
+                " VALUES (%(id)s, %(paper)s, %(position)s, %(id)s::text, 0, 0, repeat('0', 64))",
+                {"id": component, "paper": desk.paper, "position": trace.position},
             )
             for n, outcome in enumerate(outcomes, 1):
-                event = {"order_id": None, "trigger": None, "funding_time": None} | whole.get(
-                    outcome, {}
-                )
                 desk.conn.execute(
                     "INSERT INTO trading.component_events (component_id, place,"
                     " paper_account_id, position_id, name, outcome, economic_at, released_at,"
                     " order_id, trigger, funding_time) VALUES (%(component)s, %(n)s, %(paper)s,"
                     " %(position)s, %(name)s, %(outcome)s, %(at)s, %(at)s, %(order_id)s,"
                     " %(trigger)s, %(funding_time)s)",
-                    event | {"component": component, "n": n, "paper": desk.paper, "at": at,
-                             "position": trace.position, "name": f"e{n}", "outcome": outcome},
+                    bare | whole[outcome] | {
+                        "component": component, "n": n, "paper": desk.paper, "at": at,
+                        "position": trace.position, "outcome": outcome,
+                    },
                 )  # fmt: skip
             if book:  # one of the two, as it would be by itself
                 call(desk.conn, "SELECT trading.lock_account(%s, 'broker')", desk.paper)
@@ -609,23 +651,29 @@ def test_the_commit_refuses_a_component_with_something_missing(desk: Desk) -> No
         ("with only one of the two", lambda: write("funding", "lote", book=True)),
     ):
         untouched(desk, "R7", f"a component {what}", run, "component_events")
-    # nor is a row that does not say what it is of
-    for outcome, wrong in (
-        ("lote", {"trigger": None}),
-        ("funding", {"funding_time": None}),
-        ("sin_efecto", {"funding_time": at}),
-        ("sin_efecto", {"order_id": target, "trigger": "op:5"}),
+    # nor is a row that does not say what it is of, nor one whose name says another thing
+    # (F5E5A-15): the names of the T_k are only of its two outcomes, and these of no other name
+    lot, class_ = {"order_id": trace.target, "trigger": "op:5"}, "component_events_clase"
+    for outcome, wrong, why in (
+        ("lote", {"trigger": None}, "component_events"),
+        ("funding", {"funding_time": None}, "component_events"),
+        ("sin_efecto", {"funding_time": at}, "component_events"),
+        ("sin_efecto", lot, "component_events"),
+        ("sin_efecto", {"name": ""}, "component_events_name_check"),
+        ("sin_efecto", {"name": trace.zero.name}, class_),
+        ("lote", {"name": trace.zero.name}, class_),
+        ("funding", {"name": "objetivo:op:5"}, class_),
+        ("funding_sin_efecto", {"name": trace.mark(at)[0]}, class_),
     ):
-        kept = whole.get(outcome)
-        whole[outcome] = (kept or {}) | wrong
-        untouched(
-            desk, "R7", f"{outcome} with {wrong}", lambda o=outcome: write(o), "component_events"
-        )
-        if kept is None:
-            del whole[outcome]
-        else:
-            whole[outcome] = kept
-    accepted("R7", "one with nothing missing", lambda: write("sin_efecto"))
+        kept = whole[outcome]
+        whole[outcome] = kept | wrong
+        untouched(desk, "R7", f"{outcome} with {wrong}", lambda o=outcome: write(o), why)
+        whole[outcome] = kept
+    accepted("R7", "one with nothing missing", lambda: write("sin_efecto", "funding_sin_efecto"))
+    # and an event is of one component
+    for outcome in ("sin_efecto", "funding_sin_efecto"):
+        what = f"the same {outcome} in another component"
+        untouched(desk, "R7", what, lambda o=outcome: write(o), "component_events_una_vez")
 
 
 def test_what_the_simulator_resolved_together_is_not_booked_in_pieces(desk: Desk) -> None:
@@ -636,7 +684,8 @@ def test_what_the_simulator_resolved_together_is_not_booked_in_pieces(desk: Desk
         return {"evidence": desk.evidence(pair.position, componentes=list(names))}
 
     # two lots of which the simulator does not know the order: its evidence names their component
-    name = "salida:0+salida:1"
+    first, second_ = names = [f"{order}:1" for order in pair.orders]
+    name = "+".join(sorted(names))
     for n in range(2):
         lot = pair.own(n)[2](None)[0]
         deny(desk, lot | says(name), f"the lot {n} of a component", "componente")
@@ -645,8 +694,8 @@ def test_what_the_simulator_resolved_together_is_not_booked_in_pieces(desk: Desk
     silent = says()["evidence"] | {"evidence": text, "evidence_sha256": sha(text)}
     for what, said in (
         ("a component that its evidence does not name", says()),
-        ("one by the names of its events", says("salida:0", "salida:1")),
-        ("one by another name", says("salida:0+salida:2")),
+        ("one by the names of its events", says(*names)),
+        ("one by another name", says("+".join(sorted((first, f"{second_[:-1]}2"))))),
         ("one with another", says(name, "x")),
         ("one whose evidence says nothing", {"evidence": silent}),
     ):
@@ -661,18 +710,20 @@ def test_what_the_simulator_resolved_together_is_not_booked_in_pieces(desk: Desk
 
 
 def test_a_lot_and_the_funding_after_it_are_not_booked_in_pieces(desk: Desk) -> None:
-    # the target is executed a second before T_0: they compete, and nothing is due yet
+    # the target is executed a second before T_0: they compete, and nothing is due yet. With
+    # half a second T_1, a minute later, follows them
     trace = Trace(desk)
     sale = trace.sold(1, trace.zero.at - SECOND)
     data = sale[2](None)[0]
-    name = f"{trace.zero.nothing()[0]}+op:5"
+    name = "+".join(sorted((trace.zero.name, sale[0])))
     named = desk.evidence(trace.position, componentes=[name])
     deny(desk, data | {"evidence": named}, "a lot that its component leaves behind", "componente")
     whole = desk.component(
-        trace.position, trace.zero.released, sale, trace.zero.paid(trace.position, 2)
-    )
+        trace.position, trace.zero.released, sale, trace.zero.paid(trace.position, 2),
+        delta_us=HALF,
+    )  # fmt: skip
     booked(desk, whole)
-    between = trace.sold(1, trace.zero.at - SECOND / 2, "op:6")[2](None)[0]
+    between = trace.sold(1, trace.zero.at - SECOND / 2)[2](None)[0]
     deny(desk, between, "a lot before the funding of a component", "before what is booked")
     paid = trace.one.alone(trace.position, 2)[0]
     forgets = paid | {"evidence": desk.evidence(trace.position, componentes=[])}
@@ -720,9 +771,10 @@ def test_a_component_does_not_take_what_is_booked_by_itself(desk: Desk) -> None:
     trace = Trace(desk)
     at = trace.zero.at - SECOND
     sale, paid = trace.sold(1, at), trace.zero.paid(trace.position, 2)
-    late = desk.component(trace.position, trace.zero.released, sale, paid)[0]
-    # known when the lot is by itself: its event in the ledger would be the same one
-    soon = desk.component(trace.position, at, sale, ("x", "sin_efecto", (at, at)))[0]
+    late = desk.component(trace.position, trace.zero.released, sale, paid, delta_us=HALF)[0]
+    # known when the lot is by itself: its event in the ledger would be the same one. Without a
+    # delta, T_0 follows it
+    soon = desk.component(trace.position, trace.known, sale, trace.mark(at), delta_us=0)[0]
     desk.settle(sale[2](None))
     before = rows(desk)
     for what, wrong in (("a component with a lot booked", late), ("one known with it", soon)):
@@ -731,8 +783,8 @@ def test_a_component_does_not_take_what_is_booked_by_itself(desk: Desk) -> None:
     data, left = trace.zero.alone(trace.position, 2)
     accepted("R7", "T_0 by itself", lambda: desk.send(FUNDING, data))
     desk.libro.book = left
-    again = trace.sold(1, trace.zero.at + SECOND, "op:6"), trace.zero.paid(trace.position, 1)
-    data = desk.component(trace.position, trace.zero.released, *again)[0]
+    again = trace.sold(1, trace.zero.at + SECOND), trace.zero.paid(trace.position, 1)
+    data = desk.component(trace.position, trace.zero.released, *again, delta_us=0)[0]
     untouched(desk, "R2", "one with a funding booked", lambda: sent(desk, data), "orden_del")
 
 
@@ -746,7 +798,9 @@ def test_what_is_not_a_component(desk: Desk) -> None:
     zero, lot, one = data["events"]
     far = {"name": "x", "outcome": "sin_efecto", "economic_at": moment(trace.zero.at - 30 * MINUTE),
            "released_at": moment(trace.zero.at)}  # fmt: skip
-    near = far | {"economic_at": moment(exit_at), "released_at": moment(exit_at)}
+    near = {"name": f"mark:{stamp(exit_at)}", "outcome": "sin_efecto",
+            "economic_at": moment(exit_at), "released_at": moment(trace.known)}  # fmt: skip
+    twice = {"events": [near, zero, lot, one, near]}
     for what, wrong, why in (
         ("without events", data | {"events": []}, "null value"),
         ("of one event", data | {"events": [lot]}, "rama"),
@@ -757,8 +811,11 @@ def test_what_is_not_a_component(desk: Desk) -> None:
         ("with a delta of half a minute", data | {"delta_us": 30_000_000}, "delta_us_check"),
         ("without its confirmation", data | {"confirmation_us": None}, "null value"),
         ("with another confirmation", data | {"confirmation_us": CONFIRMATION + 1}, "cronologia"),
-        ("with a name twice", changed(data, "events.0.name", lot["name"]), "component_events"),
-        ("with an event without a name", changed(data, "events.0.name", ""), "component_events"),
+        ("with an event twice", data | twice, "component_events_una_vez"),
+        ("with a funding by another name", changed(data, "events.0.name", "x"),
+         "component_events_clase"),
+        ("with an event without a name", data | {"events": [near | {"name": ""}, lot]},
+         "component_events"),
         ("with another outcome", changed(data, "events.0.outcome", "otro"), "component_events"),
         ("that books nothing", data | {"events": [near, near | {"name": "y"}]}, "books nothing"),
         ("of nobody", data | {"position_id": "nadie"}, "components"),
@@ -783,7 +840,7 @@ def test_every_event_is_known_when_the_last_one_is(desk: Desk) -> None:
         bad(desk, wrong, f"a component whose event {n} is known by itself", "cronologia")
     # what happened without effect also counts: it says when the component is known
     late = trace.latest + 5 * C
-    nothing: Step = ("cancelacion:1", "sin_efecto", (exit_at, late))
+    nothing = trace.mark(exit_at, late)
     steps = (trace.zero.paid(trace.position, 3), nothing, trace.sold(1, exit_at),
              trace.one.paid(trace.position, 2))  # fmt: skip
     soon = desk.component(trace.position, trace.latest, *steps)[0]
@@ -812,12 +869,12 @@ def test_a_funding_whose_order_is_known_is_not_skipped(desk: Desk) -> None:
     turned = desk.component(
         trace.position, trace.latest, trace.one.paid(trace.position, 3), lot, **second_
     )
-    bad(desk, turned[0], "T_1 before T_0", "orden_del_funding")
+    bad(desk, turned[0], "T_1, without T_0", "funding_pendiente")
     # named otherwise, T_0 is not a funding of the component
-    hidden: Step = ("x", "sin_efecto", (trace.zero.at, trace.zero.released))
     disguised = desk.component(
-        trace.position, trace.latest, lot, hidden, trace.one.paid(trace.position, 2)
-    )
+        trace.position, trace.latest, lot, trace.mark(trace.zero.at),
+        trace.one.paid(trace.position, 2),
+    )  # fmt: skip
     bad(desk, disguised[0], "a component with T_0 under another name", "funding_pendiente")
     data, left = trace.zero.alone(trace.position, 3)
     accepted("R7", "T_0 by itself", lambda: desk.send(FUNDING, data))
@@ -826,6 +883,23 @@ def test_a_funding_whose_order_is_known_is_not_skipped(desk: Desk) -> None:
     bad(desk, wrong, "a funding of the contracts before the lot", "importe")
     booked(desk, pair(2), "the rest of it")
     check("R7", desk.last(trace.position) == (4, "abierta", 2), f"{desk.last(trace.position)}")
+
+
+def test_the_mark_of_its_instant_does_not_stand_for_a_funding(desk: Desk) -> None:
+    # of a rate of 0: a component may leave it out, and none of its lots goes past it
+    trace = Trace(desk, rates=("0", "0.0001"))
+    exit_at = trace.one.at + SECOND
+
+    def build() -> tuple[dict[str, Any], Any]:
+        near = trace.mark(trace.zero.at), trace.mark(trace.one.at - SECOND)
+        steps = *near, trace.sold(3, exit_at), trace.one.nothing()
+        return desk.component(trace.position, trace.latest, *steps, delta_us=1_000_000)
+
+    bad(desk, build()[0], "a component with a mark in the place of T_0", "funding_pendiente")
+    data, left = trace.zero.alone(trace.position, 3)
+    accepted("R7", "T_0 by itself", lambda: desk.send(FUNDING, data))
+    desk.libro.book = left
+    booked(desk, build(), "the same one, with T_0 booked")
 
 
 def test_a_funding_has_no_effect_only_when_its_branch_closed_the_position(desk: Desk) -> None:
@@ -837,11 +911,19 @@ def test_a_funding_has_no_effect_only_when_its_branch_closed_the_position(desk: 
         return desk.component(trace.position, max(trace.latest, exit_at), *steps)
 
     part, whole = trace.sold(1, exit_at), trace.sold(3, exit_at)
-    bad(desk, build(paid, part, nothing)[0], "T_1 without effect, still open", "sin_efecto")
-    bad(desk, build(paid, nothing, whole)[0], "T_1 without effect, before it", "sin_efecto")
-    # nobody announced it, or it was already booked
-    other: Step = ("x", "funding_sin_efecto", (exit_at + SECOND, trace.latest))
-    bad(desk, build(paid, whole, nothing, other)[0], "a T_k nobody announced", "sin_efecto")
+    bad(desk, build(paid, part, nothing)[0], "T_1 without effect, still open", "efecto: funding")
+    bad(desk, build(paid, nothing, whole)[0], "T_1 without effect, before it", "efecto: funding")
+    # nor is it any other event without effect, nor booked with nothing open
+    generic: Step = (trace.one.name, "sin_efecto", (trace.one.at, trace.one.released))
+    data = build(paid, whole, generic)[0]
+    bad(desk, data, "T_1 with a generic outcome", "component_events_clase")
+    charge = build(paid, trace.one.paid(trace.position, 3))[0]["events"][1]
+    charged = changed(build(paid, whole, nothing)[0], "events.2", charge)
+    bad(desk, charged, "T_1 booked with nothing open", "efecto: funding")
+    # nobody announced it
+    at = exit_at + SECOND
+    other: Step = (f"funding:{stamp(at)}", "funding_sin_efecto", (at, trace.latest))
+    bad(desk, build(paid, whole, nothing, other)[0], "a T_k nobody announced", "suceso")
     closed = desk.libro.book
     view = booked(desk, build(paid, whole, nothing), "the branch that closes before T_1")
     check("R7", view["events"][2] is None, f"what it answers of T_1: {view}")
@@ -855,27 +937,33 @@ def test_each_component_is_of_its_position(desk: Desk) -> None:
     trace = Trace(desk)
     other = Trace(desk, trace.zero.at)
     exit_at = trace.one.at + SECOND
-    # an event without effect is the last one released, so that both are known at once
-    cancelled: Step = ("cancelacion:1", "sin_efecto", (exit_at, other.latest))
 
+    # a mark without effect is the last one released, so that both are known at once
     def build(of: Trace) -> tuple[dict[str, Any], Any]:
         steps = of.zero.paid(of.position, 3), of.sold(1, exit_at), of.one.paid(of.position, 2)
-        return desk.component(of.position, other.latest, *steps, cancelled)
+        return desk.component(of.position, other.latest, *steps, of.mark(exit_at, other.latest))
 
     good, foreign = build(trace), build(other)[0]
     lot = changed(good[0], "events.1.request", foreign["events"][1]["request"])
-    bad(desk, lot, "a component with the lot of another", "is not of its position")
+    bad(desk, lot, "a component with the lot of another", "suceso")
+    # the order of a liquidation is born with its lot, and says of whom it is
+    at = trace.zero.at - SECOND
+    stranger = trace.liquidation(at, of=other.position)
+    steps = stranger, trace.zero.paid(trace.position, 3)
+    # with half a second of delta, the liquidation does not compete with T_1
+    wrong = desk.component(trace.position, trace.zero.released, *steps, delta_us=HALF)[0]
+    bad(desk, wrong, "a component with the liquidation of another", "is not of its position")
     first = changed(good[0], "events.0.request", foreign["events"][0]["request"])
     bad(desk, first, "a component with the funding of another", "is not of its position")
     # an entry has nothing before it to compete with
     entry, _, position = desk.entered(future_symbol())
     at = datetime.fromisoformat(entry[0]["chronology"]["economic_at"])
-    nothing: Step = ("x", "sin_efecto", (at, at))
+    nothing: Step = (f"mark:{stamp(at)}", "sin_efecto", (at, at))
     born = desk.component(position, at, ("entrada", "lote", lambda _: entry), nothing)
     bad(desk, born[0], "a component with an entry", "components")
     booked(desk, good, "the right one")
     # what a component settles does not open the way to what is not of it
-    early = trace.sold(1, trace.zero.at - 5 * SECOND, "op:4")[2](None)[0]
+    early = trace.sold(1, trace.zero.at - 5 * SECOND)[2](None)[0]
     deny(desk, early, "a lot by itself, before what is booked", "before what is booked")
     sale = other.sold(1, exit_at)[2](None)[0]
     deny(desk, sale, "a lot with a T_k that another component booked", "funding_pendiente")
@@ -886,16 +974,16 @@ def test_a_component_goes_after_what_is_booked(desk: Desk) -> None:
     trace = Trace(desk)
     exit_at = trace.one.at + SECOND
     booked(desk, trace.branch("zero one exit", exit_at, 1))
-    nothing: Step = ("x", "sin_efecto", (exit_at, exit_at))
-    early = trace.sold(1, exit_at - SECOND / 2, "op:4")  # after T_1, and before that execution
-    before = desk.component(trace.position, exit_at, early, nothing)
+    nothing = trace.mark(exit_at)
+    early = trace.sold(1, exit_at - SECOND / 2)  # after T_1, and before that execution
+    before = desk.component(trace.position, trace.known, early, nothing)
     bad(desk, before[0], "a component before what is booked", "before what is booked")
     # two operations of the target, a second apart: they compete, and one follows the other. The
     # first is of the instant of that execution, which is not before it
-    first, last = (trace.sold(1, exit_at + n * SECOND, f"op:{6 + n}") for n in (0, 1))
-    turned = desk.component(trace.position, exit_at + SECOND, last, nothing, first)
+    first, last = trace.sold(1, exit_at, 1), trace.sold(1, exit_at + SECOND)
+    turned = desk.component(trace.position, trace.known, last, nothing, first)
     bad(desk, turned[0], "two operations of an order, turned", "rama")
-    right = desk.component(trace.position, exit_at + SECOND, first, nothing, last)
+    right = desk.component(trace.position, trace.known, first, nothing, last)
     booked(desk, right, "two operations of an order")
     check("R7", desk.last(trace.position)[1:] == ("cerrada", 0), f"{desk.last(trace.position)}")
 

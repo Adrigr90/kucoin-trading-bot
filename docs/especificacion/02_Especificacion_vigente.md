@@ -3060,15 +3060,165 @@ Lo que el código fija y este diseño no decía, o decía de otra forma:
 - **Las huellas:**
   - la extracción se comprueba contra su `huellas.txt`; si no coinciden, la herramienta se detiene;
   - **del histórico, solo los archivos que abrió el lector** (F4E4-15, segunda ronda). La herramienta anota cada tramo que pide al lector de la F3, también el motor de $T_{max}$. Recorre sus días como el lector y comprueba cada uno dentro del desarrollo **antes de abrir ninguno de sus archivos**; si no, se detiene. Por instrumento guarda sus días, el primero y el último, un SHA-256 de la lista ordenada de los nombres y el SHA-256 de sus `.parquet` y `.json`, y aparte el SHA-256 de su `solicitado.json`, estructural, que el lector también lee. Guarda además el del archivo de aperturas. Los días de la validación y de la prueba no se abren nunca. La prueba de principio a fin lo comprueba con un espía que falla al nombrar o abrir uno de sus archivos, también para su SHA-256, con esos días en el disco. Cambiar sus bytes no cambia ni la salida ni el registro;
-  - el commit de la extracción es un argumento (`--commit-extraccion`): el de la versión instalada en el servidor.
+  - el commit de la extracción es un argumento (`--commit-extraccion`): el del código con el que se ejecutó. En la v1, el de la versión instalada en el servidor; en la v2, el del commit aprobado (§6.11.13).
 - **Los recuentos del lector son lecturas,** no minutos distintos: el motor lee dos veces los minutos de un calentamiento que se solapa con el tramo anterior.
 - **Cada fila de libros pasa el lector antes de elegir su canal** (F4E4-16, segunda ronda): de los dos canales y de cualquier instrumento, también de uno fuera del universo. La elección del canal es estadística y va después del control. Un libro en C o antes del comienzo detiene la herramienta sin escribir nada, también si es del canal descartado. Los recuentos del lector incluyen las filas del canal descartado; las muestras de cada instrumento, en las cifras, solo las del elegido.
+- **De la captura solo se leen los contratos y los pares del universo** (F4E4-19, hallazgo propio en la primera ejecución con la captura del 22 dic 2026). KuCoin publica en la misma lista contratos inversos, con el multiplicador −1, y la herramienta los rechazaba aunque no son del universo.
+  - **Lo que está fuera se omite antes de leer sus campos**, así que ningún valor suyo detiene la calibración ni entra en el conjunto.
+  - **Un miembro no se omite nunca:** con un multiplicador que no sea finito y mayor que cero, la herramienta se detiene con error.
 - **Sin ningún instrumento dentro, no hay conjunto:** se escriben el registro y las cifras, y la herramienta termina con un error. Nunca escribe sobre un archivo que ya existe: una versión se escribe una sola vez.
 - **El orden de lectura:** primero el motor de $T_{max}$, después el grabador, después el desarrollo de cada instrumento. No cambia ningún resultado: el minuto que detiene la herramienta la detiene antes.
 - **Los mismos cálculos exactos, por un camino más rápido.** Las pruebas los comparan con el cálculo directo:
   - para ordenar las muestras, primero por su valor en coma flotante, que nunca invierte dos valores (el redondeo correcto es monótono), y exacto dentro de cada grupo de iguales;
   - los máximos y mínimos móviles de $g(\tau)$, sobre enteros con un denominador común;
   - cada lado del libro se lee hasta el nivel que cubre $X_{ref}$, y cada nivel leído se comprueba igual.
+
+#### 6.11.13 Los huecos que no lo son: enmienda F4E4-20 [diseño APROBADO en `abf7572`, 23 dic 2026, cuarta versión; código APROBADO en `f214542`, 23 dic 2026, tras dos revisiones]
+
+**Lo que pasó.** La primera calibración con datos reales (conjunto v1, huella `39b0e6c6…52f`, sin publicar) dejó dentro **un solo instrumento de 40**, ETH-USDT. Las reglas se aplicaron bien. Lo que no era cierto es lo que suponían: que un minuto sin vela es un minuto que no conocemos.
+
+**Lo medido:**
+- **El grabador no perdió ninguna vela.** Del 5 al 14 de diciembre, los 981 minutos sin vela de SOL-USDT, XRP-USDT, BNB-USDT, DOT-USDT, LTC-USDT, HYPEUSDTM y XRPUSDTM son, en la API pública de KuCoin, minutos con volumen 0 (Spot, 828) o ausentes (Futures, 153). Ninguno tiene volumen.
+- **El servidor ya lo sabía:** su `minute_status` (§3.5) los guarda como `sin_operaciones_probable`, que exige el flujo en S1 todo el minuto. En la ventana entera: 40 de 40 en XBTUSDTM, 148 de 148 en HYPEUSDTM, 158 de 159 en SOL-USDT y 1.008 de 1.013 en DOT-USDT. El resto son `hueco`.
+- **Las dos fuentes no dicen lo mismo de lo mismo.** En el desarrollo, el histórico de Spot trae esos minutos como velas de volumen 0, y ya cuentan como presentes. El de Futures los omite, y el grabador también.
+- **Las `discrepante`** son del 0,4 % al 0,8 % de los minutos de los cuatro contratos mayores (177 a 359). Con una cada pocas horas, la mitad de las ventanas de 4 h se quedan sin muestra: la cobertura de ETHUSDTM a 4 h es del 52 %. La diferencia entre las dos velas no pasa del 0,2004 % en el máximo o el mínimo, ni del 0,193 % en el cierre.
+- **El canal de 50 niveles** se exige en toda la ventana. XRPUSDTM lo tuvo el 96,7 % y se midió con el de 5, que en el 98 % de sus minutos no cubre $X_{ref}$.
+- **La cinta de operaciones de Futures es pública.** KuCoin publica un archivo diario por contrato en `historical-data.kucoin.com` (`data/futures/daily/trades`), con su suma MD5, para todos los contratos del universo y todos los días del desarrollo en que existían. XBTUSDTM se llama allí `BTCUSDTM`.
+- **El piloto de la cinta,** solo con contratos que no se calibran (ADAUSDTM, ATOMUSDTM y ALGOUSDTM; los días 10 dic 2024, 15 abr, 10 jun y 11 oct 2025 y 20 ene 2026):
+  - los 3.303 minutos sin vela en la API no tienen ninguna operación en la cinta;
+  - los 18.297 minutos con vela tienen todos alguna;
+  - el máximo o el mínimo difieren en 2 minutos, y el cierre en 21.
+
+**Las reglas nuevas.** Solo cambian qué cuenta como muestra. No cambian los cuantiles, ni la cobertura mínima del 80 %, ni los horizontes, ni $X_{ref}$, ni la ventana.
+
+**Qué da cada minuto de $g$ y $g(\tau)$.** Cada minuto $i$ de una fuente da un máximo $H_i$, un mínimo $L_i$ y un conjunto de **cierres posibles** $S_i$ (F4E4-21), o no da nada y entonces $S_i=\varnothing$:
+
+| Minuto | $H_i$, $L_i$ | $S_i$ |
+|---|---|---|
+| Con vela | Los de la vela | Su cierre |
+| `discrepante` con la oficial y alguna del WebSocket (regla C) | El máximo mayor y el mínimo menor de todas | Todos sus cierres distintos |
+| Sin operaciones, acreditado (reglas A y B), con $S_{i-1}\neq\varnothing$ | $\max S_{i-1}$ y $\min S_{i-1}$ | $S_{i-1}$ |
+| Sin operaciones, acreditado, con $S_{i-1}=\varnothing$ | Sin muestra | $\varnothing$ |
+| Cualquier otro: `hueco`, `sin_explicar`, `no_descargado`, `en_conflicto`, `no_elegible`, `ausente` sin acreditar, `discrepante` con solo la oficial | Sin muestra | $\varnothing$ |
+
+- **Un hueco corta el ancla.** Los minutos sin operaciones que lo siguen no dan muestra hasta la siguiente vela: no se sabe qué last mantuvieron.
+- **La muestra de una ventana** $[t,t+k)$ es el rango de §6.11.5 calculado con cada cierre de $S_{t-1}$, y se toma el mayor. Sigue pidiendo que los $k+1$ minutos den algo.
+- **Tras una `discrepante`,** todos los candidatos siguen vivos durante toda la racha sin operaciones, y cada minuto de la racha los abarca. Da a veces un rango mayor que el real, nunca menor que el de cualquiera de ellos.
+
+**Las cuatro reglas:**
+- **A. En el grabador,** un minuto está sin operaciones si su estado es `sin_operaciones_probable`. Es lo que ya hace el histórico de Spot.
+- **B. En el desarrollo de Futures,** un minuto `ausente` está sin operaciones **solo si la cinta lo acredita** (F4E4-22). Ya no se supone nada por la longitud de la racha. Tienen que cumplirse las tres cosas:
+  1. **La cinta del día vale para ese contrato:** su MD5 coincide, y cada minuto con vela de volumen mayor que 0 en el histórico tiene alguna operación en ella. Si falla en un solo minuto, ningún `ausente` de ese contrato y día se acredita.
+  2. **La cinta no tiene ninguna operación en ese minuto.** Si tiene alguna, el minuto sigue sin muestra: el histórico perdió una vela, y no se reconstruye.
+  3. **Su racha no es dudosa** (F4E4-23). Una racha es una serie máxima de minutos seguidos sin vela de un contrato, sea cual sea su estado. Los `no_elegible`, de antes de su apertura, no forman parte de ninguna. Se cuenta en la ventana entera del desarrollo, así que cruza la medianoche. Si es dudosa, **no se acredita ninguno de sus minutos**, tampoco los que quedan fuera de la avería. Lo es si:
+     - dura más de 60 minutos; o
+     - tiene algún minuto dentro de una **interrupción común**, ampliada 60 minutos por cada lado.
+- **La interrupción común** sale de una referencia, XBTUSDTM. Es una racha suya en la que pasa alguna de estas cosas:
+  - dura más de 5 minutos;
+  - algún minuto no es `ausente`, sino `no_descargado`, `en_conflicto` u otro estado sin vela: sin referencia no se puede descartar una avería, y se trata como si la hubiera;
+  - toca el principio o el final de la ventana: no se sabe cuánto dura.
+- **C. Un minuto `discrepante` del grabador** da la envolvente de la vela oficial y de **todas** las que dio el WebSocket de ese minuto, también las tardías, como en la tabla (F4E4-26, en las precisiones del código).
+- **D. El canal de libros** es el de 50 niveles si tiene un estado en al menos el 80 % de los intervalos de la ventana, y si no, el de 5.
+  - Sigue siendo uno solo, y la elección no mira ningún libro.
+  - Un minuto sin el canal elegido sigue en la población, sin muestra, así que la cobertura de $s_{min}$, $\kappa$ y $k_{ATR}$ lo cuenta.
+
+**Hasta dónde llega cada una:**
+- **B usa otra publicación de la misma bolsa.** No es una fuente ajena a KuCoin. La suma MD5, el cruce con las velas y los dos límites del 1 % son controles de calidad: no prueban que la cinta sea exhaustiva ni acotan el error del percentil 99.
+- **Lo que B no detecta, y se acepta expresamente (F4E4-23):** que las velas y la cinta pierdan las mismas operaciones durante 60 minutos o menos sin que la racha llegue a la interrupción ampliada. Puede ser de un contrato, de un grupo sin XBTUSDTM, o de todos durante 5 minutos o menos. Parecería un silencio. **No se da ninguna cota de las muestras que cambiaría (F4E4-25):** el cierre equivocado se arrastra por los minutos sin operaciones que vengan después, y el salto aparece en la primera vela recibida, en otras ventanas. Una pérdida de un solo minuto puede cambiar diez muestras del horizonte de 5 minutos, como en la traza de las pruebas.
+- **Los dos límites de tiempo son convenciones prudentes [R]:** dejan sin muestra minutos que quizá no tuvieron operaciones.
+  - **Los 5 minutos** que empiezan una interrupción salen de una medida ya hecha: 3.197 de las 3.199 rachas de XBTUSDTM que caben en el histórico descargado son de 5 minutos o menos.
+  - **Los 60 minutos** son casi el doble de la mayor pérdida compartida que se ha visto: el 15 abr 2025 a las 07:41–07:42, los cuatro contratos mirados pierden entre 23 y 31 minutos a la vez.
+- **C domina las velas observadas, no el recorrido real.** Un extremo que no vio ninguna no aparece.
+- **D es una convención para elegir un canal.** No acredita que el percentil 99 represente al 20 % que falta. El coste sigue siendo condicional a las muestras disponibles (§6.11.5).
+
+**Lo que no cambia:** $b_d$ exige vela de last y de mark. El $ATR_t$ de $k_{ATR}$ usa solo velas, como la foto de la F5, y su cobertura ya se cumple sin esto.
+
+**La extracción** añade el `minute_status` de los minutos sin vela y las velas del WebSocket de los minutos `discrepante`, en la misma sentencia que las velas (abajo, en las precisiones del código). Sus filas pasan el lector como las demás.
+
+**La cinta entra como la captura de comisiones** (§6.11.7): se descarga una vez, con su propio programa, y la herramienta no usa la red.
+- **Qué se descarga:** un archivo por cada contrato de Futures del universo y cada día del desarrollo con algún minuto elegible suyo, tenga o no minutos `ausente`. Así la descarga no depende del histórico. Solo días enteros dentro de la ventana del desarrollo; el programa rechaza cualquier otro.
+- **El resumen dice solo lo que dice la cinta (F4E4-24).** Lleva, por contrato y día:
+  - la dirección del archivo, su tamaño, la suma MD5 publicada y la calculada, y cuántas operaciones tiene;
+  - **un mapa de presencia** de 1.440 marcas, una por minuto UTC: 1 si alguna operación tiene su `trade_time` en ese minuto. Sin precios ni cantidades;
+  - si no hay archivo, si la suma no coincide, si una fila no se puede leer o si una operación es de otro día: la causa, y ningún mapa.
+
+  Su cabecera lleva la versión del formato, la ventana, los contratos, la hora de la descarga y la identidad del código que lo hizo.
+- **Si el día vale se decide en cada calibración, con el histórico que se calibra.** El resumen no guarda ningún veredicto sobre las velas. El calibrador cruza el mapa con sus propias velas, minuto a minuto, y de ahí salen las condiciones 1 y 2 de B. Un resumen no puede traer la validación hecha con otro histórico.
+- **Un contrato o un día que no esté en el resumen no acredita nada,** y cuenta como no válido. Un resumen con otra versión del formato o con otra ventana se rechaza entero.
+- **El registro** lleva la huella del resumen junto a las del histórico. Repetir la calibración con los mismos archivos no usa la red y da los mismos bytes.
+
+**El informe separa lo observado de lo que depende de estas reglas:**
+- por instrumento, fuente y horizonte: las ventanas con muestra, y cuántas incluyen algún minuto de A, de B o de C;
+- $g$ y $g(\tau)$ calculados también solo con las ventanas sin ninguno de los tres, para ver cuánto pesan. Es una información: esas ventanas excluyen los ratos con poca actividad, así que no son una muestra mejor;
+- de la cinta, por contrato: los días con algún `ausente`, los que valen, los minutos acreditados, los que tenían operaciones, los de rachas dudosas por cada motivo, y la racha acreditada más larga;
+- las interrupciones comunes, con su principio, su final y su motivo;
+- del canal de libros: su cobertura por día, y cuántos días no llegan al 80 %.
+
+**Qué pasa si la cinta no respalda las velas.** Si más del 1 % de los días de un contrato con algún `ausente` no valen, o más del 1 % de sus `ausente` tienen operaciones, la regla B no se aplica a ese contrato, y se calibra con su cobertura sin ella. Estos dos límites quedan fijados antes de descargar ningún día de un contrato del universo.
+
+**Lo que se espera,** con las medidas de arriba y antes de escribir el código: entran ETHUSDTM, SOLUSDTM, XBTUSDTM, XRPUSDTM, ETH-USDT, SOL-USDT y XRP-USDT. Puede entrar algún contrato más, porque B ya no se limita a las rachas cortas. Siguen fuera:
+- **BTC-USDT:** ni sus 50 niveles cubren $X_{ref}$ en el 10 % de los minutos;
+- **los que tienen el canal de 5** o llevan poco en el universo.
+
+**Cuándo se decidió, y qué vale la v2:**
+- Estas reglas se escriben después de ver las coberturas de la v1, y así consta. Los datos de esta ventana pasan a ser también datos de desarrollo del método.
+- **Antes de ejecutar la v2** quedan fijados las reglas, sus umbrales, el código y lo que se acepta: las mismas coberturas de §6.11.4 y la repetición byte a byte. Si la v2 deja fuera más instrumentos de los que se esperan, se informa así. No se cambia otra regla sin otra enmienda.
+- **El informe compara la v1 y la v2** y no presenta la misma ventana como una validación independiente. No se mueve $C$ ni se toca la prueba sellada.
+- **La v1 se conserva como ensayo:** sus cifras y su registro van en un anexo del informe. Su archivo de parámetros no entra en el repositorio, ni se publica. El conjunto que se publique lleva otra versión.
+
+**Se descartó:**
+- **bajar la cobertura mínima:** admitiría huecos de verdad;
+- **rellenar las rachas cortas por su longitud** (la primera versión de B): puede mover en el tiempo un salto que no vuelve y bajar el cuantil (F4E4-22);
+- **excluir solo los minutos que coinciden con la interrupción** (la segunda): deja dentro los bordes de una avería que no empieza o no acaba a la vez en todos los contratos (F4E4-23);
+- **seguir las rachas de contrato en contrato** hasta que ninguna toque a otra: con contratos de poca actividad, la cadena se aleja de la avería sin ningún límite. Los 60 minutos por cada lado sí lo tienen;
+- **guardar en el resumen los minutos ya cruzados con el histórico** (la segunda): no dice con qué histórico se cruzaron (F4E4-24);
+- **deducir de los identificadores de las operaciones que no falta ninguna:** en dos días de ADAUSDTM crecen con el tiempo, pero solo el 37 % sigue al anterior de uno en uno;
+- **reconstruir con la cinta las velas perdidas:** los cierres no coinciden siempre, y en el piloto no hizo falta ninguna;
+- **bajar $X_{ref}$:** con 1.000 USDT, el canal de 5 sigue sin cubrirlo en más del 1 % de los libros en 17 de los 18 contratos y en 16 de los 19 pares que aparecen en una muestra de seis días;
+- **grabar 50 niveles para todo el universo:** es lo que haría entrar a más instrumentos, pero cambia el grabador y su consumo de disco. Se decide aparte, para una calibración posterior.
+
+**Las pruebas:**
+- **el ancla (F4E4-21):** cierre 100, `hueco`, varios minutos sin operaciones y una vela plana en 100: sin muestra hasta después de esa vela. Una `discrepante` con cierres 100 y 110, varios minutos sin operaciones y una vela plana en 100: 0,1. Las dos, para $g$ y para varios horizontes de $g(\tau)$;
+- **la cinta (F4E4-22):** el contraejemplo del salto que no vuelve, con la operación del salto en la cinta: ese minuto y los siguientes de la racha no dan muestra. Un MD5 distinto, un día sin archivo, un minuto con vela y sin operaciones, un `ausente` con operaciones, y los dos límites del 1 % en el valor exacto y justo encima;
+- **la interrupción (F4E4-23):**
+  - el contraejemplo del revisor: XBTUSDTM sin velas en los minutos 10–15 y otro contrato en 4–15. Ninguno de los doce da muestra, y el ancla se corta en el 4;
+  - una racha de XBTUSDTM de 5 minutos y otra de 6; rachas que empiezan antes, que acaban después, y a 60 y a 61 minutos de la interrupción;
+  - una racha de 60 minutos y otra de 61 sin que XBTUSDTM pierda nada;
+  - la referencia con un solo minuto `no_descargado` o `en_conflicto`, y con una racha en cada borde de la ventana;
+  - una racha que cruza la medianoche. La exclusión y las muestras salen iguales calculadas sobre la ventana entera y día a día, con la racha abierta de un día al siguiente;
+- **el resumen (F4E4-24):** una cinta con operaciones en el minuto 0 y ninguna en el 1.
+  - Con un histórico que tiene vela en 0 y nada en 1, el 1 se acredita. Con el mismo resumen y otro histórico que tiene una vela con volumen en 1, el día no vale y ningún `ausente` suyo se acredita;
+  - el resumen de otro contrato, de otro día, de otra ventana o de otro formato no acredita nada;
+- **el riesgo aceptado (F4E4-25):** hasta el minuto −1 el last es 100. En el 0 hay una operación a 110 que falta en la vela y en la cinta. De 1 a 59 no hay operaciones, y en el 60 vuelve una vela plana en 110. B acredita la racha entera, de 60 minutos. Las muestras del horizonte de 5 minutos difieren de las verdaderas en las ventanas que empiezan de −4 a 0 y de 56 a 60: diez. La prueba deja constancia de lo que no se detecta; no lo evita;
+- cada estado de la tabla con su caso y su contrario; `no_descargado` y `en_conflicto` dentro de una racha; una `discrepante` con y sin vela del WebSocket, también como minuto de referencia; el canal en el 80 % exacto y justo debajo;
+- **el caso de F4E4-04 sigue fuera:** un instrumento con un `hueco` cada seis horas no llega al 80 % en 4 h, y el mismo con minutos sin operaciones acreditados, sí;
+- **un oráculo aparte** de $g$ y $g(\tau)$, escrito de otra forma: enumera los recorridos del last compatibles con cada serie corta al azar, y comprueba que ninguna muestra es menor que el rango de ninguno de ellos;
+- mutantes de cada regla y de la propagación.
+
+**Precisiones del código:**
+
+- **La regla C mira todas las velas del WebSocket de ese minuto** (F4E4-26, hallazgo propio al escribir la consulta). El diseño hablaba de dos velas, la oficial y la del WebSocket. El grabador guarda además las que KuCoin publicó tarde (`late_ws_candles`), y pueden ser otras.
+  - **Lo medido en el servidor,** en la ventana del grabador: 2.945 minutos `discrepante` de Futures y 10 de Spot, todos con su vela en `ws_candles`. De los de Futures, 2.378 tienen además alguna tardía. De esas 2.382 velas tardías, 2.318 son iguales a la oficial, 16 tienen un extremo fuera de la envolvente de las otras dos (0,0243 % como mucho), 38 traen otro cierre, y 25 un cierre fuera del intervalo.
+  - **Lo que cambia:** más velas solo pueden subir el máximo, bajar el mínimo o añadir un cierre posible, así que ninguna muestra baja.
+- **Cada minuto llega una sola vez, y en una sola sentencia.** `extraer.sh` ejecuta cada consulta en su propia transacción, así que «en la misma transacción» tiene que ser la misma sentencia: `velas_last`.
+  - Trae las velas y, en la columna `otras`, las del WebSocket de las `discrepante`: el máximo, el mínimo y el cierre como textos exactos, en el orden en que KuCoin las publicó. Después, los minutos sin vela, con su estado y sin precios.
+  - Un minuto con vela no trae además su estado. La herramienta se detiene si un minuto llega dos veces, o si uno sin vela viene en un estado que no conoce.
+  - Una vela en un estado que no es ni `cerrada_*` ni `discrepante` no da nada, tampoco si trae otras.
+- **El canal de libros:** la ventana tiene 259.860 intervalos de 10 s, así que el 80 % son 207.888 justos. La cobertura de cada día solo informa. La herramienta se detiene con un recuento de un día que no es de la ventana, repetido o con más intervalos de los que tiene ese día.
+- **La referencia,** XBTUSDTM, se lee siempre del histórico, esté o no en el universo. Con algún minuto `no_elegible` no sirve, y la herramienta se detiene.
+- **El resumen de la cinta** (`tools/calibracion/cinta.py`):
+  - las causas de un día sin mapa son `sin_archivo`, `sin_suma`, `suma_distinta`, `fila_ilegible` y `de_otro_dia`. El calibrador añade las suyas: `no_esta_en_el_resumen` y `vela_sin_operaciones`;
+  - además del formato y de la ventana, se rechaza entero si le falta o le sobra un campo, si no dice el commit que lo hizo ni una hora con zona, si sus contratos no son los de sus días, si un día no es entero de la ventana o lleva la dirección de otro contrato o de otro día, o si el mapa y el número de operaciones se contradicen;
+  - **también si el tamaño y las sumas de un día no son los que deja la descarga con ese resultado** (F4E4-28): sin archivo, ninguno de los tres; con archivo, un tamaño entero y su propia suma, y la publicada, que falta (`sin_suma`), es otra (`suma_distinta`) o es la misma (los demás). Solo puede medir 0 bytes un archivo que no se llegó a leer.
+- **La descarga** (`tools/calibracion/descargar_cinta.py`):
+  - los contratos son los de Futures del último universo antes de $C$, y los días, los que tienen algún minuto desde su apertura, también el de la propia apertura;
+  - **solo un 404 dice que no hay archivo.** Cualquier otro fallo, tras seis intentos, detiene el programa sin anotar ese día. Repetirlo sigue por donde iba, si el código y los contratos son los mismos;
+  - una fila es ilegible con otras columnas, con un valor vacío, también el identificador de la operación (F4E4-27), con un precio o una cantidad que no sea finito y mayor que 0, o con un lado que no sea `buy` ni `sell`, en minúsculas o en mayúsculas;
+  - **el programa se ha probado entero con los tres contratos del piloto,** que no se calibran, en los 439 días del desarrollo: lee sus 1.317 archivos (322,7 MB, en 340 s). En la primera prueba daba uno por ilegible: KuCoin escribe en mayúsculas el lado de una parte de las filas en 49 de esos archivos, 47 de enero de 2026 y 2 de diciembre de 2025. Con esos días sin mapa, los tres contratos habrían pasado del 1 % de días que no valen, y la regla B no se les habría aplicado;
+  - los archivos no se guardan. El resumen, antes de tener su nombre, se vuelve a leer con las reglas del calibrador.
+- **La extracción de la v2** se ejecuta con los archivos del commit aprobado, copiados a una carpeta temporal del servidor y comprobados allí contra su SHA-256. No instala ninguna versión ni escribe en la base, como la primera. `--commit-extraccion` es ese commit.
+- **Las cifras y el registro** pasan al formato 2, con lo que pide «El informe separa lo observado», arriba.
+- **Los mutantes** (`tools/mutantes_calibracion.py`): 103, todos cazados: 15 de la propagación, 16 del grabador, 27 de la cinta y sus interrupciones, 22 del resumen, 15 de la descarga, 1 de la herramienta entera y 7 de la consulta. Cada uno nombra la prueba escrita para su regla, y solo cuenta como cazado si falla esa prueba, por lo que compara o porque algo que debía rechazarse no se rechaza. Cualquier otra excepción, una prueba omitida o una línea base que no pasa entera no miden nada.
 
 ## 7. Simulador
 
@@ -4156,7 +4306,7 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 | `trading.lots` | Cada lote contable asentado (§7.2.5): **(orden, disparador)**, $t_{con}$, el lote canónico y su huella, y sus eventos del ledger | (`order_id`, disparador): **un lote por orden y disparador** (F5E5-08) |
 | `trading.funding_bookings` | Cada $T_k$ liquidado de una posición, con su importe (también 0) y su evento si lo hay; sus dos insumos, la tasa y el mark de $T_k$, cada uno con su valor, su `disponible_en` y su $t_{lib}$; y su $t_{con}$ | (`position_id`, $T_k$) |
 | `trading.components` | Cada componente asentada de una posición (§7.2.6; F5E5A-13): su nombre, que es el de sus sucesos, la $\delta$ y la confirmación $c$ con que se asentó, y la huella de su petición | `component_id`; (posición, nombre) |
-| `trading.component_events` | Los sucesos de cada componente, en el orden de su rama: su nombre, su $t_{eco}$, su $t_{lib}$ y lo que deja (`lote`, `funding`, `funding_sin_efecto` o `sin_efecto`). Se escriben antes que los lotes y los fundings, con **claves ajenas diferidas** a ellos: al confirmar están todos o no queda nada | (componente, lugar); (componente, nombre); el lote; (posición, $T_k$) |
+| `trading.component_events` | Los sucesos de cada componente, en el orden de su rama: su nombre, su $t_{eco}$, su $t_{lib}$ y lo que deja (`lote`, `funding`, `funding_sin_efecto` o `sin_efecto`). Se escriben antes que los lotes y los fundings, con **claves ajenas diferidas** a ellos: al confirmar están todos o no queda nada. Un nombre `funding:` lleva siempre uno de los dos desenlaces de un funding, y ningún otro nombre los lleva (F5E5A-15) | (componente, lugar); (posición, nombre): un suceso es de una sola componente; el lote; (posición, $T_k$) |
 | `trading.life_releases` | La liberación de las dependencias de una vida (F5E5-04): la posición o la reserva cancelada, el alta de su interés, su retención y la clasificación que la permitió | La vida: una liberación |
 | `trading.stop_watermarks` | `procesado_hasta`, la marca de agua del simulador (§7.2.3): hasta qué $W$ está todo procesado y asentado | (cuenta, `seq`); nunca retrocede |
 
@@ -4361,22 +4511,37 @@ En una reserva de entrada, las tres que devuelven dinero llevan su evento `liber
 | **Salida (cierre), cada intento** | La orden de salida, de un consumo `consumida`; la posición abierta; lo que vende, lo negociable de lo abierto en su instante económico (§7.2.5), sin pasar de lo pendiente | (orden, `libro:` y su `C`) | `venta_spot` o `cierre_futures` por nivel; el estado; el `uso` de su reserva de cierre | `ejecutada` cuando lo pendiente llega a 0 o la posición se cierra | Enlaza; `fill_recorded`; `position_closed` si cierra |
 | **Objetivo (limitada)** | La orden `objetivo` de la posición, de su inicialización; la posición abierta; **su cruce respeta su activación en la cronología económica** (punto 7) | (orden, `op:` y su secuencia, o `vela:` y su minuto) | Lo mismo que una salida, al nivel de la orden; las sueltas de las reservas de cierre | Las de cierre, por suelta | Igual |
 | **Stop** | Un cruce en `stop_crossings` del stop vigente en su instante; la posición abierta | (orden `stop`, `libro:` y su `C`) | Igual, a mercado; las sueltas | Las de cierre, por suelta | Igual |
-| **Liquidación** | Futures; la condición de §5.3 en su instante; la posición abierta | (orden `liquidacion`, su instante) | `liquidacion`; el estado `cerrada` | Las de cierre, por suelta | Igual |
+| **Liquidación** | Futures; la condición de §5.3 en su instante; la posición abierta | (orden `liquidacion`, `mark:` y el instante de ese mark) | `liquidacion`; el estado `cerrada` | Las de cierre, por suelta | Igual |
 | **Cierre de polvo** | La orden `polvo` de un consumo `consumida`, **o un intento de una orden de salida**; Spot; **nada negociable** en su instante económico (§7.2.5: lo abierto, redondeado al paso, por debajo de $u$) | (orden, `libro:` y su `C`) | Un solo `cierre_polvo`; el estado `cerrada` | La de su salida, `ejecutada`; las demás, por suelta | Igual; ningún caso con algo negociable ni ningún Futures usa esta clase |
 | **Venta residual** | La orden `venta_polvo` del activo; **sin posición** | (orden, `libro:` y su `C`) | `venta_polvo` | — | El resultado residual del activo: se da de alta en su primera venta (`trading.record_result`, clase `residual`, §7.2.9) |
 | **Funding de $T_k$** | Futures; $T_k$ posterior al ya asentado (C25, F4E2-11); la posición abierta en $T_k$; **la tasa y el mark de $T_k$, los dos liberados, y su $t_{con}$ no posterior al `at`** (punto 7) | (posición, $T_k$) | `trading.book_funding`: el evento `funding` si el importe no es 0; **con importe 0, ningún evento** (§7.2.5); siempre la fila de `funding_bookings` y el estado con `funding_booked_through` = $T_k$ | — | Enlaza el evento si lo hay; la evidencia guarda el importe, también 0 |
-| **Componente** (F5E5A-13) | Dos o más sucesos de una posición cuyo orden no se conoce, todos liberados, en el orden de una rama; al menos uno deja un lote o un funding | (posición, los nombres de sus sucesos) | `trading.settle_component`: lo que escribiría cada lote y cada funding, en ese orden y en una sola llamada; la componente y todos sus sucesos, también los que no dejan nada | Los de cada lote | Enlaza todos los eventos con una sola revisión de la evidencia; `fill_recorded` y `position_closed`, los de cada lote |
+| **Componente** (F5E5A-13) | Dos o más sucesos de una posición cuyo orden no se conoce, todos liberados, en el orden de una rama; cada uno es lo que dice su nombre y deja lo que le toca (F5E5A-15); al menos uno deja un lote o un funding | (posición, los nombres de sus sucesos) | `trading.settle_component`: lo que escribiría cada lote y cada funding, en ese orden y en una sola llamada; la componente y todos sus sucesos, también los que no dejan nada | Los de cada lote | Enlaza todos los eventos con una sola revisión de la evidencia; `fill_recorded` y `position_closed`, los de cada lote |
 | **Corrección** | `trading.apply_correction` de `0007` (§7.2.8), con su revisión y su base | La de `0007` | La de `0007` | — | La de `0007`, en la misma transacción que su bloqueo |
 
-**`trading.settle_component(cuenta, solicitud)`** (clase `broker`) **asienta una componente entera o nada** (F5E5A-13 y F5E5A-14). El simulador resuelve juntos los sucesos cuyo orden no se conoce (§7.2.6): por ejemplo, una salida y el $T_k$ de su mismo minuto. Son un solo resultado, con la rama elegida y un solo $t_{con}$, así que asentar una parte sería publicar un estado que el simulador nunca ha tenido.
+**`trading.settle_component(cuenta, solicitud)`** (clase `broker`) **asienta una componente entera o nada** (F5E5A-13 a F5E5A-16). El simulador resuelve juntos los sucesos cuyo orden no se conoce (§7.2.6): por ejemplo, una salida y el $T_k$ de su mismo minuto. Son un solo resultado, con la rama elegida y un solo $t_{con}$, así que asentar una parte sería publicar un estado que el simulador nunca ha tenido.
 - **La solicitud** trae la posición, la $\delta$, la confirmación $c$, los sucesos en el orden de la rama, una sola revisión de la evidencia y la marca de agua. Cada suceso lleva el nombre que le da el motor y lo que deja:
   - `lote` o `funding`, con la misma petición que llevaría solo, sin su evidencia;
   - `funding_sin_efecto`: un $T_k$ al que la rama llega con la posición ya cerrada;
-  - `sin_efecto`: una cancelación, o una orden que no encontró nada que hacer. Estos dos traen solo su instante y su liberación.
+  - `sin_efecto`: una cancelación, un mark que no liquida, o una orden que no encontró nada que hacer. Estos dos traen solo su instante y su liberación.
 - **La identidad** es la posición con los nombres de sus sucesos, en cualquier orden. La misma petición devuelve lo asentado; con otra rama, otra $\delta$ o cualquier otro cambio, `conflicto_idempotencia`. No admite un suceso ya asentado, por su cuenta o en otra componente.
 - **Todo o nada.** Primero se escribe de qué está hecha, con claves ajenas diferidas a cada lote y a cada funding; después, cada uno en su lugar. Si falta alguno al confirmar, la transacción entera se deshace. Un fallo o una caída entre dos sucesos no deja ninguno, y otra sesión nunca ve una parte.
 - **La rama** respeta lo que se conoce: el orden de los minutos con los instantes ampliados en $\pm\delta$, y el causal entre los $T_k$ y entre los intentos de una misma orden. Y los pares sin orden conocido unen todos los sucesos. Si no, `rama`.
 - **Un lote puede ir delante de todos los $T_k$ con los que compite** (F5E5A-14). Cada uno se asienta detrás, con los contratos que quedan; si la posición ya está cerrada, es un `funding_sin_efecto`, y la base comprueba que está cerrada y que ese $T_k$ es de su calendario. Uno cuyo orden se conoce no se puede dejar atrás.
+- **Ningún $T_k$ queda fuera** (F5E5A-15 y F5E5A-16). Es uno de los sucesos todo $T_k$ que vence antes de que la componente se conozca, salvo que se sepa posterior a todas sus ejecuciones: antes y después de una ejecución, su importe es de otros contratos. Es una ejecución todo lote, también el de una liquidación, y todo intento o cruce al que la rama no deja nada que vender. No lo son un mark que no liquida, una cancelación ni otro $T_k$. Si falta, `funding_pendiente`, aunque otro suceso lleve su instante. Solo puede faltar uno cuya tasa liquidada es 0 y al que ningún lote deja atrás, porque no cambia nada.
+- **Cada suceso es lo que dice su nombre, y deja lo que le toca** (F5E5A-15). Antes de asentar cada uno, en su lugar de la rama, `trading.check_component_event` hace dos comprobaciones, sea cual sea el desenlace que traiga:
+  - **su nombre:** lo reconstruye con lo que la base tiene grabado en su instante, ya liberado. Si no hay nada o da otro nombre, `suceso`;
+  - **su efecto:** sale de lo que hay abierto en ese punto de la rama. Si no es el que trae, `efecto`.
+
+  | Nombre | Lo que tiene que existir | Lo que deja |
+  |---|---|---|
+  | `funding:` y $T_k$ | $T_k$ está en el calendario del contrato, detrás del último asentado | con algo abierto, `funding`; si no, `funding_sin_efecto` |
+  | `mark:` y su instante | un mark grabado de su contrato, de ese milisegundo | con algo abierto, el lote de su liquidación o `sin_efecto`: si un mark liquida, lo dice el motor; si no, `sin_efecto` |
+  | `objetivo:op:` y su secuencia | esa operación, de su mercado y su instrumento, en su microsegundo y no anterior al $t_{act}$ del objetivo | con algo abierto, el lote del objetivo, salvo que nada sea negociable a su precio (§7.2.5) o que ya esté cancelado, por una cancelación anterior de la rama o por una orden de salida que se sabe anterior; si no, `sin_efecto` |
+  | `objetivo:vela:` y su minuto | la vela de `last` de ese minuto, que está en su mitad y empieza después del $t_{act}$ del objetivo | lo mismo |
+  | `cancelacion:` y la orden del objetivo | una orden de stop, de salida o de polvo de la posición que actúa en ese instante | `sin_efecto` |
+  | `stop:` y *n*; o la orden, de salida o de polvo, y *n* | esa orden, que ya actúa, con *n* − 1 lotes asentados | con algo abierto, su lote; si no, `sin_efecto` |
+
+  Un lote, además, lleva el nombre de lo que lo ejecuta: el de su propia orden y su propio disparador.
 - **El conocimiento** es uno para todos: $c$ después de la liberación más tardía, también si es la de una cancelación.
 
 **Qué sucesos forman una componente lo decide el motor,** y la base lo comprueba contra la evidencia. La base no puede volver a decidirlo con los instantes: dos sucesos sin orden conocido que no cambian nada no compiten (§7.2.6), y el motor los asienta por separado con razón. Por eso **cada revisión de la evidencia dice en `componentes` los nombres de las que el motor ha asentado como tales,** y tienen que ser las de la base, todas y ninguna más:
@@ -4551,6 +4716,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 
 - **`kbot_fn_owner`:**
   - `SELECT` e `INSERT` en las tablas de `0009`;
+  - `SELECT` en lo que sus funciones contrastan: `market.instruments`, `market.funding_rates`, `market.candles` y, del alimento, los lotes, los cortes, los libros, los marks y las operaciones;
   - **`UPDATE (event_id)` en `ops.events`**, solo para poder tomar su fila con `FOR UPDATE`, como `UPDATE (name)` en `trading.paper_accounts` en `0006`. El disparador de solo inserción rechaza igualmente cualquier `UPDATE` efectivo, también del dueño. Ninguna otra tabla de `0009` se bloquea por filas (§7.5.2), así que no necesita más;
   - `EXECUTE` en `ledger.post_event`, en las funciones de `0007` y en las del interés y la retención de `0008`.
 - **`kbot_risk` (`svc-risk`):**
@@ -4588,7 +4754,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - **R4, el consumo:** una intención consumible se consume una sola vez, después de la confirmación de su decisión (también con savepoints) y en el orden de su vida; nunca después de su $A(X)$, de su `expires_at` ni de su fin; solo una decisión marcada `polvo`, sin nada negociable también en $\tau_c$, consume un rechazo.
 - **R5, el fin:** cada reserva termina una vez, y su dinero vuelve una vez y por el ledger. El barrido, el efecto, la cancelación y el consumo concurrentes convergen sin un segundo fin ni una segunda liberación.
 - **R6, los efectos:** cada identidad se aplica una vez, aunque se vuelva a emitir.
-- **R7, el asiento:** un lote por (orden, disparador); cada transición con sus requisitos de §7.5.7; ninguna posición sin stop; lo pendiente no supera lo abierto y no depende del paso; cada parte se usa o se suelta una vez; un paso nuevo no escribe nada ni termina ninguna reserva, y cada lote se asienta con los metadatos de su instante económico; un cruce anterior a la activación no se asienta aunque se conozca después, y un libro anterior al intento no invalida una ejecución a mercado; el funding en orden y nunca antes de conocer su tasa y su mark, también el de 0; la marca no retrocede.
+- **R7, el asiento:** un lote por (orden, disparador); cada transición con sus requisitos de §7.5.7; ninguna posición sin stop; lo pendiente no supera lo abierto y no depende del paso; cada parte se usa o se suelta una vez; un paso nuevo no escribe nada ni termina ninguna reserva, y cada lote se asienta con los metadatos de su instante económico; un cruce anterior a la activación no se asienta aunque se conozca después, y un libro anterior al intento no invalida una ejecución a mercado; el funding en orden y nunca antes de conocer su tasa y su mark, también el de 0; cada suceso de una componente es algo que la base tiene grabado y deja lo que le toca, y ningún $T_k$ que cambie su resultado falta en ella; la marca no retrocede.
 - **R8, el bloqueo:** una función de registro sin la cuenta tomada en la transacción, con un `at` ajeno, con otra cuenta o con otra clase no confirma nada; las cuentas a los dos lados del límite de `int4` se bloquean sin colisión.
 - **R9, los eventos:** un evento se completa una vez; un intento con la concesión vencida no confirma, y su efecto se aborta con él; los abandonos cuentan; el octavo fallo da una alerta, con su propia clave, y bloquea el instrumento si es de riesgo.
 - **R10, los permisos:** ningún rol de servicio escribe en una tabla; cada función consigue sus bloqueos con su rol.
@@ -4644,7 +4810,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - La instalación y la ventana de punta a punta (F5-E7).
 - La entrada de las acciones del propietario desde el panel (F7). Hasta entonces, una función solo para `kbot_owner`, con el procedimiento del manual de operación. Con ella se pone y se quita también `pausa_propietario`.
 
-#### 7.5.15 El código de F5-E5a: tres partes y sus precisiones [22 dic 2026, rama `fase-5-e5a`. **Parte 1: código APROBADO en `21e3664`, 23 dic 2026**, tras dos revisiones, con F5E5A-01 a F5E5A-04 cerrados]
+#### 7.5.15 El código de F5-E5a: tres partes y sus precisiones [22 dic 2026, rama `fase-5-e5a`. **Parte 1: código APROBADO en `21e3664`, 23 dic 2026**, tras dos revisiones, con F5E5A-01 a F5E5A-04 cerrados. **Parte 2: código APROBADO en `83ab12d`, 23 dic 2026**, tras dos revisiones, con F5E5A-05 a F5E5A-07 cerrados. **Parte 3: código APROBADO en `255387f`, 24 dic 2026**, tras cinco revisiones, con F5E5A-08 a F5E5A-16 cerrados]
 
 **La migración `0009` se entrega en tres partes, cada una con su revisión.** Las tres escriben en el mismo archivo, que no se instala en el servidor hasta F5-E7, así que ninguna base llega a tener una parte sin las otras:
 1. **el estado:** el bloqueo de la cuenta, las evaluaciones con sus estados y efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes;
@@ -4714,14 +4880,23 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
   - **Contrastado con los datos del servidor** (102.880 anuncios de 83 contratos, del 17 de noviembre al 23 de diciembre): en los 3.089 intervalos entre dos cobros seguidos sin huecos en los anuncios, da el cobro guardado y ningún otro.
   - **Lo que no puede saber:** un $T_k$ que nadie anunció y cuya tasa aún no se ha guardado. Si aparece después de un lote posterior, su funding ya no se asienta (`orden_del_funding`): queda a la vista como una diferencia, y no con otros contratos.
   - `kbot_broker` también la ejecuta: es la lista de $T_k$ que el servicio dará al simulador (F5-E6), así que los dos usan la misma.
-- **Las componentes** (enmienda propia a §7.5.7, donde está la regla; F5E5A-13 y F5E5A-14). El diseño aprobado solo asentaba en el orden de $t_{eco}$, y con eso la base rechazaba lo que el simulador resuelve junto. La primera enmienda las asentaba lote a lote, cada uno con el instante de la componente, y una caída entre dos podía dejar un trozo confirmado. Ahora van enteras, con `settle_component`:
+- **Las componentes** (enmienda propia a §7.5.7, donde está la regla; F5E5A-13 a F5E5A-16). El diseño aprobado solo asentaba en el orden de $t_{eco}$, y con eso la base rechazaba lo que el simulador resuelve junto. La primera enmienda las asentaba lote a lote, cada uno con el instante de la componente, y una caída entre dos podía dejar un trozo confirmado. Ahora van enteras, con `settle_component`:
   - **las funciones de dentro** (`write_lot` y `write_funding`) son las mismas para un suceso suelto y para uno de una componente; `settle_lot` y `book_funding` las llaman sin componente. Nadie más las ejecuta;
   - **la regla de la rama** (`trading.is_branch`) es la de `orden_directo` y `ramas` del simulador (§7.2.6), con los mismos resultados en casos al azar;
   - **la traza de tres sucesos de la revisión:** $T_0$ a las 12:00:00, $T_1$ a las 12:01:00 y un lote a las 12:01:01. Con $\delta$ = 2 s el lote compite con los dos, y con 1 s solo con $T_1$. La base la asienta con el lote delante de los dos, en medio o detrás, las tres ramas del simulador, y rechaza cualquier otro orden. Esta sección decía que con $\delta$ < 30 s un lote solo compite con un $T_k$, y era falso;
   - **$\delta$ < 30 s** lo suponía el simulador, porque una vela se toma en el medio de su minuto (§7.2.5), pero no lo comprobaba. Ahora lo exigen los dos: `Tiempos`, al leer el conjunto, y la tabla de las componentes;
   - **que la evidencia nombra lo asentado** es un hallazgo propio al corregir F5E5A-13: con `settle_component` solo, un servicio aún podía asentar por separado dos sucesos que el motor había resuelto juntos, y nada lo decía;
   - **la guarda del SQL no miraba las claves diferidas de una tabla** (otro hallazgo propio). Ahora rechaza cualquiera que no esté en su lista, y las dos únicas son las de `component_events`;
-  - **lo que la base no comprueba:** entre dos lotes de una misma orden en el mismo instante, cuál va antes por su secuencia. Lo dice el motor.
+  - **cada suceso se comprueba con lo grabado** (F5E5A-15). Los que no dejan nada solo se guardaban, así que un funding podía ocultarse con el desenlace genérico, con otro nombre o fuera de la componente. Comprobar solo su clase no bastaba: tampoco se miraba si un cruce, una cancelación o un intento existían, ni si un lote llevaba el nombre de otra cosa;
+  - **una liquidación es una ejecución más** (F5E5A-16). La consulta de los $T_k$ que faltan apartaba todos los sucesos `mark:`, también el que liquida. Así, una liquidación un segundo antes de un $T_k$, junto con otro mark que ya encontraba la posición cerrada, se podía asentar sin ese $T_k$;
+  - **lo que la base no comprueba de una componente,** porque es un cálculo del motor que queda en su evidencia: si un mark liquida (§5.3), cuál de las ramas posibles es la elegida y, entre dos lotes de una orden en el mismo instante, cuál va antes por su secuencia;
+  - **lo que la base rechaza aunque el motor lo diga:** un intento que no ejecuta nada con la posición abierta, y un cruce del objetivo que no vende por una cancelación sin orden conocido que no está en la componente. No se escribe nada y queda a la vista.
+- **Cinco defectos del motor del simulador** (F5-E2a, §7.2.6 y §7.2.8, ya aprobado). Son hallazgos propios: aparecieron al contrastar estas reglas con lo que el motor asienta en mundos al azar. **No se corrigen aquí:** van en una enmienda suya, con su diseño y su revisión, antes de la parte de F5-E5b que enviará a la base lo que dice el motor. Mientras tanto nada los ejecuta. En todos, el lado seguro ya se cumple: la base rechaza lo que no cuadra, o el modo en vivo para.
+  1. **El modo en vivo, con un $T_k$ ya asentado.** Una salida propia del mismo minuto que ese $T_k$ compite con él por la convención de los minutos (§7.2.6). La reproducción los resuelve juntos, así que lo asentado por separado ya no sale de ella: el modo en vivo abre una revisión sin cota, que bloquea la cuenta, o falla. Es el más grave, porque los cobros y los cierres de vela coinciden a las 00:00, 08:00 y 16:00 UTC;
+  2. **una cancelación sin orden conocido que se queda fuera de la componente** no impide que el objetivo se ejecute después de ella, según el identificador de la orden de salida;
+  3. **el reintento que sigue a una componente** no la vuelve a abrir aunque compita con sus sucesos, contra §7.2.6;
+  4. **un $T_k$ que una liquidación o una tasa de 0 hacen irrelevante** se queda fuera y pendiente, y el lote siguiente no se puede asentar (`funding_pendiente`);
+  5. **una cadena de sucesos de más de dos minutos** se corta en la ventana del motor.
 - **Una vela representa su minuto entero,** aunque su instante sea el del medio: la orden tiene que actuar desde que empieza, su liberación no es anterior a su final (F5E5A-12) y su disparador es `vela:` y ese minuto. Una confirmación posterior no arregla una liberación imposible.
 - **La $\lambda$ del cruce de un stop** (F5E5A-10) es obligatoria, no negativa y parte de la petición. Repetir el cruce con otra es `conflicto_idempotencia`, también cuando su orden ya tiene lotes.
 - **Una observación de comisiones es su respuesta y sus pares** (F5E5A-11). La huella es de los bytes, y no dice qué pares se guardaron. Repetirla con otros, de más, de menos o repetidos es `conflicto_idempotencia`; su orden no importa. Sin pares se rechaza.
@@ -4758,22 +4933,30 @@ Las reglas nuevas de la primera revisión tienen su archivo, `tests/db/test_asie
 
 Las demás son trazas con los lotes, los cruces y los fundings de verdad: un lote antes, en y después de cada instante imposible, y un $T_k$ sin tasa, sin mark o sin ninguna de las dos.
 
-**Las componentes tienen el suyo** (F5E5A-13 y F5E5A-14), `tests/db/test_componentes_db.py`. Los fallos, las caídas y las lecturas concurrentes van con los roles de los servicios:
+**Las componentes tienen dos** (F5E5A-13 a F5E5A-16). El primero es `tests/db/test_componentes_db.py`. Los fallos, las caídas y las lecturas concurrentes van con los roles de los servicios:
 - **las ramas,** contra `componentes` y `ramas` del simulador: 400 casos al azar de dos a cinco sucesos, con todas sus ordenaciones, y la traza de la revisión con $\delta$ justo a los dos lados de su límite;
 - **lo que deja cada rama:** el estado, el dinero, los contratos de cada funding, la marca de agua y los eventos del resultado. Con uno y dos $T_k$, con dos lotes, con una liquidación y con un $T_k$ sin efecto;
 - **un fallo en cada suceso después del primero,** también si el servicio sigue con su transacción y la confirma; **la muerte del servicio entre dos sucesos,** con otra sesión leyendo; y **la confirmación de una componente a la que le falta algo**;
 - **la respuesta perdida,** la misma identidad con otra petición, y un suceso ya asentado;
 - **lo que el simulador resolvió junto, enviado por separado:** dos lotes, y un lote con el funding que lo sigue.
 
-**Los mutantes:** 86 del asiento, en cinco trabajos de la CI; 39 de las reglas nuevas, en dos; 41 de las componentes, en tres; uno más en el grupo de la parte 1 (la parada sin su alerta); y uno en los del simulador (la $\delta$ de medio minuto). Dos de las componentes quitan una clave ajena diferida, y la herramienta la repone después igual que estaba.
+El segundo, `tests/db/test_sucesos_db.py`, mira qué es cada suceso y qué deja:
+- **la traza de la revisión:** un lote un segundo antes de $T_1$ que deja 2 contratos, con todos los datos de $T_1$ conocidos. $T_1$ se rechaza con cada desenlace y con cada nombre que no son los suyos, y también si falta; con su funding de 2 contratos, la componente se asienta;
+- **los $T_k$ que hacen falta:** el que vence entre el último dato y el conocimiento de la componente, uno de tasa 0 (y los que no lo son: el solo anunciado, el de otro contrato y el de otro instante) y uno que compite con un mark, con una cancelación o con otro $T_k$, pero con ninguna ejecución;
+- **la traza de F5E5A-16:** un mark liquida un segundo antes de $T_1$ y otro, un segundo después, encuentra la posición cerrada. Sin $T_1$ se rechaza y no queda nada; con él se asientan las dos ramas, como `funding_sin_efecto` detrás de la liquidación o con el funding de los 3 contratos delante. Con una tasa de 0, o con un $T_1$ que se sabe posterior a la liquidación, no hace falta;
+- **cada clase de suceso:** que no existe, de otro contrato, de otro mercado o de otra posición, en otro instante, liberado antes de llegar, con el nombre de otro o ya asentado;
+- **lo que deja cada uno:** con la cancelación delante, detrás y fuera de la componente, con algo negociable y sin ello, y con la posición ya cerrada.
+
+**Los mutantes:** 87 del asiento, en cinco trabajos de la CI; 39 de las reglas nuevas, en dos; 41 de las componentes, en tres; 60 de sus sucesos, en tres; uno más en el grupo de la parte 1 (la parada sin su alerta); y uno en los del simulador (la $\delta$ de medio minuto). Dos de las componentes quitan una clave ajena diferida, y tres de sus sucesos, una regla de la tabla (`component_events_clase` o `component_events_una_vez`). La herramienta las repone después igual que estaban.
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 
-#### 7.5.16 El código de F5-E5b: dos partes y sus precisiones [23 dic 2026, rama `fase-5-e5b`. **Parte 1: pendiente de su revisión**]
+#### 7.5.16 El código de F5-E5b: tres partes, y las precisiones de la primera [24 dic 2026, rama `fase-5-e5b`. **Parte 1: pendiente de su revisión**]
 
-**La capa en Python (`kbot.capa`) se entrega en dos partes, cada una con su revisión:**
+**La capa en Python (`kbot.capa`) se entrega en tres partes, cada una con su revisión:**
 1. **la foto y el ciclo del riesgo:** la transacción tipo, el conjunto de parámetros con su captura, la foto, la evaluación, la decisión de una intención y la auditoría;
-2. **el puente y lo que pide el bróker:** el registro del puente y su recuperación, las solicitudes de consumos, lotes, cruces, funding y liberación, y el consumidor de los eventos.
+2. **el puente:** la lectura de las señales y de las velas, el registro de cada evaluación y su recuperación;
+3. **lo que pide el bróker:** las solicitudes de consumos, lotes, componentes, cruces, funding y liberación, y el consumidor de los eventos. Necesita antes la enmienda del simulador que anuncia §7.5.15 (F5-E2c).
 
 | Módulo de la parte 1 | Qué hace |
 |---|---|
@@ -4846,7 +5029,7 @@ De una evaluación, 53 ms son las sentencias en la base. **Son tiempos de un PC,
 
 **Los mutantes** (`tools/mutantes_capa.py`): 205: 76 de lo que no necesita la base, 4 de la transacción y el conjunto, 55 de la foto, 33 del mercado, 30 del ciclo y 7 que mide el modelo de averías. **Medida:** las pruebas cazan los 205, cada uno con su regla. En la CI van en tres trabajos. El modelo de averías no veía uno al principio (la alerta que se pierde cuando una intención se decide entre dos evaluaciones, que sí cazaba una prueba fija): contaba las alertas en vez de mirar qué evaluación deja cada una. Ahora lo ve.
 
-**Lo que no hace la parte 1:** el puente, lo que pide el bróker y los eventos (parte 2), y los procesos con su cadencia (F5-E6).
+**Lo que no hace la parte 1:** el puente (parte 2), lo que pide el bróker y los eventos (parte 3), y los procesos con su cadencia (F5-E6).
 
 ## 8. Concurrencia
 
@@ -8720,12 +8903,26 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 22 dic 2026 | **El diseño de F5-E5** (la capa transaccional del riesgo, §7.5): **APROBADO en `98170f5`** tras seis revisiones, con F5E5-01 a F5E5-19 cerrados y la precisión de §7.2.4 conforme. La aprobación es del diseño: las comprobaciones, la atomicidad, la concurrencia, los permisos, la restauración y las aceptaciones de §7.5.13 las acredita el código |
 | 22 dic 2026 | **Las estadísticas de las tablas partidas** (E4D-05, §13.1, punto 5): tras un reinicio, el grabador no arrancó porque las tablas partidas nunca se habían analizado. Una tarea diaria (`kbot-estadisticas`) hace el `ANALYZE ONLY` de todas, y `04_verificar.sh` lo vigila |
 | 23 dic 2026 | **Las estadísticas de las tablas partidas: APROBADO en `396c173`** (E4D-05, con E4D-06 resuelto) tras dos revisiones ligeras. Falta instalarlas y comprobar la primera pasada programada |
+| 22 dic 2026 | **F4E4-19** (hallazgo propio, §6.11.12): la calibración se detenía con los contratos inversos de KuCoin (multiplicador −1), que no son del universo. La herramienta lee primero el universo y omite lo demás antes de leer sus campos; un miembro con un multiplicador no positivo o no finito sigue deteniéndola. |
 | 22 dic 2026 | **F5-E5a, parte 1** (§7.5.15): la migración `0009` se entrega en tres partes. La primera lleva el bloqueo de la cuenta, el estado del riesgo con su cadena propia, los efectos, las acciones del propietario, los conjuntos de parámetros, las paradas y los eventos persistentes. La CI mide los mutantes de PostgreSQL en paralelo |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 1: APROBABLE CON CORRECCIONES** (F5E5A-01 a F5E5A-04). Corregido (§7.5.15): `kbot_owner` puede ejecutar las funciones de su procedimiento; la clase del bloqueo es del rol que llama; un evento repetido compara todo lo que lo define; y la resolución de un evento toma su fila. 11 mutantes más |
 | 23 dic 2026 | **F5-E5a, parte 1: código APROBADO en `21e3664`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-01 a F5E5A-04 cerrados. Integrada en `main`; no se instala antes de F5-E7. Las partes 2 y 3 llevan cada una su ronda. |
 | 23 dic 2026 | **F5-E5a, parte 2** (§7.5.15): las intenciones, su cobertura, las decisiones, las reservas, el consumo y los fines, en la misma migración `0009`. Con sus precisiones al diseño, sus pruebas en `tests/db/test_intenciones_db.py` y 67 mutantes. Sin instalar. |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 2: APROBABLE CON CORRECCIONES** (F5E5A-05 a F5E5A-07, las tres de gravedad media). Corregido (§7.5.15): sin bid nada es polvo, tampoco por debajo del paso o del mínimo; la $\lambda$ es parte de la petición de un consumo; y un cierre se consume con lo que le queda pendiente, o sin efecto si su reserva ya terminó. Tres mutantes más. |
+| 23 dic 2026 | **F5-E5a, parte 2: código APROBADO en `83ab12d`** (§7.5.15) tras dos revisiones a fondo, con F5E5A-05 a F5E5A-07 cerrados. Integrada en `main`; no se instala antes de F5-E7. La parte 3 lleva su propia ronda. |
+| 23 dic 2026 | **F4E4-20** (propuesta, §6.11.13): los minutos sin operaciones, las velas discrepantes y el canal de libros en la calibración. La v1 dejó dentro un solo instrumento de 40, y los minutos que faltaban eran minutos sin operaciones. Sin aprobar. |
+| 23 dic 2026 | **La enmienda F4E4-20, segunda versión** (§6.11.13, F4E4-21 y F4E4-22): los minutos sin vela de Futures se comprueban con la cinta pública de operaciones de KuCoin, en vez de suponerse; y la referencia de cada ventana se propaga con sus candidatos y se corta en cada hueco |
+| 23 dic 2026 | **Segunda revisión de la enmienda F4E4-20 (`2c98e45`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-21 queda cerrado, y la regla por longitud de F4E4-22, sustituida. Dos hallazgos nuevos, los dos MEDIO, corregidos en §6.11.13: una racha dudosa se excluye entera, con la interrupción ampliada 60 minutos por cada lado, y ninguna de más de 60 se acredita (F4E4-23); el resumen de la cinta guarda solo un mapa de presencia, y si un día vale se decide en cada calibración con su propio histórico (F4E4-24). El riesgo que queda se acepta expresamente. |
+| 23 dic 2026 | **Tercera revisión de la enmienda F4E4-20 (`9de1d5f`): APROBABLE CON CORRECCIONES DE DISEÑO.** F4E4-23 y F4E4-24 quedan cerrados, y se aceptan las convenciones de 60 minutos y el riesgo residual. Un hallazgo nuevo, BAJO, corregido en §6.11.13: la cota de las muestras que cambia una pérdida conjunta era falsa y se retira, y su contraejemplo pasa a las pruebas (F4E4-25). |
+| 23 dic 2026 | **Cuarta revisión de la enmienda F4E4-20 (`abf7572`): APROBADO el diseño.** F4E4-25 queda cerrado. El código, su oráculo, los mutantes y los resultados de la v2 llevan sus propias revisiones. |
+| 23 dic 2026 | **El código de la enmienda F4E4-20** (§6.11.13, «Precisiones del código»), pendiente de su revisión: la propagación de los cierres posibles, los minutos sin vela del grabador, la cinta de Futures con su descarga y su resumen, y las cifras separadas por reglas. Un hallazgo propio: la regla C mira todas las velas del WebSocket de un minuto `discrepante`, también las tardías (F4E4-26). |
+| 23 dic 2026 | **Primera revisión del código de la enmienda F4E4-20 (en `de9f5df`): APROBABLE CON CORRECCIONES.** F4E4-26, conforme. Dos hallazgos BAJO, de validación de entradas, corregidos: F4E4-27, una operación de la cinta sin identificador se admitía; F4E4-28, el tamaño del archivo que guarda el resumen no se comprobaba. Ahora el tamaño y las dos sumas de cada día se comparan con lo que deja la descarga con ese resultado. Ocho mutantes nuevos |
+| 23 dic 2026 | **Segunda revisión del código de la enmienda F4E4-20 (`f214542`): APROBADO.** F4E4-27 y F4E4-28 quedan cerrados, sin hallazgos nuevos. Integrado en `main`. La descarga de la cinta, la extracción nueva, la v2 y su informe llevan su propia revisión. |
 | 23 dic 2026 | **F5-E5a, parte 3** (§7.5.15): los lotes, los cruces, el funding, la liberación de vidas, el registro del puente, las comisiones observadas y las lecturas de los servicios, con lo que se cierra la migración `0009`. Tres hallazgos propios al preparar la F5-E5b, ya corregidos: el nocional y el valor de apertura de Futures, la tabla de tramos y la alerta de la parada `parametros`. Pruebas en `tests/db/test_asiento_db.py` y 79 mutantes, más uno de la parte 1. Sin instalar. |
 | 23 dic 2026 | **Primera revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES** (F5E5A-08 a F5E5A-12, las cinco de gravedad media). Corregido (§7.5.7 y §7.5.15): una ejecución propia usa el libro vigente en su instante, con la regla del simulador; ningún lote deja atrás un funding esperado, aunque aún no tenga tasa; la $\lambda$ de un cruce es obligatoria y parte de su petición; una observación de comisiones es su respuesta y sus pares; y ninguna liberación es anterior a su suceso. Con ello, una enmienda propia: la base admite el orden y el instante con que el simulador asienta una componente. Y tras medir una evaluación y una decisión con volúmenes como los del servidor, dos índices para la foto y la apertura de una retención sin recorrer los 14 días. Pruebas en `tests/db/test_asiento_reglas_db.py` y 64 mutantes más. |
 | 23 dic 2026 | **Segunda revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES.** F5E5A-08 a F5E5A-12, cerrados. Dos hallazgos nuevos en la enmienda de las componentes, de gravedad media: se podía confirmar una componente a medias (F5E5A-13), y un lote puede competir con más de un $T_k$ (F5E5A-14). Corregido (§7.5.7 y §7.5.15): `trading.settle_component` asienta la componente entera en una transacción, con una comprobación diferida de que no le falta nada, y con todos los $T_k$ que su rama deja detrás. Hallazgos propios, corregidos: la evidencia nombra las componentes asentadas y la base lo comprueba, así que ningún servicio puede asentar por separado lo que el motor resolvió junto; el simulador comprueba que $\delta$ es menor que medio minuto, que ya suponía; y la guarda del SQL mira las claves diferidas. Pruebas en `tests/db/test_componentes_db.py` y 41 mutantes. |
 | 23 dic 2026 | **F5-E5b, parte 1** (§7.5.16): la transacción tipo, la foto desde la base, el ciclo del riesgo y su auditoría (`kbot.capa`), con sus pruebas contra PostgreSQL, su modelo de averías y sus mutantes. Pendiente de su revisión |
+| 23 dic 2026 | **Tercera revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES.** F5E5A-13 y F5E5A-14, cerrados. Un hallazgo, de gravedad media: un funding podía ocultarse en una componente con el desenlace genérico `sin_efecto` (F5E5A-15). Corregido (§7.5.7 y §7.5.15): la base reconstruye el nombre de cada suceso con lo que tiene grabado y calcula lo que tiene que dejar, sea cual sea el desenlace que traiga; y ningún $T_k$ que cambie el resultado de una componente puede faltar en ella. Pruebas en `tests/db/test_sucesos_db.py` y 60 mutantes más. Al contrastar la base con el motor del simulador, cinco defectos en él, hallazgos propios que irán en su enmienda. |
+| 23 dic 2026 | **Cuarta revisión del código de F5-E5a, parte 3: APROBABLE CON CORRECCIONES.** F5E5A-15, cerrado. Un hallazgo, de gravedad media: al buscar los $T_k$ que faltan en una componente, la base no contaba una liquidación entre las ejecuciones, porque lleva el nombre de un mark (F5E5A-16). Corregido (§7.5.7 y §7.5.15): cuenta todo lote, sea cual sea su nombre. Dos pruebas y un mutante más. |
+| 24 dic 2026 | **Quinta revisión del código de F5-E5a, parte 3 (`255387f`): APROBADO.** F5E5A-16 queda cerrado, sin hallazgos nuevos. Con las partes 1 y 2, cierra esta entrega de la migración `0009`. Integrada en `main`; no se instala antes de F5-E7. La aprobación no cubre lo que el motor del simulador enviará a la base: va en su enmienda (F5-E2c) y en F5-E5b. |
+| 24 dic 2026 | **F5-E5b, en tres partes** (§7.5.16): la foto y el ciclo del riesgo, el puente, y lo que pide el bróker. El bróker va aparte porque necesita la enmienda del simulador (F5-E2c). La parte 1, sobre `main` con la `0009` completa, va a su revisión. |

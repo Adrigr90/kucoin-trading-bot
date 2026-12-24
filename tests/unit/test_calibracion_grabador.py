@@ -5,7 +5,8 @@ from __future__ import annotations
 import gzip
 import json
 import random
-from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -16,11 +17,16 @@ from kbot.history.coverage import EligibilitySpan
 from kbot.indicators.price import ATR
 from tools.calibracion import grabador
 from tools.calibracion.estadisticos import CENSURADA
+from tools.calibracion.grabador import SLOTS_OF, Canal
 from tools.calibracion.lector import CORTE, FueraDeVentana, Lector
-from tools.calibracion.medidas import Vela
+from tools.calibracion.medidas import Dato, Discrepante, Silencio, Vela
 
 W0 = grabador.WINDOW.inicio
 M = timedelta(minutes=1)
+XBT = ("FUTURES", "XBTUSDTM")
+LAST = "market,symbol,open_time,open,high,low,close,state,otras"
+MARK = "market,symbol,open_time,close,state"
+FIRST = "2026-11-19"
 
 
 def _write(folder: Path, query: str, day: str, header: str, lines: list[str]) -> None:
@@ -42,78 +48,182 @@ def test_instants_as_postgresql_writes_them() -> None:
         grabador.instant("2026-12-05 10:00:00")
 
 
-def test_candles_marks_and_their_states(tmp_path: Path) -> None:
-    head = "market,symbol,open_time,open,high,low,close,state"
-    _write(
-        tmp_path,
-        "velas_last",
-        "2026-11-19",
-        head,
-        [
-            f"FUTURES,XBTUSDTM,{_pg(W0)},1,3,1,2,cerrada_rest",
-            f"FUTURES,XBTUSDTM,{_pg(W0 + M)},1,3,1,2,discrepante",
-        ],
-    )
-    _write(
-        tmp_path,
-        "velas_mark",
-        "2026-11-19",
-        "market,symbol,open_time,close,state",
-        [
-            f"FUTURES,XBTUSDTM,{_pg(W0)},2.5,cerrada_cruzada",
-        ],
-    )
+def _last(i: int, state: str, prices: str = "1,3,1,2", others: Sequence[Sequence[str]] = ()) -> str:
+    """The row of a minute as the server writes it: the candles of the WebSocket, as JSON."""
+    seen = '"' + json.dumps(others).replace('"', '""') + '"' if others else ""
+    return f"FUTURES,XBTUSDTM,{_pg(W0 + M * i)},{prices},{state},{seen}"
+
+
+CANDLE = Vela(Fraction(3), Fraction(1), Fraction(2))
+OTHER, SAME = Vela(Fraction(4), Fraction(1), Fraction(5, 2)), ("3", "1", "2")
+NONE = ",,,"
+#: The state of a row, its prices, the candles of the WebSocket, and what the minute is.
+STATES: list[tuple[str, str, Sequence[Sequence[str]], Dato]] = [
+    ("cerrada_rest", "1,3,1,2", (), CANDLE),
+    ("cerrada_cruzada", "1,3,1,2", (), CANDLE),
+    ("cerrada_propia", "1,3,1,2", (), CANDLE),
+    ("discrepante", "1,3,1,2", [("4", "1", "2.5")], Discrepante((CANDLE, OTHER))),
+    ("discrepante", "1,3,1,2", [SAME, ("4", "1", "2.5")], Discrepante((CANDLE, CANDLE, OTHER))),
+    ("discrepante", "1,3,1,2", (), None),  # nobody says with what it does not agree
+    ("sin_operaciones_probable", NONE, (), Silencio("A")),
+    ("hueco", NONE, (), None),
+    ("sin_explicar", NONE, (), None),
+    # a candle in a state that does not take it as good
+    ("sin_operaciones_probable", "1,3,1,2", (), None),
+    ("hueco", "1,3,1,2", (), None),
+    ("otro", "1,3,1,2", (), None),
+    ("otro", "1,3,1,2", [SAME], None),  # nor with the ones of the WebSocket
+]
+
+
+def test_what_each_minute_of_the_recorder_is(tmp_path: Path) -> None:
+    lines = [_last(i, *case[:3]) for i, case in enumerate(STATES)]
+    _write(tmp_path, "velas_last", FIRST, LAST, lines)
+    marks = [f"FUTURES,XBTUSDTM,{_pg(W0 + M * i)},2.5,{case[0]}" for i, case in enumerate(STATES)]
+    _write(tmp_path, "velas_mark", FIRST, MARK, marks)
     lector = Lector()
-    series = grabador.load_candles(tmp_path, lector, {}, {("FUTURES", "XBTUSDTM")})
-    serie = series[("FUTURES", "XBTUSDTM")]
-    assert serie.candles[0] == Vela(Fraction(3), Fraction(1), Fraction(2))
-    assert serie.candles[1] is None  # discrepante: no sample
-    assert serie.marks[0] == Fraction(5, 2)
-    assert len(serie.candles) == grabador.MINUTES == 43310
-    assert lector.registro()["grabador"]["XBTUSDTM"]["minutos"] == 3
+    serie = grabador.load_candles(tmp_path, lector, {}, {XBT})[XBT]
+    assert len(serie.datos) == grabador.MINUTES == 43310
+    assert serie.datos[: len(STATES)] == [case[3] for case in STATES]
+    assert not any(serie.datos[len(STATES) :])  # of a minute without a row, nothing is known
+    closed = [case[0].startswith("cerrada_") for case in STATES]
+    assert serie.marks[: len(STATES)] == [Fraction(5, 2) if good else None for good in closed]
+    assert serie.contradictions == 0
+    assert lector.registro()["grabador"]["XBTUSDTM"]["minutos"] == 2 * len(STATES)
+
+
+@pytest.mark.parametrize("state", ["cerrada_rest", "discrepante", "otro", ""])
+def test_a_minute_without_a_candle_says_why(tmp_path: Path, state: str) -> None:
+    _write(tmp_path, "velas_last", FIRST, LAST, [_last(0, state, NONE)])
+    with pytest.raises(ValueError, match="without a candle"):
+        grabador.load_candles(tmp_path, Lector(), {}, {XBT})
+
+
+def test_a_minute_comes_once(tmp_path: Path) -> None:
+    # a candle, and the status that says that there is none: the extraction gives one of the two
+    lines = [_last(3, "cerrada_rest"), _last(3, "sin_operaciones_probable", NONE)]
+    for n, day in enumerate((FIRST, "2026-11-20")):  # in the same file, or in two
+        folder = tmp_path / str(n)
+        _write(folder, "velas_last", FIRST, LAST, lines if day == FIRST else lines[:1])
+        if day != FIRST:
+            _write(folder, "velas_last", day, LAST, lines[1:])
+        with pytest.raises(ValueError, match="twice"):
+            grabador.load_candles(folder, Lector(), {}, {XBT})
+
+
+def test_only_the_universe_is_read(tmp_path: Path) -> None:
+    _write(tmp_path / "last", "velas_last", FIRST, LAST, [_last(0, "cerrada_rest")])
+    mark = f"FUTURES,XBTUSDTM,{_pg(W0)},2.5,cerrada_rest"
+    _write(tmp_path / "mark", "velas_mark", FIRST, MARK, [mark])
+    for query in ("last", "mark"):
+        with pytest.raises(ValueError, match="outside the universe"):
+            grabador.load_candles(tmp_path / query, Lector(), {}, {("SPOT", "ETH-USDT")})
+
+
+def test_before_an_opening_there_is_nothing(tmp_path: Path) -> None:
+    opened = W0 + 3 * M
+    spans = (EligibilitySpan(datetime(2015, 1, 1, tzinfo=UTC), opened, False, "firstOpenDate"),)
+    lines = [
+        _last(0, "sin_operaciones_probable", NONE),  # that nobody traded contradicts nothing
+        _last(1, "cerrada_rest"),
+        _last(2, "discrepante", others=[SAME]),
+        _last(3, "cerrada_rest"),
+    ]
+    _write(tmp_path, "velas_last", FIRST, LAST, lines)
+    marks = [f"FUTURES,XBTUSDTM,{_pg(W0 + M * i)},2.5,cerrada_rest" for i in range(4)]
+    _write(tmp_path, "velas_mark", FIRST, MARK, marks)
+    serie = grabador.load_candles(tmp_path, Lector(), {XBT: spans}, {XBT})[XBT]
+    assert serie.excluded[:4] == [True, True, True, False]
+    assert serie.datos[:4] == [None, None, None, CANDLE] and serie.contradictions == 2
+    assert serie.marks[:4] == [None, None, None, Fraction(5, 2)]
 
 
 def test_a_minute_from_c_stops_the_tool(tmp_path: Path) -> None:
-    head = "market,symbol,open_time,open,high,low,close,state"
-    _write(
-        tmp_path,
-        "velas_last",
-        "2026-12-20",
-        head,
-        [f"SPOT,ETH-USDT,{_pg(CORTE)},1,1,1,1,cerrada_rest"],
-    )
+    last = f"SPOT,ETH-USDT,{_pg(CORTE)},1,1,1,1,cerrada_rest,"
+    _write(tmp_path, "velas_last", "2026-12-20", LAST, [last])
     with pytest.raises(FueraDeVentana):
         grabador.load_candles(tmp_path, Lector(), {}, {("SPOT", "ETH-USDT")})
 
 
-def test_one_channel_per_instrument(tmp_path: Path) -> None:
-    head = "market,symbol,depth,intervalos"
-    full = grabador.SLOTS
-    _write(
-        tmp_path,
-        "canales",
-        "2026-11-19",
-        head,
-        [
-            f"SPOT,ETH-USDT,5,{full // 2}",
-            f"SPOT,ETH-USDT,50,{full // 2}",
-            f"SPOT,SOL-USDT,5,{full // 2}",
-            f"SPOT,SOL-USDT,50,{full // 2 - 1}",
-        ],
+# rule D: the channel of the books ---------------------------------------------------------------
+
+
+def _channels(folder: Path, slots: dict[tuple[str, int], dict[date, int]]) -> Path:
+    """The files of the query, one per day, with the slots of each instrument and depth."""
+    for day in sorted({day for by_day in slots.values() for day in by_day}):
+        lines = [
+            f"SPOT,{symbol},{depth},{by_day[day]}"
+            for (symbol, depth), by_day in slots.items()
+            if day in by_day
+        ]
+        _write(folder, "canales", day.isoformat(), "market,symbol,depth,intervalos", lines)
+    return folder
+
+
+def test_the_slots_of_each_day_of_the_window() -> None:
+    days = list(SLOTS_OF)
+    assert (days[0], days[-1], len(days)) == (date(2026, 11, 19), date(2026, 12, 19), 31)
+    assert [SLOTS_OF[day] for day in days] == [660, *[8640] * 30]
+    assert sum(SLOTS_OF.values()) == grabador.SLOTS == 259_860
+
+
+def test_the_channel_of_an_instrument_is_that_of_the_whole_window(tmp_path: Path) -> None:
+    enough = {day: slots * 4 // 5 for day, slots in SLOTS_OF.items()}  # exactly the 80 %
+    assert sum(enough.values()) == 207_888
+    some = date(2026, 12, 3)
+    one_less = enough | {some: enough[some] - 1}
+    # 25 days with all its slots and six with none: it is in the window where it counts
+    in_part = {day: slots for n, (day, slots) in enumerate(SLOTS_OF.items()) if n < 25}
+    assert sum(in_part.values()) == 208_020
+    found = grabador.channels(
+        _channels(
+            tmp_path,
+            {
+                ("ETH-USDT", 5): dict(SLOTS_OF),
+                ("ETH-USDT", 50): enough,
+                ("SOL-USDT", 5): one_less,
+                ("SOL-USDT", 50): one_less,
+                ("ADA-USDT", 50): in_part,
+                ("LTC-USDT", 5): {some: 1},
+                ("XRP-USDT", 50): {some: 8640},  # it had no other
+            },
+        )
     )
-    _write(
-        tmp_path,
-        "canales",
-        "2026-11-20",
-        head,
-        [
-            f"SPOT,ETH-USDT,5,{full // 2}",
-            f"SPOT,ETH-USDT,50,{full // 2}",
-            f"SPOT,SOL-USDT,5,{full // 2}",
-            f"SPOT,SOL-USDT,50,{full // 2}",
-        ],
-    )
-    assert grabador.channels(tmp_path) == {("SPOT", "ETH-USDT"): 50, ("SPOT", "SOL-USDT"): 5}
+    assert {symbol: (c.depth, c.intervalos) for (_, symbol), c in found.items()} == {
+        "ETH-USDT": (50, 207_888),
+        "SOL-USDT": (5, 207_887),
+        "ADA-USDT": (50, 208_020),
+        "LTC-USDT": (5, 1),
+        "XRP-USDT": (5, 0),
+    }
+    days = list(SLOTS_OF)
+    low = {symbol: c.dias_bajos for (_, symbol), c in found.items()}
+    assert low == {
+        "ETH-USDT": [],
+        "SOL-USDT": [some],
+        "ADA-USDT": days[25:],
+        "LTC-USDT": days,
+        "XRP-USDT": days,
+    }
+
+
+@pytest.mark.parametrize(
+    ("day", "lines", "why"),
+    [
+        ("2026-11-18", ["SPOT,ETH-USDT,50,1"], "not of the window"),
+        ("2026-12-20", ["SPOT,ETH-USDT,50,1"], "not of the window"),
+        ("2026-11-19", ["SPOT,ETH-USDT,50,661"], "too many"),
+        ("2026-11-20", ["SPOT,ETH-USDT,50,8641"], "too many"),
+        ("2026-11-20", ["SPOT,ETH-USDT,50,-1"], "too many"),
+        ("2026-11-20", ["SPOT,ETH-USDT,50,7", "SPOT,ETH-USDT,50,8"], "twice"),
+    ],
+)
+def test_a_channel_with_what_cannot_be(
+    tmp_path: Path, day: str, lines: list[str], why: str
+) -> None:
+    _write(tmp_path, "canales", day, "market,symbol,depth,intervalos", lines)
+    with pytest.raises(ValueError, match=why):
+        grabador.channels(tmp_path)
 
 
 def test_books_read_with_the_multiplier_of_their_instant(tmp_path: Path) -> None:
@@ -138,19 +248,22 @@ def test_books_read_with_the_multiplier_of_their_instant(tmp_path: Path) -> None
             (t + M + timedelta(seconds=30), Fraction(1, 10)),
         ]
     }
-    costs = grabador.book_costs(
-        tmp_path, Lector(), {("FUTURES", "XBTUSDTM"): 5}, observations, Fraction(1000)
-    )
+    five = {XBT: Canal(5, {})}
+    costs = grabador.book_costs(tmp_path, Lector(), five, observations, Fraction(1000))
     got = costs[("FUTURES", "XBTUSDTM")]
     # the first book is between the two observations of different multiplier: no sample;
     # the second is after the second observation: it reads with 0.1
     assert [(c.minute, c.mid) for c in got] == [(grabador._index(t + M), Fraction(100))]
     assert got[0].cost == Fraction(1, 100)
     thin = {("FUTURES", "XBTUSDTM"): [(W0 - timedelta(days=30), Fraction(1, 10**9))]}
-    costs = grabador.book_costs(
-        tmp_path, Lector(), {("FUTURES", "XBTUSDTM"): 5}, thin, Fraction(1000)
-    )
+    costs = grabador.book_costs(tmp_path, Lector(), five, thin, Fraction(1000))
     assert {c.cost for c in costs[("FUTURES", "XBTUSDTM")]} == {CENSURADA}
+    steady = {XBT: [(W0 - timedelta(days=30), Fraction(1, 10))]}
+    for depth, minutes in ((5, [t, t + M]), (50, [t])):
+        costs = grabador.book_costs(
+            tmp_path, Lector(), {XBT: Canal(depth, {})}, steady, Fraction(1000)
+        )
+        assert [c.minute for c in costs[XBT]] == [grabador._index(m) for m in minutes]
 
 
 @pytest.mark.parametrize("seed", range(10))

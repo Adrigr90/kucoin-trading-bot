@@ -17,6 +17,7 @@ the F5 (``kbot.capa.captura``):
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -91,30 +92,43 @@ class Instrumento:
     taker_fee_rate: Decimal | None = None
 
 
-def instruments(folder: Path) -> list[Instrumento]:
-    """The Futures contracts and the Spot pairs of the capture, with their reception time."""
+def instruments(folder: Path, members: Collection[tuple[str, str]]) -> list[Instrumento]:
+    """The Futures contracts and the Spot pairs of ``members`` in the capture, with their
+    reception time.
+
+    KuCoin answers with every active contract, also the inverse ones, whose ``multiplier`` is
+    -1 (F4E4-19). What is not of the universe is skipped before reading its fields: it takes
+    no part in the calibration. In a member, a multiplier that is not positive stops the tool."""
     out = []
     for name, answer in sorted(index(folder).items()):
         if name == "contratos_futures.json":
             for contract in _data(folder, name):
+                symbol = contract["symbol"]
+                if ("FUTURES", symbol) not in members:
+                    continue
+                multiplier = decimal(str(contract["multiplier"]), f"{symbol} multiplier")
+                if multiplier == 0:
+                    raise CapturaNoValida(f"{symbol} multiplier: fuera de dominio: 0")
                 opened = contract.get("firstOpenDate")
                 out.append(
                     Instrumento(
                         "FUTURES",
-                        contract["symbol"],
+                        symbol,
                         answer.recibido,
-                        decimal(str(contract["multiplier"]), f"{contract['symbol']} multiplier"),
+                        multiplier,
                         first_open=None
                         if opened is None
                         else datetime.fromtimestamp(int(opened) / 1000, UTC),
                         taker_fee_rate=decimal(
-                            str(contract["takerFeeRate"]), f"{contract['symbol']} takerFeeRate"
+                            str(contract["takerFeeRate"]), f"{symbol} takerFeeRate"
                         ),
                     )
                 )
         elif name.startswith("instrumento_spot_"):
             data = _data(folder, name)
             for pair in data["list"]:
+                if ("SPOT", pair["symbol"]) not in members:
+                    continue
                 out.append(
                     Instrumento(
                         "SPOT",

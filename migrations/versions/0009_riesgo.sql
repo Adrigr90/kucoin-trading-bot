@@ -568,6 +568,7 @@ CREATE TABLE trading.components (
 -- Its events, in the order of the branch, written before any of them is booked: the lot or the
 -- funding of each must be there at the commit, or none of it is. The others have no effect: an
 -- order that found nothing to do, or the T_k of a position that the branch closed before it.
+-- What each one is, its name says, whatever it leaves (F5E5A-15), and each is of one component.
 CREATE TABLE trading.component_events (
     component_id uuid NOT NULL,
     place int4 NOT NULL CHECK (place >= 1),
@@ -583,7 +584,7 @@ CREATE TABLE trading.component_events (
     trigger text,
     funding_time timestamptz,
     PRIMARY KEY (component_id, place),
-    UNIQUE (component_id, name),
+    CONSTRAINT component_events_una_vez UNIQUE (paper_account_id, position_id, name),
     UNIQUE (paper_account_id, order_id, trigger),
     UNIQUE (paper_account_id, position_id, funding_time),
     FOREIGN KEY (paper_account_id, position_id, component_id)
@@ -596,7 +597,10 @@ CREATE TABLE trading.component_events (
         DEFERRABLE INITIALLY DEFERRED,
     CHECK ((order_id IS NOT NULL) = (outcome = 'lote')),
     CHECK ((trigger IS NOT NULL) = (outcome = 'lote')),
-    CHECK ((funding_time IS NOT NULL) = (outcome = 'funding'))
+    CHECK ((funding_time IS NOT NULL) = (outcome = 'funding')),
+    CONSTRAINT component_events_clase CHECK (
+        (name ~ '^funding:') = (outcome IN ('funding', 'funding_sin_efecto'))
+    )
 );
 
 -- How far the simulator has processed and booked everything (§7.2.3). It never goes back.
@@ -3597,6 +3601,9 @@ BEGIN
     IF v_trigger IS NULL OR (v_kind = 'propia' AND v_class <> 'entrada'
         AND v_trigger IS DISTINCT FROM 'libro:' || (v_times ->> 'book_sequence'))
         OR (v_kind = 'limitada' AND v_trigger !~ '^(op|vela):[^:]+$')
+        OR (v_kind = 'liquidacion' AND v_trigger <> 'mark:' || to_char(
+            v_economic, 'YYYYMMDD"T"HH24MISSUS"Z"'
+        ))
         OR (v_candle AND v_trigger <> 'vela:' || to_char(
             date_trunc('minute', v_economic), 'YYYYMMDD"T"HH24MISSUS"Z"'
         ))
@@ -4057,6 +4064,164 @@ BEGIN
 END
 $$;
 
+-- What an event of a component is and what it leaves, in its place of the branch (F5E5A-15).
+-- Its name says its class, and the base must have what it names: a T_k of the calendar, the next
+-- attempt of an order of exit, a crossing of the target by a recorded trade or candle, the
+-- cancellation of the target by an order of exit, or a recorded mark. And what it leaves is not
+-- for the request to choose: with nothing open, nothing; if not, a T_k is booked, and an attempt
+-- and a crossing are lots, unless the target was cancelled before or nothing can be traded at its
+-- price. Only of a mark is it the simulator that says whether it liquidates. Nobody executes it.
+CREATE FUNCTION trading.check_component_event(p_component uuid, p_place int4) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_event trading.component_events%ROWTYPE;
+    v_delta int8;
+    v_position trading.paper_positions%ROWTYPE;
+    v_through timestamptz;
+    v_open numeric;
+    v_class text;
+    v_stamp text;
+    v_ms numeric;
+    v_crossed text;
+    v_target trading.sim_orders%ROWTYPE;
+    v_metadata market.instruments%ROWTYPE;
+    v_name text;
+    v_outcome text;
+BEGIN
+    SELECT * INTO v_event
+    FROM trading.component_events e
+    WHERE e.component_id = p_component AND e.place = p_place;
+    SELECT c.delta_us INTO v_delta
+    FROM trading.components c
+    WHERE c.component_id = p_component;
+    SELECT * INTO v_position
+    FROM trading.paper_positions p
+    WHERE p.paper_account_id = v_event.paper_account_id
+      AND p.position_id = v_event.position_id;
+    SELECT * INTO v_target
+    FROM trading.sim_orders o
+    WHERE o.paper_account_id = v_event.paper_account_id AND o.position_id = v_event.position_id
+      AND o.class = 'objetivo';
+    v_open := trading.open_quantity(v_event.paper_account_id, v_event.position_id);
+    v_class := split_part(v_event.name, ':', 1);
+    v_stamp := to_char(v_event.economic_at, 'YYYYMMDD"T"HH24MISSUS"Z"');
+
+    -- the name of what the base has at that instant, already released; none, if it has nothing
+    IF v_class = 'funding' THEN
+        SELECT s.funding_booked_through INTO v_through
+        FROM trading.position_states s
+        WHERE s.paper_account_id = v_event.paper_account_id
+          AND s.position_id = v_event.position_id
+        ORDER BY s.seq DESC
+        LIMIT 1;
+        -- with something open, it is write_funding that looks for it in the calendar
+        IF v_open > 0 OR v_event.economic_at = ANY (trading.funding_instants(
+            v_position.symbol, v_through, v_event.economic_at
+        )) THEN
+            v_name := 'funding:' || v_stamp;
+        END IF;
+    ELSIF v_class = 'mark' THEN
+        v_ms := extract(epoch FROM v_event.economic_at) * 1000;
+        SELECT coalesce(v_event.trigger, 'mark:' || v_stamp) INTO v_name
+        FROM market.feed_marks m
+        WHERE m.symbol = v_position.symbol AND m.recibido <= v_event.released_at
+          AND m.kucoin_time = div(v_ms, 1)::text AND div(v_ms, 1) = v_ms
+        LIMIT 1;
+    ELSIF v_class = 'cancelacion' THEN
+        SELECT 'cancelacion:' || v_target.order_id INTO v_name
+        FROM trading.sim_orders o
+        WHERE o.paper_account_id = v_event.paper_account_id
+          AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', 'polvo')
+          AND o.acts_at = v_event.economic_at AND v_event.released_at = v_event.economic_at
+        LIMIT 1;
+    ELSIF v_class = 'objetivo' THEN
+        -- by its name or, a lot, by its trigger, which is of the target and of no other order
+        v_crossed := CASE
+            WHEN v_event.order_id IS NULL THEN substr(v_event.name, length('objetivo:') + 1)
+            WHEN v_event.order_id = v_target.order_id THEN v_event.trigger
+        END;
+        IF v_crossed LIKE 'vela:%' THEN
+            -- a candle stands at the middle of its minute, and does not cross what was placed
+            -- within it
+            SELECT 'objetivo:vela:' || to_char(c.open_time, 'YYYYMMDD"T"HH24MISSUS"Z"')
+            INTO v_name
+            FROM market.candles c
+            WHERE c.series = 'last' AND c.market = v_position.market
+              AND c.symbol = v_position.symbol AND c.recorded_at <= v_event.released_at
+              AND c.open_time = v_event.economic_at - interval '30 seconds'
+              AND c.open_time >= v_target.acts_at;
+        ELSE
+            SELECT 'objetivo:op:' || t.sequence INTO v_name
+            FROM market.feed_trades t
+            WHERE t.market = v_position.market AND t.symbol = v_position.symbol
+              AND t.sequence = split_part(v_crossed, ':', 2)
+              AND t.recibido <= v_event.released_at
+              AND div(t.kucoin_time::numeric, 1000)
+                  = extract(epoch FROM v_event.economic_at) * 1000000
+              AND v_event.economic_at >= v_target.acts_at
+            LIMIT 1;
+        END IF;
+    ELSE
+        -- the attempts of an order go one by one, each with its lot
+        SELECT v_class || ':' || (1 + (
+            SELECT count(*) FROM trading.lots l WHERE l.order_id = o.order_id
+        )) INTO v_name
+        FROM trading.sim_orders o
+        WHERE o.paper_account_id = v_event.paper_account_id
+          AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', 'polvo')
+          AND v_class = CASE o.class WHEN 'stop' THEN 'stop' ELSE o.order_id::text END
+          AND o.order_id = coalesce(v_event.order_id, o.order_id)
+          AND o.acts_at <= v_event.economic_at AND v_event.released_at = v_event.economic_at
+        LIMIT 1;
+    END IF;
+    IF v_name IS DISTINCT FROM v_event.name THEN
+        RAISE EXCEPTION 'suceso: % at %, released at %, is none of % that the base has',
+            v_event.name, v_event.economic_at, v_event.released_at, v_event.position_id;
+    END IF;
+
+    v_outcome := CASE
+        WHEN v_class = 'funding' AND v_open > 0 THEN 'funding'
+        WHEN v_class = 'funding' THEN 'funding_sin_efecto'
+        WHEN v_open = 0 OR v_class = 'cancelacion' THEN 'sin_efecto'
+        WHEN v_class = 'mark' THEN v_event.outcome
+        ELSE 'lote'
+    END;
+    IF v_class = 'objetivo' AND v_open > 0 THEN
+        SELECT * INTO v_metadata
+        FROM market.instruments m
+        WHERE m.market = 'SPOT' AND m.symbol = v_position.symbol
+          AND m.observed_at <= v_event.economic_at
+        ORDER BY m.observed_at DESC
+        LIMIT 1;
+        IF trading.is_dust(
+            v_open, v_metadata.quantity_step, v_metadata.min_quantity, v_metadata.min_funds,
+            v_target.limit_price
+        ) OR EXISTS (
+            SELECT 1 FROM trading.component_events e
+            WHERE e.component_id = p_component AND e.place < p_place
+              AND e.name = 'cancelacion:' || v_target.order_id
+        ) OR EXISTS (  -- a cancellation known to come before it, by the minutes of both
+            SELECT 1 FROM trading.sim_orders o
+            WHERE o.paper_account_id = v_event.paper_account_id
+              AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', 'polvo')
+              AND NOT trading.compete(o.acts_at, v_event.economic_at, v_delta)
+        ) THEN
+            v_outcome := 'sin_efecto';
+        END IF;
+    END IF;
+    IF v_event.outcome <> v_outcome THEN
+        RAISE EXCEPTION 'efecto: % with % open leaves %, and not %', v_event.name, v_open,
+            v_outcome, v_event.outcome;
+    END IF;
+    RETURN true;
+END
+$$;
+
 -- What the broker receives of a component: what it would of each of its events, in the order of
 -- the branch, and nothing of those without effect. Nobody executes it.
 CREATE FUNCTION trading.component_view(p_component uuid) RETURNS jsonb
@@ -4086,7 +4251,8 @@ $$;
 -- branch in their order, all of them known when the last of its events is, in one statement.
 -- What it is made of goes first, so that the commit refuses it if any of it is missing. The
 -- branch may put a lot before every T_k that competes with it (F5E5A-14), and never before one
--- whose order is known; a T_k has no effect only if the branch closed the position before it.
+-- whose order is known. Each event is what it says, and none is left out by what it leaves nor
+-- by its name (F5E5A-15).
 CREATE FUNCTION trading.settle_component(p_paper_account int8, p_request jsonb) RETURNS jsonb
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -4105,10 +4271,12 @@ DECLARE
     v_instants timestamptz[];
     v_chains text[];
     v_any bool;
+    v_known timestamptz;
+    v_symbol text;
+    v_through timestamptz;
+    v_left timestamptz[];
     v_event record;
     v_ids text[] := '{}';
-    v_symbol text;
-    v_last trading.position_states%ROWTYPE;
     v_done bool;
 BEGIN
     v_at := trading.assert_lock(p_paper_account, ARRAY['broker']);
@@ -4170,8 +4338,9 @@ BEGIN
             WHEN e.outcome IN ('funding', 'funding_sin_efecto') THEN 'funding'
             ELSE e.order_id::text
         END ORDER BY e.place),
-        bool_or(e.outcome IN ('lote', 'funding'))
-    INTO v_instants, v_chains, v_any
+        bool_or(e.outcome IN ('lote', 'funding')),
+        max(e.released_at) + (p_request ->> 'confirmation_us')::int8 * interval '1 microsecond'
+    INTO v_instants, v_chains, v_any, v_known
     FROM trading.component_events e
     WHERE e.component_id = v_id;
     IF trading.is_branch(v_instants, v_chains, v_delta) IS NOT TRUE THEN
@@ -4181,14 +4350,50 @@ BEGIN
     IF v_any IS NOT TRUE THEN
         RAISE EXCEPTION 'componente: % books nothing', v_name;
     END IF;
+    -- a T_k due when the component is known is one of its events, unless it is known to come after
+    -- every execution of it: its funding is of other contracts before and after each. Every lot is
+    -- one, the liquidation too (F5E5A-16), and so are an attempt and a crossing with nothing left
+    -- to sell; a mark that liquidates nothing and a cancellation are not. Only a T_k whose rate is
+    -- 0 changes nothing
+    SELECT p.symbol INTO v_symbol
+    FROM trading.paper_positions p
+    WHERE p.paper_account_id = p_paper_account AND p.position_id = v_position
+      AND p.market = 'FUTURES';
+    IF FOUND THEN
+        SELECT s.funding_booked_through INTO v_through
+        FROM trading.position_states s
+        WHERE s.paper_account_id = p_paper_account AND s.position_id = v_position
+        ORDER BY s.seq DESC
+        LIMIT 1;
+        SELECT array_agg(d.due) INTO v_left
+        FROM unnest(trading.funding_instants(v_symbol, v_through, v_known)) AS d (due)
+        WHERE EXISTS (
+            SELECT 1 FROM trading.component_events e
+            WHERE e.component_id = v_id
+              AND (e.outcome = 'lote' OR e.name !~ '^(funding|mark|cancelacion):')
+              AND trading.compete(e.economic_at, d.due, v_delta)
+        ) AND NOT EXISTS (
+            SELECT 1 FROM trading.component_events e
+            WHERE e.component_id = v_id AND e.economic_at = d.due AND e.name LIKE 'funding:%'
+        ) AND NOT EXISTS (
+            SELECT 1 FROM market.funding_rates r
+            WHERE r.market = 'FUTURES' AND r.symbol = v_symbol AND r.kind = 'liquidado'
+              AND r.funding_time = d.due AND r.rate = 0
+        );
+        IF v_left IS NOT NULL THEN
+            RAISE EXCEPTION 'funding_pendiente: % of % compete with %, and are not in it', v_left,
+                v_position, v_name;
+        END IF;
+    END IF;
 
     FOR v_event IN
-        SELECT e.outcome, e.economic_at,
+        SELECT e.place, e.outcome, e.economic_at,
             p_request -> 'events' -> (e.place - 1) -> 'request' AS request
         FROM trading.component_events e
         WHERE e.component_id = v_id
         ORDER BY e.place
     LOOP
+        v_done := trading.check_component_event(v_id, v_event.place);
         IF v_event.outcome = 'lote' THEN
             v_ids := v_ids || trading.write_lot(
                 p_paper_account, v_at, v_id, v_event.request
@@ -4201,23 +4406,6 @@ BEGIN
             v_ids := v_ids || trading.write_funding(
                 p_paper_account, v_at, v_id, v_event.request
             );
-        ELSIF v_event.outcome = 'funding_sin_efecto' THEN
-            SELECT p.symbol INTO v_symbol
-            FROM trading.paper_positions p
-            WHERE p.paper_account_id = p_paper_account AND p.position_id = v_position;
-            SELECT * INTO v_last
-            FROM trading.position_states s
-            WHERE s.paper_account_id = p_paper_account AND s.position_id = v_position
-            ORDER BY s.seq DESC
-            LIMIT 1;
-            IF v_last.status <> 'cerrada' OR (v_event.economic_at = ANY (
-                trading.funding_instants(
-                    v_symbol, v_last.funding_booked_through, v_event.economic_at
-                )
-            )) IS NOT TRUE THEN
-                RAISE EXCEPTION 'sin_efecto: the funding % of %, which is %',
-                    v_event.economic_at, v_position, v_last.status;
-            END IF;
         END IF;
     END LOOP;
     v_done := trading.add_to_result(p_paper_account, v_position, v_ids, p_request -> 'evidence');
@@ -4757,6 +4945,7 @@ REVOKE ALL ON FUNCTION trading.settle_lot(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.funding_view(int8, text, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.write_funding(int8, timestamptz, uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.book_funding(int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.check_component_event(uuid, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.component_view(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.settle_component(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.release_life(int8, uuid) FROM PUBLIC;
@@ -4787,10 +4976,11 @@ GRANT SELECT, INSERT ON TABLE
     trading.bridge_effects, trading.fee_observations, trading.fee_observation_pairs
     TO kbot_fn_owner;
 -- the metadata, the batches and the cuts of the feed and the rates that a consumption or a lot
--- reads, and the instrument of a signal
+-- reads; the trades and the candles that cross a target in a component; and the instrument of a
+-- signal
 GRANT SELECT ON TABLE
     market.instruments, market.feed_batches, market.feed_disconnections, market.funding_rates,
-    trading.signals
+    market.feed_trades, market.candles, trading.signals
     TO kbot_fn_owner;
 GRANT UPDATE (event_id) ON TABLE ops.events TO kbot_fn_owner;
 
@@ -5008,6 +5198,9 @@ ALTER FUNCTION trading.write_funding(int8, timestamptz, uuid, jsonb) OWNER TO kb
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.book_funding(int8, jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.check_component_event(uuid, int4) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.component_view(uuid) OWNER TO kbot_fn_owner;

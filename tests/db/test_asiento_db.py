@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import itertools
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -37,7 +37,7 @@ from kbot.ledger.events import (
     VentaPolvo,
     VentaSpot,
 )
-from tests.db.test_alimento import after, batch_after, just_before, proof, second, write
+from tests.db.test_alimento import after, batch_after, just_before, ns_of, proof, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_intenciones_db import (
     Connect,
@@ -88,6 +88,11 @@ def future_symbol() -> str:
     return f"T{uuid.uuid4().hex[:10].upper()}USDTM"
 
 
+def stamp(t: datetime) -> str:
+    """An instant as the simulator names its events by it, to the microsecond."""
+    return f"{t.astimezone(UTC):%Y%m%dT%H%M%S%fZ}"
+
+
 class Desk(Layer):
     """The broker of an account: it books what the simulator decided."""
 
@@ -125,18 +130,66 @@ class Desk(Layer):
         write(self.conn, b)
         return t, sequence
 
+    def observed(
+        self,
+        symbol: str,
+        trades: Iterable[tuple[int, datetime]] = (),
+        marks: Iterable[datetime] = (),
+        value: str = "100.4",
+        market: str | None = None,
+    ) -> datetime:
+        """Trades, by their sequence, and marks of some instants, received together and recorded:
+        their reception."""
+        b = batch_after(self.conn, self.now())
+        t = just_before(b)
+        after(t)
+        market = market or ("SPOT" if "-" in symbol else "FUTURES")
+        b.trades = [(t, market, symbol, ns_of(at), str(n), "110", "1", "buy") for n, at in trades]
+        b.marks = [(t, symbol, ns_of(at)[:-6], value) for at in marks]  # in milliseconds
+        write(self.conn, b)
+        return t
+
+    def candle(self, symbol: str, start: datetime, series: str = "last") -> datetime:
+        """The candle of a minute, with the state of its flow: when it was recorded."""
+        market = "SPOT" if "-" in symbol else "FUTURES"
+        channel = "trade" if series == "last" else "mark-price"
+        flow = "4", "400", "4", "400", None, "cerrada_cruzada", "vela_cruzada_consistente"
+        built = None, None, None, None, 60, "cerrada_propia", "construida_flujo"
+        with self.conn.transaction():
+            self.conn.execute(
+                "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+                " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+                " VALUES (%s, %s, %s, %s, 'S1', 60, 0, 0, 0)",
+                (market, symbol, channel, start),
+            )
+            at: datetime = call(
+                self.conn,
+                "INSERT INTO market.candles (series, market, symbol, open_time, flow_channel,"
+                " volume, turnover, ws_volume, ws_turnover, samples, state, evidence, flow_state,"
+                " open, high, low, close) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+                " 'S1', 100, 111, 99, 100.5) RETURNING recorded_at",
+                series,
+                market,
+                symbol,
+                start,
+                channel,
+                *(flow if series == "last" else built),
+            )
+        return at
+
     def announce(
         self,
         symbol: str,
         following: datetime,
         observed: datetime | None = None,
         step: timedelta = timedelta(hours=8),
+        rate: str = "0.0001",
     ) -> None:
         """What KuCoin says of the next funding of a contract, and of the time between two."""
         self.conn.execute(
             "INSERT INTO market.funding_rates (market, symbol, kind, funding_time, observed_at,"
-            " rate, granularity_ms) VALUES ('FUTURES', %s, 'previsto', %s, %s, 0.0001, %s)",
-            (symbol, following, observed or self.now(), step // timedelta(milliseconds=1)),
+            " rate, granularity_ms) VALUES ('FUTURES', %s, 'previsto', %s, %s, %s, %s)",
+            (symbol, following, observed or self.now(), rate, step // timedelta(milliseconds=1)),
         )
 
     # what it sends
@@ -414,6 +467,12 @@ class Desk(Layer):
             "latency_us": self.latency,
         } | said
 
+    def cancelled(self, position: str, order: str) -> Step:
+        """The cancellation of the target, by an order of exit, when this one acts."""
+        target, _ = self.order(f"objetivo:{position}", "objetivo")
+        acts = call(self.conn, "SELECT acts_at FROM trading.sim_orders WHERE order_id = %s", order)
+        return f"cancelacion:{target}", "sin_efecto", (acts, acts)
+
     def ends(self, position: str) -> list[tuple[Any, ...]]:
         """The ends of the reservations of close of a position, in the order of their birth."""
         return self.conn.execute(
@@ -439,10 +498,17 @@ def desk(admin: psycopg.Connection) -> Desk:
 
 
 def rows(desk: Desk) -> list[int]:
+    """How much the account has in each table, and of evidence of its results."""
+    evidence = call(
+        desk.conn,
+        "SELECT count(*) FROM trading.sim_evidence e JOIN trading.sim_results r USING (result_id)"
+        " WHERE r.paper_account_id = %s",
+        desk.paper,
+    )
     return [
         call(desk.conn, f"SELECT count(*) FROM {t} WHERE paper_account_id = %s", desk.paper)
         for t in WRITTEN
-    ]
+    ] + [evidence]
 
 
 def untouched(desk: Desk, rule: str, what: str, run: Callable[[], Any], why: str) -> None:
@@ -457,8 +523,8 @@ def changed(data: dict[str, Any], path: str, value: Any) -> dict[str, Any]:
     *way, last = path.split(".")
     at: Any = out
     for name in way:
-        at = at[int(name) if name.isdigit() else name]
-    at[last] = value
+        at = at[int(name) if isinstance(at, list) else name]
+    at[int(last) if isinstance(at, list) else last] = value
     return out
 
 
@@ -911,19 +977,25 @@ def test_a_liquidation_is_born_with_its_lot(desk: Desk) -> None:
 
     t = desk.now()
     built = desk.lot(
-        order, "mark:1", "liquidacion", t, events, position,
+        order, f"mark:{stamp(t)}", "liquidacion", t, events, position,
         order={"class": "liquidacion", "position_id": position, "asset": None},
     )  # fmt: skip
     deny(desk, changed(built[0], "order.class", "salida"), "an order nobody sent", "no order")
+    # its trigger is the mark of its instant, and no other
+    for trigger in ("mark:1", f"mark:{stamp(t + C)}", f"op:{stamp(t)}"):
+        other = changed(built[0], "trigger", trigger)
+        deny(desk, other, f"a liquidation by {trigger}", "disparador")
     desk.settle(built)
     check("R7", desk.last(position)[1:] == ("cerrada", 0), f"{desk.last(position)}")
     check("R7", desk.balance(f"futures_margin:{position}") == 0, "margin is left")
     check("R7", desk.ends(position) == [(3, "liberada", 0)], f"{desk.ends(position)}")
 
 
-def dust_of(desk: Desk, symbol: str) -> tuple[str, Callable[[Events], tuple[dict[str, Any], Book]]]:
+def dust_of(
+    desk: Desk, symbol: str, funds: str = "400"
+) -> tuple[str, Callable[[Events], tuple[dict[str, Any], Book]]]:
     """A Spot position that cannot be sold, with its order of dust: its lot, by its events."""
-    spot_metadata(desk, symbol, "0.01", "0.01", "400")
+    spot_metadata(desk, symbol, "0.01", "0.01", funds)
     position = desk.position(symbol)
     intent = desk.close(position, "3", "polvo")
     desk.register(intent)
@@ -932,7 +1004,7 @@ def dust_of(desk: Desk, symbol: str) -> tuple[str, Callable[[Events], tuple[dict
         intent,
         result="rechazada",
         record={"reason": "nada_que_cerrar"},
-        snapshot=seen(symbol, "400", "100.4"),
+        snapshot=seen(symbol, funds, "100.4"),
     )
     desk.consume(intent)
     order, acts = desk.order(intent["intent_id"], "polvo")
@@ -1038,15 +1110,7 @@ class Settled:
 
     def write_mark(self, *others: datetime) -> datetime:
         """Its mark, and in the same batch those of other instants."""
-        b = batch_after(self.desk.conn, self.desk.now())
-        t = just_before(b)
-        after(t)
-        b.marks = [
-            (t, self.symbol, str(int(at.timestamp() * 1000)), self.mark)
-            for at in (self.at, *others)
-        ]
-        write(self.desk.conn, b)
-        return t
+        return self.desk.observed(self.symbol, marks=(self.at, *others), value=self.mark)
 
     def request(
         self,
@@ -1637,13 +1701,12 @@ def settled_life(desk: Desk) -> None:
     )  # fmt: skip
     desk.send(BRIDGE, bridge, kind="riesgo")
     order, book = desk.closing(position, "1"), desk.quote(symbol)
-    latest = book[0] + 100 * C
     component, desk.libro.book = desk.component(
         position,
-        latest,
-        ("salida", "lote", lambda known: desk.exit(
+        book[0],
+        desk.cancelled(position, order),
+        (f"{order}:1", "lote", lambda known: desk.exit(
             order, position, 1, symbol, book=book, latest=known)),
-        ("cancelacion", "sin_efecto", (book[0], latest)),
     )  # fmt: skip
     desk.send(COMPONENT, component)
     stop = desk.send(CROSSING, desk.crossing(position))

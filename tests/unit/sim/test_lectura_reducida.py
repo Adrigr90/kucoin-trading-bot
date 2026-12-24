@@ -13,7 +13,7 @@ from kbot.sim.alternativas import mundos
 from kbot.sim.motor import simular
 from kbot.sim.resultado import Series
 from tests.unit.sim.azar import MIN, T0, TRABAJO, Q, S, casos, con_salida, con_todo, estados_de
-from tests.unit.sim.lectura import PIEZAS, reducir
+from tests.unit.sim.lectura import DUDOSOS, PIEZAS, reducir
 
 
 def _igual(a, b, what):
@@ -68,6 +68,25 @@ def test_the_replay_and_its_worlds_are_the_same_with_the_reduced_reading(parte):
             )
             seen["mundos"] += len(whole.mundos) > 1
     assert seen["fuera"] > 20 and (seen["mundos"] or not parte), f"S42 | {seen}"
+
+
+def test_what_a_world_supposes_in_a_doubtful_minute_has_its_witness():
+    """The minute from 60 to 120 s is doubtful, and its candle came late. The world where it
+    crossed knows it by the first operation after the minute, that crosses nothing itself."""
+    rng = random.Random(53001)
+    p, plan, m, tiempos, doubts = _mundo(rng, 1)
+    hasta = T0 + round(rng.uniform(150, 340), 2) * S
+    plan = con_salida(plan, hasta - 30 * S)
+    known = {t: s for t, s in doubts.items() if t + 2 * MIN <= hasta}
+    assert list(known) == [T0 + MIN], "S42 | the case is the one described"
+
+    def worlds(m):
+        return mundos(p, plan, m, tiempos, Q, hasta, 24, Series(known, {}), b_trabajo=TRABAJO)
+
+    whole = worlds(m)
+    _igual(whole, worlds(reducir(m, p, plan, tiempos, hasta, known)), "a doubtful minute")
+    less = worlds(reducir(m, p, plan, tiempos, hasta, known, sin=DUDOSOS))
+    assert repr(less) != repr(whole), f"S42 | nothing notices that it lacks: {DUDOSOS}"
 
 
 @pytest.mark.parametrize("parte", range(3))

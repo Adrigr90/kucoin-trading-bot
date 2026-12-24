@@ -20,6 +20,7 @@ from kbot.sim.tiempos import Tiempos
 from tests.unit.sim.azar import MIN, Q
 
 PIEZAS = ("testigos", "ultima", "marks", "invalidos", "pruebas", "libro_anterior")
+DUDOSOS = "dudosos"  # one more piece: only the joint worlds notice it
 
 
 def _orden(o: Operacion) -> tuple[datetime, int]:
@@ -37,11 +38,11 @@ def reducir(
 ) -> Mercado:
     """The reading at ``hasta``, with the doubtful minutes ``dudas``. ``sin``: the piece of
     ``PIEZAS`` left out on purpose: each has to be noticed."""
-    m = m.conocido(hasta)
+    m, dudas = m.conocido(hasta), tuple(dudas)
     t_x0 = plan.t_d + tiempos.lam
     t_con0 = t_x0 + tiempos.c
     entrada = simular(p, plan, m, tiempos, Q, max(t_con0, t_x0), 24)
-    ops = _operaciones(m, plan, p.direccion, t_con0, tiempos, hasta, sin)
+    ops = _operaciones(m, plan, p.direccion, t_con0, tiempos, hasta, dudas, sin)
     niveles = tuple((n.desde, n.nivel) for n in plan.stops if n.desde <= hasta)
     primero = disparo_stop(ops, t_con0, p.direccion, plan.stop, niveles, plan.frescura)
     vela = disparo_stop_velas(m.velas, t_con0, p.direccion, plan.stop, niveles)
@@ -58,10 +59,11 @@ def reducir(
     )
 
 
-def _operaciones(m, plan, d, t_con0: datetime, tiempos, hasta, sin: str) -> list[Operacion]:
+def _operaciones(m, plan, d, t_con0: datetime, tiempos, hasta, dudas, sin: str) -> list[Operacion]:
     """Those that cross a level of an order; for each, and for each candle that crosses the
-    target, its witness: the first released of those not before it; and the last one received at
-    each look of the stop."""
+    target, its witness: the first released of those not before it; those of each doubtful minute
+    and the first released after it, the witness of what a world supposes there; and the last one
+    received at each look of the stop."""
     levels = [plan.stop, *(n.nivel for n in plan.stops if n.desde <= hasta)]
 
     def objetivo(price) -> bool:
@@ -81,6 +83,10 @@ def _operaciones(m, plan, d, t_con0: datetime, tiempos, hasta, sin: str) -> list
         for v in m.velas:
             if objetivo(v.alto if d == 1 else v.bajo):
                 keep |= testigo([x for x in ops if x.tau >= v.minuto + MIN])
+    if sin != DUDOSOS:
+        for t in dudas:
+            keep |= {x for x in ops if t <= x.tau < t + MIN}
+            keep |= testigo([x for x in ops if x.tau >= t + MIN])
     if sin != "ultima":
         propias = fuentes(m, hasta, tiempos.L)[0]
         for t in (t_con0, *(n.desde for n in plan.stops if n.desde <= hasta)):
@@ -145,4 +151,4 @@ def _libros(m, t_x0: datetime, desde: datetime, sin: str) -> tuple[tuple, tuple]
     return tuple(b for b in books if b.libro.book_id in ids), tuple(sorted(held))
 
 
-__all__ = ["PIEZAS", "reducir"]
+__all__ = ["DUDOSOS", "PIEZAS", "reducir"]

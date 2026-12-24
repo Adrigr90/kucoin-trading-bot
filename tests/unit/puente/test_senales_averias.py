@@ -12,10 +12,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from itertools import pairwise
+from unittest import mock
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from kbot.puente import senales as modulo
 from kbot.puente.calendario import Calendario
 from kbot.puente.recorrido import recorrer
 from kbot.puente.senales import (
@@ -53,6 +55,7 @@ class Mundo:
     referencia: Referencia | None
     liberacion: timedelta  # after X, when a position is closed
     aviso: timedelta  # after the liberation, when the bridge knows it
+    vigencia: timedelta  # how long a signal is looked at
 
 
 @st.composite
@@ -94,6 +97,7 @@ def mundos(draw) -> Mundo:
         Referencia(D(price), at(5), at(5, 1)) if price is not None else None,
         SEC * draw(st.integers(0, 120)),
         SEC * draw(st.integers(0, 60)),
+        draw(st.sampled_from([modulo.VIGENCIA, SEC * 90, SEC * 200])),
     )
 
 
@@ -108,7 +112,7 @@ def _lectura(w: Mundo, e: datetime, rho: datetime, abiertas: dict, reverse: bool
         for clave, x in abiertas.items()
         if x + w.liberacion + w.aviso <= rho
     }
-    signals = seen(w.senales)
+    signals = tuple(s for s in seen(w.senales) if s.senal.at >= corte - w.vigencia)
     lado = Lado(velas(seen(w.filas), seen(w.estados), corte), w.referencia, known)
     return Lectura(e, rho, tuple(reversed(signals)) if reverse else signals, {INST: lado})
 
@@ -117,7 +121,8 @@ def play(w: Mundo, reverse: bool = False):
     estado, out, abiertas = EstadoPuente(), [], {}
     for e, rho in w.evaluaciones:
         lectura = _lectura(w, e, rho, abiertas, reverse)
-        result = evaluar(estado, lectura, FICHAS, CAL)
+        with mock.patch.object(modulo, "VIGENCIA", w.vigencia):
+            result = evaluar(estado, lectura, FICHAS, CAL)
         for entrada in result.entradas:
             abiertas[entrada.clave] = entrada_x(result, entrada.intent.signal_id)
         out.append((lectura, result))
@@ -145,6 +150,10 @@ def test_the_signal_side_keeps_its_rules_under_faults(w: Mundo) -> None:
             assert r.signal_id not in seen, f"P2 | {r.signal_id} ends twice"
             seen[r.signal_id] = r
             leida = next(s for s, _ in w.senales if s.signal_id == r.signal_id)
+            if r.estado == "sin_resolver":
+                assert leida.senal.at < CAL.corte(e) - w.vigencia, "P2 | only after its window"
+                assert r.d is None and r.decision is None, "P2 | and without a decision"
+                continue
             full = recorrer(
                 FICHAS[(leida.version.family, "h", "c")],
                 leida.senal,
@@ -160,6 +169,11 @@ def test_the_signal_side_keeps_its_rules_under_faults(w: Mundo) -> None:
                 assert CAL.juicio(r.d) < e and CAL.juicio(r.d) in valid, "P1 | tarde"
             elif r.estado == "no_evaluada":
                 assert CAL.juicio(r.d) < e and CAL.juicio(r.d) not in valid, "P1 | no_evaluada"
+        if result.registro.valida:
+            waiting = [s.senal.at for s in result.estado.pendientes.values()]
+            assert all(at >= CAL.corte(e) - w.vigencia for at in waiting), (
+                "P2 | nobody waits after its window"
+            )
         for entrada in result.entradas:
             (r,) = [x for x in result.resultados if x.signal_id == entrada.intent.signal_id]
             assert r.estado == "decidida", "P1 | only a decision judged in time gives an intent"

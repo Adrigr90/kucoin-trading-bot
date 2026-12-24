@@ -17,6 +17,7 @@ import pytest
 
 from kbot.puente.calendario import Calendario
 from kbot.puente.senales import (
+    VIGENCIA,
     EstadoPuente,
     Lado,
     Lectura,
@@ -24,6 +25,7 @@ from kbot.puente.senales import (
     PuenteError,
     Referencia,
     SenalLeida,
+    Terminal,
     Version,
     evaluar,
 )
@@ -168,6 +170,47 @@ def test_a_signal_ends_once_and_an_evaluation_never_goes_back() -> None:
     assert again.resultados == () and again.entradas == (), "P2 | read again: nothing new"
     with pytest.raises(PuenteError):
         evaluate([leida()], e=at(7, 30), state=out.estado)
+
+
+def test_a_signal_that_nobody_can_resolve_ends_with_its_window() -> None:
+    """Its D_s is 12:05:20 and the minute 12:06 never has its state."""
+    end = VIGENCIA // (at(1) - at(0))
+    e = at(5 + end, 30)  # its cut is 5 s before the end of the window
+    waits = evaluate([leida()], e=e, side=lado(estados(6), e=e))
+    assert waits.resultados == () and "s1" in waits.estado.pendientes, "P2 | it still waits"
+    e = at(5 + end, 45)
+    over = evaluate([], e=e, side=lado(estados(6), e=e), state=waits.estado)
+    assert [(r.estado, r.d, r.decision, r.evaluacion) for r in over.resultados] == [
+        ("sin_resolver", None, None, e)
+    ], "P2 | its window is over: it ends"
+    assert over.entradas == () and over.estado.pendientes == {}, "P1 | and nothing goes on"
+    known = evaluate([], e=e, side=lado(e=e), state=waits.estado)
+    assert states_of(known) == {"s1": "no_evaluada"}, "P2 | what is known then still counts"
+
+
+def test_a_signal_before_the_window_is_not_read() -> None:
+    e = at(5 + VIGENCIA // (at(1) - at(0)), 45)
+    with pytest.raises(PuenteError, match="is not read"):
+        evaluate([leida()], e=e, side=lado(e=e))
+        raise AssertionError("P2 | a signal whose window was over before it was read")
+
+
+def test_the_state_keeps_what_a_later_evaluation_can_ask_for() -> None:
+    cut, edge = at(7, 15), at(7, 15) - VIGENCIA
+    held = EstadoPuente(
+        terminales={"old": Terminal("tarde", edge - (at(1) - at(0))), "s0": Terminal("x", edge)},
+        validas=frozenset({edge - (at(1) - at(0)), edge, at(7)}),
+        ocupaciones={INST: (Ocupacion("entrada:a", at(2), cut), Ocupacion("entrada:b", at(3)))},
+    )
+    after = evaluate([leida()], state=held, side=lado(liberaciones={"entrada:b": at(7, 16)}))
+    assert after.estado.terminales == {
+        "s0": Terminal("x", edge),
+        "s1": Terminal("ocupado", at(5, 20)),
+    }, "P2 | the results of the window"
+    assert after.estado.validas == {edge, at(7), at(7, 30)}, "P1 | and its valid evaluations"
+    assert after.estado.ocupaciones == {INST: (Ocupacion("entrada:b", at(3), at(7, 16)),)}, (
+        "P4 | the occupation of an X after this cut"
+    )
 
 
 def test_the_record_has_what_it_read_and_its_eligible_sets() -> None:

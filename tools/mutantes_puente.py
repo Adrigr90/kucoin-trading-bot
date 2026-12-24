@@ -103,6 +103,61 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        "1 la evaluación válida que se olvida antes de tiempo",
+        "P1",
+        (
+            Edit(
+                SENALES,
+                "frozenset(v for v in estado.validas if v >= limite) | {e}",
+                "frozenset({e})",
+            ),
+        ),
+    ),
+    Mutant(
+        "2 la señal sin resolver que espera siempre",
+        "P2",
+        (
+            Edit(
+                SENALES,
+                "            if leida.senal.at < limite:  # its time is over",
+                "            if False:  # its time is over",
+            ),
+        ),
+    ),
+    Mutant(
+        "2 la señal que termina sin mirar lo que ya se sabe",
+        "P2",
+        (
+            Edit(
+                SENALES,
+                "        if walk.decision is None:\n",
+                "        if walk.decision is None or leida.senal.at < limite:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "2 la señal de antes de la ventana que se lee",
+        "P2",
+        (
+            Edit(
+                SENALES,
+                "        if leida.senal.at < limite:\n            raise",
+                "        if False:\n            raise",
+            ),
+        ),
+    ),
+    Mutant(
+        "2 el resultado que se olvida antes de tiempo",
+        "P2",
+        (
+            Edit(
+                SENALES,
+                "{s: t for s, t in terminales.items() if t.d_s >= limite}",
+                "{s: t for s, t in terminales.items() if t.d_s >= e}",
+            ),
+        ),
+    ),
+    Mutant(
         "3 el registro con las señales en el orden en que llegan",
         "P3",
         (
@@ -121,6 +176,17 @@ MUTANTS = (
                 SENALES,
                 "o.desde <= x and (o.hasta is None or o.hasta > x)",
                 "o.desde <= x and (o.hasta is not None and o.hasta > x)",
+            ),
+        ),
+    ),
+    Mutant(
+        "4 la ocupación que se olvida antes de una X que la necesita",
+        "P4",
+        (
+            Edit(
+                SENALES,
+                "if o.hasta is None or o.hasta > corte)",
+                "if o.hasta is None or o.hasta > e)",
             ),
         ),
     ),

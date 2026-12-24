@@ -134,6 +134,14 @@ def test_a_late_liquidation_corrects_the_settled_exit_to_the_worst() -> None:
     assert three.revision is None and three.eventos == (), "S22 | once, never again"
 
 
+def test_a_mark_before_the_exit_counts_with_a_worse_one_after_it_in_its_minute() -> None:
+    """Both liquidate, and only the first one can come before the exit."""
+    marks = [ValorMark(at(15), D("199.8"), at(35)), ValorMark(at(50), D("210"), at(52))]
+    p, m = position(direction=-1), short_market(marks)
+    two = step(first(p, SHORT, m, 30), p, SHORT, m, 55)
+    assert two.retenido == D("-100"), "S36 | the most adverse mark of a minute is not the only one"
+
+
 def test_a_late_better_line_never_improves_what_is_retained() -> None:
     target = late(op(2, 15, "111"), 160)  # the target crossed at 15, released at 160
     books = [received("C1", 0), received("C2", 141, bid="94.5"), received("C3", 145)]
@@ -196,7 +204,10 @@ def test_a_component_booked_without_a_bound_opens_its_revision_when_it_does_some
     funding = [TasaFunding(at(60), D("0.001"), at(130)), TasaFunding(at(120), D("0"), at(250))]
     m = market([op(1, 60, "111")], [received("C1", 0)], marks=marks, funding=funding)
     c = replace(caso(position(), plan()), tiempos=replace(TIEMPOS, delta=timedelta(seconds=20)))
-    one = iniciar(c, m, at(72))
+    try:
+        one = iniciar(c, m, at(72))
+    except TypeError as error:
+        raise AssertionError(f"S36 | a branch without a result has no bound: {error}") from error
     assert booked(one) == ["entrada", "objetivo:op:1+funding:20261211T120100000000Z"], (
         "S38 | the target first: the only branch that the missing rate lets book"
     )

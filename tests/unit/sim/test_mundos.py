@@ -12,7 +12,6 @@ import pytest
 
 from kbot.sim import alternativas
 from kbot.sim.alternativas import Mundos, mundos, peor_rama
-from kbot.sim.clasificador import Criterio
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Libro, Nivel
 from kbot.sim.marca import CanalSucesos
@@ -28,9 +27,9 @@ from kbot.sim.motor import (
 )
 from kbot.sim.orden import compite_hasta
 from kbot.sim.ordenes import Operacion
-from kbot.sim.resultado import Evaluacion, Series, evaluar, rango, ventanas
+from kbot.sim.resultado import Evaluacion, Series, evaluar, f3, libros_de, rango, ventanas
 from kbot.sim.tiempos import Tiempos
-from kbot.sim.ventanas import MinutoLast, MinutoMark, SinClasificar, Uso
+from kbot.sim.ventanas import Criterio, MinutoLast, MinutoMark, SinClasificar, Uso
 from kbot.sim.vivo import Paso, Vivo, avanzar, clasificar, iniciar, retomar
 from tests.unit.sim.test_alternativas import PROBABLE, STOP_OPS, _tagged, discrepant
 from tests.unit.sim.test_motor import (
@@ -687,7 +686,9 @@ def test_the_minutes_of_a_branch_that_goes_on_by_itself_count() -> None:
         return _tagged("S45", lambda: mundos(short, pl, m, TIEMPOS, Q, at(300), 24, s))
 
     sure = of_short(series())
-    (r,) = sure.peor.linea.resoluciones
+    found = sure.peor.linea.resoluciones
+    assert len(found) == 1, "S36 | the mark can come after the T_k that lets it liquidate"
+    r = found[0]
     assert sure.acotados and r.acotada and r.ramas is not None and len(r.ramas) == 2, (
         f"S45 | liquidated, or out at 270: {sure.falta}"
     )
@@ -745,6 +746,10 @@ def test_the_book_of_a_line_that_is_not_followed_is_judged_too() -> None:
     assert _states(bad) == (Criterio.PARCIAL, Criterio.FALLA, None), f"S45 | not valid: {bad}"
     good = judged(found, series(), {**VALID, "C2": "valida"}, LEVEL)
     assert _states(good) == (Criterio.PARCIAL, Criterio.CUMPLE, (D(4), D(-8))), f"S45 | {good}"
+    # Its line says it by itself, without the worlds.
+    line = found.peor.linea
+    assert libros_de(line) == {"C1", "C2", "C3"}, f"S45 | of the line: {sorted(libros_de(line))}"
+    assert f3(line, {**VALID, "C2": "invalida"}) is Criterio.FALLA, "S45 | of the line, not valid"
 
 
 def test_in_live_mode_and_after_a_restart_too() -> None:
@@ -821,6 +826,12 @@ def test_the_books_of_every_version_are_judged_too() -> None:
     found = worlds(market(STOP_OPS, books), series({minute(0): discrepant(minimos=("95", "94"))}))
     assert found.rango == (D(-2), D(-20)), f"S45 | at 99 or at 90: {found.rango}"
     assert found.soporte == {"C1", "C0", "B9", "C2"}, f"S45 | each version has its book: {found}"
+    states: dict[str, str | None] = dict.fromkeys(found.soporte, "valida")
+    s = series({minute(0): discrepant(minimos=("95", "94"))})
+    for book in sorted(found.soporte - {*found.peor.linea.soporte}):
+        waits("S45", lambda book=book: judged(found, s, {**states, book: None}))
+        bad = judged(found, s, {**states, book: "invalida"})
+        assert bad.criterios.f3 is Criterio.FALLA, f"S45 | {book}, of another version: {bad}"
 
 
 def test_the_books_of_a_correction_stay_when_the_evidence_leaves_it_out() -> None:

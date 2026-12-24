@@ -9,7 +9,10 @@ consumed and not ended, and a close with something pending, do not expire: they 
 the lifetime of the set, so that the F4 counts them in every snapshot until they end.
 
 **The exposure of a close reservation** is what is pending at its stop in force. The F4 reads
-``close_reserved`` of the position for a close, never this value; its form asks for one."""
+``close_reserved`` of the position for a close, never this value; its form asks for one.
+
+**Its arithmetic is exact** (F5E5B-01): it runs in the accounting context, whatever the one of the
+caller, and what does not fit in it raises instead of being rounded."""
 
 from __future__ import annotations
 
@@ -22,7 +25,7 @@ from typing import Any, Final, Literal
 
 import psycopg
 
-from kbot.risk.quantize import Trace, up18
+from kbot.risk.quantize import Trace, exact, up18
 from kbot.risk.snapshot import (
     Account,
     Dust,
@@ -126,6 +129,7 @@ class Vidas:
         found |= {("FUTURES", p.symbol) for p in self.futures}
         return found | {(_market(r.symbol), r.symbol) for r in self.entradas}
 
+    @exact
     def reservas(
         self, at: datetime, ttl: timedelta, multiplicador: Mapping[str, Decimal], trace: Trace
     ) -> tuple[Reservation, ...]:
@@ -134,7 +138,7 @@ class Vidas:
         closes = []
         for close in self.cierres:
             size = Decimal(1) if _market(close.symbol) == "SPOT" else multiplicador[close.symbol]
-            exact = close.pendiente * stops[close.position_id] * size
+            value = close.pendiente * stops[close.position_id] * size
             closes.append(
                 Reservation(
                     reservation_id=close.reservation_id,
@@ -143,7 +147,7 @@ class Vidas:
                     strategy_version=close.strategy_version,
                     symbol=close.symbol,
                     direction=close.direction,
-                    exposure=up18(exact, reason="exposicion_cierre", trace=trace),
+                    exposure=up18(value, reason="exposicion_cierre", trace=trace),
                     planned_risk=Decimal(0),
                     cash_reserved=Decimal(0),
                     expires_at=at + ttl,
@@ -162,6 +166,7 @@ def _needed(value: Any, what: str) -> Any:
     return value
 
 
+@exact
 def leer(conn: psycopg.Connection, cuenta: int, at: datetime, ttl: timedelta) -> Vidas:
     """The lives of the account, in the transaction that has it taken (``kbot.capa.cuenta``)."""
     balances: dict[tuple[str, str | None], Decimal] = {}

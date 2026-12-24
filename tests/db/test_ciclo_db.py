@@ -8,6 +8,7 @@ import itertools
 import json
 import uuid
 from datetime import datetime, timedelta
+from decimal import ROUND_UP
 from decimal import Decimal as D
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ from tests.db.test_ledger import book as new_book
 from tests.db.test_mercado_db import Feed, millis
 from tests.db.test_resultados import accepted, call, check
 from tests.db.test_riesgo_db import act, locked, one
+from tests.unit.capa.contextos import contexto
 from tests.unit.capa.test_captura import CONTRACT, capture
 from tests.unit.capa.test_parametros import COMMIT, Carpeta, sha
 from tests.unit.ledger.escenarios import Libro
@@ -441,6 +443,32 @@ def test_a_life_from_a_new_account(mesa: Mesa) -> None:
     loose = {"run_id", "version"}
     same("R1", "what the F4 keeps", after_it.evaluacion.state.model_dump(exclude=loose),
          last.evaluacion.state.model_dump(exclude=loose))  # fmt: skip
+
+
+def test_the_decision_does_not_depend_on_the_context_of_the_caller(mesa: Mesa) -> None:
+    """A close with 1.111 contracts of another pending, decided with 3 digits: what is left."""
+    mesa.evaluated("R13")
+    entry = mesa.signal()
+    mesa.cover(entry)
+    mesa.decide(entry)
+    position, quantity = mesa.opens(entry)
+    check("R15", quantity > 1111, f"too small for this test: {quantity}")
+    part = mesa.asks(mesa.close(position, "1111"))
+    same("R15", "the first close", mesa.decide(part).resultado is not None, True)
+    mesa.consume(part)
+    rest = mesa.asks(mesa.close(position, str(quantity), "invalidacion"))
+    with contexto(3, ROUND_UP, False):
+        found = mesa.decide(rest)
+    decision = resolved(found)
+    same("R15", "the decision", (decision.result, decision.quantity),
+         ("aprobada", D(quantity - 1111)))  # fmt: skip
+    assert found.intencion is not None
+    held = found.intencion["close_reservation"]
+    same("R15", "what is authorized", held["pending"], str(quantity - 1111))
+    with contexto(3, ROUND_UP, True):
+        ((life,), reserved) = lives(mesa.evaluated())
+    same("R13", "what is reserved", (life.contracts, life.close_reserved), (quantity, quantity))
+    same("R13", "the closes", len(reserved), 2)
 
 
 def test_the_layer_refuses_before_the_f4(mesa: Mesa) -> None:

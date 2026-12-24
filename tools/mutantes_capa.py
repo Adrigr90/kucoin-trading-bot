@@ -690,6 +690,38 @@ UNIDAD = (
         "for pair, data in effects.items() if pair not in guardada.repetidos}",
         "for pair, data in effects.items()}",
     ),
+    M(
+        "V22",
+        "las vidas, con el contexto decimal del llamante",
+        "R13",
+        VIDAS,
+        "@exact\ndef leer(",
+        "def leer(",
+    ),
+    M(
+        "V23",
+        "las reservas, con el contexto decimal del llamante",
+        "R13",
+        VIDAS,
+        "    @exact\n    def reservas(",
+        "    def reservas(",
+    ),
+    M(
+        "F32",
+        "la foto, con el contexto decimal del llamante",
+        "R13",
+        FOTO,
+        "        with accounting():\n            return _leer(",
+        "        if conn is not None:\n            return _leer(",
+    ),
+    M(
+        "F33",
+        "un importe fuera del dominio contable no es una foto sin forma",
+        "R13",
+        FOTO,
+        "    except DecimalException as error:",
+        "    except KeyError as error:",
+    ),
 )
 CAPA = (
     M(
@@ -1162,8 +1194,8 @@ FOTO_DB = (
         "la exposición de un cierre, en contratos",
         "R13",
         VIDAS,
-        "exact = close.pendiente * stops[close.position_id] * size",
-        "exact = close.pendiente * stops[close.position_id]",
+        "value = close.pendiente * stops[close.position_id] * size",
+        "value = close.pendiente * stops[close.position_id]",
         "every_field",
     ),
     M(

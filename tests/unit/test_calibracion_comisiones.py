@@ -75,6 +75,9 @@ def _capture(tmp_path: Path, files: dict[str, bytes]) -> Path:
     return folder
 
 
+MEMBERS = {("FUTURES", "XBTUSDTM"), ("SPOT", "BTC-USDT")}
+
+
 def _full(tmp_path: Path) -> Path:
     return _capture(
         tmp_path,
@@ -106,13 +109,36 @@ def test_a_changed_file_is_not_the_capture(tmp_path: Path) -> None:
 
 
 def test_the_instruments_carry_their_fee_fields_and_reception_time(tmp_path: Path) -> None:
-    found = {(i.market, i.symbol): i for i in instruments(_full(tmp_path))}
+    found = {(i.market, i.symbol): i for i in instruments(_full(tmp_path), MEMBERS)}
+    assert set(found) == MEMBERS  # the rest of the answer takes no part
     xbt = found[("FUTURES", "XBTUSDTM")]
     assert (xbt.multiplier, xbt.taker_fee_rate) == (Decimal("0.001"), Decimal("0.0006"))
     assert xbt.first_open == datetime(2020, 3, 30, 8, tzinfo=UTC)
     assert xbt.recibido == RECEIVED
     btc = found[("SPOT", "BTC-USDT")]
     assert (btc.fee_category, btc.taker_fee_coefficient) == ("classA", Decimal("1.00"))
+
+
+def _contracts(tmp_path: Path, *contracts: dict[str, object]) -> Path:
+    body = json.dumps({"code": "200000", "data": list(contracts)}).encode()
+    return _capture(tmp_path, {"contratos_futures.json": body})
+
+
+XBT = {"symbol": "XBTUSDTM", "multiplier": 0.001, "takerFeeRate": 0.0006, "firstOpenDate": None}
+
+
+def test_an_inverse_contract_outside_the_universe_does_not_stop_the_tool(tmp_path: Path) -> None:
+    """As KuCoin answered on 22 Dec 2026: ETHUSDM, inverse, with multiplier -1 (F4E4-19)."""
+    inverse = {**XBT, "symbol": "ETHUSDM", "multiplier": -1.0, "isInverse": True}
+    found = instruments(_contracts(tmp_path, inverse, XBT), MEMBERS)
+    assert [(i.symbol, i.multiplier) for i in found] == [("XBTUSDTM", Decimal("0.001"))]
+
+
+@pytest.mark.parametrize("multiplier", [-1.0, 0, 0.0, "NaN"])
+def test_a_member_needs_a_positive_multiplier(tmp_path: Path, multiplier: object) -> None:
+    folder = _contracts(tmp_path, {**XBT, "multiplier": multiplier})
+    with pytest.raises(CapturaNoValida, match="XBTUSDTM multiplier: fuera de dominio"):
+        instruments(folder, MEMBERS)
 
 
 def test_the_capture_is_only_taken_after_c_and_in_a_new_folder(tmp_path: Path) -> None:

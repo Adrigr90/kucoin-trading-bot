@@ -404,6 +404,7 @@ RISK_OWNED = (
     "trading.funding_view(bigint,text,timestamp with time zone)",
     "trading.write_funding(bigint,timestamp with time zone,uuid,jsonb)",
     BOOK_FUNDING,
+    "trading.check_component_event(uuid,integer)",
     "trading.component_view(uuid)",
     SETTLE_COMPONENT,
     RELEASE_LIFE,
@@ -428,6 +429,8 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_batches"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_disconnections"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.funding_rates"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_trades"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.candles"),
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
     }
 )

@@ -1476,6 +1476,7 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.SETTLE_LOT,
             grant_policy.RECORD_CROSSING,
             grant_policy.BOOK_FUNDING,
+            grant_policy.SETTLE_COMPONENT,
             grant_policy.RELEASE_LIFE,
         },
         "kbot_owner": {

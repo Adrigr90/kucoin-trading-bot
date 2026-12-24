@@ -3,6 +3,7 @@ the population with independent evidence (02 §6.11.2, §6.11.4, F4E4-04)."""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -18,21 +19,26 @@ from kbot.market.last_candles import Ohlcv
 from tools.calibracion import desarrollo
 from tools.calibracion.estadisticos import Minuto, coverage_of_minutes
 from tools.calibracion.lector import VENTANAS, FueraDeVentana, Lector
+from tools.calibracion.medidas import Silencio
 
 START = VENTANAS["desarrollo"].inicio
 END = VENTANAS["desarrollo"].fin
 M = timedelta(minutes=1)
 
 
-def _candle(at: datetime, low: str = "100") -> Ohlcv:
-    d = Decimal(low)
-    return Ohlcv(at, d, d + 2, d, d + 1, Decimal(1), Decimal(100))
+def _candle(at: datetime, volume: int = 1) -> Ohlcv:
+    d = Decimal(100)
+    return Ohlcv(at, d, d + 2, d, d + 1, Decimal(volume), Decimal(100 * volume))
 
 
-def _reader(minutes: list[datetime], states: dict[datetime, Presence]):  # type: ignore[no-untyped-def]
+def _reader(  # type: ignore[no-untyped-def]
+    minutes: list[datetime], states: dict[datetime, Presence], still: Collection[datetime] = ()
+):
     def read(root: Path, market: str, symbol: str, start: datetime, end: datetime) -> Read:
         assert (start, end) == (START, END)
-        found = [historical_minute(market, symbol, _candle(m)) for m in minutes]
+        found = [
+            historical_minute(market, symbol, _candle(m, int(m not in still))) for m in minutes
+        ]
         return Read(found, (), states)
 
     return read
@@ -60,6 +66,28 @@ def test_a_lost_prefix_stays_in_the_population(tmp_path: Path) -> None:
     assert coverage.samples == 100 and coverage.population == (END - START) // M
     assert serie.candles[-1] == desarrollo.Vela(Fraction(102), Fraction(100), Fraction(101))
     assert lector.registro()["desarrollo"]["ETH-USDT"]["minutos"] == 100
+
+
+def test_the_state_and_the_trades_of_each_minute(tmp_path: Path) -> None:
+    # the second candle is of volume 0: it is present, and nobody traded in it
+    states = {
+        START: Presence.PRESENTE,
+        START + M: Presence.PRESENTE,
+        START + 2 * M: Presence.AUSENTE,
+        START + 3 * M: Presence.EN_CONFLICTO,
+        START + 4 * M: Presence.NO_DESCARGADO,
+    }
+    read = _reader([START, START + M], states, still=[START + M])
+    serie = desarrollo.series(tmp_path, "FUTURES", "SOLUSDTM", (), Lector(), read)
+    # of the sixth minute nobody asked anything
+    assert serie.states[:6] == [*states.values(), Presence.NO_DESCARGADO]
+    assert serie.traded[:2] == [True, False] and not any(serie.traded[2:])
+    candle = desarrollo.Vela(Fraction(102), Fraction(100), Fraction(101))
+    assert serie.candles[:2] == [candle, candle] and not any(serie.candles[2:])
+    silent = [i == 2 for i in range(len(serie.candles))]
+    assert serie.con_silencios(silent)[:5] == [candle, candle, Silencio("B"), None, None]
+    with pytest.raises(ValueError):
+        serie.con_silencios(silent[:-1])  # of another window
 
 
 def test_without_candles_or_evidence_the_coverage_is_zero(tmp_path: Path) -> None:

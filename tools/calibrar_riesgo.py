@@ -1,5 +1,6 @@
 """The risk calibration of F4-E4 (``02`` §6.11): from the extraction of the recorder, the
-capture of fees and the development of F3 to the versioned set, its record and its figures.
+capture of fees, the development of F3 and the summary of the trade tape to the versioned set,
+its record and its figures.
 
 * **Without network and without the clock.** Nothing here asks KuCoin or reads the time:
   the same inputs give the same bytes, the set and its fingerprint (§6.11.2).
@@ -12,10 +13,10 @@ capture of fees and the development of F3 to the versioned set, its record and i
   version without ``T_max`` has none; without any instrument in the set there is no set.
 
 Use: ``python -m tools.calibrar_riesgo --version v1 --extraccion <carpeta> --captura <carpeta>
---historico <carpeta> --commit-extraccion <commit>``, from a clean checkout (its commit is the
-one of the tool and of the F3 engine; ``T_max`` goes by the version for the risk of each
-family, the identity of the executable code of that commit and the hash of its parameters,
-§6.11.12).
+--historico <carpeta> --cinta <archivo> --commit-extraccion <commit>``, from a clean checkout
+(its commit is the one of the tool and of the F3 engine; ``T_max`` goes by the version for the
+risk of each family, the identity of the executable code of that commit and the hash of its
+parameters, §6.11.12).
 """
 
 from __future__ import annotations
@@ -55,11 +56,13 @@ from kbot.strategies.version import (
     risk_version,
     strategy_version,
 )
+from tools.calibracion import cinta as cintas
 from tools.calibracion import comisiones, desarrollo, grabador, horizonte, nucleo
 from tools.calibracion.estadisticos import CENSURADA, round_up_6
 from tools.calibracion.lector import CORTE, VENTANAS, FueraDeVentana, Lector
+from tools.calibracion.medidas import Dato
 
-FORMAT: Final = "kbot calibración del riesgo 1"
+FORMAT: Final = "kbot calibración del riesgo 2"
 DM: Final = Path("docs/especificacion/01_Documento_Maestro.md")
 EXPLORATORY: Final = Path("docs/informes/exploratorio")
 SETS: Final = Path("config/riesgo")
@@ -92,6 +95,7 @@ class Entradas:
     extraccion: Path
     captura: Path
     historico: Path
+    cinta: Path  # the summary of the trade tape (§6.11.13)
     repositorio: Path  # the Documento Maestro, the exploratory reports and the F3 universes
     commit: str  # the code that runs: this tool and the F3 engine
     codigo: str  # the identity of the executable code of ``commit`` (§6.11.12, F4E4-17)
@@ -377,6 +381,40 @@ def horizons(
 # --- the calibration ----------------------------------------------------------------------
 
 
+def _rules(reglas: nucleo.Reglas | None) -> dict[str, object] | None:
+    if reglas is None:
+        return None
+    return {
+        "con": dict(reglas.con),
+        "sin_reglas": reglas.sin_reglas,
+        "valor_sin_reglas": _text(reglas.valor),
+    }
+
+
+def _channel(canal: grabador.Canal | None) -> dict[str, object] | None:
+    if canal is None:
+        return None
+    return {
+        "niveles": canal.depth,
+        "cobertura": str(Fraction(canal.intervalos, grabador.SLOTS)),
+        "por_dia": {
+            day.isoformat(): str(Fraction(canal.por_dia.get(day, 0), slots))
+            for day, slots in grabador.SLOTS_OF.items()
+        },
+        "dias_por_debajo_del_80": [day.isoformat() for day in canal.dias_bajos],
+    }
+
+
+def _interruption(found: cintas.Interrupcion) -> dict[str, object]:
+    start = VENTANAS[desarrollo.SOURCE].inicio
+    return {
+        "desde": (start + found.racha.desde * MINUTE).isoformat(),
+        "hasta": (start + found.racha.hasta * MINUTE).isoformat(),
+        "minutos": found.racha.minutos,
+        "motivos": list(found.motivos),
+    }
+
+
 def _matrix(result: nucleo.Resultado) -> list[dict[str, object]]:
     return [
         {
@@ -390,6 +428,7 @@ def _matrix(result: nucleo.Resultado) -> list[dict[str, object]]:
             "valor": _text(m.value),
             "valor_redondeado": None if m.value is None else str(round_up_6(m.value)),
             "razon": m.reason,
+            "reglas": _rules(m.reglas),
         }
         for m in result.medidas
     ]
@@ -408,19 +447,29 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
     requests: list[desarrollo.Request] = []
     inner = desarrollo.recording(inner, requests)  # the days read, for the record (F4E4-15)
     extraction = extraction_files(e.extraccion)
-    captured = comisiones.instruments(e.captura)
     members = universe(e.extraccion)
+    captured = comisiones.instruments(e.captura, set(members))
     meta = metadata(e.extraccion, captured, members)
     evidence = {key: evidence_of(key, meta.opened) for key in members}
     dm = e.repositorio / DM
     limits = parse_dm_limits(dm.read_text("utf-8"))
     capital = Fraction(limits.initial_capital_usdt)
+    cinta = cintas.leer(e.cinta)
     # T_max first: the engine reads only the development, and holds nothing afterwards
     t_max, t_max_record = horizons(e, lector, inner)
 
     recorded = grabador.load_candles(e.extraccion, lector, evidence, set(members))
     chosen = {k: v for k, v in grabador.channels(e.extraccion).items() if k in set(members)}
     costs = grabador.book_costs(e.extraccion, lector, chosen, meta.observations, capital)
+
+    # the reference of the tape is read always, whether the universe has it or not (§6.11.13)
+    reference = ("FUTURES", cintas.REFERENCIA)
+    development = {
+        reference: desarrollo.series(
+            e.historico, *reference, evidence_of(reference, meta.opened), lector, inner
+        )
+    }
+    interruptions = cintas.interrupciones(development[reference])
 
     development_end = VENTANAS[desarrollo.SOURCE].fin
     results = []
@@ -432,16 +481,23 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
         applies = not (market == "FUTURES" and opened is not None and opened >= development_end)
         dev = None
         dev_contradictions = None
+        tape = None
         if applies:
-            serie = desarrollo.series(e.historico, market, symbol, evidence[key], lector, inner)
-            dev = nucleo.Fuente(serie.candles, serie.excluded)
+            serie = development.get(key) or desarrollo.series(
+                e.historico, market, symbol, evidence[key], lector, inner
+            )
+            datos: Sequence[Dato] = serie.candles
+            if market == "FUTURES":
+                accredited = cintas.acreditar(symbol, serie, cinta, interruptions)
+                datos, tape = serie.con_silencios(accredited.silencios), accredited.cifras
+            dev = nucleo.Fuente(datos, serie.excluded)
             dev_contradictions = serie.contradictions
         own_costs = costs.get(key, [])
         result = nucleo.measure(
             nucleo.Entrada(
                 market,
                 symbol,
-                nucleo.Fuente(rec.candles, rec.excluded),
+                nucleo.Fuente(rec.datos, rec.excluded),
                 dev,
                 rec.marks if market == "FUTURES" else (),
                 own_costs,
@@ -456,7 +512,8 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
                 "por_que_fuera": result.why_outside,
                 "apertura": _iso(opened),
                 "desarrollo_aplicable": applies,
-                "canal": chosen.get(key),
+                "canal": _channel(chosen.get(key)),
+                "cinta": tape,
                 "libros": {
                     "muestras": len(own_costs),
                     "censurados": sum(1 for c in own_costs if c.cost is CENSURADA),
@@ -510,6 +567,7 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
         "extraccion": {"commit": e.commit_extraccion, "archivos": extraction},
         "captura": capture_record(e.captura),
         "historico": history_files(e.historico, requests),
+        "cinta": {"sha256": cinta.sha256, "cabecera": dict(cinta.cabecera)},
         "limites": {
             "archivo": DM.as_posix(),
             "sha256": sha256(dm),
@@ -527,6 +585,7 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
         "formato": FORMAT,
         "version": e.version,
         "instrumentos": rows,
+        "interrupciones": [_interruption(i) for i in interruptions],
         "dentro": [f"{r.market} {r.symbol}" for r in inside],
         "globales": None
         if totals is None
@@ -575,6 +634,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--extraccion", type=Path, required=True)
     parser.add_argument("--captura", type=Path, required=True)
     parser.add_argument("--historico", type=Path, required=True)
+    parser.add_argument("--cinta", type=Path, required=True)
     parser.add_argument("--commit-extraccion", required=True)
     parser.add_argument("--repositorio", type=Path, default=Path())
     arguments = parser.parse_args(argv)
@@ -589,6 +649,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         arguments.extraccion,
         arguments.captura,
         arguments.historico,
+        arguments.cinta,
         arguments.repositorio,
         commit,
         codigo,
@@ -596,7 +657,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         out, written = run(entradas, arguments.repositorio)
-    except (FueraDeVentana, EntradaNoValida, comisiones.CapturaNoValida) as error:
+    except (
+        FueraDeVentana,
+        EntradaNoValida,
+        comisiones.CapturaNoValida,
+        cintas.CintaNoValida,
+    ) as error:
         print(f"la calibración se detiene sin escribir nada: {error}", file=sys.stderr)
         return 4
     for path in written:

@@ -1,4 +1,5 @@
-"""The development of F3 as a source of the calibration (``02`` §6.11.2, §6.11.4, §6.11.6).
+"""The development of F3 as a source of the calibration (``02`` §6.11.2, §6.11.4, §6.11.6 and
+§6.11.13).
 
 * **Every minute through the reader.** ``reader_through`` wraps the F3 reader so that every
   minute it returns, also inside the backtest engine of ``T_max``, passes ``Lector.leer``:
@@ -8,6 +9,8 @@
   evidence independent of the candles (the opening of a Futures contract); a minute never
   asked, absent, in conflict or not downloaded stays in it without a sample. A candle in a
   ``no_elegible`` minute is a contradiction: it is counted apart and is in neither.
+* **What the tape is checked against** (§6.11.13): the state of each minute and the ones whose
+  candle has volume.
 * **T_max** runs the F3 engine itself (``explore.evaluate``) over the development spans, with
   the reader through the ``Lector``, and keeps the Futures trades of each family and version.
 """
@@ -28,7 +31,7 @@ from kbot.strategies.ficha import Ficha
 from tools.calibracion.estadisticos import exact
 from tools.calibracion.horizonte import Operacion
 from tools.calibracion.lector import VENTANAS, Lector
-from tools.calibracion.medidas import Vela
+from tools.calibracion.medidas import Dato, Silencio, Vela
 
 MINUTE = timedelta(minutes=1)
 SOURCE = "desarrollo"
@@ -67,6 +70,15 @@ class Serie:
     candles: list[Vela | None]
     excluded: list[bool]
     contradictions: int
+    states: list[Presence]
+    traded: list[bool]  # there is a candle, and its volume is not 0
+
+    def con_silencios(self, silent: Sequence[bool]) -> list[Dato]:
+        """The candles, and the minutes that the tape accredits as ones without trades."""
+        return [
+            Silencio("B") if quiet else candle
+            for candle, quiet in zip(self.candles, silent, strict=True)
+        ]
 
 
 def series(
@@ -82,12 +94,17 @@ def series(
     by_minute = {m.candle.open_time: m.candle for m in got.minutes}
     candles: list[Vela | None] = []
     excluded: list[bool] = []
+    states: list[Presence] = []
+    traded: list[bool] = []
     contradictions = 0
     minute = window.inicio
     while minute < window.fin:
         out = eligibility(minute, evidence) is Eligibility.NO_ELEGIBLE
         candle = by_minute.get(minute)
-        usable = candle is not None and got.states.get(minute) is Presence.PRESENTE
+        state = got.states.get(minute, Presence.NO_DESCARGADO)  # never asked: unknown
+        usable = candle is not None and state is Presence.PRESENTE
+        states.append(state)
+        traded.append(candle is not None and candle.volume > 0)
         if out and candle is not None:
             contradictions += 1
         excluded.append(out)
@@ -97,7 +114,7 @@ def series(
             else None
         )
         minute += MINUTE
-    return Serie(candles, excluded, contradictions)
+    return Serie(candles, excluded, contradictions, states, traded)
 
 
 def futures_trades(

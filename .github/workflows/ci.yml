@@ -151,6 +151,18 @@ jobs:
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
               --grupo componentes --parte 3/3
+          - nombre: sucesos 1/3
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo sucesos --parte 1/3
+          - nombre: sucesos 2/3
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo sucesos --parte 2/3
+          - nombre: sucesos 3/3
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo sucesos --parte 3/3
           # 02 §7.5.16, F5-E5b
           - nombre: capa, sin base
             orden: uv run python -m tools.mutantes_capa --grupo unidad

@@ -33,7 +33,7 @@ from kbot.risk.params import RiskParameters
 from tests.unit.backtest.history import write_days
 from tests.unit.test_calibracion_comisiones import PAGE, _body, _capture
 from tools import calibrar_riesgo
-from tools.calibracion import grabador
+from tools.calibracion import cinta, descargar_cinta, grabador
 from tools.calibracion.lector import VENTANAS, FueraDeVentana, Lector
 
 REPO = Path(__file__).resolve().parents[2]
@@ -43,15 +43,36 @@ M = timedelta(minutes=1)
 NEW = "NEWUSDTM"  # a Futures contract opened after the development: only the recorder
 OLD = "OLD-USDT"  # a Spot pair with two days of development: outside the set
 ENGINE = "ETHUSDTM"  # of the F3 universe: only the engine of T_max reads it
+MID = "MIDUSDTM"  # a Futures contract opened in the development: the tape speaks of it
+REFERENCE = "XBTUSDTM"  # not in the universe, and read as the reference of the tape
 OPENED = datetime(2026, 11, 1, tzinfo=UTC)
+MIDWAY = datetime(2025, 5, 20, tzinfo=UTC)
+THREE = (date(2025, 5, 20), date(2025, 5, 21), date(2025, 5, 22))
 ZONES = {  # days of the history in the development, the validation and the test
     OLD: (date(2025, 1, 1), date(2025, 1, 2), date(2026, 3, 1), date(2026, 7, 1)),
     ENGINE: (date(2025, 4, 1), date(2026, 3, 2), date(2026, 7, 2)),
+    MID: (*THREE, date(2026, 3, 3)),
+    REFERENCE: (*THREE, date(2026, 7, 3)),
 }
+#: The minutes of those days without a candle in the history, from the beginning of the first.
+NOON = 1440 + 720
+GONE: dict[str, tuple[int, ...]] = {
+    # an interruption of six minutes in the second day, and a run of five in the third
+    REFERENCE: (*range(NOON, NOON + 6), *range(2880 + 360, 2880 + 365)),
+    # near the beginning of its history; two together; 61 and 30 minutes before the noon
+    MID: (30, 600, 601, NOON - 61, NOON - 30, 2880 + 360),
+}
+
+
+LAST = "market,symbol,open_time,open,high,low,close,state,otras"
 
 
 def _pg(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%d %H:%M:%S+00")
+
+
+def _ms(moment: datetime) -> str:
+    return str(int(moment.timestamp() * 1000))
 
 
 def _gz(path: Path, header: str, rows: list[list[str]]) -> None:
@@ -84,7 +105,7 @@ def _extraction(folder: Path) -> None:
         low = p - Decimal("0.2") - Decimal(i % 7) * Decimal("0.02")
         for symbol, market in ((NEW, "FUTURES"), (OLD, "SPOT")):
             last.append(
-                [market, symbol, _pg(t), str(p), str(high), str(low), str(p), "cerrada_rest"]
+                [market, symbol, _pg(t), str(p), str(high), str(low), str(p), "cerrada_rest", ""]
             )
         mark.append(["FUTURES", NEW, _pg(t), str(p + Decimal(i % 13 - 6) / 1000), "cerrada_rest"])
         size = str(3000 + (i % 17) * 200)
@@ -95,39 +116,52 @@ def _extraction(folder: Path) -> None:
         books.append(["FUTURES", NEW, "5", _pg(t), slot, str(i), published, *sides])
         if i < 10:  # the 50-level channel, not full: never read
             books.append(["FUTURES", NEW, "50", _pg(t), _pg(t), str(i), _pg(t), "[]", "[]"])
-    _gz(
-        folder / "velas_last" / "todo.csv.gz",
-        "market,symbol,open_time,open,high,low,close,state",
-        last,
-    )
+    # the contract of the middle, a few minutes: one that nobody traded, one that the WebSocket
+    # does not see as the official one, and one lost
+    other = json.dumps([["101", "99", "100.5"], ["100", "99", "100"]])
+    for i, (prices, state, others) in enumerate(
+        (
+            (["100"] * 4, "cerrada_rest", ""),
+            ([""] * 4, "sin_operaciones_probable", ""),
+            (["100"] * 4, "cerrada_propia", ""),
+            (["100", "102", "100", "101"], "discrepante", other),
+            (["100"] * 4, "cerrada_cruzada", ""),
+            ([""] * 4, "hueco", ""),
+            (["100"] * 4, "cerrada_rest", ""),
+        )
+    ):
+        last.append(["FUTURES", MID, _pg(WINDOW.inicio + i * M), *prices, state, others])
+    _gz(folder / "velas_last" / "todo.csv.gz", LAST, last)
     _gz(folder / "velas_mark" / "todo.csv.gz", "market,symbol,open_time,close,state", mark)
     _gz(
         folder / "libros" / "todo.csv.gz",
         "market,symbol,depth,minute_start,slot_start,sequence,published_at,bids,asks",
         books,
     )
-    _gz(
-        folder / "canales" / "todo.csv.gz",
-        "market,symbol,depth,intervalos",
-        [["FUTURES", NEW, "5", str(grabador.SLOTS)], ["FUTURES", NEW, "50", "60"]],
-    )
+    for day, slots in grabador.SLOTS_OF.items():
+        full = [["FUTURES", NEW, "5", str(slots)]]
+        some = [["FUTURES", NEW, "50", "60"]] if day == WINDOW.inicio.date() else []
+        path = folder / "canales" / f"{day.isoformat()}.csv.gz"
+        _gz(path, "market,symbol,depth,intervalos", [*full, *some])
     evaluated = _pg(datetime(2026, 12, 19, 23, 59, 30, tzinfo=UTC))
     _gz(
         folder / "universo.csv.gz",
         "evaluated_at,market,symbol,rank,in_universe,l50_candidate",
         [
             [evaluated, "FUTURES", NEW, "1", "t", "f"],
+            [evaluated, "FUTURES", MID, "3", "t", "f"],
             [evaluated, "FUTURES", "GONEUSDTM", "2", "f", "f"],
             [evaluated, "SPOT", OLD, "1", "t", "f"],
         ],
     )
-    opened = str(int(OPENED.timestamp() * 1000))
+    opened = _ms(OPENED)
     _gz(
         folder / "metadatos.csv.gz",
         "market,symbol,observed_at,tick_size,quantity_step,multiplier,first_open_date",
         [
             ["FUTURES", NEW, "2026-11-19 21:00:00+00", "0.01", "1", "0.01", opened],
             ["FUTURES", NEW, "2026-12-20 00:20:00+00", "0.01", "1", "0.01", opened],
+            ["FUTURES", MID, "2026-11-19 21:00:00+00", "0.01", "1", "0.01", _ms(MIDWAY)],
             ["SPOT", OLD, "2026-11-19 21:00:00+00", "0.0001", "0.0001", "1", ""],
         ],
     )
@@ -135,16 +169,19 @@ def _extraction(folder: Path) -> None:
 
 
 def _history(root: Path) -> dict[str, set[datetime]]:
-    """Whole days of OLD and ENGINE in the development, the validation and the test; the
+    """Whole days of each instrument in the development, the validation and the test; the
     development minutes of each, which are the only ones the tool may read."""
     days: dict[tuple[str, str, date], list[Ohlcv]] = {}
     allowed: dict[str, set[datetime]] = {}
     for symbol, zone_days in ZONES.items():
         market = "SPOT" if symbol == OLD else "FUTURES"
+        gone = {MIDWAY + i * M for i in GONE.get(symbol, ())}
         for day in zone_days:
             start = datetime.combine(day, time(), UTC)
             candles = []
             for i in range(1440):
+                if start + i * M in gone:
+                    continue
                 p = _price(i)
                 candles.append(Ohlcv(start + i * M, p, p + 1, p - 1, p, Decimal(1), Decimal(100)))
             days[(market, symbol, day)] = candles
@@ -154,11 +191,38 @@ def _history(root: Path) -> dict[str, set[datetime]]:
     return allowed
 
 
+def _tape(path: Path, **changes: Any) -> Path:
+    """The summary of the three days of MID, with trades in every minute with a candle."""
+    days = {}
+    for n, day in enumerate(THREE):
+        minutes = [m for m in range(1440) if n * 1440 + m not in GONE[MID]]
+        days[day.isoformat()] = {
+            "url": cinta.direccion(MID, day),
+            "bytes": 1,
+            "md5_publicado": "0" * 32,
+            "md5": "0" * 32,
+            "operaciones": len(minutes),
+            "mapa": cinta.mapa(minutes),
+            "causa": None,
+        }
+    summary = {
+        "formato": cinta.FORMATO,
+        "ventana": {"inicio": DEVELOPMENT.inicio.isoformat(), "fin": DEVELOPMENT.fin.isoformat()},
+        "contratos": [MID],
+        "descarga": "2026-12-24T10:00:00+00:00",
+        "commit": "d" * 40,
+        "dias": {MID: days},
+    } | changes
+    path.write_text(json.dumps(summary), encoding="utf-8")
+    return path
+
+
 @dataclass
 class Mundo:
     extraccion: Path
     captura: Path
     historico: Path
+    cinta: Path
     allowed: dict[str, set[datetime]]
 
     def entradas(self, **changes: Any) -> calibrar_riesgo.Entradas:
@@ -167,6 +231,7 @@ class Mundo:
             "extraccion": self.extraccion,
             "captura": self.captura,
             "historico": self.historico,
+            "cinta": self.cinta,
             "repositorio": REPO,
             "commit": "a" * 40,
             "codigo": "c" * 64,
@@ -193,7 +258,8 @@ def mundo(tmp_path_factory: pytest.TempPathFactory) -> Mundo:
     base = tmp_path_factory.mktemp("calibracion")
     _extraction(base / "extraccion")
     allowed = _history(base / "historico")
-    return Mundo(base / "extraccion", _capture_folder(base), base / "historico", allowed)
+    tape = _tape(base / "cinta.json")
+    return Mundo(base / "extraccion", _capture_folder(base), base / "historico", tape, allowed)
 
 
 # The files of the days of the validation and of the test in the history: never opened.
@@ -281,11 +347,12 @@ def test_the_tool_reads_exactly_the_authorised_minutes(mundo: Mundo, primera: Pr
 
     assert read("grabador", NEW) == window
     assert read("grabador", OLD) == window
-    # the development of the set, and the one the F3 engine reads for T_max: the days of
-    # the validation and of the test are in the history and never reach the reader
-    assert read("desarrollo", OLD) == mundo.allowed[OLD]
-    assert read("desarrollo", ENGINE) == mundo.allowed[ENGINE]
-    assert {s for f, s, _ in seen if f == "desarrollo"} == {OLD, ENGINE}
+    # the development of the set, the one the F3 engine reads for T_max and the reference of the
+    # tape: the days of the validation and of the test are in the history, and never reach the
+    # reader
+    for symbol in ZONES:
+        assert read("desarrollo", symbol) == mundo.allowed[symbol], symbol
+    assert {s for f, s, _ in seen if f == "desarrollo"} == set(ZONES)
     counts = primera.out.registro["lector"]
     assert counts["desarrollo"][ENGINE]["primero"] == "2025-04-01T00:00:00+00:00"  # type: ignore[index]
     assert set(counts) == {"grabador", "desarrollo"}  # type: ignore[arg-type]
@@ -311,7 +378,10 @@ def test_only_the_instrument_with_every_coverage_is_in_the_set(primera: Primera)
     assert params.spot_fee_table.class_rates["B"] == Decimal("0.002")
     rows = {r["simbolo"]: r for r in out.cifras["instrumentos"]}  # type: ignore[attr-defined]
     assert rows[NEW]["dentro"] and not rows[NEW]["desarrollo_aplicable"]
-    assert rows[NEW]["canal"] == 5
+    channel = rows[NEW]["canal"]
+    assert (channel["niveles"], channel["cobertura"]) == (5, "1")
+    assert set(channel["por_dia"].values()) == {"1"} and len(channel["por_dia"]) == 31
+    assert channel["dias_por_debajo_del_80"] == [] and rows[OLD]["canal"] is None
     assert rows[NEW]["libros"] == {"muestras": grabador.MINUTES, "censurados": 0}
     assert not rows[OLD]["dentro"]
     assert any(w.startswith("g desarrollo") for w in rows[OLD]["por_que_fuera"])
@@ -329,6 +399,131 @@ def test_only_the_instrument_with_every_coverage_is_in_the_set(primera: Primera)
             assert family not in params.t_max_seconds
 
 
+def test_the_tape_and_the_rules_are_in_the_figures(mundo: Mundo, primera: Primera) -> None:
+    out = primera.out
+    rows = {r["simbolo"]: r for r in out.cifras["instrumentos"]}  # type: ignore[attr-defined]
+    # only the Futures contracts with some development have a tape, and Spot has none
+    assert rows[NEW]["cinta"] is None and rows[OLD]["cinta"] is None
+    assert rows[MID]["desarrollo_aplicable"] and not rows[MID]["dentro"]
+    assert rows[MID]["cinta"] == {
+        "aplica": True,
+        "por_que_no": [],
+        "dias_con_ausente": 3,
+        "dias_validos": 3,
+        "dias_no_validos": {},
+        "ausentes": 6,
+        "acreditados": 4,
+        "con_operaciones": 0,
+        "en_dia_no_valido": 0,
+        "en_racha_larga": 0,
+        "cerca_de_interrupcion": 2,
+        "racha_acreditada_mas_larga": 2,
+    }
+    # and how much of the range of a minute rests on each rule: of the first minutes of the
+    # recorder everything does; of the three days, the minutes of the tape and the ones after
+    of_a_minute = [m for m in rows[MID]["medidas"] if m["parametro"] == "g"]
+    assert [(m["fuente"], m["muestras"]) for m in of_a_minute] == [
+        ("grabador", 4),
+        ("desarrollo", 4315),
+    ]
+    assert [(m["reglas"]["con"], m["reglas"]["sin_reglas"]) for m in of_a_minute] == [
+        ({"A": 2, "B": 0, "C": 2}, 0),
+        ({"A": 0, "B": 7, "C": 0}, 4308),
+    ]
+    whole = ["mas_de_5_minutos", "estado_no_ausente", "borde_de_la_ventana"]
+    assert out.cifras["interrupciones"] == [
+        {
+            "desde": "2024-11-19T00:00:00+00:00",
+            "hasta": "2025-05-19T23:59:00+00:00",
+            "minutos": 182 * 1440,
+            "motivos": whole,
+        },
+        {
+            "desde": "2025-05-21T12:00:00+00:00",
+            "hasta": "2025-05-21T12:05:00+00:00",
+            "minutos": 6,
+            "motivos": ["mas_de_5_minutos"],
+        },
+        {
+            "desde": "2025-05-23T00:00:00+00:00",
+            "hasta": "2026-01-31T23:59:00+00:00",
+            "minutos": 254 * 1440,
+            "motivos": whole,
+        },
+    ]
+    assert out.registro["cinta"] == {
+        "sha256": hashlib.sha256(mundo.cinta.read_bytes()).hexdigest(),
+        "cabecera": {
+            "formato": cinta.FORMATO,
+            "ventana": {
+                "inicio": "2024-11-19T00:00:00+00:00",
+                "fin": "2026-02-01T00:00:00+00:00",
+            },
+            "contratos": [MID],
+            "descarga": "2026-12-24T10:00:00+00:00",
+            "commit": "d" * 40,
+        },
+    }
+
+
+def test_a_tape_that_does_not_read_stops_without_writing(
+    mundo: Mundo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    other = _tape(tmp_path / "otra.json", formato="kbot cinta de operaciones de Futures 2")
+    root = tmp_path / "salida"
+    with pytest.raises(cinta.CintaNoValida):
+        calibrar_riesgo.run(mundo.entradas(cinta=other), root)
+    assert not root.exists()
+    # and so it says from the command line
+    monkeypatch.setattr(calibrar_riesgo, "repository_commit", lambda folder: "a" * 40)
+    monkeypatch.setattr(calibrar_riesgo, "code_identity", lambda folder, commit: "c" * 64)
+    given = {
+        "--version": "v1",
+        "--extraccion": mundo.extraccion,
+        "--captura": mundo.captura,
+        "--historico": mundo.historico,
+        "--cinta": other,
+        "--commit-extraccion": "b" * 40,
+        "--repositorio": REPO,
+    }
+    assert calibrar_riesgo.main([str(x) for pair in given.items() for x in pair]) == 4
+    assert "sin escribir nada" in capsys.readouterr().err
+
+
+def test_the_download_asks_for_the_futures_of_the_universe(
+    mundo: Mundo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asked: list[tuple[object, ...]] = []
+    out = tmp_path / "cinta.json"
+
+    def noted(*given: object) -> Path:
+        asked.append(given)
+        return out
+
+    monkeypatch.setattr(descargar_cinta, "repository_commit", lambda folder: "e" * 40)
+    monkeypatch.setattr(descargar_cinta, "descargar", noted)
+    given = {"--extraccion": mundo.extraccion, "--captura": mundo.captura, "--salida": out}
+    arguments = [str(x) for pair in given.items() for x in pair]
+    assert descargar_cinta.main(arguments) == 0
+    # neither the Spot pair nor the contract that left the universe; and of the one opened after
+    # the development there is no day to ask for
+    assert asked == [({NEW: OPENED, MID: MIDWAY}, "e" * 40, out)]
+    assert descargar_cinta.dias_de(OPENED) == []
+
+    def nobody(*given: object) -> Path:
+        raise descargar_cinta.SinRed("https://x")
+
+    monkeypatch.setattr(descargar_cinta, "descargar", nobody)
+    assert descargar_cinta.main(arguments) == 4
+    assert "la descarga se detiene" in capsys.readouterr().err
+
+
 def test_the_same_inputs_give_the_same_bytes_without_network(
     mundo: Mundo, primera: Primera, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,7 +536,7 @@ def test_the_same_inputs_give_the_same_bytes_without_network(
     history = tmp_path / "historico"
     shutil.copytree(mundo.historico, history)
     changed = [p for p in history.rglob("*") if p.name in RESERVED]
-    assert len(changed) == 2 * 4  # the .parquet and the .json of four reserved days
+    assert len(changed) == 2 * 6  # the .parquet and the .json of six reserved days
     for target in changed:
         target.write_bytes(b"otro contenido")
     out_root = tmp_path / "salida"
@@ -367,7 +562,8 @@ def test_the_tool_never_reads_the_clock() -> None:
     files = [REPO / "tools" / "calibrar_riesgo.py"] + [
         p
         for p in sorted((REPO / "tools" / "calibracion").glob("*.py"))
-        if p.name != "capturar_comisiones.py"  # the capture keeps its reception time
+        # the capture and the download keep their times
+        if p.name not in ("capturar_comisiones.py", "descargar_cinta.py")
     ]
     clock = re.compile(r"\bnow\(|utcnow|\btoday\(|time\.time|perf_counter\(|monotonic\(")
     for path in files:
@@ -407,8 +603,8 @@ def test_a_recorder_minute_outside_its_window_stops_without_writing(
     if kind == "velas_last":
         _gz(
             folder / "velas_last" / "extra.csv.gz",
-            "market,symbol,open_time,open,high,low,close,state",
-            [["FUTURES", symbol, _pg(minute), "1", "1", "1", "1", "cerrada_rest"]],
+            LAST,
+            [["FUTURES", symbol, _pg(minute), "1", "1", "1", "1", "cerrada_rest", ""]],
         )
     else:
         slot = _pg(minute + timedelta(seconds=50))
@@ -428,6 +624,7 @@ def test_a_recorder_minute_outside_its_window_stops_without_writing(
     ("symbol", "minute"),
     [
         (OLD, VALIDATION_START),  # the series of the set
+        (MID, VALIDATION_START),
         (ENGINE, TEST_START + timedelta(days=5)),  # inside the engine of T_max
     ],
 )

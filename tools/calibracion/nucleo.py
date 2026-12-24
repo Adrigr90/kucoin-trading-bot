@@ -1,5 +1,5 @@
 """The core of the risk calibration: from the series of each instrument to the set (``02``
-§6.11.4 to §6.11.6 and §6.11.9). Pure: no file, no network, no clock.
+§6.11.4 to §6.11.6, §6.11.9 and §6.11.13). Pure: no file, no network, no clock.
 
 * **Per instrument and source** (the recorder, and the development when it applies), every
   measured parameter with its population, samples and coverage; 80 % at least in each.
@@ -7,6 +7,8 @@
   statistic; else it has no key in any map, and the report says why.
 * **g(tau), g_val and g_cont** are the largest of the instruments in the set, and the
   accumulated maximum in tau; ``g_val = g(tau_max)``, ``g_cont = g(tau_indet)``.
+* **The minutes given by a rule** (§6.11.13) count only for g and g(tau); ``b_d`` and the ATR
+  of ``k_ATR`` use the candles alone.
 * **One rounding,** upwards to 6 decimals, only of the estimated values.
 """
 
@@ -16,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
+from functools import cached_property
 from typing import Final
 
 from tools.calibracion.estadisticos import (
@@ -31,12 +34,16 @@ from tools.calibracion.estadisticos import (
 from tools.calibracion.grabador import Coste, wilder_atr
 from tools.calibracion.medidas import (
     P99,
+    Dato,
+    Punto,
     Vela,
+    Ventanas,
     atr_ratio,
     b_d,
     basis,
     k_atr,
     kappa,
+    puntos,
     range_samples,
     s_min,
 )
@@ -49,15 +56,26 @@ TAU_INDET: Final = 900
 
 @dataclass(frozen=True)
 class Fuente:
-    """One source of one instrument, minute by minute over its window."""
+    """One source of one instrument, minute by minute over its window: what it has of each one,
+    and whether it is ``no_elegible``."""
 
-    candles: Sequence[Vela | None]
+    datos: Sequence[Dato]
     excluded: Sequence[bool]
+
+    @cached_property
+    def puntos(self) -> list[Vela | Punto | None]:
+        """What each minute gives to g and g(tau)."""
+        return puntos(self.datos)
+
+    @cached_property
+    def velas(self) -> list[Vela | None]:
+        """The candles alone."""
+        return [d if isinstance(d, Vela) else None for d in self.datos]
 
     def states(self) -> list[Minuto]:
         return [
-            Minuto.NO_ELEGIBLE if x else Minuto.MUESTRA if c is not None else Minuto.SIN_MUESTRA
-            for c, x in zip(self.candles, self.excluded, strict=True)
+            Minuto.NO_ELEGIBLE if x else Minuto.MUESTRA if p is not None else Minuto.SIN_MUESTRA
+            for p, x in zip(self.puntos, self.excluded, strict=True)
         ]
 
 
@@ -74,6 +92,15 @@ class Entrada:
 
 
 @dataclass(frozen=True)
+class Reglas:
+    """How much a row of g or g(tau) rests on the rules of §6.11.13: information, not a gate."""
+
+    con: Mapping[str, int]  # its samples with some minute given by each rule
+    sin_reglas: int  # and those without any
+    valor: Fraction | None  # the quantile of these alone
+
+
+@dataclass(frozen=True)
 class Medida:
     """One row of the coverage matrix (§6.11.4): parameter, source, horizon."""
 
@@ -83,6 +110,7 @@ class Medida:
     coverage: Coverage
     value: Fraction | None
     reason: str | None
+    reglas: Reglas | None = None
 
     @property
     def good(self) -> bool:
@@ -118,11 +146,22 @@ class Resultado:
 
 
 def _add(
-    result: Resultado, name: str, source: str, horizon: int | None, cov: Coverage, q: Quantile
+    result: Resultado,
+    name: str,
+    source: str,
+    horizon: int | None,
+    cov: Coverage,
+    q: Quantile,
+    reglas: Reglas | None = None,
 ) -> Fraction | None:
     reason = q.reason if q.value is None else None if cov.enough else "cobertura insuficiente"
-    result.medidas.append(Medida(name, source, horizon, cov, q.value, reason))
+    result.medidas.append(Medida(name, source, horizon, cov, q.value, reason, reglas))
     return q.value if cov.enough else None
+
+
+def _rules(found: Ventanas, q: Quantile) -> Reglas:
+    alone = q if len(found.limpias) == len(found.muestras) else quantile(found.limpias, P99)
+    return Reglas(found.con, len(found.limpias), alone.value)
 
 
 def _ranges(
@@ -133,9 +172,10 @@ def _ranges(
     if entrada.desarrollo is not None:
         sources.append(("desarrollo", entrada.desarrollo))
     for source, fuente in sources:
-        samples = range_samples(fuente.candles, fuente.excluded, k)
+        found = range_samples(fuente.puntos, fuente.excluded, k)
         cov = coverage_of_windows(fuente.states(), k)
-        values.append(_add(result, name, source, horizon, cov, quantile(samples, P99)))
+        q = quantile(found.muestras, P99)
+        values.append(_add(result, name, source, horizon, cov, q, _rules(found, q)))
     if any(v is None for v in values):
         return None
     return max(v for v in values if v is not None)
@@ -155,7 +195,7 @@ def measure(entrada: Entrada) -> Resultado:
         sides = []
         pairs = [
             (c.close, m)
-            for c, m, x in zip(rec.candles, entrada.marks, rec.excluded, strict=True)
+            for c, m, x in zip(rec.velas, entrada.marks, rec.excluded, strict=True)
             if c is not None and m is not None and not x
         ]
         for direction in (1, -1):
@@ -169,7 +209,7 @@ def measure(entrada: Entrada) -> Resultado:
     cov = Coverage(len(costs), population)
     result.s_min = _add(result, "s_min", "grabador", None, cov, s_min(costs))
     result.kappa = _add(result, "kappa", "grabador", None, cov, kappa(costs))
-    atr = wilder_atr(rec.candles)
+    atr = wilder_atr(rec.velas)
     ratios: list[Sample] = []
     for c in entrada.costs:
         value = atr[c.minute]

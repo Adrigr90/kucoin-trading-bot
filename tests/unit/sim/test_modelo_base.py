@@ -11,6 +11,7 @@ import pytest
 
 from kbot.sim import vivo as live
 from kbot.sim.motor import simular
+from kbot.sim.posicion import SalidaMercado
 from kbot.sim.resultado import Series
 from tests.unit.sim.azar import (
     CRUZADA,
@@ -50,6 +51,26 @@ def test_the_base_takes_what_a_replay_books(parte):
             seen[base.asienta(a, open_, acts)] += 1
             open_ = a.posicion.abierto
     assert seen["componente"] and seen["suelto"] and seen["nada"], f"S41 | {seen}"
+
+
+def _ordenes(step, label):
+    """The order of an exit that left something open waits for the rest since then, or it was
+    placed again later."""
+    for line in (step.linea, step.libre):
+        sold = {
+            p.suceso.orden: p
+            for a in line.asentados
+            for p in a.partes
+            if isinstance(p.suceso, SalidaMercado) and p.efecto
+        }
+        for order in line.posicion.ordenes:
+            if order.id not in sold or line.posicion.cerrada:
+                continue
+            last = sold[order.id].suceso.instante
+            waits = order.estado == "pendiente" and order.pendiente is not None
+            assert order.desde >= last and (waits or order.desde > last), (
+                f"S38 | {label}: {order}, which executed at {last}"
+            )
 
 
 def _pasos(rng, dudas, seen, where):
@@ -100,6 +121,7 @@ def _pasos(rng, dudas, seen, where):
             seen[step.revision.desenlace] += 1
             if step.revision.desenlace == "corregida":
                 assert set(step.libre.libros) <= state.corregidos, f"S45 | {label}: corrected"
+        _ordenes(step, label)
         if rng.random() < 0.25:
             again = live.retomar(
                 caso,

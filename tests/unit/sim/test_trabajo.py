@@ -111,6 +111,20 @@ def test_the_branches_inside_the_worlds_count(monkeypatch: pytest.MonkeyPatch) -
     )
 
 
+@pytest.mark.parametrize("n", [0, 1, 4])
+def test_what_comes_by_itself_counts_too(monkeypatch: pytest.MonkeyPatch, n: int) -> None:
+    """One for each event that competes with none, and one for what the target does at first."""
+    tks = [60 * k for k in range(1, n + 1)]
+    m = market(
+        marks=[ValorMark(at(t), D(100), at(t + 2)) for t in tks],
+        funding=[TasaFunding(at(t), D(".001"), at(t + 2)) for t in tks],
+    )
+    got = needs(
+        monkeypatch, lambda: mundos(position(), plan(), m, TIEMPOS, Q, at(300), 24, series(), 500)
+    )
+    assert got == n + 1, f"S46 | {n} fundings: {got}"
+
+
 def test_the_count_is_the_same_each_time(monkeypatch: pytest.MonkeyPatch) -> None:
     counts = {needs(monkeypatch, lambda: result(B_TRABAJO)) for _ in range(3)}
     assert len(counts) == 1, f"S46 | {counts}"
@@ -168,12 +182,13 @@ def test_in_live_mode_what_is_booked_does_not_depend_on_the_worlds() -> None:
     )
 
 
-def test_without_work_what_was_known_of_the_difference_stays() -> None:
+@pytest.mark.parametrize("bloqueada", [True, False])
+def test_without_work_what_was_known_of_the_difference_stays(bloqueada: bool) -> None:
     """The free line runs out of work after the step that found it different: the difference is
     not forgotten, and with enough again it is compared as if nothing had happened."""
     case = Caso(position(), plan(), TIEMPOS, Q, 24, "r-p")
     one = iniciar(case, MARKET.conocido(at(200)), at(200), SERIES)
-    other = replace(one.vivo, distinta=True, bloqueada=True)
+    other = replace(one.vivo, distinta=True, bloqueada=bloqueada)
     now = MARKET.conocido(at(300))
     for least in range(1, 500):
         try:

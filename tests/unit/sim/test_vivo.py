@@ -8,12 +8,17 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 
+import pytest
+
 from kbot.ledger.book import Book, LedgerError
 from kbot.ledger.entries import EntryError
 from kbot.ledger.events import Correccion
+from kbot.sim import vivo
+from kbot.sim.libros import LibroRecibido
+from kbot.sim.lote import Nivel
 from kbot.sim.motor import Mercado, Plan, TasaFunding, ValorMark
 from kbot.sim.ordenes import Operacion
-from kbot.sim.posicion import Posicion
+from kbot.sim.posicion import Orden, Posicion
 from kbot.sim.vivo import Caso, Paso, avanzar, iniciar
 from tests.unit.sim.test_motor import TIEMPOS, Q, at, book_, market, plan, position, received
 
@@ -222,3 +227,49 @@ def test_a_component_booked_without_a_bound_opens_its_revision_when_it_does_some
         "S39 | the bound ends the block with its correction"
     )
     assert not three.vivo.bloqueada, "S39 | and the block ends by itself"
+
+
+def thin(c: str, seconds: float, bid: str) -> LibroRecibido:
+    """A book with one contract at its bid."""
+    book = received(c, seconds, bid=bid)
+    return replace(book, libro=replace(book.libro, bids=(Nivel(D(bid), D(1)),)))
+
+
+@pytest.mark.parametrize("second", [119.9, 120, 120.3, 121.5])
+def test_an_order_is_placed_before_it_executes_wherever_its_group_begins(second: float) -> None:
+    """Three contracts out one by one: the second attempt competes with a T_k of 0, and is decided
+    before it, at it or after it. Its order waits then for the rest, in both lines."""
+    m = market(
+        [op(1, 57, "95")],
+        [received("C1", 0), thin("C2", 58, "94"), thin("C3", second, "93")],
+        marks=[ValorMark(at(120), D(100), at(122))],
+        funding=[TasaFunding(at(120), D(0), at(122))],
+    )
+    p, pl = position(), plan(3)
+    two = step(first(p, pl, m, 70), p, pl, m, 125)
+    assert len(booked(two)) == 3, f"S38 | the exit, and what competes with T_k: {booked(two)}"
+    waits = Orden("s1", "stop", "pendiente", D(95), at(second + 0.2), 2, D(1))
+    for line in (two.linea, two.libre):
+        assert line.posicion.ordenes == (waits,), f"S38 | its order: {line.posicion.ordenes}"
+    assert not two.vivo.distinta and not two.vivo.bloqueada, "S38 | the two lines are the same"
+
+
+@pytest.mark.parametrize("what", ["another residual state", "another wait"])
+def test_the_same_effects_are_not_the_same_with(what: str, monkeypatch) -> None:
+    p, m = position(), market([op(1, 20, "95")])
+    one = first(p, plan(), m, 60)
+    assert not one.vivo.distinta and not one.vivo.bloqueada, "S38 | the same"
+    if what == "another wait":
+        original = vivo.mundos
+
+        def waiting(*args):
+            found = original(*args)
+            world = found.mundos[0]
+            line = replace(world.linea, suspenso="another")
+            return replace(found, mundos=(replace(world, linea=line),))
+
+        monkeypatch.setattr(vivo, "mundos", waiting)
+    else:
+        monkeypatch.setattr(vivo, "corregible", lambda *args: False)
+    two = step(one, p, plan(), m, 61)
+    assert two.vivo.distinta and two.vivo.bloqueada, f"S38 | {what}: it is not the same"

@@ -2013,7 +2013,7 @@ MUTANTS = (
     ),
     Mutant(
         "F5E2C-m35 las ventanas de los otros mundos, fuera",
-        "S45",
+        "S44",
         (
             Edit(
                 RESULTADO,
@@ -2047,7 +2047,7 @@ MUTANTS = (
     ),
     Mutant(
         "F5E2C-m38 lo que compite, un microsegundo de más",
-        "S45",
+        "S35",
         (Edit(ORDEN, " + delta - timedelta(microseconds=1)\n", " + delta\n"),),
     ),
     Mutant(
@@ -2113,6 +2113,17 @@ MUTANTS = (
                 ALTERNATIVAS,
                 "                trabajo=self.trabajo,\n",
                 "                trabajo=Trabajo(self.trabajo.limite),\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m49 lo que va antes del intento, puesto después de él",
+        "S38",
+        (
+            Edit(
+                MOTOR,
+                "        if h[:4] >= _clave(last):\n",
+                "        if h[:4] < h[:4] or True:\n",
             ),
         ),
     ),

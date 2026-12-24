@@ -1151,8 +1151,8 @@ def _fijar(st: _Estado, ctx: _Ctx) -> None:
                 _suelto(st, ctx, item)
             else:
                 aparte.append(item)
-        _quitar(st, set(names))
-        before = st.run.posicion
+        before, puestas = _colocada(st, ctx, list(group.values()))
+        _quitar(st, {*names, *puestas})
         rama = simular_rama(before, [group[name].suceso for name in names])
         if rama.posicion is None:
             raise MotorError(f"{'+'.join(names)}: booked, and it lacks {rama.falta}")
@@ -1199,11 +1199,11 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
             run.suspenso = f"{first.suceso.id}: before what is booked, and not in it"
             run.pendiente = first.suceso.instante
             return run
-        before = run.posicion
         group, res, alone = _resolver(st, ctx, first)
         ramas = (alone,) if res is None else res.ramas or ()
         run.soporte |= _tomados(ramas)
         run.parcial = run.parcial or any(_deja_abierto(r) for r in ramas)
+        before, puestas = _colocada(st, ctx, group)
         _quitar(st, {i.suceso.id for i in group})
         _dejar_atras(st, ctx, group)
         if res is None:
@@ -1212,6 +1212,7 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
                 run.pendiente = group[0].suceso.instante
                 run.incidente = _incidente(group, ctx)
                 return run
+            _quitar(st, puestas)
             _rama(st, ctx, group, alone, before)
             continue
         k = len(run.resoluciones)
@@ -1224,6 +1225,7 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
             run.pendiente = min(i.suceso.instante for i in group)
             run.incidente = _incidente(group, ctx)
             return run
+        _quitar(st, puestas)
         if not res.acotada and not ctx.rama:
             # Each other branch goes on by itself with its own orders, up to the horizon: a
             # bound may come later, when they all reach the same residual state (F5E2A-14).
@@ -1247,6 +1249,29 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
         run.sin_cota = run.sin_cota or not res.acotada
         _rama(st, ctx, group, res.ramas[choice], before)
     return run
+
+
+def _colocada(st: _Estado, ctx: _Ctx, group: Sequence[_Item]) -> tuple[Posicion, set[str]]:
+    """The position that a group finds, and the memories that this takes from the queue: those of
+    the exit, up to its last attempt in the group. An order is placed before it executes, also
+    when the group begins before that; taken after it, the order would forget what it did."""
+    attempts = [i for i in group if isinstance(i.suceso, SalidaMercado)]
+    posicion = st.run.posicion
+    if not attempts:
+        return posicion, set()
+    last = max(attempts, key=_clave)
+    orders = {ctx.plan.stop_id} | ({ctx.salida.id} if ctx.salida is not None else set())
+    taken: set[str] = set()
+    for h in sorted(st.heap, key=lambda h: h[:4]):
+        item = h[-1]
+        if h[:4] >= _clave(last):
+            break
+        if not isinstance(item.suceso, Memoria) or item.suceso.orden not in orders:
+            continue
+        taken.add(item.suceso.id)
+        if _activo(st, ctx, item):
+            posicion = aplicar_suceso(posicion, item.suceso).posicion
+    return posicion, taken
 
 
 def _dejar_atras(st: _Estado, ctx: _Ctx, group: Sequence[_Item]) -> None:
@@ -1357,10 +1382,10 @@ def _resolver(st: _Estado, ctx: _Ctx, first: _Item) -> tuple[list[_Item], Resolu
     """The next group and its branches, with the retries of its attempts that compete with any
     of it: each is another event (§7.2.6). A group of one has a single branch. The books whose
     liquidity still tells two branches apart are those in force at the end of the replay."""
-    before = st.run.posicion
     nuevos: list[_Item] = []
     group = _grupo(st, ctx, first, nuevos)
     while True:
+        before, _ = _colocada(st, ctx, group)
         res: Resolucion | None = None
         if len(group) == 1:
             ramas: tuple[Rama, ...] = (simular_rama(before, [group[0].suceso]),)

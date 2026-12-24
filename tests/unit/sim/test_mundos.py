@@ -694,6 +694,7 @@ def test_the_minutes_of_a_branch_that_goes_on_by_itself_count() -> None:
     )
     best, worst = sure.rango
     assert best > D(-10) and worst < D(-190), f"S45 | the two ends: {sure.rango}"
+    assert sure.soporte == {"C1", "C3"}, f"S45 | the best one sells later: {sorted(sure.soporte)}"
     assert sure.peor.linea.posicion.res == worst, "S45 | the one liquidated is followed"
     found = of_short(series({minute(3): PROBABLE}))
     assert found.acotados and found.rango[1] < D(-500), (

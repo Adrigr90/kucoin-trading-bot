@@ -1,0 +1,1235 @@
+{
+ "captura": {
+  "archivos": {
+   "contratos_futures.json": {
+    "recibido": "2026-12-22T21:18:56.197013+00:00",
+    "sha256": "a19b43ca198c120ed0b4f7baffc2867cf3e62a616a69bacb675e4f7583ef2428",
+    "url": "https://api-futures.kucoin.com/api/v1/contracts/active"
+   },
+   "instrumento_spot_ARB-USDT.json": {
+    "recibido": "2026-12-22T21:18:56.534677+00:00",
+    "sha256": "ade8bfd21c53900dd3034ceef45f7d4e675b79ff75d8dd448012798487ad2fea",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=ARB-USDT"
+   },
+   "instrumento_spot_ASTER-USDT.json": {
+    "recibido": "2026-12-22T21:18:56.833388+00:00",
+    "sha256": "fcb404e0a292b52121fc27d2fbaa50a0a80e2854afd541f0d6a34ecad62b3e29",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=ASTER-USDT"
+   },
+   "instrumento_spot_BNB-USDT.json": {
+    "recibido": "2026-12-22T21:18:57.133582+00:00",
+    "sha256": "17aaca48fb0a0c3289f6b6a4b3bf400e17db099bacb75d03fa3f202d10360fa1",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=BNB-USDT"
+   },
+   "instrumento_spot_BTC-USDT.json": {
+    "recibido": "2026-12-22T21:18:57.417700+00:00",
+    "sha256": "cf3413996518dca20a8a5cd94af5b37e736c7439ebbb8980a93e00076e1a1532",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=BTC-USDT"
+   },
+   "instrumento_spot_DOGE-USDT.json": {
+    "recibido": "2026-12-22T21:18:57.716085+00:00",
+    "sha256": "1bc217ad296db3567d5543547cc0184fd44654c34843d54b6683b9f417cc4f5e",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=DOGE-USDT"
+   },
+   "instrumento_spot_DOT-USDT.json": {
+    "recibido": "2026-12-22T21:18:58.015349+00:00",
+    "sha256": "5a3764583867b2d662cd0fed769fe066fcd41ff91c22f5503c88846bfb0f5b72",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=DOT-USDT"
+   },
+   "instrumento_spot_ELSA-USDT.json": {
+    "recibido": "2026-12-22T21:18:58.296876+00:00",
+    "sha256": "67c2eda4fe604f356d79e9e2945d6541644f69dc3e94a74c2d91863a71ebcf53",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=ELSA-USDT"
+   },
+   "instrumento_spot_ETH-USDT.json": {
+    "recibido": "2026-12-22T21:18:58.594161+00:00",
+    "sha256": "c2f18e232a8bf3e4bce35608309a409941d529ca3ccaad294049fc4251668c28",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=ETH-USDT"
+   },
+   "instrumento_spot_GEN-USDT.json": {
+    "recibido": "2026-12-22T21:18:58.877314+00:00",
+    "sha256": "58eb2951baa229b599ddaa441640555df8177fcb872c121a0b11facf15eadcfb",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=GEN-USDT"
+   },
+   "instrumento_spot_LTC-USDT.json": {
+    "recibido": "2026-12-22T21:18:59.171051+00:00",
+    "sha256": "bf0b95e8f9721ca353590b55c637f4abb7f6d671fc981e35290f7349f9af48df",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=LTC-USDT"
+   },
+   "instrumento_spot_METAX-USDT.json": {
+    "recibido": "2026-12-22T21:18:59.463831+00:00",
+    "sha256": "2dc5b0a0de4177db8a1f0de75f5c9684fd612231941a3c3f8e50fd5f79c85aac",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=METAX-USDT"
+   },
+   "instrumento_spot_NEAR-USDT.json": {
+    "recibido": "2026-12-22T21:18:59.750851+00:00",
+    "sha256": "a1912e95884171e5f5148f403a2d2264707e146f2e6ea87667156f85ba3c9eb1",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=NEAR-USDT"
+   },
+   "instrumento_spot_PEPE-USDT.json": {
+    "recibido": "2026-12-22T21:19:00.043906+00:00",
+    "sha256": "5a9c7297a4cc03a58d4d6f61e0a87baa257040a890459bf03576e052658dd5e0",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=PEPE-USDT"
+   },
+   "instrumento_spot_PREDICT-USDT.json": {
+    "recibido": "2026-12-22T21:19:00.347073+00:00",
+    "sha256": "3e4f4570ae92484a810c0e67862754f3aa2a25b4b3bb3a7df25459dd4d83adf6",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=PREDICT-USDT"
+   },
+   "instrumento_spot_SOL-USDT.json": {
+    "recibido": "2026-12-22T21:19:00.645802+00:00",
+    "sha256": "f3888f9ef2e6ccf083e5bf2ebe89d74fb01816fa0a4594adc786118e1d472a44",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=SOL-USDT"
+   },
+   "instrumento_spot_SUI-USDT.json": {
+    "recibido": "2026-12-22T21:19:01.644288+00:00",
+    "sha256": "c001fac706fe414b4c9f600ff69e8843007da6236761bc026e499cbf92353358",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=SUI-USDT"
+   },
+   "instrumento_spot_TAO-USDT.json": {
+    "recibido": "2026-12-22T21:19:02.179921+00:00",
+    "sha256": "0923918ff971ae006a593dba1e7a3ffe99d952efce49a2f0239d108b65f2b298",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=TAO-USDT"
+   },
+   "instrumento_spot_UNI-USDT.json": {
+    "recibido": "2026-12-22T21:19:02.681312+00:00",
+    "sha256": "33f5b5fa9683964c9a25d074c34ec3eb66dc7816b0d0613fc0b94e6dbb1b4e08",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=UNI-USDT"
+   },
+   "instrumento_spot_WIF-USDT.json": {
+    "recibido": "2026-12-22T21:19:03.008864+00:00",
+    "sha256": "454583a31d54b5525ff8721013ef0f44d06a88ccc30c592f68053c233ac417d3",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=WIF-USDT"
+   },
+   "instrumento_spot_XRP-USDT.json": {
+    "recibido": "2026-12-22T21:19:03.707571+00:00",
+    "sha256": "232e69ed077a50cbbb51a6e63ba8f1c168b9399713af99729502261593e39051",
+    "url": "https://api.kucoin.com/api/ua/v2/market/instrument?tradeType=SPOT&symbol=XRP-USDT"
+   },
+   "tabla_vip.html": {
+    "recibido": "2026-12-22T21:19:04.822799+00:00",
+    "sha256": "3e04fe68d10d22412a9114a345f85b56295f623837e0192f48cc762dcdef670f",
+    "url": "https://www.kucoin.com/support/48142946141635?lang=en_US&"
+   },
+   "todos_los_tickers.json": {
+    "recibido": "2026-12-22T21:18:55.500429+00:00",
+    "sha256": "01138feadc74f7ec52bab9fc0938c72a01454b8c6ae1979d769fdfacbca643eb",
+    "url": "https://api.kucoin.com/api/v1/market/allTickers"
+   }
+  },
+  "indice": "dc5b8754bb980f52842e04bbe2a2136c0d12a95edd34dbb63d33c3733720b500"
+ },
+ "cinta": {
+  "cabecera": {
+   "commit": "f2145426704dcfdf7589c4be1ea2eba4539eb09b",
+   "contratos": [
+    "APTUSDTM",
+    "ARBUSDTM",
+    "CLOUSDTM",
+    "EDENUSDTM",
+    "ENAUSDTM",
+    "ETHUSDTM",
+    "FFUSDTM",
+    "FILUSDTM",
+    "HBARUSDTM",
+    "HYPEUSDTM",
+    "JASMYUSDTM",
+    "LTCUSDTM",
+    "NEARUSDTM",
+    "PEPEUSDTM",
+    "SOLUSDTM",
+    "TAOUSDTM",
+    "XBTUSDTM",
+    "XMRUSDTM",
+    "XRPUSDTM",
+    "ZECUSDTM"
+   ],
+   "descarga": "2026-12-23T17:10:56+00:00",
+   "formato": "kbot cinta de operaciones de Futures 1",
+   "ventana": {
+    "fin": "2026-02-01T00:00:00+00:00",
+    "inicio": "2024-11-19T00:00:00+00:00"
+   }
+  },
+  "sha256": "c0943f1b057a931ed895c40b6e30cf27536b072e8bdaae0f1fdf88827ff0fb80"
+ },
+ "commit_herramienta": "f2145426704dcfdf7589c4be1ea2eba4539eb09b",
+ "conjunto": {
+  "archivo": "config/riesgo/parametros_v2.json",
+  "huella": "a94583c7c8bf0c79e2c4dfea3dd606361ec9d6248d9270484fef4a1f5b5845bf"
+ },
+ "corte": "2026-12-20T00:00:00+00:00",
+ "extraccion": {
+  "archivos": {
+   "canales/2026-11-19.csv.gz": "d7bfb34684cb74e1a48955f71c669943e457ec8877436ec4721868a5db6033bd",
+   "canales/2026-11-20.csv.gz": "5ebdc8e0fa18b9f9030cf78535621f8033939d464f383478f98ceaa84d55856b",
+   "canales/2026-11-21.csv.gz": "c93bbb5bcc6cf9b950057cc057fff9b8831a84ba179b2c3ee934ab38df565605",
+   "canales/2026-11-22.csv.gz": "04105518bd13b4cd01148119b85ce42877a9a19ea07319c843dd8896da9ddd06",
+   "canales/2026-11-23.csv.gz": "8b1d546d66f0bcf2e0df7e0104cfbb2258c53738086e8d1db59a0a74b2c5f8bf",
+   "canales/2026-11-24.csv.gz": "5a5af9b06d2c3bc3dc78dd54e3b1451558b04d71e0594dd81369cc062862abe4",
+   "canales/2026-11-25.csv.gz": "14446f821db99901b61f701bc2d2f263e344d68cbba6dd3bded9d6895f8b0feb",
+   "canales/2026-11-26.csv.gz": "f00c9ee672a343b0fe616ea7b0a14fb66a9d314b19cc9393efcbddc17fbb2152",
+   "canales/2026-11-27.csv.gz": "9011cc4080bee90bb7be761d5d0a2b42d2489f107ab34d4429fb751aca1fd564",
+   "canales/2026-11-28.csv.gz": "652d875febeafb3dd6e599247b0fef25a704d592525cb347e00ab9e9313a321f",
+   "canales/2026-11-29.csv.gz": "8950e6f9df037e22a1d91545d6e274e708ef33e6b449a5f79b6c0c137c15ede3",
+   "canales/2026-11-30.csv.gz": "5785817b7a6a001cf911b1a9b889258391b59b4b1950c75c76344c304877edab",
+   "canales/2026-12-01.csv.gz": "cc9a0a8480786fb161b43112135392900b0d06037ee465e9c5ece506b626e199",
+   "canales/2026-12-02.csv.gz": "2b8bc4cf13a03eff7189f1a0fe103685077d599b80ebe60d24f2faf08b44c164",
+   "canales/2026-12-03.csv.gz": "27247979e2165496b286a4d8dfb1d753f7f0d91f0c0946d2dc6145e37c21973b",
+   "canales/2026-12-04.csv.gz": "70436a3bfdb3a7efeee167f3b94df517095cb0d44db3b7c70961b124ff944619",
+   "canales/2026-12-05.csv.gz": "cab808155f89c1cd3c9320814343e45104d6ca564ccca8c2b5fbb2b3ffa41eb4",
+   "canales/2026-12-06.csv.gz": "38390ae42c0f54d285048af6e7c6bb801aa6defd38fe9827a3649b2b2100dea2",
+   "canales/2026-12-07.csv.gz": "d998edfb0e509f1578c7f5bbb38ef4d513e66edfa9cec53e98a75a90ffa290ce",
+   "canales/2026-12-08.csv.gz": "5048ea989ac3fd26c4759e60cbf19aa8886edc37a5207644d87b2092bdba107e",
+   "canales/2026-12-09.csv.gz": "e219f84f1ad3349de590914bc612696b95658d67b12ac8c51f64d11a150d1f73",
+   "canales/2026-12-10.csv.gz": "97245101a02bdc61312457e9c4a6c725a18286f49fffd1cdb3e68d41b2e769ea",
+   "canales/2026-12-11.csv.gz": "aae02290b1d7e211f6bbde2803cfcb2ee7fe301427cdae09f8e974d4d3032ee3",
+   "canales/2026-12-12.csv.gz": "689a44b03652891ea021476b7ddf7e8a57cc4c5870a42c563c57a513b02c8c8b",
+   "canales/2026-12-13.csv.gz": "b208d6341223e7dc47c0f6c99c56cf3ef3228990e6f1cc7cb7790e2cfe167f82",
+   "canales/2026-12-14.csv.gz": "20e125834617ee70faf6b42dae71f826afae85cecf6b74ca6a0fd88d7859e81a",
+   "canales/2026-12-15.csv.gz": "0a4b97645dbb851e4a1ced91d8e3e507f20737d85e3d5c6708ef22483b733a9b",
+   "canales/2026-12-16.csv.gz": "6e43b8e0b5b9dd29c6ffea784a95a53ffd13f51adb491f1273ae0fee437c34ee",
+   "canales/2026-12-17.csv.gz": "0c6e1b1fdb022c09a2ed2b598b431d9637fd4949a0017eaf60e9e53e699dd413",
+   "canales/2026-12-18.csv.gz": "21c76e2b50a7fc390ef2792771db6da1e6ab2febf934098fd07b298e5f64e83b",
+   "canales/2026-12-19.csv.gz": "806c96eee5d2597b01aff8438c36c8fafcc436fabdd675d8e888152b42d8c10d",
+   "libros/2026-11-19.csv.gz": "e658a2a5f81861e209e1ead3f6acef56d090007bda0b9eb3083b3f7dd8ff3ac8",
+   "libros/2026-11-20.csv.gz": "525dff0bcb9b2cb87ed60917af58fb4205b08e7058f470c34b302dd010256bc7",
+   "libros/2026-11-21.csv.gz": "9909f71b0ca9a7a7e49cd58e271ad8baed6cf107dbfbb9f30df22b6e9e319389",
+   "libros/2026-11-22.csv.gz": "b076434c07b0a5088d121bcda895c3695ad71bf983d8ac15cfc47e293106bc68",
+   "libros/2026-11-23.csv.gz": "202c4ff74db1b9077080a15b9402ec9de5927ef418fd451e4736a024fb2565d2",
+   "libros/2026-11-24.csv.gz": "3ce654aedaa98e37160f9edf02be32baf3ccabed6830228af2cb890c1d11e259",
+   "libros/2026-11-25.csv.gz": "c257d411febf46501855a54ed343ade82cbdbd95d204e6c389638249f9971272",
+   "libros/2026-11-26.csv.gz": "5feb833bf15608e32fb58802ff2e702f89800a9963c3f644c4d50d7b9bb51ac7",
+   "libros/2026-11-27.csv.gz": "01c860228d17a79bf380072c84708902e5c289533b8908ebae061c3a9a9adddb",
+   "libros/2026-11-28.csv.gz": "cec2b82d42069bb45cb8e1d31f6d8531cc6fd3bcf7ea571eeca5663a960c7f70",
+   "libros/2026-11-29.csv.gz": "1d3ca362eaf9686042ff2334e044ef7181e042a786d04a2982ca397115d1afe8",
+   "libros/2026-11-30.csv.gz": "340b3d9e5dcdae43fe8d2be7cabbe5aad874960b2a4cd5b8727ecddb1085c221",
+   "libros/2026-12-01.csv.gz": "8fa2b3b2225b2b5dc5959550245a8b443ed60c9cd9c314db6e62ad6112d804f4",
+   "libros/2026-12-02.csv.gz": "b6c0be7e5685d5bdc6e7f9f130121d93caac28d3198585a1fd2147152b81679c",
+   "libros/2026-12-03.csv.gz": "3245665cc78f170d335726c11fcc5bd2a38d2783c25ca8d32120e0078b91b46d",
+   "libros/2026-12-04.csv.gz": "334a31589fdafae65dba2b8a58b7e9b6af3879e48d599f318fb32a381c422343",
+   "libros/2026-12-05.csv.gz": "d813dc64c1450fe85b9f46320cb885a8efabfdf6edb347601bd94f2ca0147edc",
+   "libros/2026-12-06.csv.gz": "f86f94bb9c1df83e787463fbb26fd63a1ff2f6b376a5536b04abd030d5f7d3d5",
+   "libros/2026-12-07.csv.gz": "53f08becbe91511fe06dcd3724945a039f04573b160bac4d46c067b4c7f78825",
+   "libros/2026-12-08.csv.gz": "2a06c452e937b1f6a639a824f44f16d50d0e315249d154a38cf133f43f968402",
+   "libros/2026-12-09.csv.gz": "1e095d46ee7d22c9b0747846b804b34338680bddcefed3f4e776f07396b14f12",
+   "libros/2026-12-10.csv.gz": "f14a32f50083884cdb94cc1e2286bf7115b712a44a478aa012563905d917939a",
+   "libros/2026-12-11.csv.gz": "a41f8fd460eece16f50e30c635f9cfd820f3fb96703e5eaaf580caf742b68637",
+   "libros/2026-12-12.csv.gz": "6bbfced6b3bc96db0ff9636ef8c3e5dd27dba2807e4efa325437b57d1e1816d2",
+   "libros/2026-12-13.csv.gz": "77309950b238ae7a14174590440fda6068e953121031e82d8ec6d61de4ec06d5",
+   "libros/2026-12-14.csv.gz": "5bfb5b2668d8ca637ea933e3f04ff6ca3b78ae56ec72f008b6cfd8618f72dc7c",
+   "libros/2026-12-15.csv.gz": "ee33eda417815844ed3dd157c88cb20bd147d63ece4b1129bc211602d1011081",
+   "libros/2026-12-16.csv.gz": "4470c5c2196fb5ee717587f27e6c269eab6ea6a4affbd386970883c7e0e92bd5",
+   "libros/2026-12-17.csv.gz": "e506d097ee8b54fd000c3102d6f863dda96bdbb6a777d8da85c554b87081527a",
+   "libros/2026-12-18.csv.gz": "633768df083a230b1a6929e78808d1dca23bfd99042250d19ee753badd8c4cce",
+   "libros/2026-12-19.csv.gz": "d6d797aafd0bf7fdd5aca495669dff0d1311f42b754b5691e6a8cdc3701b193b",
+   "metadatos.csv.gz": "74e4c2d81e7530ab1a39a6037e32672c5ce73aa979539497d8ab1723d3b90582",
+   "universo.csv.gz": "d385b5bad7719a0f4cd445e4d9c7f82ea055acc0f1358e43786ffa53353e28a5",
+   "velas_last/2026-11-19.csv.gz": "88c859cf5d1f135f1e427289bf93a1d833230c90bd1fa00ebd07334cfdc72e9a",
+   "velas_last/2026-11-20.csv.gz": "b6a9c0c6f8ed97bf378397c25e741df00a1cb278b40fc30753d485ef5440b290",
+   "velas_last/2026-11-21.csv.gz": "a367f09dbd6c34e289d496cf1bcfd91c77c8308ed926b9b1343f46ac5207d5fa",
+   "velas_last/2026-11-22.csv.gz": "a1b7d882366fbf658e25fdd4a7409fc165d7c55ed134b96a1be70f7fd5a9f217",
+   "velas_last/2026-11-23.csv.gz": "1dd8a57332457ea57c9261a7fad5a0b5860727fda83f36aa37697bf39330850e",
+   "velas_last/2026-11-24.csv.gz": "945f2b3c00a095ff57892e2cd671f3577ea080b49fa8661e726ab53237793998",
+   "velas_last/2026-11-25.csv.gz": "fac04abcb6563decfcdc690daf165e6cc43e9304fe45196780690348b5a6cc2a",
+   "velas_last/2026-11-26.csv.gz": "867bc546795ccc1f8c0f7b4e18eec9d6c8e0310a29ee23bd544baf7f22703676",
+   "velas_last/2026-11-27.csv.gz": "4c7f86a7ebcef87f5de71ff1d6550da99f251060cdc5c0e89bd09ce6edbdf479",
+   "velas_last/2026-11-28.csv.gz": "7024c3a272472da0968f23ac391b4c8c729f7ee117fcd1608a1492a6a33a77ae",
+   "velas_last/2026-11-29.csv.gz": "5a97c5a60d10d0451c532445cb98df48fb48940a261cfefbdd117b479b18ede2",
+   "velas_last/2026-11-30.csv.gz": "831a69642420f1cafbcaa805317adc223a9b83ade44d72cb632ced73eb18427f",
+   "velas_last/2026-12-01.csv.gz": "33202c6fd0a70f96a81a60489218b8eb155bef373ded6bb671581abc0bc8afe4",
+   "velas_last/2026-12-02.csv.gz": "4faaf4057f7d28d2524343bb6004304a623f8910b5d2341f4cce9e8ba4d557f7",
+   "velas_last/2026-12-03.csv.gz": "3f30659165c1ea1b0d354b53c6b30f450342cd587d1378a4c08b62c7f9b52bed",
+   "velas_last/2026-12-04.csv.gz": "4c73a1240e6a36efa61836f2971fea1af4664da3e8c6ee3be80aa4e6908d093a",
+   "velas_last/2026-12-05.csv.gz": "564d7fb3e3c4e095c39b2a52f82cb726f79140dd928694774bd770b5d53c35a4",
+   "velas_last/2026-12-06.csv.gz": "da4382ac7068ad3b3ae34befce07744b24e98b93558c537d0349867eba50270d",
+   "velas_last/2026-12-07.csv.gz": "f7222ba8723c2937acf1fe60bbd726b8bee0eb0ead0974c06f2ca3f55548ec93",
+   "velas_last/2026-12-08.csv.gz": "645477c1a0714e4d87b551c2a77ea4937987acd624159e08a7742a825d9cce36",
+   "velas_last/2026-12-09.csv.gz": "86b340a833fe69c9067edd898753105a4e05dfff611c00015efd4d2a1c46b53a",
+   "velas_last/2026-12-10.csv.gz": "f20a8e7ff27f0383a6c4747a4e64b050a01bf4463d6a29d119359dfd43f4760d",
+   "velas_last/2026-12-11.csv.gz": "f612fb3842962154bd3662226860e5acbdf224a527ae09e28c480761f11b52fc",
+   "velas_last/2026-12-12.csv.gz": "2ad7fe145010c170bfd207661943bcad118b72da9818c629f2c9c67d1708a67a",
+   "velas_last/2026-12-13.csv.gz": "b239d788d1896b8ed76d8909098e1836b0045ef7cf0854c8e593635c027b5615",
+   "velas_last/2026-12-14.csv.gz": "4e4cfa5282ef0b6f70789683605a6b4bde9c94d9bab7a7fc9cf12b5f12365a50",
+   "velas_last/2026-12-15.csv.gz": "97bdd2b967adcb460642f4a2446f77a73596fb81351dcfe8d4db28589697327b",
+   "velas_last/2026-12-16.csv.gz": "9e91d4fd48c7f3c4319b1dee0901d9fd48ea59eef72868afaef1672f115d6639",
+   "velas_last/2026-12-17.csv.gz": "9dd8c5d9865374ab59c1709b53ba3539cf95083f2ff6c778d2f6172a0343a2c0",
+   "velas_last/2026-12-18.csv.gz": "c5842d507e21c0d692ca99b41d27fcc1bd9aed6fbcf28b2a4c8fec069bdc22b7",
+   "velas_last/2026-12-19.csv.gz": "a6b9c7d6b6a548ae2f646f14357ad898172a773217e4db8bf5f7333434af4d4a",
+   "velas_mark/2026-11-19.csv.gz": "8b92a14f0210c6dd6cb2c889e81c23d1ccc6bdf0ee8093f2f7d8c6c1c84ce369",
+   "velas_mark/2026-11-20.csv.gz": "e6f58f48af2cf36e8a98de89853769f4a0889dc04c5d45c523984a7932adb0e2",
+   "velas_mark/2026-11-21.csv.gz": "4f5c5e404c54a54918bbd440e9b4c8162eec4ad7287c7a1643aed563a0392a51",
+   "velas_mark/2026-11-22.csv.gz": "2d43110037699bab7bcaa8a81eefa87e6eed4513404c0353330771b2309b7d2e",
+   "velas_mark/2026-11-23.csv.gz": "b7cb642bfe4e2ed4d02d12416c22ee7a5e579ae8327f913ff61ca6f27e12237e",
+   "velas_mark/2026-11-24.csv.gz": "56656fae694cd6b775753e03fb533a5bfb62e5c3cb1c648fd8cd0e1f1a28a87e",
+   "velas_mark/2026-11-25.csv.gz": "59d17e5f6332c732ddfd1b4f747c5546ab5eaeff1fee3fabdc6f86999b3380df",
+   "velas_mark/2026-11-26.csv.gz": "026848da2d2f91aa5887d6d4b68371dcf59362b13256a29fb77b7e30a55dd5d6",
+   "velas_mark/2026-11-27.csv.gz": "ccbf84f3eab59038fe9a45c0bff0b845fe2ba03326869ee6bb9b6a74cd238115",
+   "velas_mark/2026-11-28.csv.gz": "6b49b22fae2fb04f10badc2f7f853373db2d670495e9fa95a39c925781648e22",
+   "velas_mark/2026-11-29.csv.gz": "ab381d7448805d84f5c4e874ca9d1a14f0c7670de02a7455e2c1c763bdaf7212",
+   "velas_mark/2026-11-30.csv.gz": "821d5fc84c8c894cb59efd17ebc8bca3255a0c786315259141d6b45e8ca50128",
+   "velas_mark/2026-12-01.csv.gz": "67c7d0c9c1bf9b42490af85baddc8d916ebdf552a1195bb5083c3d542f562f50",
+   "velas_mark/2026-12-02.csv.gz": "8ad545bacb66940538ad1382636df10d2c090c4280161529d27029f9aaafc589",
+   "velas_mark/2026-12-03.csv.gz": "bf53ca83c1e8ab0d5b3c50867754686e638516b78548839c742c27a741f3b91c",
+   "velas_mark/2026-12-04.csv.gz": "1765340185c881f9f6e3e10c54e2a2d7c8c0251bf36639a8e2a68d64a039a151",
+   "velas_mark/2026-12-05.csv.gz": "f5817fcb0765ee0ef7db511acf1300fd3fb36b399e10eb216189b6c5aa3498f4",
+   "velas_mark/2026-12-06.csv.gz": "163889e5c518fc46859d8a280458673b903ab1551b06f31f6662827dde134c1d",
+   "velas_mark/2026-12-07.csv.gz": "2f15ec8c7942c56852b778542b014a7a91bd919c82e15a5bf5181e42d1d9f2fb",
+   "velas_mark/2026-12-08.csv.gz": "d126537b5a91927639007ad15d9adfcafe545d4276b334d89f0f4afd50825045",
+   "velas_mark/2026-12-09.csv.gz": "5c25477a484f7bae5aec59223629f5cdde4a99d2331f2c7f3056f550880b3d24",
+   "velas_mark/2026-12-10.csv.gz": "ca987091b37a819173228503e6e9aec08d9fcc4e7e674d8fb29f53ccd3e9304d",
+   "velas_mark/2026-12-11.csv.gz": "8d9ba4645e660965295b99bf27c981453b45a3f484341b707b7d7b55cd3014c6",
+   "velas_mark/2026-12-12.csv.gz": "4ef216e979820c30a39412b4571015933947ace137b5dbe1298163539a8d4278",
+   "velas_mark/2026-12-13.csv.gz": "026c490ec2ae2da90e65c8e6ffe181d8f8cb49f8ce42c712da1fbe052cd31385",
+   "velas_mark/2026-12-14.csv.gz": "c98843dcd0d91b5679aa8f3db34b9e0cbf70f8f2bbb9282e3c7ec7c575cc2d3d",
+   "velas_mark/2026-12-15.csv.gz": "a72475165e1e903f32becb885b86b26d57cbedb4b808509a17627d4f237f706f",
+   "velas_mark/2026-12-16.csv.gz": "de19c1018d94dbfcc44489abecdacafcd1b76efd09cd0b60a8c62ce1bfc3c742",
+   "velas_mark/2026-12-17.csv.gz": "1cd043a2d49b01012642a35aede40fb4e813f87e1d9bcfe1643f2a214f6198bd",
+   "velas_mark/2026-12-18.csv.gz": "c5167e77bcb4b643988c69d3b03c1d7caf0bd7ee4457650aab1f82845be385ca",
+   "velas_mark/2026-12-19.csv.gz": "c9ac9ddee6dfa35a373337e53e732376f9489321ba124ce6f199d91c12a15891"
+  },
+  "commit": "f2145426704dcfdf7589c4be1ea2eba4539eb09b"
+ },
+ "formato": "kbot calibración del riesgo 2",
+ "historico": {
+  "FUTURES APTUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES ARBUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES ASTERUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "0e3de815866d847489c5de879b0ea0173c7408fbb4d3c55d07846fc04ca2db54",
+   "primero": "2024-11-19",
+   "solicitado": "77109742192a048bd290b75497094e99566b8aa473c37b02a38af222cad8cbaa",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES AVAXUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "63e85558a990116e4a07e7c62bb4169c3c0fdf919546e15bd53d24809ea5d4bc",
+   "primero": "2024-11-19",
+   "solicitado": "31e6fdb3e5817e74c84a52736a0df0f76e233c60b2388914c78a1572d8af2568",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES BCHUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "8cdf0a115217437ae0a76aad849b371aab6e617d8bc766ba048efca61cd0ed91",
+   "primero": "2024-11-19",
+   "solicitado": "e0742b2b6a3776418e52487e8af58cc8e1a11b317e24460d70254820e2923159",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES CLOUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES EDENUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES ENAUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "a315ea9badeb1aa90dd64266cf0e6725484c383d0c7bf95e53f2c42ddbcd2d8f",
+   "primero": "2024-11-19",
+   "solicitado": "964502897506d91815ad614a1f01bd0ec0cdfc3239368b819d0f94c6987cd13b",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES ETHUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "80625404148c88f103878ce940b3c5fe8a6b4550c8c9dfde2bd9ce1ec5fde9c7",
+   "primero": "2024-11-19",
+   "solicitado": "3ccf6a71242cc110ab7742d2521817133cfd5222cdc079c97e395198d081f2f8",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES EVAAUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "87b1626ce31c2bef1778f6cf23dd24b8ad52925f8c0155c6999bafeeecccf5c3",
+   "primero": "2024-11-19",
+   "solicitado": "7c9b1bae06324895dfe10949aef2b174a0bcf5187e009c75e011a44df4e4d199",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES FFUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES FHEUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "2aa950108c32dd9daac67b17b0092b9d89a9893c0be582c0953245c638154e64",
+   "primero": "2024-11-19",
+   "solicitado": "9fc6ea3cbe651bbe400f974fbf64d30fcf442b53a749e4027ef33c48e65bf314",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES FILUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES HBARUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES HYPEUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "9a4d61f705958ca8aa79fc12e8ef3caac5f8af0b5462379225e462fb98e27ce2",
+   "primero": "2024-11-19",
+   "solicitado": "693a622b058ea6dfde9131f2fb5558ec9087f022b33cf659f8a57cb04c4eb513",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES ICPUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "1d5b3575316f9bc07444c6a463adfd7eeb7ece8b423b14b1324dc9ab18efdf97",
+   "primero": "2024-11-19",
+   "solicitado": "c0a9bf1309d83b8b785896a46e3709e8e3168ded69660338fd50f783c0493099",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES INJUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "1cc6dce255307c1f482a91836b845104d33e2ccdc4c66563b62cf490be1d3527",
+   "primero": "2024-11-19",
+   "solicitado": "09ec71e236704d8f96cdbbb09bdf1d965ff4fbac9ddb1ae964b13b7c2d448fc3",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES JASMYUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES LINKUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "3461338f3ae1bb6cdc6352cd8f852cf09eb97cc61be4ae58c79d41035ef5fa88",
+   "primero": "2024-11-19",
+   "solicitado": "bd6b00e8f45ed93ed3e6cde6c5902b5885f6b6d840674076f6132260567fb9d1",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES LTCUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES NEARUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES NIGHTUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "dff8025f625f8375880a813d75f85e4bf32480fa1c7d87c0f0d1f365b880a1ae",
+   "primero": "2024-11-19",
+   "solicitado": "ef39b38f6122e9c0b95cd1612c4f58249eb16356f78814c27bec0fd30cb969aa",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES PEPEUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "23aa645bd222598104827056726238ad60f47ea5d469674db2e22e000908cc7e",
+   "primero": "2024-11-19",
+   "solicitado": "6910b92e34e4d064c797aabd3976a5b395c43badb4cac74e57e56dfe76478483",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES PIEVERSEUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "3f53d86a27330457a5b14e8d8e25a696a7314ff4192c053227cd5eb11a2593fc",
+   "primero": "2024-11-19",
+   "solicitado": "3a1142a7da74df4841b21fa86b6f29ef1aecdbf9b3707bdee001a724b06a0dc1",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES SOLUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "2716db46994c7656843d9b5793c19cdc4c718a0653a66b9d9cd54f65097fffee",
+   "primero": "2024-11-19",
+   "solicitado": "ff026392a7dc7295d0461f4fd8657e6951cb3b9825367438f8fe441417572d60",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES SOXLUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "c30ad24af84578129e06ed474106d106e3dfdd6099cd7a729d244fbcc4a0f732",
+   "primero": "2024-11-19",
+   "solicitado": "5e6e4510d294cfbf342b453ec39a1d1444946d0332f8ccc203f78d2f37ad5f2b",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES TAOUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES UNIUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "1f758203552c6701937acae684d9917876e375b75b9d2778618c5124d86499f8",
+   "primero": "2024-11-19",
+   "solicitado": "d855063df53011e88f95b878534f6ec2029cec8667353fdf2475d7b69452bd77",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES XBTUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "cd985fbdac84e5e450e7dff528ff8aec874d1f3947ff761b654f73e5313f9d7e",
+   "primero": "2024-11-19",
+   "solicitado": "b9257a9ee67a5ff7dec8d11af8c3360d737dc653efaf3932e202e659e63d92d0",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES XMRUSDTM": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES XRPUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "8b0f199109550dba87b0958b2fe1791b4f49e0c10a57c04841aa9f8e8c1fd3e4",
+   "primero": "2024-11-19",
+   "solicitado": "3be6812f53da9157d73390ec0371ac6b6665ef50437a4ba32011391311552192",
+   "ultimo": "2026-01-31"
+  },
+  "FUTURES ZECUSDTM": {
+   "archivos": 792,
+   "dias": 439,
+   "huella": "9dba5d959430673d25fa4719fdcff0ab78f1b61c999dda08999ac0f300d67ff8",
+   "primero": "2024-11-19",
+   "solicitado": "8a1be570ab2de69ccef85a7f07f255448fc0cb84642ec9c89715ac6ea2af81ce",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT ARB-USDT": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "SPOT ASTER-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "01063d682d96305ec8d937b9529354d207e1acc9ac60bf4b950f96ec25214e3d",
+   "primero": "2024-11-19",
+   "solicitado": "d1fad7d1f9ef7f75f0cd4d6e008335c76fb606c5a012694739d461ffb7409d5d",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT BNB-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "b5530e5a8646f9f4b1f64165d0b8c6977b11ea483b2badf152bcd12b10934339",
+   "primero": "2024-11-19",
+   "solicitado": "1e895866fcfe0b4f31c0d987d75d44abfc502c4b14e0d2b69eb84df8dfb043df",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT BTC-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "457592d691d384fbee90f614f112ed408e14e8c8df0cd9f7150ee7e9d2141c15",
+   "primero": "2024-11-19",
+   "solicitado": "3aa3fb9d7ea51d91cabbdad6b31b8d8ab3d1d1fffa4284a3b8207f03cbbecf00",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT DOGE-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "03c94e9ce69e7060e68ea4b2a5a63eac7432d3c080c50e76459eba0b39040e52",
+   "primero": "2024-11-19",
+   "solicitado": "f7b0969d01a39989e3aa06dd9fe9392a63af89fbd28912fadc08dbc9bca57d10",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT DOT-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "4adc42f4b707df3521381ff7069fe7a1a4c36eefd835d6e79e86afa7ad457be5",
+   "primero": "2024-11-19",
+   "solicitado": "a138dd5e346592edbfa7fcf560e3197844cc227391a8fb7b99fa1ab03407add9",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT ELSA-USDT": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "SPOT ETH-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "827ff1400c2f57b44248c2b81820b447e8f46dfce8e90bc597da0f3653d3b9ec",
+   "primero": "2024-11-19",
+   "solicitado": "5e33cf5bd5a870f3cb1fae3506911c44c53af8b0365639de241fea666c65774e",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT GEN-USDT": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "SPOT LTC-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "604c847de51bd97d591d92ba6702641fe2952d9046dc436874b65ce722962f2e",
+   "primero": "2024-11-19",
+   "solicitado": "9b342da03ff4cb63b73ad9566c9ceb06bff86c12299750d89deb7a71a60d4ffa",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT METAX-USDT": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "SPOT NEAR-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "58861a285acf49720ef9b34a9b306028b6cd51b06b58a55104a1659173e2e51b",
+   "primero": "2024-11-19",
+   "solicitado": "6c98aa4d71e8f34703572c83679d4a401d008b8d76a5541bb08165e710724548",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT PEPE-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "74f18165faea70d6f223f0391b415403909d0f3cb99f7e3c1b35e2b5a08c937a",
+   "primero": "2024-11-19",
+   "solicitado": "a07f12bf7544afe89848ad5f14a980f12ce3f8ee2b76e4dbe9e31988525b0d7b",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT PREDICT-USDT": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "SPOT SOL-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "ee37ca5dfe916546cf28a0574a5cb2742b39f0cae1c183659251ab8957a8d977",
+   "primero": "2024-11-19",
+   "solicitado": "31920eb9498232f3120753afb9b00b5f3284c86a950435cb16e32edd2477a983",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT SUI-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "3b84cfeb4d329e38a8757321d5c7f05d49b970d7e14b87ea4668ae5775410738",
+   "primero": "2024-11-19",
+   "solicitado": "d3df954707025c3376f7028613fae4e52e72eb3749f57cb98a7c18e48ad1c88a",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT TAO-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "f0177e36de9b46de45570a60f1522e00d27ef878357df2802138b3ffd9458a78",
+   "primero": "2024-11-19",
+   "solicitado": "ecf287cca5a5afa3c92e275adc2193985668109659a7ecc9bdf404cc45963dfb",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT UNI-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "ce6bc5f2be71c0cddff85dfa61d37765a90fc72e229e7a0ce3a81ad00b881d2c",
+   "primero": "2024-11-19",
+   "solicitado": "67d65c0286b769d8f737b344a1940446a398bfd8ca792f1ffaba66f76ceedb6e",
+   "ultimo": "2026-01-31"
+  },
+  "SPOT WIF-USDT": {
+   "archivos": 0,
+   "dias": 439,
+   "huella": null,
+   "primero": "2024-11-19",
+   "solicitado": null,
+   "ultimo": "2026-01-31"
+  },
+  "SPOT XRP-USDT": {
+   "archivos": 878,
+   "dias": 439,
+   "huella": "ffae16112dab49d988d1071d5492dbf6b1d49b3779e0d9fb8a6187ab8d905bbe",
+   "primero": "2024-11-19",
+   "solicitado": "75b4bcb41c58fea93a79ce5dcf25c799d6d9e95295e2633b1428e170e1e02880",
+   "ultimo": "2026-01-31"
+  },
+  "contratos_futures.json": "39ebf991eb40d53d710b20171b2fc6d72b6b676c87e46f4041035718e8e054f2"
+ },
+ "lector": {
+  "desarrollo": {
+   "ASTER-USDT": {
+    "minutos": 186660,
+    "primero": "2025-09-24T09:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "ASTERUSDTM": {
+    "minutos": 653817,
+    "primero": "2025-09-19T12:19:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "AVAXUSDTM": {
+    "minutos": 1825020,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "BCHUSDTM": {
+    "minutos": 1706658,
+    "primero": "2025-01-01T00:01:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "BNB-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "BTC-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "DOGE-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "DOT-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "ENAUSDTM": {
+    "minutos": 2491673,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "ETH-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "ETHUSDTM": {
+    "minutos": 2664493,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "EVAAUSDTM": {
+    "minutos": 565047,
+    "primero": "2025-10-03T10:35:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "FHEUSDTM": {
+    "minutos": 226431,
+    "primero": "2025-12-08T08:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "HYPEUSDTM": {
+    "minutos": 2527395,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "ICPUSDTM": {
+    "minutos": 1652160,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "INJUSDTM": {
+    "minutos": 1883754,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "LINKUSDTM": {
+    "minutos": 2059212,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "LTC-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "NEAR-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "NIGHTUSDTM": {
+    "minutos": 219840,
+    "primero": "2025-12-09T10:10:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "PEPE-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "PEPEUSDTM": {
+    "minutos": 2660935,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "PIEVERSEUSDTM": {
+    "minutos": 223335,
+    "primero": "2025-11-14T11:35:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "SOL-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "SOLUSDTM": {
+    "minutos": 2668062,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "SUI-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "TAO-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "UNI-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "UNIUSDTM": {
+    "minutos": 1697037,
+    "primero": "2025-01-01T00:01:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "XBTUSDTM": {
+    "minutos": 2653376,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "XRP-USDT": {
+    "minutos": 632160,
+    "primero": "2024-11-19T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "XRPUSDTM": {
+    "minutos": 2660339,
+    "primero": "2025-01-01T00:00:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   },
+   "ZECUSDTM": {
+    "minutos": 1869886,
+    "primero": "2025-01-01T00:01:00+00:00",
+    "ultimo": "2026-01-31T23:59:00+00:00"
+   }
+  },
+  "grabador": {
+   "APTUSDTM": {
+    "minutos": 4316,
+    "primero": "2026-12-19T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ARB-USDT": {
+    "minutos": 18498,
+    "primero": "2026-11-20T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ARBUSDTM": {
+    "minutos": 43159,
+    "primero": "2026-11-23T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ASTER-USDT": {
+    "minutos": 68792,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "BNB-USDT": {
+    "minutos": 90487,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "BTC-USDT": {
+    "minutos": 129024,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "CLOUSDTM": {
+    "minutos": 20146,
+    "primero": "2026-11-29T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "DOGE-USDT": {
+    "minutos": 90248,
+    "primero": "2026-11-21T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "DOT-USDT": {
+    "minutos": 96128,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "EDENUSDTM": {
+    "minutos": 53201,
+    "primero": "2026-12-09T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ELSA-USDT": {
+    "minutos": 54579,
+    "primero": "2026-11-27T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ENAUSDTM": {
+    "minutos": 75043,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ETH-USDT": {
+    "minutos": 129024,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ETHUSDTM": {
+    "minutos": 172981,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "FFUSDTM": {
+    "minutos": 104922,
+    "primero": "2026-11-29T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "FILUSDTM": {
+    "minutos": 26172,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "GEN-USDT": {
+    "minutos": 14394,
+    "primero": "2026-12-16T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "HBARUSDTM": {
+    "minutos": 37347,
+    "primero": "2026-11-28T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "HYPEUSDTM": {
+    "minutos": 152747,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "JASMYUSDTM": {
+    "minutos": 11513,
+    "primero": "2026-12-18T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "LTC-USDT": {
+    "minutos": 106165,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "LTCUSDTM": {
+    "minutos": 4316,
+    "primero": "2026-12-19T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "METAX-USDT": {
+    "minutos": 2879,
+    "primero": "2026-12-19T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "NEAR-USDT": {
+    "minutos": 104580,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "NEARUSDTM": {
+    "minutos": 120780,
+    "primero": "2026-11-22T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "PEPE-USDT": {
+    "minutos": 107573,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "PEPEUSDTM": {
+    "minutos": 149836,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "PREDICT-USDT": {
+    "minutos": 20153,
+    "primero": "2026-12-13T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "SOL-USDT": {
+    "minutos": 129024,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "SOLUSDTM": {
+    "minutos": 172980,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "SUI-USDT": {
+    "minutos": 80299,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "TAO-USDT": {
+    "minutos": 103244,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "TAOUSDTM": {
+    "minutos": 38821,
+    "primero": "2026-11-20T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "UNI-USDT": {
+    "minutos": 45892,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "WIF-USDT": {
+    "minutos": 22921,
+    "primero": "2026-11-29T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "XBTUSDTM": {
+    "minutos": 172980,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "XMRUSDTM": {
+    "minutos": 129376,
+    "primero": "2026-11-23T00:00:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "XRP-USDT": {
+    "minutos": 129024,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "XRPUSDTM": {
+    "minutos": 171536,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   },
+   "ZECUSDTM": {
+    "minutos": 172977,
+    "primero": "2026-11-19T22:10:00+00:00",
+    "ultimo": "2026-12-19T23:59:00+00:00"
+   }
+  }
+ },
+ "limites": {
+  "archivo": "docs/especificacion/01_Documento_Maestro.md",
+  "huella": "a9c038cb25b193017be417fa0915ae6076f3d94c26b2fac7c0a8d3697ff57ec1",
+  "initial_capital_usdt": "10000",
+  "sha256": "e1f117b142b8336e93b286f36daccb8ea636dad17c7461b38684d80e54aa64f2"
+ },
+ "t_max": {
+  "commit_motor": "f2145426704dcfdf7589c4be1ea2eba4539eb09b",
+  "familias": {
+   "breakout": {
+    "censuradas": 0,
+    "hash_parametros": "eac620fee86fed9ae4e3f5eeee8ded14986311445ccd71843bf5597d6ae94917",
+    "informe": {
+     "archivo": "docs/informes/exploratorio/breakout_desarrollo_3490a1c_eac620fee86f.json",
+     "sha256": "2fdc15a6683a9b359fe1f1463da1894a1c9684f1ffc1018fb6e1a6ff2eaa2a7c"
+    },
+    "operaciones": 36,
+    "razon": "menos_de_100_operaciones",
+    "segundos": null,
+    "tramos": [
+     {
+      "calentamiento_desde": "2024-11-19T00:00:00+00:00",
+      "desde": "2024-11-19T00:00:00+00:00",
+      "hasta": "2025-03-09T00:00:00+00:00",
+      "nombre": "tramo 1"
+     },
+     {
+      "calentamiento_desde": "2025-02-07T00:00:00+00:00",
+      "desde": "2025-03-09T00:00:00+00:00",
+      "hasta": "2025-06-27T00:00:00+00:00",
+      "nombre": "tramo 2"
+     },
+     {
+      "calentamiento_desde": "2025-05-28T00:00:00+00:00",
+      "desde": "2025-06-27T00:00:00+00:00",
+      "hasta": "2025-10-14T00:00:00+00:00",
+      "nombre": "tramo 3"
+     },
+     {
+      "calentamiento_desde": "2025-09-14T00:00:00+00:00",
+      "desde": "2025-10-14T00:00:00+00:00",
+      "hasta": "2026-02-01T00:00:00+00:00",
+      "nombre": "tramo 4"
+     }
+    ],
+    "universo": {
+     "archivo": "docs/f3/universo_2026-11-18.json",
+     "sha256": "adc602b2bfc857e3646820ebf4114dbc828fca80a6ce9e1c6cb9320de271a667"
+    },
+    "version": "e2b1a99c60b7a9be327eba65ab62e5589c18c35e568a43bb246e147efce35501+eac620fee86fed9ae4e3f5eeee8ded14986311445ccd71843bf5597d6ae94917",
+    "version_motor": "f2145426704dcfdf7589c4be1ea2eba4539eb09b+eac620fee86fed9ae4e3f5eeee8ded14986311445ccd71843bf5597d6ae94917"
+   },
+   "reversion_media": {
+    "censuradas": 0,
+    "hash_parametros": "adee5c8a2a900e797bf62abbc22aef3f441de36ffd79e4425f72a7087bad63d1",
+    "informe": {
+     "archivo": "docs/informes/exploratorio/reversion_media_desarrollo_3490a1c_adee5c8a2a90.json",
+     "sha256": "ea8c87848723c7c127b9b038ff22adbcb17679a41c98fda44e2186d739e72cc7"
+    },
+    "operaciones": 203,
+    "razon": null,
+    "segundos": 18000,
+    "tramos": [
+     {
+      "calentamiento_desde": "2024-11-19T00:00:00+00:00",
+      "desde": "2024-11-19T00:00:00+00:00",
+      "hasta": "2025-03-09T00:00:00+00:00",
+      "nombre": "tramo 1"
+     },
+     {
+      "calentamiento_desde": "2025-02-07T00:00:00+00:00",
+      "desde": "2025-03-09T00:00:00+00:00",
+      "hasta": "2025-06-27T00:00:00+00:00",
+      "nombre": "tramo 2"
+     },
+     {
+      "calentamiento_desde": "2025-05-28T00:00:00+00:00",
+      "desde": "2025-06-27T00:00:00+00:00",
+      "hasta": "2025-10-14T00:00:00+00:00",
+      "nombre": "tramo 3"
+     },
+     {
+      "calentamiento_desde": "2025-09-14T00:00:00+00:00",
+      "desde": "2025-10-14T00:00:00+00:00",
+      "hasta": "2026-02-01T00:00:00+00:00",
+      "nombre": "tramo 4"
+     }
+    ],
+    "universo": {
+     "archivo": "docs/f3/universo_2026-11-18.json",
+     "sha256": "adc602b2bfc857e3646820ebf4114dbc828fca80a6ce9e1c6cb9320de271a667"
+    },
+    "version": "e2b1a99c60b7a9be327eba65ab62e5589c18c35e568a43bb246e147efce35501+adee5c8a2a900e797bf62abbc22aef3f441de36ffd79e4425f72a7087bad63d1",
+    "version_motor": "f2145426704dcfdf7589c4be1ea2eba4539eb09b+adee5c8a2a900e797bf62abbc22aef3f441de36ffd79e4425f72a7087bad63d1"
+   },
+   "tendencia": {
+    "censuradas": 0,
+    "hash_parametros": "8866b51449f119568d5012acb47487d37d411b66fda8d615661564b144fa36d3",
+    "informe": {
+     "archivo": "docs/informes/exploratorio/tendencia_desarrollo_3490a1c_8866b51449f1.json",
+     "sha256": "986468379fccdd1fe08dd5f2bc0cc2b08bda791524964f877bb7e4e54e7126a6"
+    },
+    "operaciones": 36,
+    "razon": "menos_de_100_operaciones",
+    "segundos": null,
+    "tramos": [
+     {
+      "calentamiento_desde": "2024-11-19T00:00:00+00:00",
+      "desde": "2024-11-19T00:00:00+00:00",
+      "hasta": "2025-03-09T00:00:00+00:00",
+      "nombre": "tramo 1"
+     },
+     {
+      "calentamiento_desde": "2025-02-07T00:00:00+00:00",
+      "desde": "2025-03-09T00:00:00+00:00",
+      "hasta": "2025-06-27T00:00:00+00:00",
+      "nombre": "tramo 2"
+     },
+     {
+      "calentamiento_desde": "2025-05-28T00:00:00+00:00",
+      "desde": "2025-06-27T00:00:00+00:00",
+      "hasta": "2025-10-14T00:00:00+00:00",
+      "nombre": "tramo 3"
+     },
+     {
+      "calentamiento_desde": "2025-09-14T00:00:00+00:00",
+      "desde": "2025-10-14T00:00:00+00:00",
+      "hasta": "2026-02-01T00:00:00+00:00",
+      "nombre": "tramo 4"
+     }
+    ],
+    "universo": {
+     "archivo": "docs/f3/universo_2026-11-18.json",
+     "sha256": "adc602b2bfc857e3646820ebf4114dbc828fca80a6ce9e1c6cb9320de271a667"
+    },
+    "version": "e2b1a99c60b7a9be327eba65ab62e5589c18c35e568a43bb246e147efce35501+8866b51449f119568d5012acb47487d37d411b66fda8d615661564b144fa36d3",
+    "version_motor": "f2145426704dcfdf7589c4be1ea2eba4539eb09b+8866b51449f119568d5012acb47487d37d411b66fda8d615661564b144fa36d3"
+   }
+  }
+ },
+ "ventanas": {
+  "desarrollo": {
+   "fin": "2026-02-01T00:00:00+00:00",
+   "inicio": "2024-11-19T00:00:00+00:00"
+  },
+  "grabador": {
+   "fin": "2026-12-20T00:00:00+00:00",
+   "inicio": "2026-11-19T22:10:00+00:00"
+  }
+ },
+ "version": "v2"
+}

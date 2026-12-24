@@ -245,11 +245,12 @@ def test_a_mark_is_one_of_the_recorded(desk: Desk) -> None:
         latest = max(trace.latest, event[2][1])
         return desk.component(trace.position, latest, *steps, event)[0]
 
-    # one of half a second later is only of another contract
+    # one of half a second later is only of another contract, and it is released when that one came
     half = exit_at + SECOND / 2
-    desk.observed(future_symbol(), marks=[half])
+    foreign = desk.observed(future_symbol(), marks=[half])
     for what, event in (
-        ("an instant without marks", trace.mark(half, trace.latest)),
+        ("an instant without marks", trace.mark(half + SECOND / 4, trace.latest)),
+        ("a mark of another contract", trace.mark(half, foreign)),
         ("a mark a little after it", trace.mark(exit_at + TINY)),
         ("a mark released before it came", trace.mark(exit_at, trace.known - TINY)),
         ("the mark of another instant", (trace.mark(trace.one.at)[0], *trace.mark(exit_at)[1:])),

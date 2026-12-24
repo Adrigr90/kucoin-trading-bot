@@ -1038,7 +1038,51 @@ def test_a_row_confirmed_late_is_seen_by_the_next_evaluation(
     # the first candle of its walk that is still to be known, whatever the decision
     same("what was missing", [_instantes(v["faltan"]) for v in cuerpo(p, done.e)["velas"]],
          [(p.t(7),)])  # fmt: skip
+    same("P_ref for a decision that is not judged", precio["pedidos"], [])
     repite(p)
+
+
+@pytest.mark.parametrize(("counted", "state"), [(True, "tarde"), (False, "no_evaluada")])
+def test_a_decision_known_late_says_whether_its_evaluation_counted(
+    admin: psycopg.Connection,
+    servicio_riesgo: psycopg.Connection,
+    precio: dict[Any, Any],
+    counted: bool,
+    state: str,
+) -> None:
+    """Also after a restart: the evaluations that counted are the ones of the base."""
+    p = Escena(admin, servicio_riesgo)
+    s = p.senal()
+    p.pasan([5])
+    p.paso(7, 15)
+    if counted:
+        p.paso(7, 30)
+    p.pasan([6], "101")
+    p.reinicia()
+    done = p.paso(7, 45)
+    same("its state", p.estados_de(done), {s.signal_id: state})
+    repite(p)
+
+
+def test_what_other_account_read_is_read_too(
+    admin: psycopg.Connection, servicio_riesgo: psycopg.Connection, precio: dict[Any, Any]
+) -> None:
+    """Two accounts with the same cards: each one has its own signals, and its own state."""
+    p, other = Escena(admin, servicio_riesgo), Escena(admin, servicio_riesgo)
+    other.servicio = replace(other.servicio, fichas=p.servicio.fichas)
+    s = p.senal()
+    p.pasan([5])
+    for one in (other, p):
+        one.prepara(p.t(6, 30))
+        one.evalua(p.t(6, 30))
+        same("the signals read", one.registrada(p.t(6, 30)).senales, {s.signal_id: "pendiente"})
+    second = p.senal(commit="b" * 40, recorded=40)
+    other.prepara(p.t(6, 45))
+    other.evalua(p.t(6, 45))
+    for one, waiting in ((p, {s.signal_id}), (other, {s.signal_id, second.signal_id})):
+        found = one.recupera().estado
+        assert found is not None
+        same("what waits", set(found.pendientes), waiting)
 
 
 def test_which_signals_an_evaluation_reads(
@@ -1128,12 +1172,48 @@ def test_a_lost_evaluation_says_why_and_writes_nothing(
     # and its state without its candles
     p.memoria = replace(theirs, velas={})
     lost(p.t(7), "sin_cargar")
+    # the process that was left behind takes the state of the base
+    p.memoria = mine
     p.paso(7)
     # nor is a memory of more than an hour ago brought up with the account taken
     p.pasan(range(6, 68))
     lost(p.t(67, 15), "sin_cargar")
     done = p.paso(67, prepara=False)
     same("and one of an hour ago", list(p.estados_de(done).values()), ["caduca_sin_disparo"])
+    repite(p)
+
+
+def test_a_life_whose_candles_are_not_up_to_date_loses_the_evaluation(
+    admin: psycopg.Connection, servicio_riesgo: psycopg.Connection, precio: dict[Any, Any]
+) -> None:
+    p = Escena(admin, servicio_riesgo)
+    p.entra()
+    p.pasan(range(7, 75))
+    lost = p.evalua(p.t(75, 30))
+    check("R12", isinstance(lost, Perdida) and lost.motivo == "sin_cargar", f"{lost}")
+    p.paso(75, 30)
+    repite(p)
+
+
+def test_what_came_after_it_was_prepared_is_read_with_the_account(
+    admin: psycopg.Connection, servicio_riesgo: psycopg.Connection, precio: dict[Any, Any]
+) -> None:
+    """Of the lives and of the signals that nobody had read."""
+    p = Escena(admin, servicio_riesgo)
+    _, position = p.entra()
+    other = p.quieto()
+    p.card._invalid.add(p.t(5))
+    p.pasan(range(7, 10), "102", "102", "102")
+    s = p.senal(other, recorded=(p.t(10, 5) - p.t(5, 20)) / S)
+    p.prepara(p.t(10), [other])
+    try:
+        done = p.evalua(p.t(10, 30))
+    except PuenteError as e:
+        raise AssertionError(f"R12 | what came after it was prepared: {e}") from e
+    assert isinstance(done, Evaluacion)
+    same("the close of the life", [x.clase for x in done.pedidos], ["cierre"])
+    same("the signal", p.registrada(done.e).senales, {s.signal_id: "pendiente"})
+    same("the life", {x[0] for x in p.registrada(done.e).cursores}, {position})
     repite(p)
 
 
@@ -1411,6 +1491,7 @@ def test_a_new_multiplier_makes_its_candles_be_read_again(
     p.observa(p.par, Observation(p.t(6, 10), D("0.001")), p.t(6, 20))
     p.paso(6, 45, prepara=False)
     p.observa(p.par, Observation(p.t(6, 40), D("0.01")), p.t(6, 50))
+    p.observa(p.par, Observation(p.t(6, 41), D("0.01")), p.t(7, 20))  # known after the cut
     lost = p.evalua(p.t(7, 15))
     check("R12", isinstance(lost, Perdida) and lost.motivo == "sin_cargar", f"{lost}")
     p.pasan([6], "101")
@@ -1418,6 +1499,29 @@ def test_a_new_multiplier_makes_its_candles_be_read_again(
     same("the signal", p.estados_de(done), {s.signal_id: "decidida"})
     ((seen,),) = [v["vistas"] for v in cuerpo(p, done.e)["velas"]]
     same("the multipliers", [m for _, m in seen["multiplicadores"]], ["0.001", "0.001", "0.01"])
+    repite(p)
+
+
+def test_only_the_last_is_read(
+    admin: psycopg.Connection, servicio_riesgo: psycopg.Connection, precio: dict[Any, Any]
+) -> None:
+    """The candle of the mark of the minute 6 would fire the signal, and the one of the last not."""
+    p = Escena(admin, servicio_riesgo)
+    s = p.senal()
+    p.pasan([5, 6])
+    p.fabrica(
+        ("market.data_quality_minute",
+         {"market": p.par[0], "symbol": p.par[1], "channel": "mark-price", "minute_start": p.t(6),
+          "flow_state": "S1", "messages": 60, "anomalies": 0, "sequence_breaks": 0,
+          "reconnections": 0}),
+        ("market.candles",
+         {"series": "mark", "market": p.par[0], "symbol": p.par[1], "open_time": p.t(6),
+          **dict.fromkeys(("open", "high", "low", "close"), D(101)), "state": "cerrada_propia",
+          "evidence": "construida_flujo", "samples": 60, "flow_channel": "mark-price",
+          "flow_state": "S1", "recorded_at": p.t(7, 2)}),
+    )  # fmt: skip
+    done = p.paso(7, 30)
+    same("the signal", p.registrada(done.e).senales, {s.signal_id: "pendiente"})
     repite(p)
 
 

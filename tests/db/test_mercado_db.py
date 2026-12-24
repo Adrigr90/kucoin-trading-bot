@@ -381,7 +381,8 @@ def test_the_calendar_is_the_one_the_lots_are_judged_with(admin: psycopg.Connect
             announced(admin, "ORACULO", said, "previsto")
             given = {"symbol": "ORACULO", "desde": since, "at": datetime.now(UTC) + HORA}
             calendar = calendario(admin.execute(ANNOUNCED, given).fetchall())
-            assert calendar is not None, text
+            check("R13", calendar is not None, f"{text}: no calendar")
+            assert calendar is not None
             if calendar.history_from > since:
                 refused("R13", text, lambda s=since, u=until: instants(admin, "ORACULO", s, u),
                         because="calendario_desconocido")  # fmt: skip

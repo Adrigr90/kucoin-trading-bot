@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import timedelta
 from decimal import Decimal as D
+from decimal import DecimalException
 from typing import Any
 
 import psycopg
@@ -17,9 +19,11 @@ from kbot.capa import foto
 from kbot.capa.foto import Foto, Proceso
 from kbot.capa.libro import Seguidor
 from kbot.capa.parametros import Conjunto
+from kbot.capa.riesgo import canonico
 from kbot.capa.vidas import Vidas, leer
 from kbot.risk.quantize import Trace
 from kbot.risk.snapshot import RiskTier, RiskTierTable, SnapshotError
+from tests.db.test_alimento import after
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
     CROSSING,
@@ -35,6 +39,7 @@ from tests.db.test_ledger import book as new_book
 from tests.db.test_mercado_db import Plaza
 from tests.db.test_resultados import accepted, call, check
 from tests.db.test_riesgo_db import canonical, claim, consumer, ended, halt, locked, one
+from tests.unit.capa.contextos import CONTEXTOS, contexto
 from tests.unit.ledger.escenarios import Libro
 from tests.unit.risk.support import params
 
@@ -211,6 +216,47 @@ def test_what_is_owed(desk: Desk) -> None:
     same("the deficit", found.account.deficit, D(7))
 
 
+def test_the_snapshot_does_not_depend_on_the_context_of_the_caller(desk: Desk) -> None:
+    """Amounts of 18 decimals of every source, in every context: the same bytes and roundings."""
+    future, spot = future_symbol(), spot_symbol()
+    held = desk.position(spot)
+    desk.position(future, -1)
+    desk.closing(held, "0.123456789012345678")
+    desk.closing(held, "0.000000000000000001", "invalidacion")
+    known(desk, future, spot)
+    kind, given = "deficit_simulado", in_force()
+    written = (
+        ("INSERT INTO ledger.accounts (paper_account_id, kind, unit, key) VALUES (%s, %s, 'USDT',"
+         " %s)", (desk.paper, kind, kind)),
+        ("INSERT INTO ledger.postings (event_id, ordinal, line, ledger_account_id,"
+         " paper_account_id, unit, amount, label) SELECT 'x', 0, 0, a.ledger_account_id,"
+         " a.paper_account_id, a.unit, -12.34567890123456789, 'cuenta' FROM ledger.accounts a"
+         " WHERE a.paper_account_id = %s AND a.kind = %s", (desk.paper, kind)),
+        ("UPDATE trading.position_stops SET stop = 95.123456789012345678 WHERE position_id = %s",
+         (held,)),
+    )  # fmt: skip
+    seen: dict[Any, Any] = {}
+    with locked(desk.conn, desk.paper) as at:
+        desk.conn.execute("SET LOCAL session_replication_role = replica")
+        for text, args in written:
+            desk.conn.execute(text, args)
+        for context in (None, *CONTEXTOS):
+            trace = Trace()
+            with contexto(*context) if context is not None else nullcontext():
+                try:
+                    found = foto.leer(desk.conn, desk.paper, at, given, RUN, (), trace).snapshot
+                except (DecimalException, SnapshotError) as error:
+                    raise AssertionError(f"R13 | in {context}: {error!r}") from error
+            seen[context] = canonico(found), trace.to_json()
+        raise psycopg.Rollback
+    for context, whole_one in seen.items():
+        same(f"the snapshot in {context}", whole_one, seen[None])
+    (bought,), (closed, _) = found.spot_positions, found.reservations
+    same("what is owed", found.account.deficit, D("12.34567890123456789"))
+    same("what is pending", bought.close_reserved, D("0.123456789012345679"))
+    same("its exposure", closed.exposure, D("11.743636534926078247"))
+
+
 def test_what_ended_is_not_in_the_snapshot(desk: Desk) -> None:
     symbol = spot_symbol()
     position, lot = dust_of(desk, symbol)
@@ -344,19 +390,21 @@ def test_an_order_not_settled_in_time(desk: Desk) -> None:
     built, _, position = desk.entered(symbol)
     known(desk, symbol)
 
-    def late(order: str) -> tuple[str, ...]:
-        return (f"orden_sin_asentar:{order}",)
+    def late(what: str, order: str) -> None:
+        """The order waits, without any margin, once its instant has gone by."""
+        after(call(desk.conn, "SELECT acts_at FROM trading.sim_orders WHERE order_id = %s", order))
+        same(what, whole(desk, 0).sin_reconciliar, (f"orden_sin_asentar:{order}",))
 
     entry = built[0]["order_id"]
     same("an entry in time", whole(desk).sin_reconciliar, ())
-    same("an entry after its deadline", whole(desk, 0).sin_reconciliar, late(entry))
+    late("an entry after its deadline", entry)
     desk.settle(built)  # and its target, which waits for its price
     same("a settled entry", whole(desk, 0).sin_reconciliar, ())
     close = desk.closing(position, "2")
     same("a close in time", whole(desk).sin_reconciliar, ())
-    same("a close after its deadline", whole(desk, 0).sin_reconciliar, late(close))
+    late("a close after its deadline", close)
     desk.settle(desk.exit(close, position, 1, symbol))
-    same("a close half settled", whole(desk, 0).sin_reconciliar, late(close))
+    late("a close half settled", close)
     desk.settle(desk.exit(close, position, 1, symbol))
     same("a settled close", whole(desk, 0).sin_reconciliar, ())
     desk.send(CROSSING, desk.crossing(position))
@@ -366,7 +414,7 @@ def test_an_order_not_settled_in_time(desk: Desk) -> None:
         position,
     )
     same("a stop in time", whole(desk).sin_reconciliar, ())
-    same("a stop after its deadline", whole(desk, 0).sin_reconciliar, late(stop))
+    late("a stop after its deadline", stop)
     desk.settle(desk.exit(stop, position, 1, symbol))
     same("a closed position", whole(desk, 0).sin_reconciliar, ())
 

@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import DecimalException
 from typing import Any, Final
 
 import psycopg
@@ -22,6 +23,7 @@ from pydantic import ValidationError
 from kbot.capa import mercado, vidas
 from kbot.capa.captura import Par
 from kbot.capa.parametros import Conjunto
+from kbot.core.decimal import accounting
 from kbot.risk.quantize import Trace
 from kbot.risk.snapshot import Health, Reservation, Snapshot, SnapshotError, build_snapshot
 
@@ -164,7 +166,26 @@ def leer(
     trace: Trace,
 ) -> Foto:
     """The snapshot of the account at ``at``, the instant of its lock. ``pares`` are the
-    instruments that are asked for; the ones of a life of the account always go."""
+    instruments that are asked for; the ones of a life of the account always go.
+
+    It is the same whatever the decimal context of the caller, and an amount that the accounting
+    context cannot hold leaves no snapshot (F5E5B-01)."""
+    try:
+        with accounting():
+            return _leer(conn, cuenta, at, conjunto, proceso, pares, trace)
+    except DecimalException as error:
+        raise SnapshotError(f"out of the accounting domain: {type(error).__name__}") from error
+
+
+def _leer(
+    conn: psycopg.Connection,
+    cuenta: int,
+    at: datetime,
+    conjunto: Conjunto,
+    proceso: Proceso,
+    pares: Iterable[Par],
+    trace: Trace,
+) -> Foto:
     params = conjunto.parametros
     ttl = timedelta(seconds=params.reservation_ttl_seconds)
     try:

@@ -4953,7 +4953,7 @@ El segundo, `tests/db/test_sucesos_db.py`, mira qué es cada suceso y qué deja:
 
 **La CI mide los mutantes de PostgreSQL en trabajos paralelos,** cada uno con su propia base, y los del alimento en tres partes. Se miden los mismos: antes iban seguidos, detrás de las pruebas, y ocupaban unos 34 de los 50 minutos.
 
-#### 7.5.16 El código de F5-E5b: tres partes, y las precisiones de la primera [24 dic 2026, rama `fase-5-e5b`. **Parte 1: corregida tras su primera revisión de código, APROBABLE CON CORRECCIONES en `ede8e0c` (F5E5B-01 y 02); pendiente de la segunda**]
+#### 7.5.16 El código de F5-E5b: tres partes, y las precisiones de la primera [24 dic 2026, rama `fase-5-e5b`. **Parte 1: código APROBADO en `38956e7`, 24 dic 2026**, segunda revisión, sin hallazgos nuevos (F5E5B-01 y 02, cerrados)]
 
 **La capa en Python (`kbot.capa`) se entrega en tres partes, cada una con su revisión:**
 1. **la foto y el ciclo del riesgo:** la transacción tipo, el conjunto de parámetros con su captura, la foto, la evaluación, la decisión de una intención y la auditoría;
@@ -8933,3 +8933,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 24 dic 2026 | **Segunda revisión de la calibración v2 y de su informe (`07bee0d`): APROBADO.** F4E4-29 queda cerrado, sin hallazgos nuevos. D22 y D30 quedan decididas con la v2, y F4-A9 y F4-A12, cumplidos. `config/riesgo/aprobados.json` la recoge como versión histórica: no es la que se instalará, porque $T_{max}$ se mide otra vez con el código final de la F5, en otra versión con su revisión. |
 | 24 dic 2026 | **F5-E5b, en tres partes** (§7.5.16): la foto y el ciclo del riesgo, el puente, y lo que pide el bróker. El bróker va aparte porque necesita la enmienda del simulador (F5-E2c). La parte 1, sobre `main` con la `0009` completa, va a su revisión. |
 | 24 dic 2026 | **Primera revisión del código de F5-E5b, parte 1 (`ede8e0c`): APROBABLE CON CORRECCIONES** (§7.5.16). F5E5B-01: las sumas de lo pendiente, el déficit y la exposición de un cierre dependían del contexto decimal del llamante; toda la foto se lee ahora en el contexto contable, y un importe que no cabe en él la deja sin forma. F5E5B-02: el texto declara los tres casos del libro de la foto, también el de un instrumento sin ninguna cobertura abierta. Cuatro mutantes nuevos (209). |
+| 24 dic 2026 | **Segunda revisión del código de F5-E5b, parte 1 (`38956e7`): APROBADO.** F5E5B-01 y F5E5B-02 quedan cerrados, sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7. |

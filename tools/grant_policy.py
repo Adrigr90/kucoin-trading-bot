@@ -285,7 +285,7 @@ RISK_STATE_TABLES = (
     "trading.parameter_sets",
     "trading.parameter_captures",
 )
-# Part 2: intents, decisions, reservations, consumption and ends; and what part 3 writes.
+# Part 2: intents, decisions, reservations, consumption and ends, positions and orders.
 RISK_LIFE_TABLES = (
     "trading.intents",
     "trading.intent_refusals",
@@ -297,11 +297,27 @@ RISK_LIFE_TABLES = (
     "trading.position_stops",
     "trading.sim_orders",
     "trading.close_reservations",
-    "trading.lots",
-    "trading.close_reservation_moves",
     "trading.reservation_ends",
 )
-RISK_TABLES = (*RISK_STATE_TABLES, *RISK_LIFE_TABLES)
+# Part 3: the settlement and the bridge of an account, and the observations of the fees.
+RISK_BOOKING_TABLES = (
+    "trading.lots",
+    "trading.close_reservation_moves",
+    "trading.lot_events",
+    "trading.stop_crossings",
+    "trading.funding_bookings",
+    "trading.components",
+    "trading.component_events",
+    "trading.stop_watermarks",
+    "trading.life_releases",
+    "trading.bridge_evaluations",
+    "trading.bridge_signal_states",
+    "trading.bridge_cursors",
+    "trading.bridge_readings",
+    "trading.bridge_effects",
+)
+RISK_FEE_TABLES = ("trading.fee_observations", "trading.fee_observation_pairs")
+RISK_TABLES = (*RISK_STATE_TABLES, *RISK_LIFE_TABLES, *RISK_BOOKING_TABLES, *RISK_FEE_TABLES)
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
 RECORD_EVALUATION = "trading.record_evaluation(bigint,jsonb)"
@@ -315,6 +331,18 @@ EXPIRE_RESERVATION = "trading.expire_reservation(bigint,uuid)"
 CHECK_EXCLUSION = "trading.check_exclusion()"
 CHECK_ONE_ANSWER = "trading.check_one_answer()"
 CHECK_PENDING_CLOSE = "trading.check_pending_close()"
+FUNDING_INSTANTS = (
+    "trading.funding_instants(text,timestamp with time zone,timestamp with time zone)"
+)
+SETTLE_LOT = "trading.settle_lot(bigint,jsonb)"
+RECORD_CROSSING = "trading.record_crossing(bigint,jsonb)"
+BOOK_FUNDING = "trading.book_funding(bigint,jsonb)"
+SETTLE_COMPONENT = "trading.settle_component(bigint,jsonb)"
+RELEASE_LIFE = "trading.release_life(bigint,uuid)"
+RECORD_BRIDGE = "trading.record_bridge(bigint,jsonb)"
+CHECK_POSITION_STOP = "trading.check_position_stop()"
+CHECK_CONSUMED_ALIVE = "trading.check_consumed_alive()"
+CHECK_RELEASED = "trading.check_released()"
 OWNER_ACTION = "trading.record_owner_action(bigint,jsonb)"
 OWNER_HALT = "ops.owner_halt(bigint,boolean,text)"
 RESOLVE_EVENT = "ops.resolve_event(uuid,text)"
@@ -351,6 +379,40 @@ RISK_OWNED = (
     CHECK_EXCLUSION,
     CHECK_ONE_ANSWER,
     CHECK_PENDING_CLOSE,
+    # part 3: the settlement, the bridge and the fees
+    "trading.position_balance(bigint,text,text)",
+    "trading.compete(timestamp with time zone,timestamp with time zone,bigint)",
+    "trading.is_branch(timestamp with time zone[],text[],bigint)",
+    "trading.in_order(bigint,text,timestamp with time zone,uuid)",
+    FUNDING_INSTANTS,
+    "trading.book_in_force(text,text,bigint,timestamp with time zone,bigint,"
+    "timestamp with time zone,bigint)",
+    "trading.check_known(timestamp with time zone,uuid,timestamp with time zone,"
+    "timestamp with time zone,bigint,timestamp with time zone)",
+    "trading.names_components(bigint,text,text)",
+    "trading.add_to_result(bigint,text,text[],jsonb)",
+    "trading.advance_watermark(bigint,timestamp with time zone)",
+    "trading.settle_closes(bigint,text,uuid,text,text,numeric,numeric,timestamp with time zone)",
+    "trading.write_crossing(bigint,timestamp with time zone,jsonb)",
+    RECORD_CROSSING,
+    "trading.start_life(bigint,timestamp with time zone,text,timestamp with time zone,"
+    "boolean,jsonb)",
+    "trading.request_hash(jsonb)",
+    "trading.lot_view(uuid,text)",
+    "trading.write_lot(bigint,timestamp with time zone,uuid,jsonb)",
+    SETTLE_LOT,
+    "trading.funding_view(bigint,text,timestamp with time zone)",
+    "trading.write_funding(bigint,timestamp with time zone,uuid,jsonb)",
+    BOOK_FUNDING,
+    "trading.check_component_event(uuid,integer)",
+    "trading.component_view(uuid)",
+    SETTLE_COMPONENT,
+    RELEASE_LIFE,
+    RECORD_BRIDGE,
+    "trading.record_fees(jsonb)",
+    CHECK_POSITION_STOP,
+    CHECK_CONSUMED_ALIVE,
+    CHECK_RELEASED,
 )
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *RISK_OWNED)
 FUNCTION_OWNED |= {name: "migrations/versions/0009_riesgo.sql" for name in RISK_OWNED}
@@ -362,9 +424,13 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in RISK_TABLES),
         *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in RISK_TABLES),
         Grant(roles.FUNCTION_OWNER, "update", COLUMN, EVENT_LOCK_COLUMN),
-        # what a consumption reads of the market (§7.5.9)
+        # what a consumption or a lot reads of the market (§7.5.7, §7.5.9)
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.instruments"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_batches"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_disconnections"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.funding_rates"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_trades"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.candles"),
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
     }
 )
@@ -379,10 +445,41 @@ RISK_EXECUTABLE = frozenset(
         REFUSE_INTENT,
         AUTHORIZE,
         EXPIRE_RESERVATION,
+        RECORD_BRIDGE,
     }
 )
-BROKER_EXECUTABLE = frozenset({LOCK_ACCOUNT, REGISTER_INTENT, CONSUME, EXPIRE_RESERVATION})
+BROKER_EXECUTABLE = frozenset(
+    {
+        LOCK_ACCOUNT,
+        REGISTER_INTENT,
+        CONSUME,
+        EXPIRE_RESERVATION,
+        FUNDING_INSTANTS,
+        SETTLE_LOT,
+        RECORD_CROSSING,
+        BOOK_FUNDING,
+        SETTLE_COMPONENT,
+        RELEASE_LIFE,
+    }
+)
 WATCHDOG_EXECUTABLE = frozenset({LOCK_ACCOUNT, SET_HALT})
+# What the services read (§7.5.11): the photo of the risk, and what the simulator needs. The
+# broker reads neither the outbox nor the states of the risk.
+SERVICE_READS = (
+    "trading.paper_accounts",
+    *LEDGER_WRITTEN,
+    *SIM_TABLES,
+    *RISK_LIFE_TABLES,
+    *RISK_BOOKING_TABLES,
+    *RISK_FEE_TABLES,
+    *FEED_TABLES,
+    "market.instruments",
+    "market.risk_tiers",
+    "market.candles",
+    "market.funding_rates",
+)
+RISK_READS = (*SERVICE_READS, *RISK_STATE_TABLES)
+BROKER_READS = SERVICE_READS
 # The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it
 # (but the lock, that each takes with its own class).
@@ -443,6 +540,13 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_watchdog", "execute", FUNCTION, name) for name in WATCHDOG_EXECUTABLE),
         Grant("kbot_broker", "usage", SCHEMA, "trading"),
         *(Grant("kbot_broker", "execute", FUNCTION, name) for name in BROKER_EXECUTABLE),
+        *(
+            Grant(role, "usage", SCHEMA, schema)
+            for role in ("kbot_risk", "kbot_broker")
+            for schema in ("ledger", "market")
+        ),
+        *(Grant("kbot_risk", "select", TABLE, table) for table in RISK_READS),
+        *(Grant("kbot_broker", "select", TABLE, table) for table in BROKER_READS),
         # svc-ingest records market data: SELECT and INSERT only, never UPDATE or DELETE.
         Grant("kbot_ingest", "usage", SCHEMA, "market"),
         *(Grant("kbot_ingest", "select", TABLE, table) for table in MARKET_TABLES),

@@ -46,6 +46,14 @@ def test_times_are_never_negative_and_v_is_positive() -> None:
     assert TIEMPOS.tau_ejec == 12 * S, "S9 | times are never negative and v is positive"
 
 
+def test_delta_is_less_than_half_a_minute() -> None:
+    # F5E5A-14: the middle of a minute stands for its candle, and the base books with less
+    last = 30 * S - timedelta(microseconds=1)
+    assert tiempos({**CONJUNTO, "delta": last}).delta == last, "S9 | a delta under half a minute"
+    with rechaza("S9", ValueError, match="delta"):
+        tiempos({**CONJUNTO, "delta": 30 * S})
+
+
 def test_t_con_is_the_later_of_both_plus_c() -> None:
     assert t_con(T0, T0 + 3 * S, S) == T0 + 4 * S, "S10 | t con is the later of both plus c"
     assert t_con(T0 + 5 * S, T0 + 3 * S, S) == T0 + 6 * S, "S10 | t con is the later of both plus c"

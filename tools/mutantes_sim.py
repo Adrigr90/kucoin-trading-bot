@@ -115,6 +115,11 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        "F5E5A-14 una delta de medio minuto o más",
+        "S9",
+        (Edit(TIEMPOS, "        if self.delta >= _MEDIO_MINUTO:\n", "        if False:\n"),),
+    ),
+    Mutant(
         "10 la precedencia cambiada: acotada con un criterio que falla",
         "S11",
         (

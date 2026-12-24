@@ -40,6 +40,7 @@ Connect = Callable[..., psycopg.Connection]
 TABLES = grant_policy.RISK_TABLES
 # Part 2: they are tested in test_intenciones_db.py, which writes a row in each one.
 LIFE_TABLES = grant_policy.RISK_LIFE_TABLES
+BOOKING_TABLES = grant_policy.RISK_BOOKING_TABLES
 RECORD = "SELECT trading.record_evaluation(%s, %s)"
 LOCK = "SELECT trading.lock_account(%s, %s)"
 
@@ -184,6 +185,8 @@ def written(conn: psycopg.Connection, paper: int) -> list[int]:
     out = []
     for table in TABLES:
         if table in ("ops.event_claims", "ops.event_results", "ops.event_resolutions"):
+            continue
+        if table in grant_policy.RISK_FEE_TABLES:  # of the market, of no account
             continue
         out.append(call(conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", paper))
     return out
@@ -750,6 +753,28 @@ def test_a_halt_already_raised_is_not_raised_again(admin: psycopg.Connection) ->
         ],
         f"the halts: {flags(admin, paper)}",
     )
+
+
+def test_an_account_without_parameters_leaves_its_alert(admin: psycopg.Connection) -> None:
+    """§7.5.9: raising the halt writes its critical alert, once, in the same transaction."""
+    paper = opened(admin)
+
+    def alerts() -> list[tuple[Any, ...]]:
+        return admin.execute(
+            "SELECT e.kind, e.consumer, e.payload::jsonb ->> 'gravedad',"
+            " e.payload::jsonb ->> 'parada', e.payload::jsonb ->> 'causa',"
+            " e.dedupe_key = 'parada:' || f.seq"
+            " FROM ops.events e JOIN ops.halt_flags f ON e.dedupe_key = 'parada:' || f.seq"
+            " WHERE e.paper_account_id = %s ORDER BY e.seq",
+            (paper,),
+        ).fetchall()
+
+    one = ("alerta", "alertas", "critica", "parametros", "prueba", True)
+    for raised, expected in ((True, 1), (True, 1), (False, 1), (True, 2)):
+        halt(admin, paper, "riesgo", "parametros", raised)
+        check("R13", alerts() == [one] * expected, f"raised={raised}: {alerts()}")
+    halt(admin, paper, "watchdog", "watchdog", True)
+    check("R13", len(alerts()) == 2, "the halt of the watchdog leaves the alert of another")
 
 
 # R8: the lock -----------------------------------------------------------------------------
@@ -1439,6 +1464,7 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.REFUSE_INTENT,
             grant_policy.AUTHORIZE,
             grant_policy.EXPIRE_RESERVATION,
+            grant_policy.RECORD_BRIDGE,
         },
         "kbot_watchdog": {grant_policy.LOCK_ACCOUNT, grant_policy.SET_HALT},
         "kbot_broker": {
@@ -1446,6 +1472,12 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.REGISTER_INTENT,
             grant_policy.CONSUME,
             grant_policy.EXPIRE_RESERVATION,
+            grant_policy.FUNDING_INSTANTS,
+            grant_policy.SETTLE_LOT,
+            grant_policy.RECORD_CROSSING,
+            grant_policy.BOOK_FUNDING,
+            grant_policy.SETTLE_COMPONENT,
+            grant_policy.RELEASE_LIFE,
         },
         "kbot_owner": {
             grant_policy.LOCK_ACCOUNT,

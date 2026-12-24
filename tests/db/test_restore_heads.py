@@ -46,6 +46,8 @@ from kbot.restore import executor, politica, steps
 from kbot.restore.cluster import BINDIR, Cluster
 from kbot.sim.clasificador import Rama, clasificar
 from tests.db import test_alimento as alimento
+from tests.db import test_asiento_db as asiento
+from tests.db import test_intenciones_db as vidas
 from tests.db import test_riesgo_db as riesgo
 from tests.db.test_ledger import POSTINGS, book, counts
 from tests.db.test_restore import _identity, _tool
@@ -58,6 +60,7 @@ from tests.db.test_resultados import (
     correction,
 )
 from tests.unit.ledger.escenarios import SEQUENCES
+from tools.grant_policy import RISK_TABLES
 
 pytestmark = pytest.mark.skipif(
     not (BINDIR / "initdb").exists(), reason="needs the binaries of PostgreSQL 18"
@@ -326,6 +329,8 @@ def current_hot(tmp_path_factory: pytest.TempPathFactory, pghost: str) -> Copy:
         alimento.write(conn, batch)
         alimento.hold_open(conn, FEED_HOLD, alta)
         _the_layer_of_the_risk(conn)
+        _the_lives_of_the_layer(conn)
+        LIVES["rows"] = _fingerprint(conn)
     copies = root / "copias"
     copies.mkdir()
     copy = local.hot_copy(
@@ -437,6 +442,159 @@ def _the_layer_of_the_risk(conn: psycopg.Connection) -> None:
     riesgo.ended(conn, failed, 1, "fallido", "x")
 
 
+# what the copy of the current head carries of the lives, for the checks after the restore
+LIVES: dict[str, Any] = {}
+
+
+def _fingerprint(conn: psycopg.Connection) -> dict[str, Any]:
+    """Every row of the tables of 0009, table by table."""
+    with conn.transaction():
+        conn.execute("SET LOCAL TimeZone = 'UTC'")
+        return {
+            table: conn.execute(
+                "SELECT count(*), md5(coalesce(string_agg(md5(t::text), '' ORDER BY md5(t::text)),"
+                f" '')) FROM {table} AS t"
+            ).fetchone()
+            for table in RISK_TABLES
+        }
+
+
+def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
+    """02 §7.5.12: the entries, positions, closes, fundings, components and effects of an
+    account."""
+    desk = asiento.Desk(conn)
+    symbol = asiento.future_symbol()
+    asiento.future_metadata(desk, symbol)
+    # a position with its stop moved, a close used in two lots, and two fundings, one of 0
+    position = desk.position(symbol)
+    moved, waiting, last = (desk.tighten(position, level) for level in ("96", "97", "98"))
+    evaluation = asiento.evaluation(desk, moved, waiting, last)
+    desk.send(asiento.BRIDGE, evaluation, kind="riesgo")
+    desk.allowed(moved)
+    desk.consume(moved)
+    desk.allowed(waiting)
+    desk.allowed(last)
+    due = asiento.Settled(desk, symbol)
+    funding, book = due.request(position, "0.03012", due.write_rate(), due.write_mark())
+    paid = desk.send(asiento.FUNDING, funding)
+    desk.libro.book = book
+    due = asiento.Settled(desk, symbol, "0")
+    nothing, book = due.request(position, None, due.write_rate(), due.write_mark())
+    desk.send(asiento.FUNDING, nothing)
+    desk.libro.book = book
+    # the close uses its reservation in two lots, and the first one goes before the T_k that
+    # competes with it, in one component
+    order = desk.closing(position, "2")
+    due = asiento.Settled(desk, symbol)
+    rate_at, mark_at = due.write_rate(), due.write_mark()
+    quote = desk.quote(symbol)
+    component, desk.libro.book = desk.component(
+        position,
+        max(rate_at, mark_at, quote[0]),
+        desk.cancelled(position, order),
+        (f"{order}:1", "lote", lambda known: desk.exit(
+            order, position, 1, symbol, book=quote, latest=known)),
+        (f"funding:{asiento.stamp(due.at)}", "funding", lambda known: due.request(
+            position, "0.02008", rate_at, mark_at, known)),
+    )  # fmt: skip
+    desk.send(asiento.COMPONENT, component)
+    lot, book = desk.exit(order, position, 1, symbol)
+    view = desk.settle((lot | {"watermark": asiento.moment(desk.now())}, book))
+    whole = desk.send(asiento.COMPONENT, component)
+    # a position closed as dust, and a life released
+    asset = asiento.spot_symbol()
+    dusty, dust = asiento.dust_of(desk, asset)
+    desk.settle(dust(asiento.as_dust(dusty, asset)))
+    other = asiento.future_symbol()
+    built, reservation, done = desk.entered(other)
+    desk.settle(built)
+    desk.settle(desk.exit(desk.closing(done, "3"), done, 3, other))
+    asiento.classified(desk, done)
+    desk.send(asiento.RELEASE, reservation)
+    # a rejected entry, one refused by the layer, and one that expires
+    rejected, impossible = (desk.entry(asiento.future_symbol()) for _ in range(2))
+    desk.ready(rejected)
+    desk.allowed(rejected, result="rechazada")
+    desk.register(impossible)
+    desk.cover(impossible, kind="imposible")
+    with asiento.locked(conn, desk.paper):
+        conn.execute(vidas.REFUSE, (desk.paper, impossible["intent_id"], "cobertura_imposible"))
+    brief = vidas.Layer(conn, ttl=1)
+    late = brief.entry()
+    brief.ready(late)
+    brief.allowed(late)
+    expired, _ = brief.reservation(late)
+    asiento.after(brief.now() + timedelta(seconds=1))
+    assert brief.expire(expired)
+    # an entry alive, which nobody consumed
+    alive = desk.entry(asiento.future_symbol())
+    desk.ready(alive)
+    desk.allowed(alive)
+    LIVES.update(
+        paper=desk.paper, position=position, dusty=dusty, done=done, reservation=reservation,
+        lot=lot | {"watermark": None}, view=view, funding=funding, paid=paid, bridge=evaluation,
+        waiting=waiting["intent_id"], last=last["intent_id"], alive=desk.reservation(alive)[0],
+        expired=expired, component=component, whole=whole,
+    )  # fmt: skip
+
+
+def _the_lives_survive(conn: psycopg.Connection) -> None:
+    given = LIVES
+    paper = given["paper"]
+    assert _fingerprint(conn) == given["rows"]
+
+    def ask(sql: str, *args: Any) -> Any:
+        return asiento.call(conn, sql, *args)
+
+    def send(sql: str, kind: str, *args: Any) -> Any:
+        with asiento.locked(conn, paper, kind):
+            return ask(sql, paper, *args)
+
+    # each position with what it holds, and each close with what it still reserves
+    held = [
+        ask("SELECT trading.open_quantity(%s, %s)", paper, given[name])
+        for name in ("position", "dusty", "done")
+    ]
+    assert held == [1, 0, 0]
+    pending = "SELECT coalesce(sum(trading.pending_close(close_reservation_id)), 0)"
+    assert ask(f"{pending} FROM trading.close_reservations WHERE paper_account_id = %s", paper) == 0
+    ends = dict(
+        conn.execute(
+            "SELECT reservation_id::text, outcome FROM trading.reservation_ends"
+            " WHERE reservation_id = ANY(%s::uuid[])",
+            ([given["reservation"], given["expired"], given["alive"]],),
+        ).fetchall()
+    )
+    assert ends == {given["reservation"]: "ejecutada", given["expired"]: "caducada"}
+    # what is sent again gives what is recorded, and writes nothing
+    assert send(asiento.SETTLE, "broker", Jsonb(given["lot"])) == given["view"]
+    assert send(asiento.FUNDING, "broker", Jsonb(given["funding"])) == given["paid"]
+    assert send(asiento.COMPONENT, "broker", Jsonb(given["component"])) == given["whole"]
+    assert send(asiento.BRIDGE, "riesgo", Jsonb(given["bridge"]))["recorded"] is False
+    assert send(asiento.RELEASE, "broker", given["reservation"]) is False
+    assert _fingerprint(conn) == given["rows"]
+    # the effects of a life go on in their order
+    with pytest.raises(psycopg.errors.RaiseException, match="orden_de_la_vida"):
+        send(vidas.CONSUME, "broker", given["last"], 0)
+    for effect in ("waiting", "last"):
+        view = send(vidas.CONSUME, "broker", given[effect], 0)
+        assert view["consumption"]["outcome"] == "consumida", view
+    # an instrument with an open position admits no other
+    with pytest.raises(psycopg.errors.RaiseException, match="exclusion: "), conn.transaction():
+        conn.execute(
+            "INSERT INTO trading.paper_positions (paper_account_id, position_id, reservation_id,"
+            " market, symbol, family, strategy_version, parameter_seq, direction, opened_at,"
+            " risk_tiers, correlation_id, interest_id) SELECT r.paper_account_id, r.position_id,"
+            " r.reservation_id, o.market, o.symbol, r.family, r.strategy_version,"
+            " r.parameter_seq, r.direction, clock_timestamp(), '[]', i.correlation_id,"
+            " i.interest_id FROM trading.risk_reservations r JOIN trading.intents i"
+            " USING (intent_id) JOIN trading.paper_positions o ON o.position_id = %s"
+            " WHERE r.reservation_id = %s",
+            (given["position"], given["alive"]),
+        )
+        conn.execute("SET CONSTRAINTS trading.paper_positions_exclusion IMMEDIATE")
+
+
 def _the_risk_survives(conn: psycopg.Connection) -> None:
     [(paper,)] = conn.execute(
         "SELECT DISTINCT paper_account_id FROM trading.risk_evaluations WHERE run_id = %s",
@@ -466,6 +624,7 @@ def _the_risk_survives(conn: psycopg.Connection) -> None:
 
 
 def _the_head_survives(conn: psycopg.Connection) -> None:
+    _the_lives_survive(conn)
     _the_risk_survives(conn)
     _the_ledger_survives(conn)
     _the_feed_control_survives(conn)

@@ -1,10 +1,10 @@
 """Mutation testing of the layer of the risk in PostgreSQL (02 §7.5.13; F5-E5a).
 
 Each mutant changes what the ``0009`` installed in the database of the tests (one of its
-functions, by one or more replacements, or drops some of its triggers), runs the tests of its
-group with the plugin ``tools/mutantes_causas.py``, and puts back what
-it changed, also when the run fails or is stopped; then it checks that every definition it
-touched is the original again.
+functions, by one or more replacements, or drops some of its triggers or of its keys that the
+commit checks), runs the tests of its group with the plugin ``tools/mutantes_causas.py``, and
+puts back what it changed, also when the run fails or is stopped; then it checks that every
+definition it touched is the original again.
 
 A run is classified as in ``tools/mutantes_resultados_db.py``: a mutant is caught only when
 every cause of every failure is an ``AssertionError`` that names rules R and the rule of the
@@ -15,8 +15,11 @@ What no mutant measures: ``claim_events`` checks each event again after taking i
 its query may have read before the last claim was committed. Without that second check only a
 race fails, and a race does not fail every time.
 
-The groups: ``estado`` (part 1, ``tests/db/test_riesgo_db.py``) and ``vidas`` (part 2,
-``tests/db/test_intenciones_db.py``); ``--parte i/n`` measures one of n parts of a group.
+The groups: ``estado`` (part 1, ``tests/db/test_riesgo_db.py``), ``vidas`` (part 2,
+``tests/db/test_intenciones_db.py``) and, of part 3, ``asiento``
+(``tests/db/test_asiento_db.py``), ``reglas`` (``tests/db/test_asiento_reglas_db.py``),
+``componentes`` (``tests/db/test_componentes_db.py``) and ``sucesos``
+(``tests/db/test_sucesos_db.py``); ``--parte i/n`` measures one of n parts of a group.
 
 It runs only against a database said to be the one of the tests: ``KBOT_TEST_DB=1`` and the
 host given with ``--destino``; it never takes a host by default. Usage, in the CI (never while
@@ -42,14 +45,28 @@ from typing import Any
 import psycopg
 
 from tools import mutantes_riesgo as base
-from tools.grant_policy import RISK_LIFE_TABLES, RISK_STATE_TABLES, RISK_TABLES
+from tools.grant_policy import (
+    RISK_BOOKING_TABLES,
+    RISK_FEE_TABLES,
+    RISK_LIFE_TABLES,
+    RISK_STATE_TABLES,
+    RISK_TABLES,
+)
 from tools.mutantes_alimento_db import _part
 from tools.mutantes_ledger_db import DATABASE, PYTEST, _connect, _function
 from tools.mutantes_resultados_db import Run, classify
+from tools.sql_guard import DEFERRED_KEYS
 
 REPO = Path(__file__).resolve().parents[1]
 MIGRATION = REPO / "migrations" / "versions" / "0009_riesgo.sql"
-TESTS = {"estado": "tests/db/test_riesgo_db.py", "vidas": "tests/db/test_intenciones_db.py"}
+TESTS = {
+    "estado": "tests/db/test_riesgo_db.py",
+    "vidas": "tests/db/test_intenciones_db.py",
+    "asiento": "tests/db/test_asiento_db.py",
+    "reglas": "tests/db/test_asiento_reglas_db.py",
+    "componentes": "tests/db/test_componentes_db.py",
+    "sucesos": "tests/db/test_sucesos_db.py",
+}
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
 ASSERT_LOCK = "trading.assert_lock(int8, text[])"
@@ -82,6 +99,36 @@ CONSUME = "trading.consume(int8, text, int8)"
 EXCLUSION = "trading.check_exclusion()"
 ONE_ANSWER = "trading.check_one_answer()"
 PENDING = "trading.check_pending_close()"
+CHECK_KNOWN = "trading.check_known(timestamptz, uuid, timestamptz, timestamptz, int8, timestamptz)"
+NAMES = "trading.names_components(int8, text, text)"
+ADD_TO_RESULT = "trading.add_to_result(int8, text, text[], jsonb)"
+WATERMARK = "trading.advance_watermark(int8, timestamptz)"
+SETTLE_CLOSES = "trading.settle_closes(int8, text, uuid, text, text, numeric, numeric, timestamptz)"
+WRITE_CROSSING = "trading.write_crossing(int8, timestamptz, jsonb)"
+CROSSING = "trading.record_crossing(int8, jsonb)"
+START_LIFE = "trading.start_life(int8, timestamptz, text, timestamptz, bool, jsonb)"
+REQUEST_HASH = "trading.request_hash(jsonb)"
+WRITE_LOT = "trading.write_lot(int8, timestamptz, uuid, jsonb)"
+SETTLE = "trading.settle_lot(int8, jsonb)"
+FUNDING_VIEW = "trading.funding_view(int8, text, timestamptz)"
+WRITE_FUNDING = "trading.write_funding(int8, timestamptz, uuid, jsonb)"
+FUNDING = "trading.book_funding(int8, jsonb)"
+CHECK_EVENT = "trading.check_component_event(uuid, int4)"
+COMPONENT_VIEW = "trading.component_view(uuid)"
+COMPONENT = "trading.settle_component(int8, jsonb)"
+RELEASE_LIFE = "trading.release_life(int8, uuid)"
+BRIDGE = "trading.record_bridge(int8, jsonb)"
+FEES = "trading.record_fees(jsonb)"
+BALANCE = "trading.position_balance(int8, text, text)"
+COMPETE = "trading.compete(timestamptz, timestamptz, int8)"
+IS_BRANCH = "trading.is_branch(timestamptz[], text[], int8)"
+IN_ORDER = "trading.in_order(int8, text, timestamptz, uuid)"
+INSTANTS = "trading.funding_instants(text, timestamptz, timestamptz)"
+BOOK_IN_FORCE = "trading.book_in_force(text, text, int8, timestamptz, int8, timestamptz, int8)"
+LOT_VIEW = "trading.lot_view(uuid, text)"
+POSITION_STOP = "trading.check_position_stop()"
+CONSUMED_ALIVE = "trading.check_consumed_alive()"
+RELEASED = "trading.check_released()"
 FUNCTIONS = (
     ASSERT_CLASS,
     LOCK,
@@ -115,6 +162,36 @@ FUNCTIONS = (
     EXCLUSION,
     ONE_ANSWER,
     PENDING,
+    CHECK_KNOWN,
+    NAMES,
+    ADD_TO_RESULT,
+    WATERMARK,
+    SETTLE_CLOSES,
+    WRITE_CROSSING,
+    CROSSING,
+    START_LIFE,
+    REQUEST_HASH,
+    WRITE_LOT,
+    SETTLE,
+    FUNDING_VIEW,
+    WRITE_FUNDING,
+    FUNDING,
+    CHECK_EVENT,
+    COMPONENT_VIEW,
+    COMPONENT,
+    RELEASE_LIFE,
+    BRIDGE,
+    FEES,
+    BALANCE,
+    COMPETE,
+    IS_BRANCH,
+    IN_ORDER,
+    INSTANTS,
+    BOOK_IN_FORCE,
+    LOT_VIEW,
+    POSITION_STOP,
+    CONSUMED_ALIVE,
+    RELEASED,
 )
 
 
@@ -126,23 +203,40 @@ ROW_TRIGGERS = _named(RISK_STATE_TABLES, "solo_insercion")
 TRUNCATE_TRIGGERS = _named(RISK_STATE_TABLES, "sin_vaciado")
 LIFE_ROW_TRIGGERS = _named(RISK_LIFE_TABLES, "solo_insercion")
 LIFE_TRUNCATE_TRIGGERS = _named(RISK_LIFE_TABLES, "sin_vaciado")
+_BOOKING = (*RISK_BOOKING_TABLES, *RISK_FEE_TABLES)
+BOOKING_ROW_TRIGGERS = _named(_BOOKING, "solo_insercion")
+BOOKING_TRUNCATE_TRIGGERS = _named(_BOOKING, "sin_vaciado")
 DEFERRED = (
     "risk_reservations_exclusion",
     "paper_positions_exclusion",
     "risk_decisions_una_respuesta",
     "intent_refusals_una_respuesta",
     "close_reservations_pendiente",
+    "position_states_pendiente",
+    "paper_positions_stop",
+    "consumptions_viva",
+    "life_releases_sin_vida",
 )
 TRIGGERS = (
     *ROW_TRIGGERS,
     *TRUNCATE_TRIGGERS,
     *LIFE_ROW_TRIGGERS,
     *LIFE_TRUNCATE_TRIGGERS,
+    *BOOKING_ROW_TRIGGERS,
+    *BOOKING_TRUNCATE_TRIGGERS,
     *DEFERRED,
 )
 
-# what the base looks like to the tool: the functions, and each trigger with its table
-State = tuple[tuple[str, ...], dict[str, tuple[str, str]]]
+# the foreign keys of the events of a component that the commit checks, by the table they refer
+# to, and the rules of their rows
+COMPONENT_EVENTS = ("trading", "component_events")
+ROW_RULES = ("component_events_clase", "component_events_una_vez")
+KEYS = (*sorted(".".join(table) for table in DEFERRED_KEYS[COMPONENT_EVENTS]), *ROW_RULES)
+
+# what the base looks like to the tool: the functions, each trigger with its table, and each
+# key by the table it refers to, or each rule by its name
+Named = dict[str, tuple[str, str]]
+State = tuple[tuple[str, ...], Named, Named]
 Changes = tuple[tuple[str, str], ...]
 
 
@@ -154,6 +248,7 @@ class Mutant:
     function: str | None = None  # a function changed by these replacements, each found once,
     changes: Changes = ()
     drop: tuple[str, ...] = ()  # or triggers dropped
+    keys: tuple[str, ...] = ()  # and keys or rules dropped, by their name in KEYS
 
 
 def _one(number: str, name: str, rule: str, function: str, old: str, new: str) -> Mutant:
@@ -751,6 +846,14 @@ MUTANTS = (
         "    IF current_setting('transaction_isolation') <> 'read committed' THEN",
         "    IF false THEN",
     ),
+    _one(
+        "K72",
+        "la cuenta sin parámetros que no avisa",
+        "R13",
+        WRITE_HALT,
+        "    IF p_kind = 'parametros' AND p_raised THEN",
+        "    IF false THEN",
+    ),
 )
 
 
@@ -1292,10 +1395,1826 @@ LIFE_MUTANTS = (
         " WHERE c.close_reservation_id = v_close;",
     ),
 )
-GROUPS = {"estado": MUTANTS, "vidas": LIFE_MUTANTS}
+ASIENTO_MUTANTS = (
+    _one(
+        "A01",
+        "lo conocido después de la transacción",
+        "R7",
+        CHECK_KNOWN,
+        "    IF p_known > p_at THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A02",
+        "conocido sin esperar a que se publique",
+        "R7",
+        CHECK_KNOWN,
+        "greatest(p_economic, v_released) + ",
+        "p_economic + ",
+    ),
+    _one(
+        "A03",
+        "la evidencia en el resultado de otra posición",
+        "R7",
+        ADD_TO_RESULT,
+        "      AND r.position_id IS NOT DISTINCT FROM p_position;",
+        ";",
+    ),
+    _one(
+        "A04",
+        "la marca vuelve atrás",
+        "R7",
+        WATERMARK,
+        "    IF p_until < v_until THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A05",
+        "la marca se escribe aunque no avance",
+        "R7",
+        WATERMARK,
+        "    IF p_until > v_until OR v_until IS NULL THEN",
+        "    IF true THEN",
+    ),
+    _one(
+        "A06",
+        "se sueltan primero las reservas más antiguas",
+        "R7",
+        SETTLE_CLOSES,
+        "ORDER BY c.seq DESC",
+        "ORDER BY c.seq",
+    ),
+    _one(
+        "A07",
+        "se suelta más de lo que sobra",
+        "R7",
+        SETTLE_CLOSES,
+        "v_part := least(v_pending, v_excess);",
+        "v_part := v_pending;",
+    ),
+    _one(
+        "A08",
+        "una reserva agotada sin su final",
+        "R7",
+        SETTLE_CLOSES,
+        "IF p_quantity = v_pending OR p_open = 0 THEN",
+        "IF p_open = 0 THEN",
+    ),
+    _one(
+        "A09",
+        "un lote usa más de lo reservado",
+        "R7",
+        SETTLE_CLOSES,
+        "        IF p_quantity > v_pending THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "A10",
+        "el cruce de un stop que no está vigente",
+        "R7",
+        WRITE_CROSSING,
+        "    IF v_in_force IS DISTINCT FROM v_stop THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A11",
+        "el cruce anterior a su stop",
+        "R7",
+        WRITE_CROSSING,
+        "      AND s.in_force_at <= v_released;",
+        ";",
+    ),
+    _one(
+        "A12",
+        "un cruce del futuro",
+        "R7",
+        WRITE_CROSSING,
+        "    IF v_released > p_at THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A13",
+        "otra observación del mismo cruce",
+        "R2",
+        WRITE_CROSSING,
+        "            OR v_existing.observation IS DISTINCT FROM p_crossing ->> 'observation'\n",
+        "",
+    ),
+    _one(
+        "A14",
+        "el cruce de una posición cerrada",
+        "R7",
+        WRITE_CROSSING,
+        "    IF trading.open_quantity(p_paper_account, v_position) = 0 THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A15",
+        "una vida sin su comienzo",
+        "R7",
+        START_LIFE,
+        "    IF v_kind IS NULL OR v_kind NOT IN",
+        "    IF v_kind NOT IN",
+    ),
+    _one(
+        "A16",
+        "una entrada al otro lado de su stop sin su cruce",
+        "R7",
+        START_LIFE,
+        "    IF p_beyond <> (jsonb_typeof(p_start -> 'crossing') IS NOT DISTINCT "
+        "FROM 'object') THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A17",
+        "el cruce de otra posición",
+        "R7",
+        START_LIFE,
+        "        IF p_start -> 'crossing' ->> 'position_id' IS DISTINCT FROM p_position THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "A18",
+        "la vida empieza con el cierre de otra",
+        "R12",
+        START_LIFE,
+        "        IF v_text::jsonb ->> 'position_id' IS DISTINCT FROM p_position THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "A19",
+        "el objetivo, desde la transacción",
+        "R12",
+        START_LIFE,
+        "            p_known + v_latency * interval '1 microsecond'",
+        "            p_at + v_latency * interval '1 microsecond'",
+    ),
+    _one(
+        "A20",
+        "la identidad de lo asentado con lo que crece",
+        "R2",
+        REQUEST_HASH,
+        "(p_request - 'evidence' - 'watermark')::text",
+        "p_request::text",
+    ),
+    _one(
+        "A21",
+        "un lote que no es el de su huella",
+        "R7",
+        WRITE_LOT,
+        "    IF p_request ->> 'lot_sha256' IS DISTINCT FROM\n"
+        "        encode(sha256(convert_to(p_request ->> 'lot', 'UTF8')), 'hex')\n"
+        "    THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A22",
+        "un lote antes de que actúe su orden",
+        "R7",
+        WRITE_LOT,
+        "    IF v_economic < v_order.acts_at\n        OR (v_candle",
+        "    IF (v_candle",
+    ),
+    _one(
+        "A23",
+        "una ejecución propia publicada en otro instante",
+        "R7",
+        WRITE_LOT,
+        "    IF v_kind = 'propia' AND v_released IS DISTINCT FROM v_economic THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A24",
+        "la cronología de otra clase",
+        "R7",
+        WRITE_LOT,
+        "THEN 'liquidacion' ELSE 'propia' END)",
+        "THEN 'liquidacion' ELSE v_kind END)",
+    ),
+    _one(
+        "A25",
+        "un lote anterior al último asentado",
+        "R7",
+        WRITE_LOT,
+        "        IF NOT trading.in_order(",
+        "        IF false AND NOT trading.in_order(",
+    ),
+    _one(
+        "A26",
+        "un libro que no es el vigente",
+        "R7",
+        BOOK_IN_FORCE,
+        " OR v_book.recibido IS DISTINCT FROM p_received\n"
+        "        OR v_book.sequence IS DISTINCT FROM p_sequence\n",
+        "\n",
+    ),
+    _one(
+        "A27",
+        "una ejecución propia sin su libro",
+        "R7",
+        WRITE_LOT,
+        "    IF v_executes AND v_kind = 'propia' AND v_book_at IS NULL THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A28",
+        "el disparador de otro libro",
+        "R7",
+        WRITE_LOT,
+        "OR (v_kind = 'propia' AND v_class <> 'entrada'",
+        "OR (false",
+    ),
+    _one(
+        "A29",
+        "un objetivo por cualquier disparador",
+        "R7",
+        WRITE_LOT,
+        "v_trigger !~ '^(op|vela):[^:]+$'",
+        "false",
+    ),
+    _one(
+        "A30",
+        "polvo lo que se podía vender",
+        "R7",
+        WRITE_LOT,
+        "            ) IS NOT TRUE\n",
+        "            ) IS NULL\n",
+    ),
+    _one(
+        "A31",
+        "una orden de polvo que vende",
+        "R7",
+        WRITE_LOT,
+        "    ELSIF v_class = 'polvo' THEN",
+        "    ELSIF false THEN",
+    ),
+    _one(
+        "A32",
+        "la clave de un suceso, sin mirar",
+        "R7",
+        WRITE_LOT,
+        "ELSE concat_ws(':', v_order_id, v_trigger, v_number) END)",
+        "ELSE v_event ->> 'dedupe_key' END)",
+    ),
+    _one(
+        "A33",
+        "la hora de un suceso, sin mirar",
+        "R7",
+        WRITE_LOT,
+        "            OR (v_event -> 'request' ->> 'at')::timestamptz IS DISTINCT FROM v_known\n",
+        "",
+    ),
+    _one(
+        "A34",
+        "un suceso de otra posición",
+        "R7",
+        WRITE_LOT,
+        "            OR v_event -> 'context' ->> 'position' IS DISTINCT FROM v_order.position_id\n",
+        "",
+    ),
+    _one(
+        "A35",
+        "un suceso de otra reserva",
+        "R7",
+        WRITE_LOT,
+        "            OR (v_class = 'entrada' AND v_event -> 'context' ->> 'order' "
+        "IS DISTINCT FROM\n"
+        "                v_reservation.reservation_id::text)\n",
+        "",
+    ),
+    _one(
+        "A36",
+        "más de lo que pide la orden",
+        "R7",
+        WRITE_LOT,
+        "    IF v_class IN ('entrada', 'salida') AND v_quantity > v_order.quantity THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A37",
+        "efectivo reservado tras la entrada",
+        "R7",
+        WRITE_LOT,
+        "        IF trading.reserved_cash(p_paper_account, "
+        "v_reservation.reservation_id::text) <> 0 THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "A38",
+        "una entrada sin ejecución acaba como ejecutada",
+        "R5",
+        WRITE_LOT,
+        "CASE WHEN v_executes THEN 'ejecutada' ELSE 'liberada' END",
+        "'ejecutada'",
+    ),
+    _one(
+        "A39",
+        "los contratos del estado, sin mirar",
+        "R7",
+        WRITE_LOT,
+        "            IF (v_state ->> 'contracts')::numeric IS DISTINCT FROM v_open",
+        "            IF false",
+    ),
+    _one(
+        "A40",
+        "el margen del estado, sin mirar",
+        "R7",
+        WRITE_LOT,
+        "                OR (v_state ->> 'margin')::numeric IS DISTINCT FROM "
+        "trading.position_balance(\n"
+        "                    p_paper_account, 'futures_margin', "
+        "v_order.position_id\n"
+        "                )\n",
+        "",
+    ),
+    _one(
+        "A41",
+        "la cantidad de Spot, sin mirar",
+        "R7",
+        WRITE_LOT,
+        "            IF (v_state ->> 'quantity')::numeric IS DISTINCT FROM v_open",
+        "            IF false",
+    ),
+    _one(
+        "A42",
+        "nadie avisa de una posición cerrada",
+        "R7",
+        WRITE_LOT,
+        "    IF v_status = 'cerrada' THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "A44",
+        "un funding se salta otro",
+        "R7",
+        WRITE_FUNDING,
+        "        v_position.symbol, v_last.funding_booked_through, v_time\n",
+        "        v_position.symbol, v_time - interval '1 second', v_time\n",
+    ),
+    _one(
+        "A45",
+        "el funding de una posición cerrada",
+        "R7",
+        WRITE_FUNDING,
+        " OR v_last.status IS DISTINCT FROM 'abierta'\n",
+        "\n",
+    ),
+    _one(
+        "A46",
+        "otra tasa que la guardada",
+        "R7",
+        WRITE_FUNDING,
+        " AND r.rate = (v_rate ->> 'value')::numeric",
+        "",
+    ),
+    _one(
+        "A47",
+        "otro mark que el guardado",
+        "R7",
+        WRITE_FUNDING,
+        "          AND m.value::numeric = (v_mark ->> 'value')::numeric\n",
+        "",
+    ),
+    _one(
+        "A48",
+        "el funding redondeado a favor de la cuenta",
+        "R7",
+        WRITE_FUNDING,
+        "v_amount := ceil(",
+        "v_amount := floor(",
+    ),
+    _one(
+        "A49",
+        "el funding conocido solo con su tasa",
+        "R7",
+        WRITE_FUNDING,
+        "            (v_mark ->> 'released_at')::timestamptz\n",
+        "            NULL\n",
+    ),
+    _one(
+        "A51",
+        "se libera sin saber si queda algo sin cota",
+        "R11",
+        RELEASE_LIFE,
+        "v_evidence::jsonb ->> 'sin_cota' IS DISTINCT FROM 'false'",
+        "v_evidence::jsonb ->> 'sin_cota' = 'true'",
+    ),
+    _one(
+        "A52",
+        "se libera un resultado que falla",
+        "R11",
+        RELEASE_LIFE,
+        " OR v_f1 = 'falla'",
+        "",
+    ),
+    _one(
+        "A53",
+        "se libera con la clasificación de otra revisión",
+        "R11",
+        RELEASE_LIFE,
+        " AND c.revision = v_revision",
+        "",
+    ),
+    _one(
+        "A54",
+        "se libera con la posición abierta",
+        "R11",
+        RELEASE_LIFE,
+        " OR trading.open_quantity(p_paper_account, v_reservation.position_id) > 0 THEN",
+        " THEN",
+    ),
+    _one(
+        "A55",
+        "una evaluación del puente anterior a otra",
+        "R12",
+        BRIDGE,
+        " OR v_evaluated <= v_last",
+        "",
+    ),
+    _one(
+        "A56",
+        "una evaluación del puente del futuro",
+        "R12",
+        BRIDGE,
+        " OR v_evaluated > v_at",
+        "",
+    ),
+    _one(
+        "A57",
+        "un objetivo que nace en una evaluación",
+        "R12",
+        BRIDGE,
+        "        IF v_kind = 'objetivo' THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "A58",
+        "un efecto con la clave de otro",
+        "R12",
+        BRIDGE,
+        "        IF v_view ->> 'intent_id' IS DISTINCT FROM v_key",
+        "        IF false",
+    ),
+    _one(
+        "A59",
+        "un efecto con la clase de otro",
+        "R12",
+        BRIDGE,
+        "            OR v_view ->> 'kind' IS DISTINCT FROM v_kind\n",
+        "",
+    ),
+    _one(
+        "A60",
+        "los efectos al revés",
+        "R12",
+        BRIDGE,
+        "        ORDER BY t.n\n",
+        "        ORDER BY t.n DESC\n",
+    ),
+    _one(
+        "A61",
+        "un efecto guardado con otra petición",
+        "R12",
+        BRIDGE,
+        "            IF v_recorded IS DISTINCT FROM v_effect ->> 'request_sha256' THEN",
+        "            IF false THEN",
+    ),
+    _one(
+        "A62",
+        "un manifiesto que no es el de su huella",
+        "R12",
+        BRIDGE,
+        "        WHERE t.value ->> 'manifest_sha256' IS DISTINCT FROM",
+        "        WHERE false AND t.value ->> 'manifest_sha256' IS DISTINCT FROM",
+    ),
+    _one(
+        "A63",
+        "unas comisiones del futuro",
+        "R7",
+        FEES,
+        " OR v_received > clock_timestamp()\n",
+        "\n",
+    ),
+    _one(
+        "A64",
+        "un efecto antes que el anterior de su vida",
+        "R12",
+        CONSUME,
+        " AND b.seq < e.seq",
+        " AND false",
+    ),
+    _one(
+        "A65",
+        "el riesgo asienta lotes",
+        "R8",
+        SETTLE,
+        "ARRAY['broker']",
+        "ARRAY['broker', 'riesgo']",
+    ),
+    _one(
+        "A66",
+        "el broker escribe el puente",
+        "R8",
+        BRIDGE,
+        "ARRAY['riesgo']",
+        "ARRAY['riesgo', 'broker']",
+    ),
+    Mutant(
+        "A67", "una posición cerrada con cierres vivos", "R7", drop=("position_states_pendiente",)
+    ),
+    Mutant("A68", "una posición sin stop", "R7", drop=("paper_positions_stop",)),
+    Mutant("A69", "consumir tras el final", "R5", drop=("consumptions_viva",)),
+    Mutant("A70", "liberar una vida con algo vivo", "R11", drop=("life_releases_sin_vida",)),
+    Mutant("A71", "las tablas del asiento sin su solo inserción", "R10", drop=BOOKING_ROW_TRIGGERS),
+    Mutant(
+        "A72",
+        "las tablas del asiento sin su protección del vaciado",
+        "R10",
+        drop=BOOKING_TRUNCATE_TRIGGERS,
+    ),
+    _one(
+        "A73",
+        "el nocional del estado, sin mirar",
+        "R7",
+        WRITE_LOT,
+        "                OR abs(v_error) > v_total * greatest(v_before, 1) * "
+        "0.000000000000000001\n",
+        "",
+    ),
+    _one(
+        "A74",
+        "el nocional del estado, sin el redondeo de cada cierre",
+        "R7",
+        WRITE_LOT,
+        "v_total * greatest(v_before, 1) * 0.000000000000000001",
+        "0",
+    ),
+    _one(
+        "A75",
+        "un estado sin su nocional",
+        "R7",
+        WRITE_LOT,
+        "                OR sign(v_notional) IS DISTINCT FROM sign(v_open)\n",
+        "",
+    ),
+    _one(
+        "A76",
+        "el valor de apertura del estado, sin mirar",
+        "R7",
+        WRITE_LOT,
+        "                OR (v_state ->> 'opening_value')::numeric IS DISTINCT FROM v_notional\n",
+        "",
+    ),
+    _one(
+        "A77",
+        "el nocional de una entrada, sin su multiplicador",
+        "R7",
+        WRITE_LOT,
+        "            * (v_event -> 'request' ->> 'multiplier')::numeric, 0\n",
+        "            , 0\n",
+    ),
+    _one(
+        "A78",
+        "una posición con una tabla de tramos vacía",
+        "R7",
+        WRITE_LOT,
+        "                OR coalesce(jsonb_array_length(v_tiers -> 'tiers'), 0) = 0\n",
+        "",
+    ),
+    _one(
+        "A79",
+        "una posición con una tabla de tramos sin identificador",
+        "R7",
+        WRITE_LOT,
+        "                coalesce(v_tiers ->> 'table_id', '') = ''\n                OR ",
+        "                ",
+    ),
+    _one(
+        "A80",
+        "un cruce con una latencia negativa",
+        "R7",
+        WRITE_CROSSING,
+        " OR v_latency < 0 THEN",
+        " THEN",
+    ),
+    _one(
+        "A81",
+        "un cruce sin latencia",
+        "R7",
+        WRITE_CROSSING,
+        "    IF v_latency IS NULL OR ",
+        "    IF ",
+    ),
+    _one(
+        "A82",
+        "otra latencia del mismo cruce",
+        "R2",
+        WRITE_CROSSING,
+        "            OR v_given IS DISTINCT FROM v_latency\n",
+        "",
+    ),
+    _one(
+        "A83",
+        "otra liberación del mismo cruce",
+        "R2",
+        WRITE_CROSSING,
+        "            OR v_existing.released_at IS DISTINCT FROM v_released\n",
+        "",
+    ),
+    _one(
+        "A84",
+        "otro instante del mismo cruce",
+        "R2",
+        WRITE_CROSSING,
+        "        IF v_existing.triggered_at IS DISTINCT FROM v_triggered\n            OR ",
+        "        IF ",
+    ),
+    Mutant(
+        "A85",
+        "la identidad de un par de comisiones, sin mirar",
+        "R2",
+        FEES,
+        (
+            ("SELECT p.market, p.symbol, p.identity\n", "SELECT p.market, p.symbol\n"),
+            (
+                "SELECT t.value ->> 'market', t.value ->> 'symbol', t.value ->> 'identity'\n",
+                "SELECT t.value ->> 'market', t.value ->> 'symbol'\n",
+            ),
+        ),
+    ),
+    _one(
+        "A86",
+        "unas comisiones con más pares",
+        "R2",
+        FEES,
+        " OR v_recorded <> jsonb_array_length(v_pairs) OR EXISTS (",
+        " OR EXISTS (",
+    ),
+    _one(
+        "A87",
+        "unas comisiones sin pares",
+        "R7",
+        FEES,
+        " OR jsonb_array_length(v_pairs) = 0\n",
+        "\n",
+    ),
+    _one(
+        "A88",
+        "liberar una vida cuya evidencia nombra otras componentes",
+        "R11",
+        RELEASE_LIFE,
+        "\n        OR NOT trading.names_components("
+        "p_paper_account, v_reservation.position_id, v_evidence)\n",
+        "\n",
+    ),
+    _one(
+        "A89",
+        "una liquidación por cualquier marca",
+        "R7",
+        WRITE_LOT,
+        "        OR (v_kind = 'liquidacion' AND v_trigger <> 'mark:' || to_char(\n"
+        '            v_economic, \'YYYYMMDD"T"HH24MISSUS"Z"\'\n'
+        "        ))\n",
+        "",
+    ),
+)
+RULE_MUTANTS = (
+    _one(
+        "B01",
+        "qué compite, sin ensanchar el primero",
+        "R7",
+        COMPETE,
+        "p_earlier + p_delta_us * interval '1 microsecond'",
+        "p_earlier",
+    ),
+    _one(
+        "B02",
+        "qué compite, sin ensanchar el segundo",
+        "R7",
+        COMPETE,
+        "p_later - p_delta_us * interval '1 microsecond'",
+        "p_later",
+    ),
+    _one("B03", "dentro de un minuto se sabe el orden", "R7", COMPETE, ">=", ">"),
+    _one(
+        "B09",
+        "solo se esperan los cobros que ya tienen su tasa",
+        "R7",
+        INSTANTS,
+        "WHERE s.due > greatest(",
+        "WHERE false AND s.due > greatest(",
+    ),
+    _one(
+        "B10",
+        "un cobro guardado que nadie anunció",
+        "R7",
+        INSTANTS,
+        "          AND r.funding_time > p_after AND r.funding_time <= p_until\n",
+        "          AND false\n",
+    ),
+    _one(
+        "B11",
+        "un anuncio adelantado borra el cobro que llega",
+        "R7",
+        INSTANTS,
+        "                    + interval '1 minute' AS ends_at",
+        "                    AS ends_at",
+    ),
+    _one(
+        "B12",
+        "un anuncio, sin lo que hay antes de lo que nombra",
+        "R7",
+        INSTANTS,
+        " OR s.due <= a.observed_at + interval '1 minute')",
+        ")",
+    ),
+    _one(
+        "B13",
+        "un anuncio, con todo lo que hay antes de lo que nombra",
+        "R7",
+        INSTANTS,
+        "s.due >= a.following OR s.due <= a.observed_at + interval '1 minute'",
+        "true",
+    ),
+    _one(
+        "B14",
+        "un anuncio vale aunque haya otro después",
+        "R7",
+        INSTANTS,
+        "s.due <= coalesce(a.ends_at, p_until)",
+        "s.due <= p_until",
+    ),
+    _one(
+        "B15",
+        "un anuncio habla de lo anterior a su lectura",
+        "R7",
+        INSTANTS,
+        "greatest(p_after, a.observed_at)",
+        "p_after",
+    ),
+    _one(
+        "B16",
+        "el anuncio que aún vale en el instante de partida, sin mirar",
+        "R7",
+        INSTANTS,
+        "        max(r.observed_at) FILTER "
+        "(WHERE r.observed_at <= p_after - interval '1 minute'),\n"
+        "        min(r.observed_at)\n",
+        "        max(r.observed_at)\n",
+    ),
+    _one(
+        "B17",
+        "sin anuncios no hay funding",
+        "R7",
+        INSTANTS,
+        "    IF v_shortest IS NULL OR v_shortest < 60000 THEN",
+        "    IF v_shortest < 60000 THEN",
+    ),
+    _one(
+        "B18",
+        "un anuncio sin el tiempo entre cobros",
+        "R7",
+        INSTANTS,
+        "min(coalesce(r.granularity_ms, 0))",
+        "min(r.granularity_ms)",
+    ),
+    _one(
+        "B19",
+        "el calendario de un contrato que ya no se anuncia",
+        "R7",
+        INSTANTS,
+        "r.funding_time >= p_after - interval '2 days' AND r.observed_at <= p_after;",
+        "r.observed_at <= p_after;",
+    ),
+    _one(
+        "B20",
+        "el último libro bueno, aunque haya otro después",
+        "R7",
+        BOOK_IN_FORCE,
+        "    WHERE b.market = p_market AND b.symbol = p_symbol AND b.depth = v_depth\n",
+        "    WHERE b.valid AND b.market = p_market AND b.symbol = p_symbol AND b.depth = v_depth\n",
+    ),
+    _one(
+        "B21",
+        "un libro que no superó sus comprobaciones",
+        "R7",
+        BOOK_IN_FORCE,
+        "    IF NOT FOUND OR NOT v_book.valid OR ",
+        "    IF NOT FOUND OR ",
+    ),
+    _one(
+        "B22",
+        "otra recepción con la misma secuencia",
+        "R7",
+        BOOK_IN_FORCE,
+        " OR v_book.recibido IS DISTINCT FROM p_received\n",
+        "\n",
+    ),
+    _one(
+        "B23",
+        "otro libro del mismo instante",
+        "R7",
+        BOOK_IN_FORCE,
+        "\n        OR v_book.sequence IS DISTINCT FROM p_sequence\n",
+        "\n",
+    ),
+    _one(
+        "B24",
+        "de dos libros a la vez, el primero",
+        "R7",
+        BOOK_IN_FORCE,
+        "b.recibido DESC, b.orden DESC",
+        "b.recibido DESC, b.orden",
+    ),
+    _one(
+        "B25",
+        "siempre el canal de 50 niveles",
+        "R7",
+        BOOK_IN_FORCE,
+        "CASE WHEN bool_or(c.l50) THEN 50 ELSE 5 END",
+        "50",
+    ),
+    _one(
+        "B26",
+        "un libro anterior a su cobertura",
+        "R7",
+        BOOK_IN_FORCE,
+        " AND b.recibido >= v_since\n",
+        "\n",
+    ),
+    _one(
+        "B27",
+        "la cobertura de otra vida",
+        "R7",
+        BOOK_IN_FORCE,
+        "      AND (c.interest_id = p_interest OR (\n          p_interest IS NULL AND ",
+        "      AND (c.interest_id = p_interest OR (\n          ",
+    ),
+    _one(
+        "B28",
+        "el polvo, con una cobertura cerrada",
+        "R7",
+        BOOK_IN_FORCE,
+        "e.kind = 'cerrada' AND e.hasta <= p_at",
+        "false",
+    ),
+    _one(
+        "B29",
+        "el polvo, con una cobertura que aún no empieza",
+        "R7",
+        BOOK_IN_FORCE,
+        "c.desde <= p_at AND NOT EXISTS (",
+        "NOT EXISTS (",
+    ),
+    _one(
+        "B30",
+        "un libro cuando falta alimento por escribir",
+        "R7",
+        BOOK_IN_FORCE,
+        "WHERE l.hasta > p_at)",
+        "WHERE l.hasta >= p_at)",
+    ),
+    _one(
+        "B31",
+        "un corte que aún no se conoce",
+        "R7",
+        BOOK_IN_FORCE,
+        " AND d.recibido <= p_at AND ",
+        " AND ",
+    ),
+    _one(
+        "B32",
+        "un corte anterior al libro",
+        "R7",
+        BOOK_IN_FORCE,
+        " AND d.started_at >= v_book.recibido\n",
+        "\n",
+    ),
+    _one(
+        "B33",
+        "un corte de otro mercado",
+        "R7",
+        BOOK_IN_FORCE,
+        "        WHERE d.market = p_market AND ",
+        "        WHERE ",
+    ),
+    _one(
+        "B34",
+        "un intervalo perdido, sin mirar",
+        "R7",
+        BOOK_IN_FORCE,
+        "        WHERE l.lost_to <= p_at AND ",
+        "        WHERE false AND l.lost_to <= p_at AND ",
+    ),
+    _one(
+        "B35",
+        "un intervalo perdido que aún no se conoce",
+        "R7",
+        BOOK_IN_FORCE,
+        "        WHERE l.lost_to <= p_at AND ",
+        "        WHERE ",
+    ),
+    _one(
+        "B36",
+        "un intervalo perdido antes del libro",
+        "R7",
+        BOOK_IN_FORCE,
+        " AND l.lost_from >= v_book.recibido\n",
+        "\n",
+    ),
+    _one(
+        "B37",
+        "la prueba de vida de otro mercado",
+        "R7",
+        BOOK_IN_FORCE,
+        "        WHERE f.market = p_market AND ",
+        "        WHERE ",
+    ),
+    _one(
+        "B38",
+        "una prueba de vida anterior a V",
+        "R7",
+        BOOK_IN_FORCE,
+        " AND f.recibido >= v_lives AND ",
+        " AND ",
+    ),
+    _one(
+        "B39",
+        "una prueba de vida posterior",
+        "R7",
+        BOOK_IN_FORCE,
+        " AND f.recibido <= p_at\n",
+        "\n",
+    ),
+    _one(
+        "B40",
+        "el libro vigente al recibirse, no al ejecutar",
+        "R7",
+        WRITE_LOT,
+        "            v_market, v_symbol, v_interest, v_economic, v_silence, v_book_at,\n",
+        "            v_market, v_symbol, v_interest, v_book_at, v_silence, v_book_at,\n",
+    ),
+    _one(
+        "B41",
+        "una ejecución liberada antes de ocurrir",
+        "R7",
+        WRITE_LOT,
+        "ELSE v_economic END\n    ) IS NOT TRUE THEN",
+        "ELSE v_released END\n    ) IS NOT TRUE THEN",
+    ),
+    _one(
+        "B42",
+        "una vela liberada antes de acabar",
+        "R7",
+        WRITE_LOT,
+        "        THEN date_trunc('minute', v_economic) + interval '1 minute' ELSE",
+        "        THEN v_economic ELSE",
+    ),
+    _one(
+        "B43",
+        "la vela del minuto en que se activa la orden",
+        "R7",
+        WRITE_LOT,
+        "        OR (v_candle AND date_trunc('minute', v_economic) < v_order.acts_at)\n",
+        "",
+    ),
+    _one(
+        "B44",
+        "una vela con el nombre de otra",
+        "R7",
+        WRITE_LOT,
+        "        OR (v_candle AND v_trigger <> ",
+        "        OR (false AND v_trigger <> ",
+    ),
+)
+COMPONENT_MUTANTS = (
+    _one(
+        "D01",
+        "una componente de un solo suceso",
+        "R7",
+        IS_BRANCH,
+        "    IF (cardinality(p_instants) > 1) IS NOT TRUE THEN",
+        "    IF cardinality(p_instants) IS NULL THEN",
+    ),
+    _one(
+        "D02",
+        "una rama que cambia un orden que dan los minutos",
+        "R7",
+        IS_BRANCH,
+        "\n            OR trading.compete(b.instant, a.instant, p_delta_us) IS NOT TRUE\n",
+        "\n",
+    ),
+    _one(
+        "D03",
+        "una rama que cambia el orden causal",
+        "R7",
+        IS_BRANCH,
+        "            b.chain = a.chain\n            OR ",
+        "            ",
+    ),
+    _one(
+        "D04",
+        "dos sucesos de una cadena, como si compitieran",
+        "R7",
+        IS_BRANCH,
+        "((b.chain = a.chain) IS NOT TRUE AND trading.compete(",
+        "(trading.compete(",
+    ),
+    _one(
+        "D05",
+        "sucesos que nada une",
+        "R7",
+        IS_BRANCH,
+        "    RETURN cardinality(v_joined) = cardinality(p_instants);",
+        "    RETURN true;",
+    ),
+    _one(
+        "D06",
+        "un lote de otra componente no cuenta en el orden",
+        "R7",
+        IN_ORDER,
+        "e.component_id = p_component AND e.order_id = l.order_id",
+        "e.order_id = l.order_id",
+    ),
+    _one(
+        "D07",
+        "un funding de otra componente no cuenta en el orden",
+        "R7",
+        IN_ORDER,
+        "e.component_id = p_component AND e.funding_time = f.funding_time",
+        "e.funding_time = f.funding_time",
+    ),
+    _one(
+        "D08",
+        "un lote no va detrás de otro posterior de su rama",
+        "R7",
+        IN_ORDER,
+        "e.component_id = p_component AND e.order_id = l.order_id",
+        "false",
+    ),
+    _one(
+        "D09",
+        "un lote no va detrás de un funding posterior de su rama",
+        "R7",
+        IN_ORDER,
+        "e.component_id = p_component AND e.funding_time = f.funding_time",
+        "false",
+    ),
+    _one(
+        "D10",
+        "una componente conocida con el primero de sus sucesos",
+        "R7",
+        CHECK_KNOWN,
+        "SELECT max(e.released_at), max(c.confirmation_us)",
+        "SELECT min(e.released_at), max(c.confirmation_us)",
+    ),
+    _one(
+        "D11",
+        "un suceso con otra confirmación que su componente",
+        "R7",
+        CHECK_KNOWN,
+        " OR p_confirmation_us <> v_confirmation\n",
+        "\n",
+    ),
+    _one(
+        "D12",
+        "cada suceso de una componente, conocido por su cuenta",
+        "R7",
+        CHECK_KNOWN,
+        "    IF p_component IS NOT NULL THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "D13",
+        "una componente asentada por piezas",
+        "R7",
+        ADD_TO_RESULT,
+        "    IF p_position IS NOT NULL AND NOT trading.names_components(",
+        "    IF false AND NOT trading.names_components(",
+    ),
+    _one(
+        "D14",
+        "las componentes de otra posición en la evidencia",
+        "R7",
+        NAMES,
+        " AND c.position_id = p_position;",
+        ";",
+    ),
+    _one(
+        "D15",
+        "un lote ya asentado por su cuenta, sin decirlo",
+        "R2",
+        WRITE_LOT,
+        "    IF EXISTS (\n"
+        "        SELECT 1 FROM trading.lots l WHERE l.order_id = v_order_id AND l.trigger = "
+        "v_trigger\n"
+        "    ) THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "D16",
+        "un lote de otra posición",
+        "R7",
+        WRITE_LOT,
+        "    IF p_component IS NOT NULL AND v_order.position_id IS DISTINCT FROM (",
+        "    IF false AND v_order.position_id IS DISTINCT FROM (",
+    ),
+    _one(
+        "D17",
+        "un cobro pendiente, escondido con otro nombre",
+        "R7",
+        WRITE_LOT,
+        "\n                  AND e.outcome IN ('funding', 'funding_sin_efecto')\n",
+        "\n",
+    ),
+    _one(
+        "D18",
+        "un cobro pendiente que asienta otra componente",
+        "R7",
+        WRITE_LOT,
+        "e.component_id = p_component AND e.economic_at = d.due",
+        "e.economic_at = d.due",
+    ),
+    _one(
+        "D19",
+        "un lote no deja detrás un cobro de su rama",
+        "R7",
+        WRITE_LOT,
+        "e.component_id = p_component AND e.economic_at = d.due",
+        "false",
+    ),
+    _one(
+        "D20",
+        "un funding detrás de un lote de otra componente",
+        "R7",
+        WRITE_FUNDING,
+        "e.component_id = p_component AND e.order_id = l.order_id",
+        "e.order_id = l.order_id",
+    ),
+    _one(
+        "D21",
+        "un funding no va detrás de un lote posterior de su rama",
+        "R7",
+        WRITE_FUNDING,
+        "e.component_id = p_component AND e.order_id = l.order_id",
+        "false",
+    ),
+    _one(
+        "D22",
+        "otra petición de la misma componente",
+        "R2",
+        COMPONENT,
+        "        IF v_booked.request_sha256 <> v_sha256 THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "D23",
+        "una componente repetida, sin buscarla",
+        "R2",
+        COMPONENT,
+        "    IF FOUND THEN\n        IF v_booked",
+        "    IF false THEN\n        IF v_booked",
+    ),
+    _one(
+        "D24",
+        "el nombre de una componente, en el orden de su rama",
+        "R7",
+        COMPONENT,
+        " ORDER BY (t.value ->> 'name') COLLATE \"C\")",
+        ")",
+    ),
+    _one(
+        "D25",
+        "una rama que el simulador no tiene",
+        "R7",
+        COMPONENT,
+        "    IF trading.is_branch(v_instants, v_chains, v_delta) IS NOT TRUE THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "D26",
+        "los cobros sin efecto, sin su orden",
+        "R7",
+        COMPONENT,
+        "            WHEN e.outcome IN ('funding', 'funding_sin_efecto') THEN 'funding'\n",
+        "            WHEN e.outcome = 'funding' THEN 'funding'\n",
+    ),
+    _one(
+        "D27",
+        "los lotes de una orden, sin su orden",
+        "R7",
+        COMPONENT,
+        "            ELSE e.order_id::text\n",
+        "            ELSE NULL\n",
+    ),
+    _one(
+        "D28",
+        "una componente que no asienta nada",
+        "R7",
+        COMPONENT,
+        "    IF v_any IS NOT TRUE THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "D29",
+        "un funding de otra posición",
+        "R7",
+        COMPONENT,
+        "            IF v_event.request ->> 'position_id' IS DISTINCT FROM v_position THEN",
+        "            IF false THEN",
+    ),
+    _one(
+        "D30",
+        "un cobro sin efecto con la posición abierta",
+        "R7",
+        CHECK_EVENT,
+        "        WHEN v_class = 'funding' AND v_open > 0 THEN 'funding'\n",
+        "        WHEN v_class = 'funding' AND v_open > 0 THEN v_event.outcome\n",
+    ),
+    _one(
+        "D31",
+        "un cobro sin efecto que nadie esperaba",
+        "R7",
+        CHECK_EVENT,
+        "        IF v_open > 0 OR v_event.economic_at = ANY (",
+        "        IF v_open >= 0 OR v_event.economic_at = ANY (",
+    ),
+    _one(
+        "D32",
+        "un suceso sin efecto, conocido cuando ocurre",
+        "R7",
+        COMPONENT,
+        "            ELSE (s.event ->> 'released_at')::timestamptz\n",
+        "            ELSE (s.event ->> 'economic_at')::timestamptz\n",
+    ),
+    _one(
+        "D33",
+        "el funding de una componente, conocido con su tasa",
+        "R7",
+        COMPONENT,
+        "                (s.request -> 'mark' ->> 'released_at')::timestamptz\n",
+        "                NULL\n",
+    ),
+    _one(
+        "D34",
+        "los eventos de una componente, sin su resultado",
+        "R7",
+        COMPONENT,
+        "trading.add_to_result(p_paper_account, v_position, v_ids, p_request -> 'evidence')",
+        "trading.add_to_result(p_paper_account, v_position, '{}', p_request -> 'evidence')",
+    ),
+    _one(
+        "D35",
+        "una componente que no mueve la marca",
+        "R7",
+        COMPONENT,
+        "        p_paper_account, (p_request ->> 'watermark')::timestamptz\n",
+        "        p_paper_account, NULL\n",
+    ),
+    _one(
+        "D36",
+        "la respuesta de una componente, en otro orden",
+        "R2",
+        COMPONENT_VIEW,
+        "        END ORDER BY e.place\n",
+        "        END ORDER BY e.name\n",
+    ),
+    # and what the commit refuses
+    Mutant("D37", "una componente a la que le falta un lote", "R7", keys=("trading.lots",)),
+    Mutant(
+        "D38",
+        "una componente a la que le falta un funding",
+        "R7",
+        keys=("trading.funding_bookings",),
+    ),
+    _one(
+        "D39",
+        "un lote anterior a otro lote",
+        "R7",
+        IN_ORDER,
+        "o.position_id = p_position\n",
+        "o.position_id = p_position AND false\n",
+    ),
+    _one(
+        "D40",
+        "un lote anterior a un funding",
+        "R7",
+        IN_ORDER,
+        "f.position_id = p_position\n",
+        "f.position_id = p_position AND false\n",
+    ),
+    _one(
+        "D41",
+        "un lote en el mismo instante que otro",
+        "R7",
+        IN_ORDER,
+        "l.economic_at > p_economic",
+        "l.economic_at >= p_economic",
+    ),
+)
+# what each event of a component is, and what it leaves (F5E5A-15)
+_DUE_UNTIL = (
+    "        max(e.released_at) + (p_request ->> 'confirmation_us')::int8"
+    " * interval '1 microsecond'\n"
+)
+_OUTCOME = "        WHEN v_class = 'funding' AND v_open > 0 THEN 'funding'\n"
+_EXECUTIONS = "'^(funding|mark|cancelacion):'"
+EVENT_MUTANTS = (
+    Mutant(
+        "E01",
+        "un funding con el desenlace genérico",
+        "R7",
+        CHECK_EVENT,
+        (
+            (
+                _OUTCOME,
+                "        WHEN v_class = 'funding' AND v_event.outcome = 'sin_efecto'"
+                " THEN 'sin_efecto'\n" + _OUTCOME,
+            ),
+        ),
+        keys=("component_events_clase",),
+    ),
+    Mutant("E02", "un funding con el nombre de su marca", "R7", keys=("component_events_clase",)),
+    Mutant("E03", "un suceso de dos componentes", "R7", keys=("component_events_una_vez",)),
+    # the T_k that compete with an execution
+    _one(
+        "E04",
+        "un cobro que compite, fuera de la componente",
+        "R7",
+        COMPONENT,
+        "        IF v_left IS NOT NULL THEN",
+        "        IF false THEN",
+    ),
+    _one(
+        "E05",
+        "los cobros que vencen antes que el último suceso",
+        "R7",
+        COMPONENT,
+        _DUE_UNTIL,
+        "        max(e.economic_at)\n",
+    ),
+    _one(
+        "E06",
+        "los cobros que vencen antes que el último dato",
+        "R7",
+        COMPONENT,
+        _DUE_UNTIL,
+        "        max(e.released_at)\n",
+    ),
+    _one(
+        "E07",
+        "los cobros ya asentados, otra vez pendientes",
+        "R7",
+        COMPONENT,
+        "        ORDER BY s.seq DESC\n",
+        "        ORDER BY s.seq\n",
+    ),
+    _one(
+        "E08",
+        "una marca, como si fuera una ejecución",
+        "R7",
+        COMPONENT,
+        _EXECUTIONS,
+        "'^(funding|cancelacion):'",
+    ),
+    _one(
+        "E09",
+        "una cancelación, como si fuera una ejecución",
+        "R7",
+        COMPONENT,
+        _EXECUTIONS,
+        "'^(funding|mark):'",
+    ),
+    _one(
+        "E10",
+        "un funding, como si fuera una ejecución",
+        "R7",
+        COMPONENT,
+        _EXECUTIONS,
+        "'^(mark|cancelacion):'",
+    ),
+    _one(
+        "E11",
+        "los cobros que van detrás de las ejecuciones",
+        "R7",
+        COMPONENT,
+        "\n              AND trading.compete(e.economic_at, d.due, v_delta)\n",
+        "\n",
+    ),
+    _one(
+        "E12",
+        "los cobros que compiten sin delta",
+        "R7",
+        COMPONENT,
+        "trading.compete(e.economic_at, d.due, v_delta)",
+        "trading.compete(e.economic_at, d.due, 0)",
+    ),
+    _one(
+        "E13",
+        "un cobro, escondido con otro nombre",
+        "R7",
+        COMPONENT,
+        " AND e.economic_at = d.due AND e.name LIKE 'funding:%'\n",
+        " AND e.economic_at = d.due\n",
+    ),
+    _one(
+        "E14",
+        "un cobro, por otro que sí está",
+        "R7",
+        COMPONENT,
+        " AND e.economic_at = d.due AND e.name LIKE 'funding:%'\n",
+        " AND e.name LIKE 'funding:%'\n",
+    ),
+    _one(
+        "E15",
+        "un cobro de 0, que nada cambia",
+        "R7",
+        COMPONENT,
+        " AND r.rate = 0\n",
+        " AND false\n",
+    ),
+    _one(
+        "E16",
+        "cualquier cobro liquidado, como si fuera de 0",
+        "R7",
+        COMPONENT,
+        " AND r.rate = 0\n",
+        "\n",
+    ),
+    _one(
+        "E17",
+        "un cobro anunciado como 0",
+        "R7",
+        COMPONENT,
+        " AND r.kind = 'liquidado'\n",
+        "\n",
+    ),
+    _one(
+        "E18",
+        "el cobro de 0 de otro contrato",
+        "R7",
+        COMPONENT,
+        " AND r.symbol = v_symbol AND r.kind",
+        " AND r.kind",
+    ),
+    _one(
+        "E19",
+        "el cobro de 0 de otro instante",
+        "R7",
+        COMPONENT,
+        "              AND r.funding_time = d.due AND r.rate",
+        "              AND r.rate",
+    ),
+    # each event, against what the base has
+    _one(
+        "E20",
+        "los sucesos de una componente, sin mirar",
+        "R7",
+        COMPONENT,
+        "        v_done := trading.check_component_event(v_id, v_event.place);\n",
+        "",
+    ),
+    _one(
+        "E21",
+        "un suceso que la base no tiene",
+        "R7",
+        CHECK_EVENT,
+        "    IF v_name IS DISTINCT FROM v_event.name THEN",
+        "    IF v_name <> v_event.name THEN",
+    ),
+    _one(
+        "E22",
+        "un suceso con el nombre de otro",
+        "R7",
+        CHECK_EVENT,
+        "    IF v_name IS DISTINCT FROM v_event.name THEN",
+        "    IF v_name IS NULL THEN",
+    ),
+    _one(
+        "E23",
+        "un cobro ya asentado, sin efecto",
+        "R7",
+        CHECK_EVENT,
+        "        ORDER BY s.seq DESC\n",
+        "        ORDER BY s.seq\n",
+    ),
+    _one(
+        "E24",
+        "una marca de otro contrato",
+        "R7",
+        CHECK_EVENT,
+        "        WHERE m.symbol = v_position.symbol AND m.recibido",
+        "        WHERE m.recibido",
+    ),
+    _one(
+        "E25",
+        "una marca antes de llegar",
+        "R7",
+        CHECK_EVENT,
+        " AND m.recibido <= v_event.released_at\n",
+        "\n",
+    ),
+    _one(
+        "E26",
+        "una marca de casi su instante",
+        "R7",
+        CHECK_EVENT,
+        " AND div(v_ms, 1) = v_ms\n",
+        "\n",
+    ),
+    _one(
+        "E27",
+        "cualquier lote, con el nombre de una marca",
+        "R7",
+        CHECK_EVENT,
+        "coalesce(v_event.trigger, 'mark:' || v_stamp)",
+        "'mark:' || v_stamp",
+    ),
+    _one(
+        "E28",
+        "la cancelación de otra posición",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', "
+        "'polvo')\n          AND o.acts_at = v_event.economic_at",
+        "          AND o.class IN ('stop', 'salida', 'polvo')\n"
+        "          AND o.acts_at = v_event.economic_at",
+    ),
+    _one(
+        "E29",
+        "una cancelación por cualquier orden",
+        "R7",
+        CHECK_EVENT,
+        " AND o.class IN ('stop', 'salida', 'polvo')\n"
+        "          AND o.acts_at = v_event.economic_at",
+        "\n          AND o.acts_at = v_event.economic_at",
+    ),
+    _one(
+        "E30",
+        "una cancelación en otro instante",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at = v_event.economic_at AND v_event.released_at",
+        "          AND v_event.released_at",
+    ),
+    _one(
+        "E31",
+        "una cancelación conocida después",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at = v_event.economic_at AND v_event.released_at = "
+        "v_event.economic_at\n",
+        "          AND o.acts_at = v_event.economic_at\n",
+    ),
+    _one(
+        "E32",
+        "el lote de otra orden, como un cruce del objetivo",
+        "R7",
+        CHECK_EVENT,
+        "            WHEN v_event.order_id = v_target.order_id THEN v_event.trigger\n",
+        "            ELSE v_event.trigger\n",
+    ),
+    _one(
+        "E33",
+        "un cruce por la vela de las marcas",
+        "R7",
+        CHECK_EVENT,
+        "            WHERE c.series = 'last' AND c.market",
+        "            WHERE c.market",
+    ),
+    _one(
+        "E34",
+        "un cruce por la vela de otro contrato",
+        "R7",
+        CHECK_EVENT,
+        "\n              AND c.symbol = v_position.symbol AND c.recorded_at",
+        "\n              AND c.recorded_at",
+    ),
+    _one(
+        "E35",
+        "un cruce por una vela antes de llegar",
+        "R7",
+        CHECK_EVENT,
+        " AND c.recorded_at <= v_event.released_at\n",
+        "\n",
+    ),
+    _one(
+        "E36",
+        "un cruce por una vela en otro instante",
+        "R7",
+        CHECK_EVENT,
+        "              AND c.open_time = v_event.economic_at - interval '30 seconds'\n",
+        "              AND c.open_time = date_trunc('minute', v_event.economic_at)\n",
+    ),
+    _one(
+        "E37",
+        "un cruce por la vela en que se puso el objetivo",
+        "R7",
+        CHECK_EVENT,
+        "              AND c.open_time >= v_target.acts_at;\n",
+        "              AND v_event.economic_at >= v_target.acts_at;\n",
+    ),
+    _one(
+        "E38",
+        "un cruce por una operación de otro mercado",
+        "R7",
+        CHECK_EVENT,
+        "            WHERE t.market = v_position.market AND t.symbol",
+        "            WHERE t.symbol",
+    ),
+    _one(
+        "E39",
+        "un cruce por una operación de otro contrato",
+        "R7",
+        CHECK_EVENT,
+        " AND t.symbol = v_position.symbol\n",
+        "\n",
+    ),
+    _one(
+        "E40",
+        "un cruce por una operación antes de llegar",
+        "R7",
+        CHECK_EVENT,
+        "              AND t.recibido <= v_event.released_at\n",
+        "",
+    ),
+    _one(
+        "E41",
+        "un cruce por una operación en otro instante",
+        "R7",
+        CHECK_EVENT,
+        "              AND div(t.kucoin_time::numeric, 1000)\n"
+        "                  = extract(epoch FROM v_event.economic_at) * 1000000\n",
+        "",
+    ),
+    _one(
+        "E42",
+        "un cruce por una operación anterior al objetivo",
+        "R7",
+        CHECK_EVENT,
+        "              AND v_event.economic_at >= v_target.acts_at\n",
+        "",
+    ),
+    _one(
+        "E43",
+        "el mismo intento de una orden, otra vez",
+        "R7",
+        CHECK_EVENT,
+        "            SELECT count(*) FROM trading.lots l WHERE l.order_id = o.order_id\n",
+        "            SELECT 0\n",
+    ),
+    _one(
+        "E44",
+        "un intento de la orden de otra posición",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', "
+        "'polvo')\n          AND v_class",
+        "          AND o.class IN ('stop', 'salida', 'polvo')\n          AND v_class",
+    ),
+    _one(
+        "E45",
+        "un intento del stop, con el nombre de su orden",
+        "R7",
+        CHECK_EVENT,
+        "CASE o.class WHEN 'stop' THEN 'stop' ELSE o.order_id::text END",
+        "o.order_id::text",
+    ),
+    _one(
+        "E46",
+        "un intento, con el nombre de otra orden",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.order_id = coalesce(v_event.order_id, o.order_id)\n",
+        "",
+    ),
+    _one(
+        "E47",
+        "un intento antes de que actúe su orden",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at <= v_event.economic_at AND v_event.released_at",
+        "          AND v_event.released_at",
+    ),
+    _one(
+        "E48",
+        "un intento conocido después",
+        "R7",
+        CHECK_EVENT,
+        "          AND o.acts_at <= v_event.economic_at AND v_event.released_at = "
+        "v_event.economic_at\n",
+        "          AND o.acts_at <= v_event.economic_at\n",
+    ),
+    # and what each one leaves
+    _one(
+        "E49",
+        "un cruce sin nada abierto, como un lote",
+        "R7",
+        CHECK_EVENT,
+        "        WHEN v_open = 0 OR v_class = 'cancelacion' THEN 'sin_efecto'\n",
+        "        WHEN v_class = 'cancelacion' THEN 'sin_efecto'\n",
+    ),
+    _one(
+        "E50",
+        "una cancelación, como un lote",
+        "R7",
+        CHECK_EVENT,
+        "        WHEN v_open = 0 OR v_class = 'cancelacion' THEN 'sin_efecto'\n",
+        "        WHEN v_open = 0 THEN 'sin_efecto'\n",
+    ),
+    _one(
+        "E51",
+        "una marca, siempre como un lote",
+        "R7",
+        CHECK_EVENT,
+        "        WHEN v_class = 'mark' THEN v_event.outcome\n",
+        "",
+    ),
+    _one(
+        "E52",
+        "un lote, escondido como un suceso sin efecto",
+        "R7",
+        CHECK_EVENT,
+        "        ELSE 'lote'\n",
+        "        ELSE v_event.outcome\n",
+    ),
+    _one(
+        "E53",
+        "el objetivo vende lo que no es negociable",
+        "R7",
+        CHECK_EVENT,
+        "        IF trading.is_dust(\n",
+        "        IF false AND trading.is_dust(\n",
+    ),
+    _one(
+        "E54",
+        "lo negociable, con los datos de después",
+        "R7",
+        CHECK_EVENT,
+        "          AND m.observed_at <= v_event.economic_at\n",
+        "",
+    ),
+    _one(
+        "E55",
+        "el objetivo vende después de cancelarse en su rama",
+        "R7",
+        CHECK_EVENT,
+        " AND e.place < p_place\n",
+        " AND false\n",
+    ),
+    _one(
+        "E56",
+        "el objetivo no vende antes de cancelarse en su rama",
+        "R7",
+        CHECK_EVENT,
+        " AND e.place < p_place\n",
+        "\n",
+    ),
+    _one(
+        "E57",
+        "la orden de otra posición cancela el objetivo",
+        "R7",
+        CHECK_EVENT,
+        "              AND o.position_id = v_event.position_id AND o.class IN ('stop', 'salida', "
+        "'polvo')\n              AND NOT",
+        "              AND o.class IN ('stop', 'salida', 'polvo')\n              AND NOT",
+    ),
+    _one(
+        "E58",
+        "una cancelación que compite, como si fuera anterior",
+        "R7",
+        CHECK_EVENT,
+        "NOT trading.compete(o.acts_at, v_event.economic_at, v_delta)",
+        "o.acts_at < v_event.economic_at",
+    ),
+    _one(
+        "E59",
+        "el objetivo vende después de cancelarse",
+        "R7",
+        CHECK_EVENT,
+        "NOT trading.compete(o.acts_at, v_event.economic_at, v_delta)",
+        "false",
+    ),
+    _one(
+        "E60",
+        "la liquidación, fuera de las ejecuciones por su nombre",
+        "R7",
+        COMPONENT,
+        "(e.outcome = 'lote' OR e.name !~ '^(funding|mark|cancelacion):')",
+        "e.name !~ '^(funding|mark|cancelacion):'",
+    ),
+)
+GROUPS = {
+    "estado": MUTANTS,
+    "vidas": LIFE_MUTANTS,
+    "asiento": ASIENTO_MUTANTS,
+    "reglas": RULE_MUTANTS,
+    "componentes": COMPONENT_MUTANTS,
+    "sucesos": EVENT_MUTANTS,
+}
 
 
-def _triggers(conn: Any) -> dict[str, tuple[str, str]]:
+def _triggers(conn: Any) -> Named:
     rows = conn.execute(
         "SELECT t.tgname, n.nspname || '.' || c.relname, pg_get_triggerdef(t.oid)"
         " FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
@@ -1306,8 +3225,18 @@ def _triggers(conn: Any) -> dict[str, tuple[str, str]]:
     return {str(name): (str(table), str(definition)) for name, table, definition in rows}
 
 
+def _keys(conn: Any) -> Named:
+    rows = conn.execute(
+        "SELECT CASE WHEN c.condeferred THEN c.confrelid::regclass::text ELSE c.conname END,"
+        " c.conname, pg_get_constraintdef(c.oid) FROM pg_constraint c"
+        " WHERE c.conrelid = %s::regclass AND (c.condeferred OR c.conname = ANY(%s))",
+        (".".join(COMPONENT_EVENTS), list(ROW_RULES)),
+    ).fetchall()
+    return {str(table): (str(name), str(definition)) for table, name, definition in rows}
+
+
 def _state(conn: Any) -> State:
-    return tuple(_function(conn, name) for name in FUNCTIONS), _triggers(conn)
+    return tuple(_function(conn, name) for name in FUNCTIONS), _triggers(conn), _keys(conn)
 
 
 def _apply(conn: Any, mutant: Mutant) -> None:
@@ -1321,16 +3250,50 @@ def _apply(conn: Any, mutant: Mutant) -> None:
     present = _triggers(conn)
     for name in mutant.drop:
         conn.execute(f"DROP TRIGGER {name} ON {present[name][0]}")
+    keys = _keys(conn)
+    for table in mutant.keys:
+        conn.execute(f"ALTER TABLE {'.'.join(COMPONENT_EVENTS)} DROP CONSTRAINT {keys[table][0]}")
+
+
+def _strangers(table: str, definition: str) -> str:
+    """The rows of the events that a key or a rule would refuse: those its mutant let in."""
+    if definition.startswith("CHECK"):
+        return f"NOT ({definition.removeprefix('CHECK ')})"
+    columns = definition.split("(", 1)[1].split(")", 1)[0].split(", ")
+    ours, theirs = (", ".join(f"{alias}.{column}" for column in columns) for alias in "er")
+    events = ".".join(COMPONENT_EVENTS)
+    if definition.startswith("UNIQUE"):
+        return (
+            f"EXISTS (SELECT 1 FROM {events} r"  # noqa: S608
+            f" WHERE ({theirs}) = ({ours}) AND r.ctid < e.ctid)"
+        )
+    return (
+        f"({ours}) IS NOT NULL AND NOT EXISTS"  # noqa: S608
+        f" (SELECT 1 FROM {table} r WHERE ({theirs}) = ({ours}))"
+    )
+
+
+def _put_back(conn: Any, table: str, name: str, definition: str) -> None:
+    """A key or a rule, without the rows that its mutant let in: they are of nobody else."""
+    events = ".".join(COMPONENT_EVENTS)
+    with conn.transaction():
+        conn.execute("SET LOCAL session_replication_role = replica")  # nobody deletes them
+        conn.execute(f"DELETE FROM {events} e WHERE {_strangers(table, definition)}")  # noqa: S608
+        conn.execute(f"ALTER TABLE {events} ADD CONSTRAINT {name} {definition}")
 
 
 def _restore(conn: Any, original: State) -> None:
-    functions, triggers = original
+    functions, triggers, keys = original
     for definition in functions:
         conn.execute(definition)
     present = _triggers(conn)
     for name, (_, definition) in triggers.items():
         if name not in present:
             conn.execute(definition)
+    left = _keys(conn)
+    for table, (name, definition) in keys.items():
+        if table not in left:
+            _put_back(conn, table, name, definition)
     if _state(conn) != original:
         raise RuntimeError("la base no ha vuelto a su definición original")
 
@@ -1376,8 +3339,10 @@ def measure(
     lines = [("BIEN", "sin mutante: las pruebas pasan, enteras y sin omisiones")]
     with connect(destino) as conn:
         original = _state(conn)
-        if set(original[1]) != set(TRIGGERS):
-            return [("ERROR", f"faltan disparadores: {sorted(original[1])}")]
+        if set(original[1]) != set(TRIGGERS) or set(original[2]) != set(KEYS):
+            return [
+                ("ERROR", f"faltan disparadores o claves: {sorted({**original[1], **original[2]})}")
+            ]
         for mutant in mutants:
             try:
                 _apply(conn, mutant)

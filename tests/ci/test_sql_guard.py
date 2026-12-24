@@ -423,8 +423,62 @@ def test_the_rebuild_statements_are_accepted_in_the_rebuild_migration() -> None:
 def test_the_one_answer_index_of_the_feed_is_exactly_its_condition(
     where: str | None, accepted: bool
 ) -> None:
-    from tools.sql_guard import _create_feed_index
+    from tools.sql_guard import FEED_INDEXES, _create_index
 
     sql = "CREATE UNIQUE INDEX feed_coverage_una_respuesta ON market.feed_coverage (interest_id)"
     stmt = pglast.parse_sql(sql + (f" WHERE {where}" if where else ""))[0].stmt
-    assert (_create_feed_index(stmt) == []) is accepted
+    assert (_create_index(stmt, FEED_INDEXES) == []) is accepted
+
+
+@pytest.mark.parametrize(
+    ("sql", "accepted"),
+    [
+        ("INDEX feed_trades_recibido ON market.feed_trades (market, symbol, recibido)", True),
+        ("INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido)", True),
+        ("INDEX feed_marks_recibido ON market.feed_marks (recibido, symbol)", False),
+        ("INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido DESC)", False),
+        ("UNIQUE INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido)", False),
+        ("INDEX feed_marks_otro ON market.feed_marks (symbol, recibido)", False),
+        ("INDEX feed_marks_recibido ON trading.feed_marks (symbol, recibido)", False),
+        # the ones of 0008 stay in 0008
+        ("INDEX feed_marks_lote ON market.feed_marks (batch_id)", False),
+    ],
+)
+def test_the_risk_migration_only_adds_the_two_indexes_of_the_snapshot(
+    sql: str, accepted: bool
+) -> None:
+    from tools.sql_guard import RISK_INDEXES, _create_index
+
+    stmt = pglast.parse_sql(f"CREATE {sql};")[0].stmt
+    assert (_create_index(stmt, RISK_INDEXES) == []) is accepted
+
+
+@pytest.mark.parametrize(
+    ("table", "key", "accepted"),
+    [
+        ("component_events", "FOREIGN KEY (a) REFERENCES trading.lots (a)", True),
+        ("component_events", "FOREIGN KEY (a) REFERENCES trading.funding_bookings (a)", True),
+        # the rest of what a component is made of is checked at once
+        ("component_events", "FOREIGN KEY (a) REFERENCES trading.components (a)", False),
+        ("component_events", "FOREIGN KEY (a) REFERENCES market.lots (a)", False),
+        ("component_events", "UNIQUE (a)", False),
+        ("component_events", "PRIMARY KEY (a)", False),
+        ("lots", "FOREIGN KEY (a) REFERENCES trading.funding_bookings (a)", False),
+    ],
+)
+def test_only_the_keys_of_a_component_wait_for_the_commit(
+    table: str, key: str, accepted: bool
+) -> None:
+    # F5E5A-13: of a table of the layer, nothing else may be missing until the commit
+    sql = f"CREATE TABLE trading.{table} (a int, {key}{{}});"
+    assert check_migration_sql(sql.format(""), "test.sql") == []
+    problems = check_migration_sql(sql.format(" DEFERRABLE INITIALLY DEFERRED"), "test.sql")
+    assert (problems == []) is accepted, problems
+    # one that only waits when somebody asks for it is not one of them
+    assert check_migration_sql(sql.format(" DEFERRABLE"), "test.sql")
+
+
+def test_the_indexes_of_the_snapshot_are_only_of_the_risk_migration() -> None:
+    sql = "CREATE INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido);"
+    for other in ("migrations/versions/0008_alimento.sql", "migrations/versions/0010_x.sql"):
+        assert check_migration_sql(sql, other)

@@ -96,6 +96,7 @@ class Layer:
         self.paper = new_book(conn, self.libro, 1)
         self.risk = Risk(conn, self.paper)
         self.ttl = ttl
+        self.latency = LATENCY
         self.requests: dict[str, dict[str, Any]] = {}
         accepted(
             "R1",
@@ -308,7 +309,7 @@ class Layer:
 
         def run() -> Any:
             with locked(conn, self.paper, "broker"):
-                return call(conn, CONSUME, self.paper, intent["intent_id"], LATENCY)
+                return call(conn, CONSUME, self.paper, intent["intent_id"], self.latency)
 
         view: dict[str, Any] = accepted("R4", "a consumption", run)
         return view
@@ -401,6 +402,21 @@ class Layer:
         return position
 
     def become(self, position: str, status: str, contracts: int | None) -> None:
+        """Its next state; closed, its closes let go, as the lot that closes it does."""
+        with self.conn.transaction():
+            if status == "cerrada":
+                self.conn.execute(
+                    "INSERT INTO trading.reservation_ends (paper_account_id,"
+                    " close_reservation_id, outcome, cause, ended_at)"
+                    " SELECT c.paper_account_id, c.close_reservation_id, 'liberada', 'suelta',"
+                    " clock_timestamp() FROM trading.close_reservations c"
+                    " WHERE c.position_id = %s"
+                    " AND trading.pending_close(c.close_reservation_id) > 0",
+                    (position,),
+                )
+            self._state(position, status, contracts)
+
+    def _state(self, position: str, status: str, contracts: int | None) -> None:
         self.conn.execute(
             "INSERT INTO trading.position_states (paper_account_id, position_id, seq, status,"
             " contracts) SELECT %s, %s, coalesce(max(seq), 0) + 1, %s, %s"
@@ -410,7 +426,7 @@ class Layer:
 
     def stop_sells(self, position: str, left: int, gone: dict[str, Any], quantity: str) -> None:
         """A lot of the stop that leaves ``left`` contracts and lets go ``quantity`` of the
-        close ``gone``, as part 3 will write it."""
+        close ``gone``, written by hand."""
         conn, order = self.conn, uuid.uuid4()
         with conn.transaction():
             conn.execute(
@@ -420,8 +436,11 @@ class Layer:
                 (order, self.paper, f"stop:{order}", position),
             )
             conn.execute(
-                "INSERT INTO trading.lots VALUES (%s, 'intento', %s, now(), '{}', %s)",
-                (order, self.paper, sha("{}")),
+                "INSERT INTO trading.lots (order_id, trigger, paper_account_id, kind, economic_at,"
+                " released_at, confirmation_us, known_at, quantity, lot, lot_sha256,"
+                " request_sha256)"
+                " VALUES (%s, 'intento', %s, 'propia', now(), now(), 0, now(), 1, '{}', %s, %s)",
+                (order, self.paper, sha("{}"), sha("{}")),
             )
             self.become(position, "abierta", left)
             (close, reserved) = one(
@@ -1567,17 +1586,6 @@ def test_every_table_of_the_lives_is_insert_only(layer: Layer) -> None:
     layer.register(late)
     layer.cover(late, kind="imposible")
     layer.refuse(late, "cobertura_imposible")
-    order = call(conn, "SELECT order_id FROM trading.sim_orders WHERE origin = %s",
-                 close["intent_id"])  # fmt: skip
-    conn.execute(
-        "INSERT INTO trading.lots VALUES (%s, 'intento', %s, now(), '{}', %s)",
-        (order, layer.paper, sha("{}")),
-    )
-    conn.execute(
-        "INSERT INTO trading.close_reservation_moves SELECT close_reservation_id, %s, 'intento',"
-        " 'uso', paper_account_id, 1 FROM trading.close_reservations WHERE intent_id = %s",
-        (order, close["intent_id"]),
-    )
     for table in LIFE_TABLES:
         present = call(
             conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", layer.paper

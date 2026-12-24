@@ -5087,6 +5087,8 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 - **El contexto decimal es fijo:** la decisión corre siempre en el que tiene `svc-strategy`, sea cual sea el del llamante. Las fichas comparan sus números en coma flotante con sus parámetros decimales, y eso el contexto contable lo rechaza.
 - **Tras instalar una versión nueva,** `svc-strategy` vuelve a escribir las señales de los últimos días con su `code_commit`, en otra fila. Una que ya se decidió vuelve como `tarde`. Si las dos esperan, deciden en el mismo $X$: el combinador toma una y la otra queda `posicion_tomada`. Nunca hay dos entradas.
 
+**Un fallo encontrado en la copia caliente (§10.1), corregido aquí.** La huella de una tabla no admitía un número con decimales dentro de un `jsonb`, y los niveles de una señal lo son. La copia de la base habría fallado desde la primera señal de `svc-strategy`. En el servidor no ha pasado, porque ese servicio se instala en F5-E7 y `trading.signals` está vacía (comprobado el 24 dic). Ahora un número así entra en la huella con su texto exacto, sin límite de decimales. Las huellas que ya existen no cambian: con decimales no había ninguna.
+
 **Los permisos que cambian (§7.5.11):** `kbot_risk` lee además `trading.signals` y `market.minute_status`. Sigue sin leer `config.strategy_versions`: las fichas y sus versiones se las da el proceso. **Dos índices nuevos** en `0009`, los dos para $P_{ref}$: `feed_coverage_par` y `feed_batches_perdidos`.
 
 **Pruebas:**
@@ -5097,7 +5099,18 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 
 **Mutantes:** los grupos `puente` y `referencia` de `tools/mutantes_capa.py`, y los de la biblioteca en `tools/mutantes_puente.py`. [MEDIDA]
 
-**El coste:** [COSTE]
+**El coste,** en el PC, con PostgreSQL 18 en la misma máquina y datos inventados. El del servidor se mide al instalar (F5-E7).
+
+| Qué | Con qué | Mediana | p95 | Máximo |
+|---|---|---|---|---|
+| cargar un instrumento nuevo, sin la cuenta | 33 días de minutos, 8 veces | 4,3 s | – | 5,1 s |
+| `preparar` | 8 instrumentos y 854 evaluaciones con algo que mirar: hasta 2 señales en espera y 5 vidas | 9,7 ms | 760 ms | 1,0 s |
+| `evaluar_puente`, con la cuenta tomada | las mismas | 11 ms | 323 ms | 444 ms |
+| `evaluar_puente`, la primera | 8 señales nuevas a la vez | – | – | 619 ms |
+| $P_{ref}$ de un instrumento activo | 2 h de alimento de 20 instrumentos (749.600 operaciones), y él con 100 operaciones por segundo en los últimos 5 min; 200 lecturas | 98 ms | 138 ms | 247 ms |
+| $P_{ref}$ de los demás | lo mismo, con 5 operaciones por segundo | 14 ms | 20 ms | 48 ms |
+
+En esas dos medidas del puente, $P_{ref}$ no se lee: va aparte. El registro de una evaluación ocupa 1 kB de mediana y 5 kB como mucho.
 
 ## 8. Concurrencia
 

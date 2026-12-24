@@ -60,6 +60,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +69,7 @@ from psycopg import sql
 
 import kbot
 from kbot.archive import archiver, parquet
-from kbot.archive.canonical import Fingerprint, json_text
+from kbot.archive.canonical import Fingerprint, decimal_text, json_text
 from kbot.db.roles import DATABASE, SOCKET_DIR
 from kbot.upload import borrados, durable
 from kbot.upload import retention as copy_rules
@@ -261,6 +262,12 @@ def _qualified(conn: psycopg.Connection, schema: str, name: str) -> str:
     return sql.Identifier(schema, name).as_string(conn)
 
 
+def _json_text(stored: str) -> str:
+    """The canonical text of a ``jsonb``. A number that is no integer goes as its exact text: the
+    levels of a signal are floats, of any number of decimals (§7.5.17)."""
+    return json_text(json.loads(stored, parse_float=lambda x: decimal_text(Decimal(x))))
+
+
 def _relation_fingerprint(conn: psycopg.Connection, schema: str, name: str) -> Fingerprint:
     """The canonical fingerprint of every row of a table, in primary key order (in the order
     of all its columns when it has none), with jsonb as its JCS text, as in E3."""
@@ -302,7 +309,7 @@ def _relation_fingerprint(conn: psycopg.Connection, schema: str, name: str) -> F
             for row in batch:
                 fingerprint.add(
                     tuple(
-                        json_text(json.loads(v)) if i in json_columns and v is not None else v
+                        _json_text(v) if i in json_columns and v is not None else v
                         for i, v in enumerate(row)
                     )
                     if json_columns

@@ -276,6 +276,27 @@ def test_a_sealed_day_copy_holds_its_partitions_with_the_fingerprints_of_its_arc
     assert not (directory / f"caliente-{later:%Y%m%dT%H%M%SZ}").exists()
 
 
+def test_a_json_with_decimals_has_its_fingerprint(connect: Connect) -> None:
+    """§7.5.17: the levels of a signal are floats. Their last digit counts, and so does an exact
+    decimal beyond the 18 of the accounting; how many zeros it ends with does not."""
+    schema = "kbot_backup_decimales"
+
+    def fingerprint(text: str) -> str:
+        with connect("postgres", autocommit=False) as conn:
+            conn.execute(f"CREATE SCHEMA {schema}")
+            conn.execute(f"CREATE TABLE {schema}.t (id int PRIMARY KEY, v jsonb)")
+            conn.execute(f"INSERT INTO {schema}.t VALUES (1, %s::jsonb), (2, NULL)", (text,))
+            found = local._relation_fingerprint(conn, schema, "t")
+            conn.rollback()
+        assert found.rows == 2
+        return found.hexdigest()
+
+    whole = fingerprint('{"nivel": 0.0030000000000000005, "otros": [1.10, 100.0, 7]}')
+    assert fingerprint('{"otros": [1.1, 100.00, 7], "nivel": 0.00300000000000000050}') == whole
+    assert fingerprint('{"nivel": 0.0030000000000000004, "otros": [1.10, 100.0, 7]}') != whole
+    assert fingerprint('{"nivel": 0.0030000000000000005, "otros": [1.10, 100.1, 7]}') != whole
+
+
 def test_fingerprints_see_a_changed_value_and_a_moved_partition_bound(
     connect: Connect,
 ) -> None:

@@ -121,6 +121,9 @@ class Mundo:
     entry: datetime
     lets_go: int  # the reading after which the minutes of the resolved days go
 
+    def __repr__(self) -> str:  # its rows are thousands: Hypothesis warns of them, as an error
+        return f"Mundo({len(self.rows)} rows, {self.cuts}, {self.entry}, {self.lets_go})"
+
 
 @st.composite
 def mundos(draw) -> Mundo:

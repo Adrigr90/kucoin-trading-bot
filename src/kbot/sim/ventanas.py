@@ -44,6 +44,7 @@ class Dimension(StrEnum):
 class Uso(StrEnum):
     DESCARTE = "descarte"
     CRUCE = "cruce"
+    MIRADA = "mirada"
 
 
 class Minuto(StrEnum):
@@ -93,6 +94,13 @@ def ventana_stop(direction: int, supervisado_desde: datetime, hasta: datetime) -
     return Ventana(
         Serie.LAST, _against(direction, True), supervisado_desde, hasta, Uso.DESCARTE, "stop"
     )
+
+
+def ventana_mirada(direction: int, desde: datetime, hasta: datetime) -> Ventana:
+    """The window of a stop set off by the last released when a level began (F5E2C-07): from
+    that operation to that instant. Any other after it, even one that crosses nothing, would have
+    kept it from triggering then."""
+    return Ventana(Serie.LAST, _against(direction, True), desde, hasta, Uso.MIRADA, "stop")
 
 
 def ventana_objetivo(direction: int, t_act: datetime, hasta: datetime) -> Ventana:
@@ -157,6 +165,15 @@ def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
     return Minuto.ESPERA
 
 
+def minuto_entero(minuto: MinutoLast) -> Minuto:
+    """A minute of a look (F5E2C-07): only a closed candle says that no operation is missing. In a
+    ``discrepante`` one there may be one more, whatever its extremes."""
+    if minuto.estado == "discrepante":
+        return Minuto.FALLA
+    state = minuto_last(minuto, Dimension.MINIMO)
+    return Minuto.FALLA if state is Minuto.ALTERNATIVA else state
+
+
 @dataclass(frozen=True, slots=True)
 class MinutoMark:
     """The own candle of the mark: closed or not, and the flow state of its minute."""
@@ -206,10 +223,12 @@ __all__ = [
     "Ventana",
     "VentanasError",
     "f2v",
+    "minuto_entero",
     "minuto_last",
     "minuto_mark",
     "ventana_cruce",
     "ventana_liquidacion",
+    "ventana_mirada",
     "ventana_objetivo",
     "ventana_stop",
 ]

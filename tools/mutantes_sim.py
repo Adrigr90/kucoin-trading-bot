@@ -1054,13 +1054,13 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "F5E2A-17 la firma del objetivo sin su confirmación",
+        "F5E2A-17 la firma del objetivo sin su liberación",
         "S28",
         (
             Edit(
                 ALTERNATIVAS,
-                "            _en_cola(ctx, op.t_lib + c),  # its confirmation: the closing known"
-                " (_disparada)\n",
+                "            _en_cola(ctx, op.t_lib),  # its release: what the decisions had seen"
+                " of it\n",
                 "",
             ),
         ),

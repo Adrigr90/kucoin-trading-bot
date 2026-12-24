@@ -12,7 +12,7 @@ unbounded, and nothing is booked.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
@@ -21,10 +21,21 @@ from kbot.core.decimal import RoundingEvent
 from kbot.ledger.events import Event
 from kbot.sim.orden import Suceso, ramas
 from kbot.sim.posicion import Posicion, SinEntrada, SucesoEconomico, aplicar_suceso, estado_residual
+from kbot.sim.trabajo import Trabajo
 
 
 class RamasError(ValueError):
     """A component whose events do not match their order data."""
+
+
+@dataclass(frozen=True, slots=True)
+class Paso:
+    """One event of a branch in its place: what it books and what it leaves."""
+
+    suceso: SucesoEconomico
+    eventos: tuple[Event, ...]
+    posicion: Posicion
+    redondeos: tuple[RoundingEvent, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +45,7 @@ class Rama:
     eventos: tuple[Event, ...]
     falta: str | None = None  # what it lacked, if it has no result
     redondeos: tuple[RoundingEvent, ...] = ()  # the simulator's own, in order
+    pasos: tuple[Paso, ...] = ()  # each of its events, up to the one that lacked something
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +54,9 @@ class Resolucion:
     those of the component when it is resolved; the engine (``kbot.sim.motor``) updates them
     at its horizon, once every branch has gone on with its own orders (F5E2A-14).
     ``clave`` names the component by its events, ``eleccion`` is the branch the line follows,
-    and ``peor_rama`` the worst at the horizon when it is bounded."""
+    and ``peor_rama`` the worst at the horizon when it is bounded. ``igual``: every branch gives
+    the same result and the same residual state, so their order changes nothing and nothing
+    competes (§7.2.6)."""
 
     ramas: tuple[Rama, ...] | None  # None: more than B_ramas, not enumerated
     acotada: bool
@@ -52,22 +66,26 @@ class Resolucion:
     eleccion: int | None = None
     peor_rama: int | None = None
     clave: str | None = None
+    igual: bool = False
 
 
 def simular(posicion: Posicion, sucesos: Sequence[SucesoEconomico]) -> Rama:
     """One branch: the events in this order, each on what the previous ones left."""
     order = tuple(s.id for s in sucesos)
-    events: list[Event] = []
-    trace: list[RoundingEvent] = []
+    steps: list[Paso] = []
+    missing: str | None = None
     for suceso in sucesos:
         try:
             applied = aplicar_suceso(posicion, suceso)
-        except SinEntrada as missing:
-            return Rama(order, None, tuple(events), str(missing), tuple(trace))
+        except SinEntrada as error:
+            missing = str(error)
+            break
         posicion = applied.posicion
-        events.extend(applied.eventos)
-        trace.extend(applied.redondeos)
-    return Rama(order, posicion, tuple(events), redondeos=tuple(trace))
+        steps.append(Paso(suceso, applied.eventos, posicion, applied.redondeos))
+    events = tuple(e for s in steps for e in s.eventos)
+    trace = tuple(r for s in steps for r in s.redondeos)
+    end = posicion if missing is None else None
+    return Rama(order, end, events, missing, trace, tuple(steps))
 
 
 def resolver(
@@ -77,17 +95,24 @@ def resolver(
     delta: timedelta,
     limite: int,
     vigentes: frozenset[str],
+    compiten: Callable[[SucesoEconomico, SucesoEconomico], bool] | None = None,
+    trabajo: Trabajo | None = None,
 ) -> Resolucion:
-    """Enumerate, simulate and resolve the branches of one component."""
+    """Enumerate, simulate and resolve the branches of one component. ``compiten``: which
+    events can give something else in the other order (without it, any two). ``trabajo`` pays for
+    all the branches before any of them is simulated."""
     by_id = {s.id: s for s in componente}
     if len(by_id) != len(componente):
         raise RamasError("each event of a component has its own id")
     order_data = [s for s in todos if s.id in by_id]
     if {s.id for s in order_data} != set(by_id):
         raise RamasError("every event of the component needs its order data")
-    orderings = ramas(order_data, todos, delta, limite)
+    pares = None if compiten is None else lambda i, j: compiten(by_id[i], by_id[j])
+    orderings = ramas(order_data, todos, delta, limite, pares)
     if orderings is None:
         return Resolucion(None, False, None, None, None)
+    if trabajo is not None:
+        trabajo.gastar(len(orderings) * len(componente))
     branches = tuple(simular(posicion, [by_id[i] for i in o]) for o in orderings)
     with_result = [b for b in branches if b.posicion is not None]
     states = {estado_residual(b.posicion, vigentes) for b in with_result if b.posicion}
@@ -95,7 +120,8 @@ def resolver(
         results = [b.posicion.res for b in with_result if b.posicion is not None]
         worst = min(results)
         booked = next(b for b in with_result if b.posicion and b.posicion.res == worst)
-        return Resolucion(branches, True, max(results), worst, booked)
+        best = max(results)
+        return Resolucion(branches, True, best, worst, booked, igual=best == worst)
     if not with_result:
         return Resolucion(branches, False, None, None, None)
     booked = min(
@@ -105,4 +131,4 @@ def resolver(
     return Resolucion(branches, False, None, None, booked)
 
 
-__all__ = ["Rama", "RamasError", "Resolucion", "resolver", "simular"]
+__all__ = ["Paso", "Rama", "RamasError", "Resolucion", "resolver", "simular"]

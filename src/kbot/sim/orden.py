@@ -13,10 +13,11 @@ The order of two events is known only:
 The order between different channels with the four conditions of §3.6 is never available
 today. The known orders are closed transitively; two events whose order is still unknown may
 compete, and the pairs that may compete join their events into components. The branches of a
-component are all the orderings of its events that respect the known orders. ``B_ramas`` is a
-limit of the computation: a component with more branches is not enumerated nor trimmed, it
-stays unbounded (None). Two rules that disagree on a pair, or known orders that close into a
-cycle, are inconsistent data and raise ``OrdenError``.
+component are all the orderings of its events that respect the known orders; those that only
+swap two neighbours that do not compete are the same branch. ``B_ramas`` is a limit of the
+computation: a component with more branches is not enumerated nor trimmed, it stays unbounded
+(None). Two rules that disagree on a pair, or known orders that close into a cycle, are
+inconsistent data and raise ``OrdenError``.
 """
 
 from __future__ import annotations
@@ -46,6 +47,12 @@ def _minute(moment: datetime) -> datetime:
 def _minutes_of_widened(moment: datetime, delta: timedelta) -> tuple[datetime, datetime]:
     """The first and the last minute that the instant, widened by ±δ, touches."""
     return _minute(moment - delta), _minute(moment + delta)
+
+
+def compite_hasta(moment: datetime, delta: timedelta) -> datetime:
+    """The last instant that is not known to come after ``moment``: an event there still touches
+    a minute that ``moment`` touches, each widened by ±δ (``orden_directo``)."""
+    return _minute(moment + delta) + timedelta(minutes=1) + delta - timedelta(microseconds=1)
 
 
 def orden_directo(a: Suceso, b: Suceso, delta: timedelta) -> int | None:
@@ -134,28 +141,52 @@ def componentes(
     return [g for g in groups.values() if len(g) > 1]
 
 
-def _extensions(ids: list[str], after: dict[str, set[str]]) -> Iterator[tuple[str, ...]]:
-    if not ids:
-        yield ()
+def _extensions(
+    ids: Sequence[str],
+    after: dict[str, set[str]],
+    libres: Callable[[str, str], bool],
+    word: tuple[str, ...] = (),
+) -> Iterator[tuple[str, ...]]:
+    """Every ordering of ``ids`` that respects the known orders, in the order of the ids given.
+    Of those that only swap neighbours that are free (``libres``), the first: the one where no
+    event could go before a later one of ``ids`` past free events only."""
+    if len(word) == len(ids):
+        yield word
         return
-    for i in ids:
-        if any(i in after[j] for j in ids if j != i):
-            continue  # something still pending comes before it
-        rest = [j for j in ids if j != i]
-        for tail in _extensions(rest, after):
-            yield (i, *tail)
+    for n, i in enumerate(ids):
+        if i in word or any(i in after[j] for j in ids if j != i and j not in word):
+            continue  # there already, or something still pending comes before it
+        for j in reversed(word):
+            if not libres(i, j):
+                yield from _extensions(ids, after, libres, (*word, i))
+                break
+            if ids.index(j) > n:
+                break
+        else:
+            yield from _extensions(ids, after, libres, (*word, i))
 
 
 def ramas(
-    componente: Sequence[Suceso], todos: Sequence[Suceso], delta: timedelta, limite: int
+    componente: Sequence[Suceso],
+    todos: Sequence[Suceso],
+    delta: timedelta,
+    limite: int,
+    compiten: Callable[[str, str], bool] | None = None,
 ) -> list[tuple[str, ...]] | None:
     """The branches of a component: every ordering of its events that respects the known
-    orders among all the events of the position. None if there are more than ``limite``."""
+    orders among all the events of the position, once for those that only swap neighbours that
+    do not compete (``compiten``, by their ids; without it, any two do). None if there are more
+    than ``limite``."""
     if limite < 1:
         raise OrdenError("B_ramas is at least 1")
     after = cierre(todos, delta)
+
+    def libres(i: str, j: str) -> bool:
+        known = i in after[j] or j in after[i]
+        return compiten is not None and not known and not compiten(i, j)
+
     out: list[tuple[str, ...]] = []
-    for branch in _extensions([s.id for s in componente], after):
+    for branch in _extensions([s.id for s in componente], after, libres):
         out.append(branch)
         if len(out) > limite:
             return None

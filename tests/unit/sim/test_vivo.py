@@ -1,32 +1,37 @@
-"""The live mode (02 §7.2.6, consulta C1): the main line booked when known, and the revision a
-late competitor opens. Every step books each event once, and what it books, applied to the
-ledger, is always the line it follows."""
+"""The live mode (02 §7.2.6, consulta C1; §7.2.12): the settled line booked when known, and the
+revision that late evidence opens. Every step books each event once, and what it books, applied
+to the ledger, is always the settled line and its corrections."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal as D
 
 from kbot.ledger.book import Book, LedgerError
 from kbot.ledger.entries import EntryError
 from kbot.ledger.events import Correccion
-from kbot.sim.motor import Mercado, Plan, ValorMark
+from kbot.sim.motor import Mercado, Plan, TasaFunding, ValorMark
 from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import Posicion
-from kbot.sim.vivo import Paso, avanzar, iniciar
+from kbot.sim.vivo import Caso, Paso, avanzar, iniciar
 from tests.unit.sim.test_motor import TIEMPOS, Q, at, book_, market, plan, position, received
+
+
+def caso(p: Posicion, pl: Plan) -> Caso:
+    return Caso(p, pl, TIEMPOS, Q, 24, "r-p")
 
 
 def first(p: Posicion, pl: Plan, m: Mercado, until: float) -> Paso:
     try:
-        return iniciar(p, pl, m, TIEMPOS, Q, at(until), 24)
+        return iniciar(caso(p, pl), m, at(until))
     except (LedgerError, EntryError) as error:
         raise AssertionError(f"S24 | el ledger rechaza: {error}") from error
 
 
 def step(paso: Paso, p: Posicion, pl: Plan, m: Mercado, until: float) -> Paso:
     try:
-        return avanzar(paso.vivo, p, pl, m, TIEMPOS, Q, at(until), 24, "r-p")
+        return avanzar(paso.vivo, caso(p, pl), m, at(until))
     except (LedgerError, EntryError) as error:
         raise AssertionError(f"S24 | el ledger rechaza: {error}") from error
 
@@ -44,12 +49,21 @@ def balances(book: Book) -> dict:
     return {a: v for a, v in book.balances.items() if v != 0}
 
 
+def booked(paso: Paso) -> list[str]:
+    """The names of what is booked after the step, the entry first."""
+    entry = ["entrada"] if paso.vivo.entrada else []
+    return entry + ["+".join(name for name, _, _ in f.sucesos) for f in paso.vivo.fijado]
+
+
 def followed(paso: Paso) -> Book:
-    """The book of the line followed, at its last booked event."""
-    vivo = paso.vivo
-    last = vivo.linea.asentados[vivo.asentados - 1].posicion
+    """The book of the settled line at its last booked event, with its corrections."""
+    done = [a for a in paso.linea.asentados if a.suceso == "entrada" or a.efecto]
+    last = done[len(booked(paso)) - 1].posicion
     assert last is not None, "S24 | each booked event keeps its position"
-    return last.book
+    book = last.book
+    for fix in paso.vivo.correcciones:
+        book = book_(book, fix)
+    return book
 
 
 def late(op_: Operacion, released: float) -> Operacion:
@@ -77,12 +91,12 @@ SHORT = plan(contracts=1, stop="150", target=None)
 def test_a_line_without_late_data_books_each_event_once_when_known() -> None:
     p, m = position(direction=-1), short_market()
     one = first(p, SHORT, m, 22.5)
-    assert [a.suceso for a in one.vivo.linea.asentados[: one.vivo.asentados]] == ["entrada"], (
+    assert booked(one) == ["entrada"], (
         "S24 | at 22.5 the exit has acted (t_x 22.3) but is not known (t_con 22.8)"
     )
     two = step(one, p, SHORT, m, 30)
     assert two.revision is None, "S24 | nothing late, no revision"
-    assert two.vivo.asentados == 2 and two.vivo.linea.posicion.res == D("-60"), (
+    assert booked(two) == ["entrada", "stop:1"] and two.retenido == D("-60"), (
         "S24 | the exit booked once known, at 160"
     )
     again = step(one, p, SHORT, m, 30)
@@ -98,7 +112,7 @@ def test_a_late_liquidation_corrects_the_settled_exit_to_the_worst() -> None:
     mark = ValorMark(at(15), D("199.8"), at(35))  # crossed at 15, released at 35
     p, m = position(direction=-1), short_market([mark])
     one = first(p, SHORT, m, 30)
-    assert one.vivo.linea.posicion.res == D("-60"), "S22 | the exit is booked at its t_con"
+    assert one.retenido == D("-60"), "S22 | the exit is booked at its t_con"
     assert not one.vivo.bloqueada, "S22 | nothing uncertain yet"
     two = step(one, p, SHORT, m, 40)
     assert two.revision is not None and two.revision.desenlace == "corregida", (
@@ -112,8 +126,9 @@ def test_a_late_liquidation_corrects_the_settled_exit_to_the_worst() -> None:
     assert owed == D("40"), "S22 | from -60 to -100: the correction is -40"
     assert fix in two.eventos, "S22 | the step books it"
     book = ledger(p, one, two)
-    assert book.res["p"] == D("-100"), "S22 | the worst is what is settled now"
-    assert balances(book) == balances(followed(two)), "S22 | the ledger is the new line"
+    assert book.res["p"] == D("-100") == two.retenido, "S22 | the worst is what is settled now"
+    assert balances(book) == balances(followed(two)), "S22 | the ledger is what is settled"
+    assert two.libre.posicion.res == D("-100"), "S22 | and the result of the free line"
     assert not two.vivo.bloqueada, "S22 | a bounded revision blocks nothing"
     three = step(two, p, SHORT, m, 50)
     assert three.revision is None and three.eventos == (), "S22 | once, never again"
@@ -124,13 +139,13 @@ def test_a_late_better_line_never_improves_what_is_retained() -> None:
     books = [received("C1", 0), received("C2", 141, bid="94.5"), received("C3", 145)]
     p, m = position(), market([op(1, 140, "95"), target], books)
     one = first(p, plan(), m, 150)
-    assert one.vivo.linea.posicion.res == D("-11"), "S22 | the stop exit at 94.5 is booked"
+    assert one.retenido == D("-11"), "S22 | the stop exit at 94.5 is booked"
     two = step(one, p, plan(), m, 170)
     assert two.revision is not None and two.revision.desenlace == "conservada", (
         "S22 | closed by the target in the new line: better, so nothing changes"
     )
     assert two.revision.correccion is None and two.eventos == (), "S22 | no correction"
-    assert target in two.vivo.excluidos, "S22 | the late trade is left out for good"
+    assert two.retenido == D("-11") < two.libre.posicion.res, "S22 | retained, as it was"
     three = step(two, p, plan(), m, 190)
     assert three.revision is None, "S22 | and opens no revision again"
     assert balances(ledger(p, one, two, three)) == balances(followed(three)), (
@@ -142,7 +157,7 @@ def test_a_late_competitor_without_a_bound_blocks_the_account_until_the_bound() 
     mark = ValorMark(at(15), D("199.8"), at(25))  # liquidates at 15, released at 25
     p, m = position(direction=-1), short_market([mark])
     one = first(p, SHORT, m, 24)
-    assert one.vivo.asentados == 2, "S22 | the exit is booked at its t_con, 22.8"
+    assert len(booked(one)) == 2, "S22 | the exit is booked at its t_con, 22.8"
     two = step(one, p, SHORT, m, 28)
     assert two.revision is not None and two.revision.desenlace == "sin_cota", (
         "S22 | the exit book C2 is still the last: the two lines consumed it differently"
@@ -157,7 +172,7 @@ def test_a_late_competitor_without_a_bound_blocks_the_account_until_the_bound() 
     assert (three.revision.numero, three.vivo.base) == (3, 3), "S22 | revision 3, on 1"
     book = ledger(p, one, two, three)
     assert book.res["p"] == D("-100"), "S22 | the liquidation, worse than the exit at 160"
-    assert balances(book) == balances(followed(three)), "S22 | the ledger is the new line"
+    assert balances(book) == balances(followed(three)), "S22 | the ledger is what is settled"
 
 
 def test_late_data_that_change_nothing_open_no_revision() -> None:
@@ -169,3 +184,30 @@ def test_late_data_that_change_nothing_open_no_revision() -> None:
     assert two.revision is None and two.eventos == (), (
         "S22 | the stop triggered at the first release: the late trade changes nothing"
     )
+
+
+def test_a_component_booked_without_a_bound_opens_its_revision_when_it_does_something_else() -> (
+    None
+):
+    """The target crossed at the first T_k, with δ = 20 s: what is booked without its rate says
+    so from the start; the revision opens when the rate makes another branch the worst, still
+    without a bound because of the second T_k, and the bound ends it."""
+    marks = [ValorMark(at(t), D("100"), at(t + 3)) for t in (60, 120)]
+    funding = [TasaFunding(at(60), D("0.001"), at(130)), TasaFunding(at(120), D("0"), at(250))]
+    m = market([op(1, 60, "111")], [received("C1", 0)], marks=marks, funding=funding)
+    c = replace(caso(position(), plan()), tiempos=replace(TIEMPOS, delta=timedelta(seconds=20)))
+    one = iniciar(c, m, at(72))
+    assert booked(one) == ["entrada", "objetivo:op:1+funding:20261211T120100000000Z"], (
+        "S38 | the target first: the only branch that the missing rate lets book"
+    )
+    assert one.vivo.bloqueada and one.revision is None, "S39 | no bound, and nothing else to say"
+    two = avanzar(one.vivo, c, m, at(137))
+    assert two.revision is not None and two.revision.desenlace == "sin_cota", (
+        "S39 | the funding paid first is worse, and the second T_k is still missing"
+    )
+    assert avanzar(two.vivo, c, m, at(140)).revision is None, "S39 | once, while it lasts"
+    three = avanzar(two.vivo, c, m, at(260))
+    assert three.revision is not None and three.revision.desenlace == "corregida", (
+        "S39 | the bound ends the block with its correction"
+    )
+    assert not three.vivo.bloqueada, "S39 | and the block ends by itself"

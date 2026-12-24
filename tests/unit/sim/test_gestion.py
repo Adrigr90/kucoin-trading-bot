@@ -341,7 +341,7 @@ def test_a_consumed_cierre_ends_the_window_of_the_stop() -> None:
     proofs = [at(s) for s in range(0, 16)] + [at(200)]
     m = market(books=[received("C1", 0), received("C2", 200)], proofs=proofs)
     sim = run(position(), pl, m, until=300)
-    stops = [w for w in ventanas(sim, pl, TIEMPOS.lam, True, at(300), m) if w.motivo == "stop"]
+    stops = [w for w in ventanas(sim, pl, TIEMPOS, True, at(300), m) if w.motivo == "stop"]
     assert stops and all(w.hasta <= at(20) for w in stops), (
         "S32 | the window of the stop ends at the consumption of the cierre"
     )

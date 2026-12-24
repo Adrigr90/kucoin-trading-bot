@@ -12,30 +12,35 @@ position, F1, F2-V, F2-M and F3, from the replay and the state of its data.
 * **F2-V:** the minutes of the windows (``kbot.sim.ventanas``). The precautionary exit of the
   first candle is an alternative of its crossing minute, and each other alternative minute (a
   ``discrepante`` one, or one without operations, probable) is simulated by
-  ``kbot.sim.alternativas`` (F5E2A-17): ``parcial`` if every one is bounded, ``falla`` if one
-  is not or was not simulated.
+  ``kbot.sim.alternativas`` in its joint worlds (F5E2A-17, F5E2C-05): ``parcial`` if they are
+  bounded, ``falla`` if they are not or were not simulated. The minutes are those of the windows
+  of the line of every world: its ends are in the range.
 * **F2-M:** only if the family declares it: the flow in S1 and an admissible book in every
   minute of ``[t_d, t_x]`` of each execution at market.
-* **F3:** the terminal state of the interval of each book used: ``valida`` fulfils, anything
-  else fails; a book without its terminal state leaves the result unclassified.
+* **F3:** the terminal state of the interval of each book used, by what is booked or by any
+  branch, line or world that the bound and the range rest on (F5E2C-06): ``valida`` fulfils,
+  anything else fails; a book without its terminal state leaves the result unclassified.
 
-The range of ``Res_p`` is ``[best, worst]``: the worst is what is booked, and each bounded
-component (or bounded precautionary exit, or bounded alternative of a minute) adds the
-distance between its best and its worst, because branches with the same residual state have
-the same future. A result with a worse alternative not booked yet is not classified.
+The range of ``Res_p`` is ``[best, worst]``: the worst is what is booked. In one line, each
+component whose branches share the residual state when it is resolved adds the distance between
+its best and its worst, because they have the same future from there; those that go on apart, and
+the lines of a precautionary exit, give the ends of complete lines. The worlds of the doubtful
+minutes are complete lines too: the range is that of all of them, and nothing is added. A result
+with a worse world not booked yet is not classified.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from kbot.core.decimal import accounting
 from kbot.sim.clasificador import Criterio, Criterios
-from kbot.sim.motor import Mercado, Plan, Simulacion
+from kbot.sim.motor import Mercado, Plan, Simulacion, Tiempos, Vida
+from kbot.sim.orden import compite_hasta
 from kbot.sim.ventanas import (
     MINUTE,
     Dimension,
@@ -44,18 +49,21 @@ from kbot.sim.ventanas import (
     MinutoMark,
     Serie,
     SinClasificar,
+    Uso,
     Ventana,
     f2v,
+    minuto_entero,
     minuto_last,
     minuto_mark,
     ventana_cruce,
     ventana_liquidacion,
+    ventana_mirada,
     ventana_objetivo,
     ventana_stop,
 )
 
 if TYPE_CHECKING:
-    from kbot.sim.alternativas import Alternativa
+    from kbot.sim.alternativas import Mundos
 
 ZERO = Decimal(0)
 
@@ -96,50 +104,82 @@ def _momento(sid: str, t_eco: datetime, mercado: Mercado) -> datetime:
     return t_eco
 
 
-def _sucesos(sim: Simulacion, mercado: Mercado) -> list[tuple[str, datetime, tuple[str, ...]]]:
-    """Each booked event: its id, its instant and the names of the events of its group."""
+def _sucesos(vida: Vida, mercado: Mercado) -> list[tuple[str, datetime, tuple[str, ...]]]:
+    """Each event of a line: its id, its instant and the names of the events of its group."""
     out = []
-    for a in sim.asentados:
+    for a in vida.asentados:
         names = tuple(e.name for e in a.eventos)
         for sid in a.suceso.split("+"):
             out.append((sid, _momento(sid, a.t_eco, mercado), names))
     return out
 
 
-def _cierre(sim: Simulacion, hasta: datetime) -> datetime:
-    """When the position closed, or ``hasta`` while it is open."""
-    for a in sim.asentados[1:]:
-        if a.posicion is not None and a.posicion.cerrada:
-            return a.t_eco
-    return hasta
-
-
 def ventanas(
     sim: Simulacion,
     plan: Plan,
-    lam: timedelta,
+    tiempos: Tiempos,
     futuros: bool,
     hasta: datetime,
     mercado: Mercado,
 ) -> tuple[Ventana, ...]:
-    """The table of windows of the position (§7.2.7, F5E2-09)."""
+    """The table of windows of the position (§7.2.7, F5E2-09): those of each line and branch that
+    its result rests on, followed or not, while it lives (§7.2.12, point 15)."""
     if not sim.asentados or sim.entrada is None or sim.entrada.cancelled:
         return ()
+    out: list[Ventana] = []
+    for vida in sim.vidas:
+        for ventana in _de_vida(sim, vida, plan, tiempos, futuros, hasta, mercado):
+            if not any(_dentro(ventana, otra) for otra in out):
+                out = [otra for otra in out if not _dentro(otra, ventana)]
+                out.append(ventana)
+    # From the last one received to the look that it set off the stop at (F5E2C-07).
+    out += [
+        ventana_mirada(sim.posicion.direccion, m.recibida.tau, m.instante)
+        for m in sim.miradas
+        if m.dispara and m.recibida is not None
+    ]
+    return tuple(out)
+
+
+def _dentro(una: Ventana, otra: Ventana) -> bool:
+    """Whether a window is a part of another one of the same."""
+    return (
+        (una.serie, una.dimension, una.uso, una.motivo)
+        == (otra.serie, otra.dimension, otra.uso, otra.motivo)
+        and otra.desde <= una.desde
+        and una.hasta <= otra.hasta
+    )
+
+
+def _de_vida(
+    sim: Simulacion,
+    vida: Vida,
+    plan: Plan,
+    tiempos: Tiempos,
+    futuros: bool,
+    hasta: datetime,
+    mercado: Mercado,
+) -> list[Ventana]:
+    """The windows of a line, or of a branch that goes on by itself. What closes the position or
+    cancels the target does not end them at its instant: an event that competes with it by the
+    minutes may come before, so they go on to the last one that does (``compite_hasta``)."""
     entry = sim.asentados[0]
     direction = sim.posicion.direccion
-    fin = _cierre(sim, hasta)
-    sucesos = _sucesos(sim, mercado)
+    fin = vida.fin(hasta, tiempos.delta)
+    sucesos = _sucesos(vida, mercado)
     out: list[Ventana] = []
-    stop_end = min(sim.disparo.instante, fin) if sim.disparo is not None else fin
-    if sim.salida is not None:  # a consumed cierre ends the supervision at its tau_c (F5E4A-04)
-        stop_end = min(stop_end, next(s.t_d for s in plan.salidas if s.id == sim.salida))
+    stop_end = min(vida.disparo.instante, fin) if vida.disparo is not None else fin
+    if vida.salida is not None:  # a consumed cierre ends the supervision at its tau_c (F5E4A-04)
+        stop_end = min(stop_end, next(s.t_d for s in plan.salidas if s.id == vida.salida))
     if entry.t_con <= stop_end:
-        out.append(ventana_stop(direction, entry.t_con, stop_end))
-    if sim.disparo is not None:
+        # From the last one that the stop looks at when it begins (§7.2.2; F5E2C-07).
+        seen = [m.recibida.tau for m in sim.miradas[:1] if m.recibida is not None]
+        out.append(ventana_stop(direction, min([entry.t_con, *seen]), stop_end))
+    if vida.disparo is not None:
         dim = Dimension.MINIMO if direction == 1 else Dimension.MAXIMO
-        out.append(ventana_cruce(Serie.LAST, dim, _floor(sim.disparo.cruce), "stop"))
+        out.append(ventana_cruce(Serie.LAST, dim, _floor(vida.disparo.cruce), "stop"))
     if plan.objetivo_id is not None:
-        t_act = entry.t_con + lam
+        t_act = entry.t_con + tiempos.lam
         ends = [fin]
         for sid, t_eco, names in sucesos:
             if sid.startswith("objetivo:") and names:
@@ -147,20 +187,20 @@ def ventanas(
                 dim = Dimension.MAXIMO if direction == 1 else Dimension.MINIMO
                 out.append(ventana_cruce(Serie.LAST, dim, _floor(t_eco), "objetivo"))
             elif sid == f"cancelacion:{plan.objetivo_id}":
-                ends.append(t_eco)
+                ends.append(min(compite_hasta(t_eco, tiempos.delta), hasta))
         if t_act <= min(ends):
             out.append(ventana_objetivo(direction, t_act, min(ends)))
     if futuros:
+        # Up to the closing: in a component, another branch may not be liquidated at its mark.
         liq = [m for sid, m, n in sucesos if sid.startswith("mark:") and "liquidacion" in n]
-        liq_end = min([fin, *liq])
-        out.append(ventana_liquidacion(direction, entry.t_eco, liq_end))
+        out.append(ventana_liquidacion(direction, entry.t_eco, fin))
         for moment in liq:
             dim = Dimension.MINIMO if direction == 1 else Dimension.MAXIMO
             out.append(ventana_cruce(Serie.MARK, dim, _floor(moment), "liquidacion"))
         for sid, t_k, _ in sucesos:
             if sid.startswith("funding:"):
                 out.append(ventana_cruce(Serie.MARK, None, _floor(t_k), "funding"))
-    return tuple(out)
+    return out
 
 
 def _minutos(ventana: Ventana, series: Series) -> list[tuple[datetime, Minuto]]:
@@ -173,7 +213,9 @@ def _minutos(ventana: Ventana, series: Series) -> list[tuple[datetime, Minuto]]:
                 raise SinClasificar(f"no state for the minute {minute:%H:%M} of the last")
             if ventana.dimension is None:
                 raise SinClasificar("a window of the last without its dimension")
-            out.append((minute, minuto_last(last, ventana.dimension)))
+            whole = ventana.uso is Uso.MIRADA
+            state = minuto_entero(last) if whole else minuto_last(last, ventana.dimension)
+            out.append((minute, state))
         else:
             mark = series.mark.get(minute)
             if mark is None:
@@ -183,29 +225,38 @@ def _minutos(ventana: Ventana, series: Series) -> list[tuple[datetime, Minuto]]:
 
 
 def f1(sim: Simulacion) -> Criterio:
-    if not sim.resoluciones:
+    compiten = [r for r in sim.resoluciones if not r.igual]
+    if not compiten:
         return Criterio.CUMPLE
-    return Criterio.PARCIAL if all(r.acotada for r in sim.resoluciones) else Criterio.FALLA
+    return Criterio.PARCIAL if all(r.acotada for r in compiten) else Criterio.FALLA
 
 
 def f2_vela(
     sim: Simulacion,
     tabla: tuple[Ventana, ...],
     series: Series,
-    alternativas: Sequence[Alternativa] = (),
+    mundos: Mundos | None = None,
 ) -> Criterio:
-    """The minutes of the windows. Each alternative minute needs its alternative simulated
-    and bounded (``kbot.sim.alternativas``), and the precautionary exit its own: then
-    ``parcial``; one without a bound, or not simulated, ``falla``."""
+    """The minutes of the windows (``tabla``: those of the line of every world). Each alternative
+    minute needs its versions simulated, in the joint worlds of the result
+    (``kbot.sim.alternativas``), and these a bound, and the precautionary exit its own: then
+    ``parcial``; without a bound, or not simulated, ``falla``."""
     minutos: list[Minuto] = []
     pedidas: set[tuple[datetime, str]] = set()
     for v in tabla:
-        states = _minutos(v, series)
-        minutos.extend(s for _, s in states)
-        pedidas |= {(m, v.motivo) for m, s in states if s is Minuto.ALTERNATIVA}
-    hechas = {(a.minuto, a.motivo) for a in alternativas if a.acotada}
-    con_rango = pedidas <= hechas and all(a.acotada for a in alternativas)
-    if sim.disparo is not None and sim.disparo.precautoria:
+        for m, s in _minutos(v, series):
+            clave = (m, v.motivo)
+            # One with the same extreme in both versions, that a version of its own changes.
+            abierto = s is Minuto.CUMPLE and mundos is not None and clave in mundos.dudosos
+            if v.serie is Serie.LAST and (s is Minuto.ALTERNATIVA or abierto):
+                pedidas.add(clave)
+                s = Minuto.ALTERNATIVA
+            minutos.append(s)
+    if mundos is not None and not mundos.acotados:
+        return Criterio.FALLA
+    con_rango = not pedidas or (mundos is not None and pedidas <= mundos.dudosos)
+    # The line booked may be the one without that exit (§7.2.12).
+    if sim.precautoria is not None or (sim.disparo is not None and sim.disparo.precautoria):
         minutos.append(Minuto.ALTERNATIVA)
         return f2v(minutos, sim.precautoria is not None and con_rango)
     return f2v(minutos, con_rango)
@@ -230,35 +281,41 @@ def f2_micro(
     return Criterio.CUMPLE
 
 
-def f3(sim: Simulacion, intervalos: Mapping[str, str | None]) -> Criterio:
-    """F3 when classifying: the terminal state of the interval of each book used. A book
-    still without it leaves the result provisional, even if another one already fails: a known
-    failure does not end the wait for the rest of the evidence (F5E2A-18)."""
+def libros_de(
+    sim: Simulacion, mundos: Mundos | None = None, asentados: Iterable[str] = ()
+) -> frozenset[str]:
+    """The books that a result rests on: those of its line and of every branch and line that it
+    does not follow (``Simulacion.soporte``), those of the worlds of its range, and, in live
+    mode, those of what is booked (``asentados``) (§7.2.12; F5E2C-06)."""
+    worlds = mundos.soporte if mundos is not None else frozenset()
+    return frozenset((*sim.libros, *sim.soporte, *worlds, *asentados))
+
+
+def f3(
+    sim: Simulacion, intervalos: Mapping[str, str | None], libros: Iterable[str] = ()
+) -> Criterio:
+    """F3 when classifying: the terminal state of the interval of each book of the result
+    (``libros_de``). A book still without it leaves the result provisional, even if another one
+    already fails: a known failure does not end the wait for the rest of the evidence
+    (F5E2A-18)."""
     if sim.entrada is None:
         return Criterio.NO_APLICA
-    for book in sim.libros:
-        if book not in intervalos or intervalos[book] is None:
+    books = sorted({*sim.libros, *sim.soporte, *libros})
+    for book in books:
+        if intervalos.get(book) is None:
             raise SinClasificar(f"the interval of the book {book} has no terminal state")
-    if any(intervalos[book] != "valida" for book in sim.libros):
+    if any(intervalos[book] != "valida" for book in books):
         return Criterio.FALLA
     return Criterio.CUMPLE
 
 
-def rango(sim: Simulacion, alternativas: Sequence[Alternativa] = ()) -> tuple[Decimal, Decimal]:
-    """[best, worst] of ``Res_p``: the settled (worst) result plus the distance of each bounded
-    alternative, added exactly in the accounting context, whatever the caller's (F5E2A-15)."""
+def rango(sim: Simulacion) -> tuple[Decimal, Decimal]:
+    """[best, worst] of ``Res_p`` in one line: the settled (worst) result and how far above it the
+    best of its branches ends (``Simulacion.distancia``), exactly in the accounting context,
+    whatever the caller's (F5E2A-15)."""
     with accounting():
         worst = sim.posicion.res
-        gap = ZERO
-        for r in sim.resoluciones:
-            if r.mejor is not None and r.peor is not None:
-                gap += r.mejor - r.peor
-        if sim.precautoria is not None:
-            gap += sim.precautoria[0] - sim.precautoria[1]
-        best = worst + gap
-        # Each bounded alternative of a minute adds what its best goes beyond the line's.
-        extra = sum((max(ZERO, a.mejor - best) for a in alternativas if a.mejor is not None), ZERO)
-        return (best + extra, worst)
+        return worst + sim.distancia, worst
 
 
 def criterios_venta_polvo(libro: str, intervalos: Mapping[str, str | None]) -> Criterios:
@@ -295,30 +352,38 @@ def es_operacion(sim: Simulacion) -> bool:
 def evaluar(
     sim: Simulacion,
     plan: Plan,
-    lam: timedelta,
+    tiempos: Tiempos,
     futuros: bool,
     hasta: datetime,
     series: Series,
     intervalos: Mapping[str, str | None],
     mercado: Mercado,
     f2m: Criterio = Criterio.NO_APLICA,
-    alternativas: Sequence[Alternativa] = (),
+    mundos: Mundos | None = None,
+    asentados: Iterable[str] = (),
 ) -> Evaluacion:
-    """The criteria of the result and, with a partial one, its range. Only a result that can
-    be classified: a provisional one raises SinClasificar (F5E2A-18), and so does one with a
-    worse alternative of a minute not booked yet (F5E2A-17). ``alternativas`` are those of
-    the minutes of its windows (``kbot.sim.alternativas``)."""
+    """The criteria of the result and, with a partial one, its range. ``sim`` is the line that
+    is followed, with its ``mercado``: with doubtful minutes, that of the worst of its joint
+    worlds (``mundos``); ``asentados``, the books of what the live mode has booked. Only a result
+    that can be classified: a provisional one raises SinClasificar (F5E2A-18), and so does one
+    with a worse world not booked yet (F5E2A-17), or with a minute of the windows of some world
+    still without its state."""
     reason = provisional(sim, hasta)
-    if reason is None and any(a.linea is not None for a in alternativas):
-        reason = "a worse alternative of a minute is not booked yet"
+    worse = mundos is not None and mundos.peor.linea.posicion.res < sim.posicion.res
+    if reason is None and worse:
+        reason = "a worse world is not booked yet"
     if reason is not None:
         raise SinClasificar(f"provisional: {reason}")
-    tabla = ventanas(sim, plan, lam, futuros, hasta, mercado)
-    f2 = f2_vela(sim, tabla, series, alternativas)
-    criterios = Criterios(f1(sim), f2, f2m, f3(sim, intervalos))
+    own = ventanas(sim, plan, tiempos, futuros, hasta, mercado)
+    others = (v for w in mundos.mundos for v in w.tabla) if mundos is not None else ()
+    tabla = tuple(dict.fromkeys((*own, *others)))  # each once, those of ``sim`` first
+    f2 = f2_vela(sim, tabla, series, mundos)
+    books = libros_de(sim, mundos, asentados)
+    criterios = Criterios(f1(sim), f2, f2m, f3(sim, intervalos, books))
     # a range only for acotada: partial and nothing fails (§7.1); a failure is no_verificable
     parcial = Criterio.PARCIAL in criterios.all() and Criterio.FALLA not in criterios.all()
-    return Evaluacion(criterios, rango(sim, alternativas) if parcial else None, tabla)
+    ends = mundos.rango if mundos is not None else rango(sim)
+    return Evaluacion(criterios, ends if parcial else None, tabla)
 
 
 __all__ = [
@@ -331,6 +396,7 @@ __all__ = [
     "f2_micro",
     "f2_vela",
     "f3",
+    "libros_de",
     "provisional",
     "rango",
     "ventanas",

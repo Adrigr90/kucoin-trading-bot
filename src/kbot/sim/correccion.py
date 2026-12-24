@@ -9,6 +9,8 @@ corrections included) and is never positive, because what is retained never impr
 (§7.2.7). The ledger takes ``-delta`` from ``cash_free`` up to what is free when it applies
 it, and the rest goes to the deficit: the difference of the net resources, not of the cash
 (F5E2-10). The request names the result, the revision it applies and its base revision.
+The settled branch is what the ledger has of the position: its own entries (``asentada``) and
+the corrections applied to it since (``previas``).
 
 Each branch is the book of the position alone (the simulator keeps one per position), so the
 balance of a result account in it is that of the position.
@@ -16,6 +18,7 @@ balance of a result account in it is that of the position.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 
@@ -48,10 +51,20 @@ def corregible(asentada: Posicion, nueva: Posicion, vigentes: frozenset[str]) ->
     return estado_residual(asentada, vigentes) == estado_residual(nueva, vigentes)
 
 
+def _importes(fix: Correccion) -> tuple[Decimal, ...]:
+    return fix.realized_pnl, fix.fees, fix.funding, fix.liquidation_loss
+
+
 @exact
-def delta(asentada: Posicion, nueva: Posicion) -> Decimal:
-    """``Res_new - Res_settled``, against what is settled (§7.2.8)."""
-    return nueva.res - asentada.res
+def retenido(asentada: Posicion, previas: Sequence[Correccion] = ()) -> Decimal:
+    """``Res`` of what is settled: that of its entries less what the corrections took."""
+    return asentada.res - sum((v for fix in previas for v in _importes(fix)), ZERO)
+
+
+@exact
+def delta(asentada: Posicion, nueva: Posicion, previas: Sequence[Correccion] = ()) -> Decimal:
+    """``Res_new - Res_settled``, against what is settled, corrections included (§7.2.8)."""
+    return nueva.res - retenido(asentada, previas)
 
 
 @exact
@@ -63,6 +76,7 @@ def correccion(
     revision: int,
     base: int,
     at: datetime,
+    previas: Sequence[Correccion] = (),
 ) -> Correccion | None:
     """The ``correccion`` from the settled branch to ``nueva``; None if no result account
     changes. Two branches with another residual state, or a better new one, are refused."""
@@ -70,9 +84,13 @@ def correccion(
         raise CorreccionError("another residual state: no correction, the uncertainty is unbounded")
     if base < 1 or revision <= base:
         raise CorreccionError("a correction applies a revision after its base")
-    if delta(asentada, nueva) > 0:
+    if delta(asentada, nueva, previas) > 0:
         raise CorreccionError("a correction never improves a result")
-    diffs = [nueva.book.balance(cuenta) - asentada.book.balance(cuenta) for cuenta in CUENTAS]
+    hechos = [sum(vs, ZERO) for vs in zip(*(_importes(fix) for fix in previas), strict=True)]
+    diffs = [
+        nueva.book.balance(cuenta) - asentada.book.balance(cuenta) - hecho
+        for cuenta, hecho in zip(CUENTAS, hechos or [ZERO] * len(CUENTAS), strict=True)
+    ]
     if all(value == 0 for value in diffs):
         return None
     return Correccion(
@@ -80,4 +98,4 @@ def correccion(
     )
 
 
-__all__ = ["CUENTAS", "CorreccionError", "correccion", "corregible", "delta"]
+__all__ = ["CUENTAS", "CorreccionError", "correccion", "corregible", "delta", "retenido"]

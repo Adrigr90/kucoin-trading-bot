@@ -1,29 +1,65 @@
-"""The alternatives of the minutes of the windows (02 §7.2.6, §7.2.7; F5E2A-17).
+"""The doubtful minutes of the windows and their joint worlds (02 §7.2.6, §7.2.7, §7.2.12;
+F5E2A-17, F5E2C-05, F5E2C-07).
 
-A minute of a window of the last can leave what the order did open: a ``discrepante`` minute
-whose two versions differ in the extreme the window uses, or a ``sin_operaciones_probable``
-one, where the order could have acted with an operation that was never received. Each is
-simulated, not assumed:
+In a minute of the last that is ``discrepante`` or ``sin_operaciones_probable``, one more
+operation may have happened that was never received: at any instant of it, and at any price up to
+the farthest of its two extremes (at any price, in one without operations). What was received
+beyond the extreme of one of its versions may not be confirmed either. The versions of a minute,
+other than the observed one:
 
-* **a version that crosses the level of the order** in a discard window: an operation at that
-  extreme (at the level itself, for a minute without operations), at any instant of the
-  minute, received at it or up to ``L`` later and released as the channels release it: the
-  first instant from its reception with ``W >= τ``, with the channels as recorded and with its
-  own reception as a proof of life of the last (``_liberaciones``). One operation stands for
-  all those with the same signature (``_firma``), and there is one for each signature that a
-  valid operation reaches (``_representantes``, F5E2A-17);
-* **a version that does not cross it** in a crossing window: the operations of that minute
-  that cross it are not confirmed, and the replay goes without them;
-* **with candles,** the candle of the minute with the extreme of the other version (a candle
-  at the level, for a minute without operations).
+* **an operation that was not received** and crosses a level of the order: one price for each
+  level that it can reach (any other price crosses the same levels as one of them), at any
+  instant of the minute, received at it or up to ``L`` later and released as the channels release
+  it: the first instant from its reception with ``W >= τ`` (``_liberacion``). One operation
+  stands for all those with the same signature (``_firma``), and there is one for each signature
+  that a valid operation reaches (``_representantes``, F5E2A-17). One that changes nothing in the
+  line is the line itself;
+* **the version whose extreme does not reach what was received**, in a crossing window: the
+  operations of the minute beyond it that cross a level are not confirmed, and the replay goes
+  without them. If something received explains that extreme, that is a version; and with one more
+  that was not received, at any price up to it, there are the others;
+* **with candles,** the candle of the minute with the extreme of the other version (a candle at
+  the level, for a minute without operations): its extremes are all that it tells.
 
-An alternative whose versions change nothing is bounded with a degenerate range. Otherwise it
-is bounded if the line and every version have a result and the same complete residual state
-(§7.2.6), and no version whose operation acts itself leaves the position open (F5E2A-20):
-its best and its worst are those of its versions, and the range of the result takes the best
-of the line and of each alternative (``kbot.sim.resultado.rango``). Without a bound:
-``falla`` and the account blocked (``kbot.sim.vivo``). If a version is worse than the line,
-it is the one booked: the live mode moves the line to it with one correction.
+**What an operation that was not received can change** (F5E2C-07). The engine uses what the
+connection receives for five things, and there is nothing else that one more can touch:
+
+1. what the stop judges, once released or as the last one of a look: it crosses a level, and it
+   has its versions, whether its minute is that of the look or an earlier one, up to that of the
+   last received (``Simulacion.mirado``);
+2. the first crossing of the target: its versions;
+3. the last released when a level begins, a **look**: one that crosses nothing hides the one
+   received. No version of it is simulated. If the stop of a line was set off by the last
+   received at a look, and a doubtful minute touches the time between them, there is no bound
+   (``_entera``). If what set it off was supposed, the hidden one gives a world already visited;
+4. that a crossing had happened before a decision (``visto_last``): that only adds precedences,
+   and the ends that are left are among those of the range;
+5. that the connection was alive: its reception is a proof of life, for the releases of the last
+   and for the books. If the connection was never silent for more than ``V`` while it could come,
+   one more proof changes nothing; if it was, there is no bound (``_callada``).
+
+**A joint world** takes one version of each doubtful minute of the windows of its own line, and is
+simulated whole: nothing is added to a line that did not happen in it. ``mundos`` visits them in
+the order of the minutes, from the observed one: each version of a minute is another line, with
+its own windows, and what is doubtful after that minute is what they say. The range is that of
+all their ends, and what is booked is the worst of them (``Mundos``).
+
+**More than one supposition.** What sets off the stop with several of them is what does it with
+one, or with none: it is judged by its release, one by one, and in a look only the last counts.
+The same with the first crossing of the target. So the other suppositions of a world do nothing,
+but for one that acts on the stop and another on the target, and that pair gives no other end:
+the position closes by one of the two, and each has its world (``_absorbida``). It is not so if
+the first attempt of the exit leaves something open, which the target could sell: then there is
+no bound.
+
+There is a bound if every world has a result, with the same complete residual state (§7.2.6), and
+none whose supposition acts leaves the position open (F5E2A-20). Without a bound: ``falla`` and
+the account blocked (``kbot.sim.vivo``), and what is followed is what was observed.
+
+**The work.** All the worlds of a result, with the branches inside them, share one limit of events
+played (``kbot.sim.trabajo``). If it runs out, there is no bound, and none of the worlds already
+played is used: no range and no worse line come from a part of them. If it does not even reach the
+end of the observed one, there is no result: ``SinTrabajo``.
 """
 
 from __future__ import annotations
@@ -34,55 +70,113 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from kbot.sim.libros import libros_vigentes, recibidos
 from kbot.sim.lote import Futuros
 from kbot.sim.marca import Canal, CanalSucesos, admitida
 from kbot.sim.marca import t_lib as _t_lib
-from kbot.sim.motor import _VENTANA, Mercado, Plan, Simulacion, minutos_vela, simular
+from kbot.sim.motor import (
+    Eleccion,
+    Mercado,
+    Plan,
+    Simulacion,
+    minutos_vela,
+    simular,
+    visto_last,
+)
 from kbot.sim.orden import Suceso, orden_directo
 from kbot.sim.ordenes import (
     Disparo,
+    DisparoVela,
     Operacion,
     VelaLast,
     cruce_objetivo,
+    cruce_objetivo_velas,
     disparo_stop,
     objetivo_atravesado,
     primer_intento,
     siguiente_intento,
     stop_atravesado,
 )
-from kbot.sim.posicion import Posicion, estado_residual
+from kbot.sim.posicion import Posicion, SalidaMercado, SucesoEconomico, estado_residual
 from kbot.sim.resultado import Series, rango, ventanas
 from kbot.sim.tiempos import Tiempos
+from kbot.sim.trabajo import B_TRABAJO, SinTrabajo, Trabajo
 from kbot.sim.ventanas import Dimension, Minuto, MinutoLast, Serie, Uso, Ventana, minuto_last
 
 MINUTE = timedelta(minutes=1)
-_MEDIO_MINUTO = timedelta(seconds=30)
 _US = timedelta(microseconds=1)
 ZERO_TIME = timedelta(0)
-# Beyond this many versions the alternative of a minute is not simulated: it is not bounded.
-_MAX_VERSIONES = 64
+# Beyond this many versions of a minute, or worlds of a result, they are not simulated: there is
+# no bound. A minute can have one version for each book of its exit, one per second (02 §7.3.2).
+_MAX_VERSIONES = 256
+_MAX_MUNDOS = 4096
 # A price that crosses the target strictly, for a minute without operations: the fill of a
 # target is at its own price, so any crossing price gives the same execution.
 _PASO = Decimal("1E-18")
-_SECUENCIA = -1  # an operation that was not received has no sequence of the channel
+# An operation that was not received has no sequence of the channel: each one supposed in a world
+# has its own, below those of the channel.
+_SECUENCIA = -1
 
 Supuesto = Operacion | VelaLast
+# A minute and what it leaves open: the stop or the target of its window, or the connection.
+Clave = tuple[datetime, str]
 
 
 @dataclass(frozen=True, slots=True)
-class Alternativa:
-    """The alternative of one minute of a window, judged against the line."""
+class Version:
+    """One version of a doubtful minute, other than the one observed: what it adds to the market
+    and what it does not confirm. ``cruza``: whether the order can act with it."""
 
     minuto: datetime
-    motivo: str  # the order of the window: stop or objetivo
-    acotada: bool
-    mejor: Decimal | None = None  # with a bound: the best and the worst of its versions
-    peor: Decimal | None = None
-    # The worst version, if it is worse than the line: what the live mode books instead,
-    # with what it adds to the market and what it takes away.
-    linea: Simulacion | None = None
+    motivo: str
+    cruza: bool
     supuestos: frozenset[Supuesto] = frozenset()
     descartados: frozenset[Supuesto] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class Mundo:
+    """A joint world: the versions that it does not take as observed, in order, its line, with
+    the windows of its minutes, and its market."""
+
+    versiones: tuple[Version, ...]
+    linea: Simulacion
+    tabla: tuple[Ventana, ...]
+    mercado: Mercado = field(compare=False, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Mundos:
+    """The worlds of a result, the observed one first. Without a bound, only that one."""
+
+    mundos: tuple[Mundo, ...]
+    acotados: bool
+    dudosos: frozenset[Clave] = frozenset()  # what is in doubt in some world
+    falta: str | None = None  # why there is no bound
+
+    @property
+    def peor(self) -> Mundo:
+        """What is followed: the world with the worst result, the first one on a tie."""
+        return min(self.mundos, key=lambda m: m.linea.posicion.res)
+
+    @property
+    def rango(self) -> tuple[Decimal, Decimal]:
+        """[best, worst] of the ends of all of them: each is a complete line."""
+        ends = [rango(m.linea) for m in self.mundos]
+        return max(best for best, _ in ends), min(worst for _, worst in ends)
+
+    @property
+    def soporte(self) -> frozenset[str]:
+        """The books that the bound and the range rest on (F3)."""
+        return frozenset(b for m in self.mundos for b in m.linea.soporte)
+
+
+class _SinCota(Exception):
+    """What leaves the worlds without a bound, and the doubtful minute it is about, if any."""
+
+    def __init__(self, falta: str, clave: Clave | None = None) -> None:
+        super().__init__(falta)
+        self.clave = clave
 
 
 def _floor(moment: datetime) -> datetime:
@@ -96,17 +190,24 @@ def _precio(value: str | Decimal) -> Decimal:
 def con_supuestos(
     mercado: Mercado, supuestos: frozenset[Supuesto], descartados: frozenset[Supuesto]
 ) -> Mercado:
-    """The market of a version: without what it does not confirm, with what it supposes."""
+    """The market of a version: without what it does not confirm, with what it supposes. An
+    operation not confirmed was received all the same (``Mercado.sin_confirmar``)."""
     if not supuestos and not descartados:
         return mercado
+    nuevas = frozenset(s for s in supuestos if isinstance(s, Operacion))
     ops = [o for o in mercado.operaciones if o not in descartados]
-    ops += [s for s in supuestos if isinstance(s, Operacion)]
+    ops += nuevas
     velas = [v for v in mercado.velas if v not in descartados]
     velas += [s for s in supuestos if isinstance(s, VelaLast)]
     return replace(
         mercado,
         operaciones=tuple(sorted(ops, key=lambda o: (o.tau, o.secuencia))),
         velas=tuple(sorted(velas, key=lambda v: v.minuto)),
+        sin_confirmar=(
+            *mercado.sin_confirmar,
+            *(o for o in mercado.operaciones if o in descartados),
+        ),
+        supuestas=mercado.supuestas | nuevas,
     )
 
 
@@ -122,50 +223,90 @@ def _umbrales(
     """The instants at which what the engine does with the operation of an alternative can
     change (F5E2A-17), for its instant and for its reception. The engine compares what it
     schedules from that operation (at its instant; from its release, the trigger, the
-    decision ``+ q``, the attempt ``+ q + lambda`` and, for the target, the confirmation
-    ``+ c``) with each instant it knows: exactly (its queue, which stop and which crossing,
-    whether the line knew the position closed before the trigger), by the minutes of each one
-    widened by ``delta`` (``orden_directo``) and within its window; and the book of an attempt
+    decision ``+ q`` and the attempt ``+ q + lambda``) with each instant it knows
+    (``_instantes``): exactly in its queue, for which stop and which crossing it is and for what
+    a decision knew to have happened; and by the minutes of an event widened by ``delta``
+    (``orden_directo``). The confirmation of the target is not one of them: a crossing that the
+    decision of an exit knew to have happened comes before what the exit does, booked or not
+    (F5-E2c). A version is never released after an operation that comes after it: it is received
+    by ``τ + L``, and nothing is released before its own ``τ + L``. The book of an attempt
     changes only when a book arrives, a proof of life comes or expires, or the channel
     disconnects. The release is the reception itself, ``τ + L``, or an instant fixed in the
     class of ``τ`` (``_cortes_marca``); ``τ + L`` meets the cuts of the reception, as the
     operation of a pair takes its least ``τ``, received ``L`` later (``_representantes``).
     Between two consecutive instants of a set nothing of that changes."""
-    lam, c, V, delta = tiempos.lam, tiempos.c, tiempos.V, tiempos.delta
-    direccion = linea.posicion.direccion
-    t_x0 = plan.t_d + lam
-    t_con0 = t_x0 + c
-    known: list[datetime] = [plan.t_d, t_x0, t_con0, t_con0 + lam, hasta]
-    for o in mercado.operaciones:
-        if _cruza(plan, direccion, o.precio):
-            known += [o.tau, o.t_lib]
+    lam, V, delta = tiempos.lam, tiempos.V, tiempos.delta
+    t_con0 = plan.t_d + lam + tiempos.c
+    sucesos, cola = _instantes(linea, plan, mercado, tiempos, q, hasta)
+    known = sucesos | cola
     previas = [o for o in mercado.operaciones if o.t_lib <= t_con0]
     if previas:
-        known.append(max(previas, key=lambda o: (o.tau, o.secuencia)).tau)
-    for v in mercado.velas:
-        known += [v.minuto, v.minuto + _MEDIO_MINUTO, v.disponible_en, v.t_lib]
-    for m in mercado.marks:
-        known += [m.tau, m.t_lib]
-    for f in mercado.funding:
-        known += [f.t_k, f.t_lib if f.t_lib is not None else f.t_k]
-    known += list(mercado.tks)
-    known += [r.disponible_en for r in mercado.libros]
-    for prueba in mercado.pruebas_libro:
-        known += [prueba, prueba + V]
-    for d in mercado.desconexiones:
-        known += [d.instante, d.disponible_en]
-    for a in linea.asentados:
-        known += [a.t_eco, a.t_lib, a.t_con]
-    known += [minute + k * MINUTE for k in range(-3, 5)]  # the minutes of orden_directo
-    known += _consumos(plan, mercado, tiempos, hasta)
-    lo, hi = _alcance(minute, tiempos, q)
-    near = (ZERO_TIME, delta, -delta, _VENTANA, -_VENTANA)
-    cerca = [e for e in known if lo <= e <= hi]
-    desde_lib = (ZERO_TIME, q, q + lam, c)
-    tau = {e + n for e in cerca for n in near}
-    rec = {e - s + n for e in cerca for s in desde_lib for n in near}
+        known.add(max(previas, key=lambda o: (o.tau, o.secuencia)).tau)
+    # the minutes that a widened event touches, from the minute to the last attempt from it
+    last = (MINUTE + tiempos.L + q + lam + delta) // MINUTE + 1
+    limites = {minute + k * MINUTE + n for k in range(last + 1) for n in (delta, -delta)}
+    # Of the books and their proofs, those that an attempt from an operation of the minute meets.
+    lo = minute + q + lam - _US
+    hi = lo + MINUTE + tiempos.L + _US
+    libros, pruebas = mercado.libros, mercado.pruebas_libro
+    libro = {r.disponible_en for r in libros[recibidos(libros, lo) : recibidos(libros, hi)]}
+    for n in (ZERO_TIME, V):
+        near = pruebas[bisect.bisect_right(pruebas, lo - n) : bisect.bisect_right(pruebas, hi - n)]
+        libro |= {p + n for p in near}
+    libro |= {t for d in mercado.desconexiones for t in (d.instante, d.disponible_en)}
+    rec = {e - s for e in known for s in (ZERO_TIME, q, q + lam)}
+    rec |= {e - q - lam for e in limites | libro}
     marca_tau, marca_rec = _cortes_marca(minute, mercado, tiempos)
-    return tau | marca_tau, rec | marca_rec
+    return known | limites | marca_tau, rec | marca_rec
+
+
+def _decisiones(
+    linea: Simulacion, plan: Plan, tiempos: Tiempos, q: timedelta, hasta: datetime
+) -> tuple[datetime, ...]:
+    """When the exit of any line decides something: itself, with the cancellation of the target,
+    and each of its attempts."""
+    out = {s.instante - tiempos.lam for s in _partes(linea) if isinstance(s, SalidaMercado)}
+    out |= {s.t_d for s in plan.salidas if s.t_d <= hasta}
+    out |= {t + q for t in _disparos(linea)}
+    return tuple(sorted(out))
+
+
+def _partes(linea: Simulacion) -> list[SucesoEconomico]:
+    """The events of everything simulated: of the line followed, and of the others."""
+    return [p.suceso for v in linea.vidas for a in v.asentados for p in a.partes]
+
+
+def _disparos(linea: Simulacion) -> set[datetime]:
+    return {v.disparo.instante for v in linea.vidas if v.disparo is not None}
+
+
+def _instantes(
+    linea: Simulacion,
+    plan: Plan,
+    mercado: Mercado,
+    tiempos: Tiempos,
+    q: timedelta,
+    hasta: datetime,
+) -> tuple[set[datetime], set[datetime]]:
+    """What the engine compares an operation of an alternative with: the instants of the events
+    that have an order (those of the market that the line takes, and what its exit did), and the
+    rest: the memories of the position, the releases (of what crosses the stop or the target, and
+    of every event), the consumptions of the bridge, and the decisions of its exit."""
+    lam, c = tiempos.lam, tiempos.c
+    t_x0 = plan.t_d + lam
+    direccion = linea.posicion.direccion
+    partes = _partes(linea)
+    sucesos = {v.instante for v in linea.vistos} | {s.instante for s in partes}
+    cola = {plan.t_d, t_x0, t_x0 + c, t_x0 + c + lam, hasta}
+    for o in mercado.operaciones:
+        if _cruza(plan, direccion, o.precio):
+            cola |= {o.tau, o.t_lib}
+    cola |= {t for v in mercado.velas for t in (v.minuto, v.disponible_en, v.t_lib)}
+    cola |= {v.visto for v in linea.vistos if v.visto is not None}
+    cola |= {s.instante - lam for s in partes if isinstance(s, SalidaMercado)}
+    cola |= {t + n for t in _disparos(linea) for n in (ZERO_TIME, q)}
+    cola |= set(_consumos(plan, mercado, tiempos, hasta))
+    return sucesos, cola
 
 
 def _tope(tau: datetime, canales: Sequence[Canal], tiempos: Tiempos, propia: bool):
@@ -234,40 +375,24 @@ def _cortes_marca(
     return tau, rec
 
 
-def _con_prueba(canales: Sequence[Canal], recibida: datetime) -> tuple[Canal, ...]:
-    """The channels with the reception of the version as a proof of life of the last."""
-    return tuple(
-        replace(canal, pruebas=tuple(sorted({*canal.pruebas, recibida})))
-        if isinstance(canal, CanalSucesos)
-        else canal
-        for canal in canales
-    )
-
-
-def _liberaciones(
+def _liberacion(
     tau: datetime, recibida: datetime, mercado: Mercado, tiempos: Tiempos
-) -> tuple[datetime, ...]:
-    """The releases of a version received at ``recibida`` (F5E2A-17): without channels (a
-    market of the tests), the reception itself; with them, the first instant from it with
-    ``W >= τ`` (``kbot.sim.marca.t_lib``), with the channels as recorded and with its own
-    reception as a proof of life of the last, both. One the channels never reach is not
-    released."""
-    canales = mercado.canales
-    if not canales:
-        return (recibida,)
-    L, V = tiempos.L, tiempos.V
-    out = {
-        _t_lib(tau, recibida, canales, L, V),
-        _t_lib(tau, recibida, _con_prueba(canales, recibida), L, V),
-    }
-    return tuple(sorted(r for r in out if r is not None))
+) -> datetime | None:
+    """The release of a version received at ``recibida`` (F5E2A-17): without channels (a market
+    of the tests), the reception itself; with them, the first instant from it with ``W >= τ``
+    (``kbot.sim.marca.t_lib``), with the channels as recorded. Its own reception, a proof of life
+    of the last, changes no release unless the connection was silent, and then there is no bound
+    (``_callada``). One the channels never reach is not released."""
+    if not mercado.canales:
+        return recibida
+    return _t_lib(tau, recibida, mercado.canales, tiempos.L, tiempos.V)
 
 
 def _alcance(minute: datetime, tiempos: Tiempos, q: timedelta) -> tuple[datetime, datetime]:
     """Beyond these instants nothing compares differently with the operation of the minute:
-    what it schedules is within ``L + q + lambda + c`` of the minute, and the engine compares
-    within its window, ``delta`` and a minute (``orden_directo``)."""
-    margen = _VENTANA + tiempos.delta + MINUTE + tiempos.L + q + tiempos.lam + tiempos.c
+    what it schedules is within ``L + q + lambda`` of the minute, and two events touch the
+    same minute only within ``delta`` and a minute (``orden_directo``)."""
+    margen = tiempos.delta + MINUTE + tiempos.L + q + tiempos.lam
     return minute - margen, minute + MINUTE + margen
 
 
@@ -344,10 +469,10 @@ class _Contexto:
     hasta: datetime
     cola: tuple[datetime, ...]  # the instants of everything in the queue of the engine
     sucesos: tuple[datetime, ...]  # those of the events with an order (the components)
-    # Where a next attempt can start (a book arrives or a proof of life comes), and the next
-    # attempt from each place among them: it depends only on that (``siguiente_intento``).
-    inicios: tuple[datetime, ...] = ()
-    proximos: dict[tuple[int, frozenset[str]], object] = field(default_factory=dict)
+    decisiones: tuple[datetime, ...]  # those at which the exit of the line decides something
+    # The next attempt from each place among the books and the proofs: it depends only on what
+    # comes after it (``siguiente_intento``).
+    proximos: dict[tuple[int, int, frozenset[str]], object] = field(default_factory=dict)
 
 
 def _contexto(
@@ -359,29 +484,14 @@ def _contexto(
     q: timedelta,
     hasta: datetime,
 ) -> _Contexto:
-    """The events of the line and of the market near the minute: the crossing operations,
-    the candles, the marks, the funding and what the line booked; and in the queue also the
-    memories of the position, the releases of the crossing operations and ``hasta``."""
-    lam, c = tiempos.lam, tiempos.c
-    direccion = linea.posicion.direccion
-    t_x0 = plan.t_d + lam
-    sucesos = {a.t_eco for a in linea.asentados}
-    cola = {plan.t_d, t_x0, t_x0 + c, t_x0 + c + lam, hasta}
-    for o in mercado.operaciones:
-        if _cruza(plan, direccion, o.precio):
-            sucesos.add(o.tau)
-            cola.add(o.t_lib)
-    sucesos |= {v.minuto + _MEDIO_MINUTO for v in mercado.velas}
-    sucesos |= {m.tau for m in mercado.marks}
-    sucesos |= {f.t_k for f in mercado.funding} | set(mercado.tks)
+    """What the engine compares with, near the minute (``_instantes``)."""
+    sucesos, cola = _instantes(linea, plan, mercado, tiempos, q, hasta)
     lo, hi = _alcance(minute, tiempos, q)
     if mercado.canales:
         # The channels can release the version at any instant up to ``hasta``.
         hi = max(hi, hasta + (hi - minute - MINUTE))
-    cola |= set(_consumos(plan, mercado, tiempos, hasta))
     sucesos = {e for e in sucesos if lo <= e <= hi}
     cola = {e for e in cola if lo <= e <= hi} | sucesos | {hasta}
-    inicios = {r.disponible_en for r in mercado.libros} | set(mercado.pruebas_libro)
     return _Contexto(
         linea,
         plan,
@@ -391,16 +501,16 @@ def _contexto(
         hasta,
         tuple(sorted(cola)),
         tuple(sorted(sucesos)),
-        tuple(sorted(inicios)),
+        _decisiones(linea, plan, tiempos, q, hasta),
     )
 
 
 def _siguiente(ctx: _Contexto, desde: datetime, used: frozenset[str]):
-    """``siguiente_intento`` from ``desde``: the same for every ``desde`` with the same starts
-    after it."""
-    key = (bisect.bisect_right(ctx.inicios, desde), used)
+    """``siguiente_intento`` from ``desde``: the same for every ``desde`` with the same books and
+    proofs after it."""
+    m, tiempos = ctx.mercado, ctx.tiempos
+    key = (recibidos(m.libros, desde), bisect.bisect_right(m.pruebas_libro, desde), used)
     if key not in ctx.proximos:
-        m, tiempos = ctx.mercado, ctx.tiempos
         ctx.proximos[key] = siguiente_intento(
             m.libros, m.desconexiones, m.pruebas_libro, desde, used, tiempos.V, tiempos.lam
         )
@@ -416,43 +526,59 @@ def _en_cola(ctx: _Contexto, x: datetime) -> tuple[int, ...]:
 
 
 def _como_suceso(ctx: _Contexto, x: datetime) -> tuple[object, ...]:
-    """How the engine orders an event at ``x`` with each event: in its queue, by
-    ``orden_directo`` and within its window."""
+    """How the engine orders an event at ``x`` with each event: in its queue and by
+    ``orden_directo``. What a decision knew to have happened comes before what it does: that is
+    in ``_vistas``."""
     delta = ctx.tiempos.delta
-    return (
-        _en_cola(ctx, x),
-        tuple(
-            (orden_directo(Suceso("x", x), Suceso("e", e), delta), _signo(abs(x - e) - _VENTANA))
-            for e in ctx.sucesos
-        ),
-    )
+    own = Suceso("x", x)
+    return _en_cola(ctx, x), tuple(orden_directo(own, Suceso("e", e), delta) for e in ctx.sucesos)
 
 
-def _firma(ctx: _Contexto, op: Operacion) -> tuple:
-    """Everything the line does with ``op`` depends on (F5E2A-17): which stop it triggers
+def _vistas(
+    ctx: _Contexto,
+    op: Operacion | None,
+    cruce: Operacion | None,
+    decisiones: Sequence[datetime],
+) -> tuple[object, ...]:
+    """Which of the decisions knew that each crossing of the target had happened (§7.2.6), with
+    ``op`` among what was received: it may be the crossing, or come after it."""
+    plan, m = ctx.plan, ctx.mercado
+    if plan.objetivo is None:
+        return ()
+    t_act = plan.t_d + ctx.tiempos.lam + ctx.tiempos.c + ctx.tiempos.lam
+    velas = [v for v in m.velas if v.t_lib <= ctx.hasta]
+    vela = cruce_objetivo_velas(velas, t_act, ctx.linea.posicion.direccion, plan.objetivo)
+    con = m if op is None else replace(m, operaciones=(*m.operaciones, op))
+    vistos = [visto_last(x, con, ctx.hasta) for x in (cruce, vela) if x is not None]
+    return tuple(tuple(v <= t for t in decisiones) for v in vistos)
+
+
+def _firma(ctx: _Contexto, op: Operacion | None) -> tuple:
+    """Everything the line does with ``op`` depends on (F5E2A-17; without it, None, that of the line
+    itself: an operation with that signature changes nothing): which stop it triggers
     and when (``disparo_stop``), which crossing of the target it is (``cruce_objetivo``),
     the books of the first attempt and of the next one, how the engine orders the events it
-    schedules from it with the rest, and, for the target, its release and its confirmation
-    against them (the stop triggers only if the line did not know the position closed by
-    then). Two operations with the same signature give the same result, the same range and
-    the same bound, and the same residual state while the position closes or the operation
-    does not act itself. The instants of an operation that triggers the stop or executes the
-    target (the memory of the trigger, the orders since its attempt) are not in its
-    signature: while the position stays open they stay in its residual state, and they
-    differ from one operation to another (F5E2A-20). Such a version has no bound
-    (``_juzgar``), so one operation stands for all."""
+    schedules from it with the rest, for the target, its release against them, and which
+    decisions knew that the target had been crossed (``_vistas``). Two operations with the
+    same signature give the same result, the same range and the same bound, and the same
+    residual state while the position closes or the operation does not act itself. The
+    instants of an operation that triggers the stop or executes the target (the memory of the
+    trigger, the orders since its attempt) are not in its signature: while the position stays
+    open they stay in its residual state, and they differ from one operation to another
+    (F5E2A-20). Such a version has no bound (``_juzgar``), so one operation stands for all."""
     plan, m, tiempos, q, hasta = ctx.plan, ctx.mercado, ctx.tiempos, ctx.q, ctx.hasta
-    lam, c, V = tiempos.lam, tiempos.c, tiempos.V
+    lam, V = tiempos.lam, tiempos.V
     direccion = ctx.linea.posicion.direccion
-    ops = [o for o in (*m.operaciones, op) if o.t_lib <= hasta]
-    t_con0 = plan.t_d + lam + c
+    ops = [o for o in (*m.operaciones, *((op,) if op else ())) if o.t_lib <= hasta]
+    t_con0 = plan.t_d + lam + tiempos.c
     firma: list[object] = []
+    decisiones = ctx.decisiones
     d = (
         disparo_stop(ops, t_con0, direccion, plan.stop, _niveles(plan, hasta), plan.frescura)
         if plan.stop is not None
         else None
     )
-    if d is not None and d.operacion is op:
+    if d is not None and op is not None and d.operacion is op:
         t_d = d.instante + q
         t_x = t_d + lam
         first = primer_intento(m.libros, m.desconexiones, m.pruebas_libro, t_x, V)
@@ -466,22 +592,23 @@ def _firma(ctx: _Contexto, op: Operacion) -> tuple:
             _en_cola(ctx, t_d),  # its decision and the cancellation of the target
             _como_suceso(ctx, t_x),  # its attempt and the cancellation
         ]
+        # Its own decisions: those after the next attempt depend only on that one.
+        decisiones = (t_d,) if nxt is None else (t_d, nxt.t_x - lam)
     else:
         firma.append((d.operacion, d.instante) if d is not None else None)
     t_act = t_con0 + lam
     cruce = (
         cruce_objetivo(ops, t_act, direccion, plan.objetivo) if plan.objetivo is not None else None
     )
-    if cruce is op:
+    if cruce is not None and cruce is op:
         firma += [
             "ejecuta",
             _como_suceso(ctx, op.tau),
-            _en_cola(ctx, op.t_lib),  # the release of the target
-            _en_cola(ctx, op.t_lib + c),  # its confirmation: the closing known (_disparada)
+            _en_cola(ctx, op.t_lib),  # its release
         ]
     else:
         firma.append(cruce)
-    return tuple(firma)
+    return (*firma, _vistas(ctx, op, cruce, decisiones))
 
 
 def _representantes(
@@ -493,16 +620,16 @@ def _representantes(
     tiempos: Tiempos,
     q: timedelta,
     hasta: datetime,
+    secuencia: int = _SECUENCIA,
 ) -> list[Operacion] | None:
     """The operations that stand for every operation of the alternative: at an instant of
     the minute, received at it or up to ``L`` later, released as the channels release it
-    (``_liberaciones``) and known by ``hasta`` (F5E2A-17). The instant and the reception are
+    (``_liberacion``) and known by ``hasta`` (F5E2A-17). The instant and the reception are
     cut at every instant of ``_umbrales``: in each pair of classes that a valid operation
-    reaches, the signature (``_firma``) of each of its releases is the same. The operation of
-    a pair is received as late as the pair allows, so that its own proof of life covers
-    ``τ + L`` whenever one of the pair does (``τ + L - V`` or later; that release depends
-    then only on ``τ``). One operation stands for each signature. None if there are more than
-    ``_MAX_VERSIONES``: the alternative is then not bounded."""
+    reaches, the signature (``_firma``) of its release is the same. The operation of a pair is
+    received as late as the pair allows. One operation stands for each signature: the earliest,
+    and of those of its instant the last received, whatever the cuts that separate nothing. None
+    if there are more than ``_MAX_VERSIONES``: the alternative is then not bounded."""
     cortes_tau, cortes_rec = _umbrales(minute, linea, plan, mercado, tiempos, q, hasta)
     last = min(minute + MINUTE - _US, hasta)
     if last < minute:
@@ -512,59 +639,259 @@ def _representantes(
     recs = _clases(minute, min(last + L, hasta), cortes_rec)
     ctx = _contexto(minute, linea, plan, mercado, tiempos, q, hasta)
     seen: dict[tuple, Operacion] = {}
+    ends = [d_hi for _, d_hi in recs]
     for t_lo, t_hi in taus:
-        for d_lo, d_hi in recs:
+        for d_lo, d_hi in recs[bisect.bisect_left(ends, t_lo) :]:
+            if d_lo > t_hi + L:
+                break
             # The least tau in [t_lo, t_hi] received in [d_lo, d_hi] at most L later, and its
             # latest reception there.
             tau = max(t_lo, d_lo - L)
             if tau > min(t_hi, d_hi):
                 continue
             recibida = min(d_hi, tau + L)
-            for r in _liberaciones(tau, recibida, mercado, tiempos):
-                if r > hasta:
-                    continue  # not known yet: the line itself
-                op = Operacion(tau, price, _SECUENCIA, recibida, r)
-                seen.setdefault(_firma(ctx, op), op)
-                if len(seen) > _MAX_VERSIONES:
-                    return None
+            r = _liberacion(tau, recibida, mercado, tiempos)
+            if r is None or r > hasta:
+                continue  # not known yet: the line itself
+            op = Operacion(tau, price, secuencia, recibida, r)
+            firma = _firma(ctx, op)
+            otra = seen.get(firma)
+            if otra is None or (otra.tau == tau and otra.disponible_en < recibida):
+                seen[firma] = op
+            if len(seen) > _MAX_VERSIONES:
+                return None
     return list(seen.values())
 
 
-def _versiones(
-    ventana: Ventana,
-    minute: datetime,
-    estado: MinutoLast,
-    niveles: tuple[Decimal, ...],
-    direccion: int,
-    mercado: Mercado,
-    tiempos: Tiempos,
-    q: timedelta,
-    linea: Simulacion,
-    plan: Plan,
-    hasta: datetime,
-) -> list[tuple[frozenset[Supuesto], frozenset[Supuesto]]] | None:
-    """What each version of the minute adds to the market and takes away; None if there are
-    too many to simulate (``_representantes``). ``niveles``: the level of the order, or for a
-    stop with levels (02 §7.4.6), every level in force from the minute on (F5E4A-03)."""
-    atraviesa: Callable[[int, Decimal, Decimal], bool] = (
-        stop_atravesado if ventana.motivo == "stop" else objetivo_atravesado
-    )
-
-    def cruza(d: int, _: object, v: Decimal) -> bool:
-        return any(atraviesa(d, n, v) for n in niveles)
-
-    nivel = niveles[0]
-    maximo = ventana.dimension is Dimension.MAXIMO
+def _doble(estado: MinutoLast, maximo: bool) -> tuple[Decimal, ...] | None:
+    """The two extremes of a discrepant minute; None for one without operations."""
     pair = estado.maximos if maximo else estado.minimos
-    if estado.estado == "discrepante" and pair is not None:
-        values = [_precio(v) for v in pair]
-    elif ventana.motivo == "stop":
-        values = list(niveles)  # it acted at a level, with an operation not received
-    else:
-        values = [nivel + _PASO if direccion == 1 else nivel - _PASO]
+    if estado.estado != "discrepante" or pair is None:
+        return None
+    return tuple(_precio(v) for v in pair)
+
+
+@dataclass(frozen=True, slots=True)
+class _Caso:
+    """What does not change from one world to another."""
+
+    posicion: Posicion  # before its entry
+    plan: Plan
+    tiempos: Tiempos
+    q: timedelta
+    hasta: datetime
+    b_ramas: int
+    series: Series
+    # The minutes that can be in doubt, in order, whatever windows have them; those of them whose
+    # source is not a candle; and of these, those with the connection silent (``_callada``).
+    dudas: tuple[datetime, ...]
+    vivas: tuple[datetime, ...]
+    mudas: tuple[datetime, ...]
+    trabajo: Trabajo  # shared by all the worlds
+
+    def linea(self, mercado: Mercado) -> Simulacion:
+        return peor_rama(
+            lambda eleccion: simular(
+                self.posicion,
+                self.plan,
+                mercado,
+                self.tiempos,
+                self.q,
+                self.hasta,
+                self.b_ramas,
+                eleccion,
+                trabajo=self.trabajo,
+            )
+        )
+
+    def mundo(self, versiones: tuple[Version, ...], mercado: Mercado) -> Mundo:
+        linea = self.linea(mercado)
+        futuros = isinstance(self.posicion.instrumento, Futuros)
+        tabla = ventanas(linea, self.plan, self.tiempos, futuros, self.hasta, mercado)
+        return Mundo(versiones, linea, tabla, mercado)
+
+
+def _cambio(linea: Simulacion, eleccion: Eleccion) -> Eleccion | None:
+    """The choice that follows the worst branch of the first component bounded later by
+    another one, or None if there is none."""
+    for r in linea.resoluciones:
+        if r.acotada and r.peor_rama is not None and r.peor_rama != r.eleccion and r.clave:
+            return tuple(sorted({**dict(eleccion), r.clave: r.peor_rama}.items()))
+    return None
+
+
+def peor_rama(replay: Callable[[Eleccion], Simulacion]) -> Simulacion:
+    """The line that follows the worst branch of every component bounded later (F5E2A-14)."""
+    vistas: dict[Eleccion, Simulacion] = {}
+    eleccion: Eleccion = ()
+    while eleccion not in vistas:
+        vistas[eleccion] = linea = replay(eleccion)
+        cambio = _cambio(linea, eleccion)
+        if cambio is None:
+            return linea
+        eleccion = cambio
+    # Each points to another: all of them bounded, so the worst is the least.
+    return vistas[min(vistas, key=lambda e: (vistas[e].posicion.res, e))]
+
+
+def _niveles_de(caso: _Caso, motivo: str, minute: datetime) -> tuple[Decimal, ...]:
+    """The levels of the order that an operation of the minute could cross: for the stop, every
+    one in force from the minute on (also the one that a later consumption judged with an
+    operation of the minute, F5E4A-03)."""
+    plan = caso.plan
+    if motivo != "stop":
+        return (plan.objetivo,) if plan.objetivo is not None else ()
+    return _niveles_desde(plan, minute, caso.hasta)
+
+
+def _alcanzados(
+    motivo: str, direccion: int, niveles: tuple[Decimal, ...], extremo: Decimal | None
+) -> list[Decimal]:
+    """One price for each set of levels of the order that an operation up to ``extremo`` can
+    cross (at any price, if there is none): that of each level it reaches. The fill of a stop is
+    that of a book and that of a target, its own price, so any other of the set does the same."""
+    if motivo == "stop":
+        return [n for n in niveles if extremo is None or stop_atravesado(direccion, n, extremo)]
+    paso = _PASO if direccion == 1 else -_PASO
+    return [
+        n + paso for n in niveles if extremo is None or objetivo_atravesado(direccion, n, extremo)
+    ]
+
+
+def _dudosos(caso: _Caso, mundo: Mundo) -> list[tuple[Clave, list[Ventana]]]:
+    """The doubtful minutes of the windows of a world, in order, each with its windows: first
+    those of the stop, then those of the target. Also a discrepant one with the same extreme in
+    both versions: what is missing in it may not be the extreme. A minute without its state has
+    no version yet, and the classification waits for it."""
+    found: dict[Clave, list[Ventana]] = {}
+    for ventana in mundo.tabla:
+        if ventana.serie is not Serie.LAST or ventana.dimension is None:
+            continue
+        if ventana.uso is Uso.MIRADA:
+            continue  # no version of it is simulated (``_entera``)
+        first = bisect.bisect_left(caso.dudas, _floor(ventana.desde))
+        for minute in caso.dudas[first : bisect.bisect_right(caso.dudas, ventana.hasta)]:
+            found.setdefault((minute, ventana.motivo), []).append(ventana)
+    return sorted(found.items(), key=lambda x: _orden(x[0]))
+
+
+def _callada(
+    pruebas: Sequence[datetime], minute: datetime, tiempos: Tiempos, hasta: datetime
+) -> bool:
+    """Whether the reception of an operation of the minute, at its instant or up to ``L`` later,
+    could be the only proof of life of some instant up to ``hasta``: it would break a silence of
+    more than ``V``. If not, the channel was alive all the time, and one more proof changes
+    neither what is released nor which book is admissible."""
+    end = minute + MINUTE + tiempos.L
+    i = bisect.bisect_right(pruebas, minute)
+    if i == 0:
+        return True
+    while pruebas[i - 1] < end:
+        later = pruebas[i] if i < len(pruebas) else hasta
+        if later - pruebas[i - 1] > tiempos.V:
+            return True
+        if i == len(pruebas):
+            return False
+        i += 1
+    return False
+
+
+def _entera(caso: _Caso, mundo: Mundo) -> None:
+    """Whether an operation that crosses nothing can change what a world does (F5E2C-07).
+
+    In the life of the position, one that was not received, by its reception, if the connection
+    was silent. And in each look of the stop, while a line has it supervised: the last one
+    received has to be confirmed by the two versions of its minute (without it, the stop would
+    look at an earlier one); and if it sets off the stop, no other may be missing after it. A
+    minute counts whole there: that is the prudent side. The entry had a price of reference (02
+    §7.4.4), so there is a last one when the supervision begins; without it, no minute before
+    would have a window."""
+    linea, tiempos = mundo.linea, caso.tiempos
+    if linea.entrada is None or linea.entrada.cancelled:
+        return
+    fin = max(v.fin(caso.hasta, tiempos.delta) for v in linea.vidas)
+    inicio = caso.plan.t_d + tiempos.lam - tiempos.V - MINUTE - tiempos.L
+    for minute in caso.mudas:
+        if inicio < minute <= fin:
+            raise _SinCota(
+                f"{minute:%H:%M}: the connection was silent for more than V", (minute, "conexion")
+            )
+    vigilado = [v.hasta for v in mundo.tabla if v.motivo == "stop" and v.uso is Uso.DESCARTE]
+    for k, mirada in enumerate(linea.miradas):
+        if not vigilado or mirada.instante > max(vigilado):
+            break
+        last = mirada.recibida
+        if last is None:
+            if k == 0 and caso.vivas and caso.vivas[0] < _floor(mirada.instante):
+                minute = caso.vivas[0]
+                raise _SinCota(
+                    f"stop, {minute:%H:%M}: nothing was received before the start", (minute, "stop")
+                )
+            continue
+        minute = _floor(last.tau)
+        if minute in caso.vivas and not _confirmada(caso.series.last[minute], last.precio):
+            raise _SinCota(
+                f"stop, {minute:%H:%M}: the last one at a look is not confirmed", (minute, "stop")
+            )
+        first = bisect.bisect_left(caso.dudas, minute)
+        if mirada.dispara and first < len(caso.dudas) and caso.dudas[first] <= mirada.instante:
+            minute = caso.dudas[first]
+            raise _SinCota(
+                f"stop, {minute:%H:%M}: the last one at a look may not be the last",
+                (minute, "stop"),
+            )
+
+
+def _confirmada(estado: MinutoLast, precio: Decimal) -> bool:
+    """Whether an operation received in a doubtful minute is within its two versions."""
+    bajos, altos = _doble(estado, False), _doble(estado, True)
+    return bajos is not None and altos is not None and max(bajos) <= precio <= min(altos)
+
+
+def _orden(clave: Clave) -> tuple[datetime, bool]:
+    minute, motivo = clave
+    return minute, motivo != "stop"
+
+
+def _versiones(
+    caso: _Caso, mundo: Mundo, clave: Clave, suyas: Sequence[Ventana], simuladas: bool
+) -> list[Version]:
+    """The versions of a doubtful minute in a world, other than the observed one, for each of the
+    windows that have it. Without ``simuladas``, those of an operation that crosses the level
+    come as a single one without it: that there is one is all that matters."""
+    minute, motivo = clave
+    niveles = _niveles_de(caso, motivo, minute)
+    if not niveles:
+        return []
+    out: dict[Version, None] = {}
+    for ventana in suyas:
+        for version in _de_ventana(caso, mundo, minute, motivo, ventana, niveles, simuladas):
+            out[version] = None
+    return list(out)
+
+
+def _de_ventana(
+    caso: _Caso,
+    mundo: Mundo,
+    minute: datetime,
+    motivo: str,
+    ventana: Ventana,
+    niveles: tuple[Decimal, ...],
+    simuladas: bool,
+) -> list[Version]:
+    mercado, tiempos = mundo.mercado, caso.tiempos
+    direccion = mundo.linea.posicion.direccion
+    maximo = ventana.dimension is Dimension.MAXIMO
+    pair = _doble(caso.series.last[minute], maximo)
+
+    def alcanzados(extremo: Decimal | None) -> list[Decimal]:
+        return _alcanzados(motivo, direccion, niveles, extremo)
+
     end = minute + MINUTE
-    de_vela = minutos_vela(mercado, hasta, tiempos.L)
+    de_vela = minutos_vela(mercado, caso.hasta, tiempos.L)
     if de_vela is None or minute in de_vela:  # one source per minute (02 §7.3.6)
+        if pair is not None and pair[0] == pair[1]:
+            return []  # its extremes are all that a candle tells
         vela = next(
             (
                 v
@@ -574,7 +901,8 @@ def _versiones(
             None,
         )
         out = []
-        for value in values:
+        # Its extremes are all that a candle tells: that of each version, or one at each level.
+        for value in dict.fromkeys(pair if pair is not None else alcanzados(None)):
             alto = vela.alto if vela is not None else value
             bajo = vela.bajo if vela is not None else value
             alto, bajo = (value, bajo) if maximo else (alto, value)
@@ -584,37 +912,134 @@ def _versiones(
             released = (vela.disponible_en, vela.t_lib) if vela is not None else (end, late)
             nueva = VelaLast(minute, alto, bajo, *released)
             if nueva != vela:
-                out.append((frozenset({nueva}), frozenset({vela}) if vela else frozenset()))
+                quitada = frozenset({vela}) if vela else frozenset()
+                cruza = bool(alcanzados(value))
+                out.append(Version(minute, motivo, cruza, frozenset({nueva}), quitada))
         return out
     if ventana.uso is Uso.CRUCE:
-        if all(cruza(direccion, nivel, v) for v in values):
-            return []  # every version crosses it: nothing changes
-        quitar = frozenset(
-            o
-            for o in mercado.operaciones
-            if _floor(o.tau) == minute and cruza(direccion, nivel, o.precio)
+        if pair is None:
+            return []  # the operation that a version supposes in it
+        out = []
+        # Those of the minute that cross a level of the order: the rest change nothing.
+        recibidas = [
+            o for o in mercado.operaciones if _floor(o.tau) == minute and alcanzados(o.precio)
+        ]
+        for value in dict.fromkeys(pair):
+            quitar = frozenset(
+                o for o in recibidas if (o.precio > value if maximo else o.precio < value)
+            )
+            if not quitar:
+                continue  # one further than what was received is for the discard window
+            sola = Version(minute, motivo, False, frozenset(), quitar)
+            precios = alcanzados(value)
+            if not precios or not simuladas or any(o.precio == value for o in recibidas):
+                out.append(sola)  # else nothing received explains it: there was one at it
+            if precios and not simuladas:
+                # After a supposition that acts, it gives no other end (``_absorbida``).
+                out.append(Version(minute, motivo, True))
+            elif precios:
+                sin = _con_version(caso, mundo, sola)
+                for price in precios:
+                    out += _supuestas(caso, sin, minute, motivo, price, quitar)
+        return out
+    # One that was not received, up to the farthest extreme of the two versions.
+    lejos = None if pair is None else max(pair) if maximo else min(pair)
+    precios = alcanzados(lejos)
+    if not simuladas:
+        return [Version(minute, motivo, True)] if precios else []
+    return [
+        version
+        for price in precios
+        for version in _supuestas(caso, mundo, minute, motivo, price, frozenset())
+    ]
+
+
+def _supuestas(
+    caso: _Caso,
+    mundo: Mundo,
+    minute: datetime,
+    motivo: str,
+    price: Decimal,
+    quitar: frozenset[Supuesto],
+) -> list[Version]:
+    """The versions with an operation at ``price`` that was not received, one for each signature
+    in the line of ``mundo``: that of the world without ``quitar``, what they do not confirm."""
+    linea, mercado = mundo.linea, mundo.mercado
+    ctx = _contexto(minute, linea, caso.plan, mercado, caso.tiempos, caso.q, caso.hasta)
+    nada = _firma(ctx, None)
+    secuencia = min((_SECUENCIA, *(o.secuencia - 1 for o in mercado.operaciones)))
+    ops = _representantes(
+        minute, price, linea, caso.plan, mercado, caso.tiempos, caso.q, caso.hasta, secuencia
+    )
+    if ops is None:
+        raise _SinCota(f"{motivo}, {minute:%H:%M}: too many versions", (minute, motivo))
+    out: dict[Version, None] = {}
+    for op in ops:
+        if _firma(ctx, op) != nada:
+            out[Version(minute, motivo, True, frozenset({op}), quitar)] = None
+        elif quitar:  # it changes nothing in the line without them
+            out[Version(minute, motivo, False, frozenset(), quitar)] = None
+    return list(out)
+
+
+def _actua(sim: Simulacion, supuestos: frozenset[Supuesto]) -> bool:
+    """Whether what a version supposes acts itself in any line: it triggers the stop, or it is the
+    crossing of the target that executes."""
+    ops = {s for s in supuestos if isinstance(s, Operacion)}
+    if not ops:
+        return False
+    if any(isinstance(v.disparo, Disparo) and v.disparo.operacion in ops for v in sim.vidas):
+        return True
+    ids = {f"objetivo:op:{o.secuencia}" for o in ops}
+    return any(ids & set(a.suceso.split("+")) for v in sim.vidas for a in v.asentados)
+
+
+def _interviene(linea: Simulacion, version: Version) -> bool:
+    """Whether what a version supposes is what sets off the exit of its line, or the crossing of
+    its target: then nothing else can do it."""
+    if version.motivo == "stop":
+        d = linea.disparo
+        mine = (
+            d.operacion
+            if isinstance(d, Disparo)
+            else d.vela
+            if isinstance(d, DisparoVela)
+            else None
         )
-        return [(frozenset(), quitar)] if quitar else []
-    crossing = [v for v in values if cruza(direccion, nivel, v)]
-    if not crossing:
-        return []  # no version crosses it: nothing changes
-    # One price for a discrepant minute, its other version; without operations, each level.
-    out: list[tuple[frozenset[Supuesto], frozenset[Supuesto]]] = []
-    for price in crossing if estado.estado != "discrepante" else crossing[:1]:
-        ops = _representantes(minute, price, linea, plan, mercado, tiempos, q, hasta)
-        if ops is None:
-            return None
-        out += [(frozenset({op}), frozenset()) for op in ops]
-    return out
+        return mine in version.supuestos
+    ids = {
+        f"objetivo:op:{s.secuencia}" if isinstance(s, Operacion) else f"objetivo:vela:{_sello(s)}"
+        for s in version.supuestos
+    }
+    return any(v.id in ids for v in linea.vistos)
 
 
-def _vigentes(mercado: Mercado, at: datetime) -> frozenset[str]:
-    known = [r for r in mercado.libros if r.disponible_en <= at]
-    return frozenset({known[-1].libro.book_id}) if known else frozenset()
+def _sello(vela: VelaLast) -> str:
+    return vela.minuto.strftime("%Y%m%dT%H%M%S%fZ")
 
 
-def alternativas(
-    linea: Simulacion,
+def _absorbida(mundo: Mundo, primera: Version, otra: Version) -> None:
+    """Another supposition that could act, in what is left of the windows of a world where one
+    already does (§7.2.12). It gives no other end, so it is not simulated:
+
+    * a crossing of the target against the stop that ``primera`` set off: either the decision of
+      the exit knew of it and the target sells all, as in the world with ``otra`` alone; or it
+      comes after the cancellation and does nothing; or they compete, and the first of the two
+      closes the position, which ends as in one of the two worlds. Not so if the first attempt
+      leaves something open, which the target could then sell: a mixture that no other world has;
+    * a crossing of the stop after that of the target: its own reception says that the target had
+      been crossed, so the target sells all, as in this world;
+    * a second crossing of the same order: only the first one counts.
+
+    The world with ``otra`` alone is visited from the one before ``primera``, unless something
+    was not confirmed in between."""
+    if mundo.versiones[-1] is not primera:
+        raise _SinCota("two suppositions, with something not confirmed in between")
+    if primera.motivo == "stop" and otra.motivo != "stop" and mundo.linea.parcial:
+        raise _SinCota("the exit leaves something open, that a target not received could sell")
+
+
+def mundos(
     posicion: Posicion,
     plan: Plan,
     mercado: Mercado,
@@ -622,115 +1047,109 @@ def alternativas(
     q: timedelta,
     hasta: datetime,
     b_ramas: int,
-    series: Series,
-    eleccion: tuple[tuple[str, int], ...] = (),
-) -> tuple[Alternativa, ...]:
-    """The alternative of each minute of the windows of the line that has one (a minute
-    still without its state has none yet). ``posicion`` is the position before its entry,
-    and ``mercado`` the one of the line."""
-    if linea.entrada is None or linea.entrada.cancelled:
-        return ()
-    futuros = isinstance(posicion.instrumento, Futuros)
-    tabla = ventanas(linea, plan, tiempos.lam, futuros, hasta, mercado)
-    vigentes = _vigentes(mercado, hasta)
-    out: list[Alternativa] = []
-    seen: set[tuple[datetime, str, Uso]] = set()
-    for ventana in tabla:
-        nivel = plan.stop if ventana.motivo == "stop" else plan.objetivo
-        if ventana.serie is not Serie.LAST or ventana.dimension is None or nivel is None:
-            continue
-        for minute in ventana.minutos():
-            # The levels of the stop in force from the minute on; for the crossing of the stop,
-            # the level it crossed (F5E4A-03).
-            if ventana.motivo != "stop":
-                niveles: tuple[Decimal, ...] = (nivel,)
-            elif ventana.uso is Uso.CRUCE and linea.disparo is not None:
-                # The level that triggered it, not the one in force then (F5E4A-03).
-                crossed = linea.disparo.nivel
-                niveles = (crossed,) if crossed is not None else (nivel,)
-            else:
-                niveles = _niveles_desde(plan, minute, hasta)
-            estado = series.last.get(minute)
-            if estado is None or minuto_last(estado, ventana.dimension) is not Minuto.ALTERNATIVA:
+    series: Series | None = None,
+    b_trabajo: int = B_TRABAJO,
+) -> Mundos:
+    """The joint worlds of a position at ``hasta``. ``posicion`` is the one before its entry.
+    Without ``series``, the state of its minutes, there is only the observed one. Only what was
+    known at ``hasta`` counts: a later replay, with more data, gives the worlds of then."""
+    mercado = mercado.conocido(hasta)
+    series = series or Series({}, {})
+    trabajo = Trabajo(b_trabajo)
+    dudas = tuple(
+        sorted(
+            minute
+            for minute, estado in series.last.items()
+            if minute <= hasta
+            and (estado.estado == "discrepante" or estado.terminal == "sin_operaciones_probable")
+        )
+    )
+    # One source per minute: where it is the candle, no operation is supposed.
+    de_vela = minutos_vela(mercado, hasta, tiempos.L)
+    vivas = () if de_vela is None else tuple(m for m in dudas if m not in de_vela)
+    pruebas = [mercado.pruebas_libro]
+    pruebas += [c.pruebas for c in mercado.canales if isinstance(c, CanalSucesos)]
+    mudas = tuple(m for m in vivas if any(_callada(p, m, tiempos, hasta) for p in pruebas))
+    caso = _Caso(posicion, plan, tiempos, q, hasta, b_ramas, series, dudas, vivas, mudas, trabajo)
+    raiz = caso.mundo((), mercado)  # without work for this one there is no result at all
+    if raiz.linea.sin_cota:
+        return Mundos((raiz,), False, falta="a component or a precautionary exit")
+    if raiz.linea.entrada is None or raiz.linea.entrada.cancelled:
+        return Mundos((raiz,), True)
+    vigentes = libros_vigentes(mercado.libros, hasta)
+    residual = estado_residual(raiz.linea.posicion, vigentes)
+    hechos = [raiz]
+    dudosos: set[Clave] = set()
+
+    def visitar(mundo: Mundo, desde: Clave | None, activa: Version | None) -> None:
+        for clave, suyas in _dudosos(caso, mundo):
+            # The windows of a version begin where those of the line do: what the start looks at is
+            # confirmed (``_entera``). So what is behind was decided already.
+            if desde is not None and _orden(clave) <= _orden(desde):
                 continue
-            if (minute, ventana.motivo, ventana.uso) in seen:
-                continue
-            seen.add((minute, ventana.motivo, ventana.uso))
-            versiones = _versiones(
-                ventana,
-                minute,
-                estado,
-                niveles,
-                linea.posicion.direccion,
-                mercado,
-                tiempos,
-                q,
-                linea,
-                plan,
-                hasta,
-            )
-            out.append(
-                _juzgar(
-                    minute,
-                    ventana.motivo,
-                    linea,
-                    versiones,
-                    vigentes,
-                    lambda m: simular(posicion, plan, m, tiempos, q, hasta, b_ramas, eleccion),
-                    mercado,
-                )
-            )
-    return tuple(out)
+            versiones = _versiones(caso, mundo, clave, suyas, activa is None)
+            # One with the same extreme in both versions counts only if one of its own does.
+            if versiones or _difiere(caso, clave, suyas):
+                dudosos.add(clave)
+            for version in versiones:
+                if version.cruza and activa is not None:
+                    _absorbida(mundo, activa, version)
+                    continue
+                otro = _con_version(caso, mundo, version)
+                if raiz.linea.suspenso is not None:
+                    raise _SinCota(f"in suspense: {raiz.linea.suspenso}")
+                _con_cota(otro, residual, vigentes)
+                _entera(caso, otro)
+                hechos.append(otro)
+                if len(hechos) > _MAX_MUNDOS:
+                    raise _SinCota("too many worlds")
+                own = version.cruza and _interviene(otro.linea, version)
+                visitar(otro, clave, version if own else activa)
+
+    try:
+        _entera(caso, raiz)
+        visitar(raiz, None, None)
+    except _SinCota as error:
+        if error.clave is not None:
+            dudosos.add(error.clave)
+        return Mundos((raiz,), False, frozenset(dudosos), str(error))
+    except SinTrabajo as error:
+        return Mundos((raiz,), False, frozenset(dudosos), str(error))
+    return Mundos(tuple(hechos), True, frozenset(dudosos))
 
 
-def _actua(sim: Simulacion, supuestos: frozenset[Supuesto]) -> bool:
-    """Whether an operation of the version acts itself in its line: it triggers the stop, or
-    it is the crossing of the target that executes."""
-    ops = {s for s in supuestos if isinstance(s, Operacion)}
-    if not ops:
-        return False
-    if isinstance(sim.disparo, Disparo) and sim.disparo.operacion in ops:
-        return True
-    ids = {f"objetivo:op:{o.secuencia}" for o in ops}
-    return any(ids & set(a.suceso.split("+")) for a in sim.asentados)
+def _difiere(caso: _Caso, clave: Clave, suyas: Sequence[Ventana]) -> bool:
+    """Whether the minute by itself leaves open what the order did (``minuto_last``)."""
+    state = caso.series.last[clave[0]]
+    return any(minuto_last(state, v.dimension) is Minuto.ALTERNATIVA for v in suyas if v.dimension)
 
 
-def _juzgar(
-    minute: datetime,
-    motivo: str,
-    linea: Simulacion,
-    versiones: Sequence[tuple[frozenset[Supuesto], frozenset[Supuesto]]] | None,
-    vigentes: frozenset[str],
-    replay: Callable[[Mercado], Simulacion],
-    mercado: Mercado,
-) -> Alternativa:
-    if versiones is None:
-        return Alternativa(minute, motivo, False)  # too many versions to simulate
-    if not versiones:
-        return Alternativa(minute, motivo, True)  # a degenerate range: nothing changes
+def _con_version(caso: _Caso, mundo: Mundo, version: Version) -> Mundo:
+    mercado = con_supuestos(mundo.mercado, version.supuestos, version.descartados)
+    return caso.mundo((*mundo.versiones, version), mercado)
+
+
+def _con_cota(mundo: Mundo, residual: tuple, vigentes: frozenset[str]) -> None:
+    """Whether a world leaves the bound: it has a result, with the residual state of the observed
+    one, and what it supposes does not leave the position open. Its residual state keeps then the
+    instants of its own operation, which the others of its signature do not share (F5E2A-20)."""
+    linea, last = mundo.linea, mundo.versiones[-1]
+    where = f"{last.motivo}, {last.minuto:%H:%M}"
     if linea.suspenso is not None or linea.sin_cota:
-        return Alternativa(minute, motivo, False)
-    base = estado_residual(linea.posicion, vigentes)
-    lines = []
-    for supuestos, descartados in versiones:
-        alt = replay(con_supuestos(mercado, supuestos, descartados))
-        if alt.suspenso is not None or alt.sin_cota:
-            return Alternativa(minute, motivo, False)  # a version without a result
-        if not alt.posicion.cerrada and _actua(alt, supuestos):
-            # Its residual state keeps the instants of its own operation, which the other
-            # operations of its signature do not share (F5E2A-20).
-            return Alternativa(minute, motivo, False)
-        if estado_residual(alt.posicion, vigentes) != base:
-            return Alternativa(minute, motivo, False)
-        lines.append((alt, supuestos, descartados))
-    # Its best counts the components and the precautionary exit of each version (``rango``);
-    # its worst, the result booked by each.
-    mejor = max(rango(alt)[0] for alt, _, _ in lines)
-    peor = min(alt.posicion.res for alt, _, _ in lines)
-    worst, supuestos, descartados = min(lines, key=lambda x: x[0].posicion.res)
-    if worst.posicion.res < linea.posicion.res:
-        return Alternativa(minute, motivo, True, mejor, peor, worst, supuestos, descartados)
-    return Alternativa(minute, motivo, True, mejor, peor)
+        raise _SinCota(f"{where}: a version without a result")
+    supuestos = frozenset(s for v in mundo.versiones for s in v.supuestos)
+    if not linea.posicion.cerrada and _actua(linea, supuestos):
+        raise _SinCota(f"{where}: a version acts and leaves the position open")
+    if estado_residual(linea.posicion, vigentes) != residual:
+        raise _SinCota(f"{where}: another residual state")
 
 
-__all__ = ["Alternativa", "Supuesto", "alternativas", "con_supuestos"]
+__all__ = [
+    "Mundo",
+    "Mundos",
+    "Supuesto",
+    "Version",
+    "con_supuestos",
+    "mundos",
+    "peor_rama",
+]

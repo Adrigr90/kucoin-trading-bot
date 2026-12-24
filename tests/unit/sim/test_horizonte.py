@@ -127,7 +127,10 @@ def test_the_bounds_of_a_line_are_the_ends_of_all_its_branches(
     for seed in range(3000):
         tree = Arbol(random.Random(seed))
         run = tree.run
-        motor._horizonte(run, ctx)  # type: ignore[arg-type]
+        try:
+            motor._horizonte(run, ctx)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as error:
+            raise AssertionError(f"S36 | {seed}: a branch without its end: {error}") from error
         for k, (gap, _) in enumerate(tree.nodes):
             if gap is not None:
                 continue

@@ -14,7 +14,7 @@ from kbot.sim import alternativas
 from kbot.sim.alternativas import Mundos, mundos, peor_rama
 from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Libro, Nivel
-from kbot.sim.marca import CanalSucesos
+from kbot.sim.marca import CanalSucesos, Hueco
 from kbot.sim.motor import (
     Mercado,
     NivelStop,
@@ -301,6 +301,79 @@ def test_a_version_that_crosses_too_may_not_confirm_the_operation_that_acted() -
     assert all(w.linea.disparo is not None for w in found.mundos), (
         "S44 | in both versions the stop is crossed in that minute"
     )
+
+
+@pytest.mark.parametrize("state", ["discrepante", "sin operaciones"])
+@pytest.mark.parametrize(("high", "other", "end"), [("112", "109", -2), ("109", "112", -2)])
+def test_a_doubtful_minute_of_a_candle(high: str, other: str, end: int, state: str) -> None:
+    """Minute 2 is only known by its candle, and the target at 110 depends on its high; without it
+    a cierre goes out at 99. The other version is the candle with the other extreme. One without
+    operations takes nothing from the candle that came: it only adds one that reaches a level."""
+    candles = [vela(k, high if k == 2 else "101", "99", 60 * k + 61) for k in range(5)]
+    m = replace(
+        market(books=[received("C1", 0), received("C2", 299), received("C3", 330)]),
+        velas=tuple(candles),
+        solo_velas=True,
+        pruebas_libro=tuple(at(k) for k in range(401)),
+    )
+    pl = replace(plan(), salidas=(SalidaPlan("cierre", at(300), "tiempo", D(2)),))
+    doubt = discrepant(maximos=(high, other)) if state == "discrepante" else PROBABLE
+    found = worlds(m, series({minute(2): doubt}), 400, pl)
+    got = {w.linea.posicion.res for w in found.mundos}
+    want = {D(20)} if state != "discrepante" and high == "112" else {D(20), D(end)}
+    assert got == want, f"S44 | {state}, the candle with a high of {high}: {got}, {found.falta}"
+    assert found.rango == (max(want), min(want)), f"S44 | and its range: {found.rango}"
+
+
+def test_a_supposition_that_does_nothing_is_not_the_one_that_acts() -> None:
+    """The candle of minute 0 never executes the target, not even its other version. So that of
+    minute 1, that takes back the crossing, and that of minute 2, that adds one, go as without it.
+    """
+    m = replace(
+        market(books=[received("C1", 0), received("C2", 299), received("C3", 330)]),
+        velas=tuple(vela(k, "112" if k == 1 else "101", "99", 60 * k + 61) for k in range(5)),
+        solo_velas=True,
+        pruebas_libro=tuple(at(k) for k in range(401)),
+    )
+    pl = replace(plan(), salidas=(SalidaPlan("cierre", at(300), "tiempo", D(2)),))
+    highs = {0: ("101", "111"), 1: ("112", "109"), 2: ("101", "112")}
+    s = series({minute(k): discrepant(maximos=v) for k, v in highs.items()})
+    found = worlds(m, s, 400, pl)
+    assert found.acotados and found.rango == (D(20), D(-2)), f"S44 | {found.falta}"
+    assert ends(found) == {
+        (0, D(20)),
+        (1, D(20)),
+        (1, D(-2)),
+        (2, D(-2)),
+        (2, D(20)),
+        (3, D(20)),
+    }, f"S44 | with that version and without it: {ends(found)}"
+
+
+@pytest.mark.parametrize(
+    ("late", "ops", "want"),
+    [
+        ("111", [op(3, 130, "95")], (D(20), D(-11))),
+        ("94", [op(3, 130, "111")], (D(20), D(-11))),
+    ],
+)
+def test_what_a_gap_leaves_out_hides_no_supposition(late: str, ops, want) -> None:
+    """The last is lost from 3 to 30 s, and minute 0 goes by its candle, that crosses nothing. An
+    operation of that minute that arrives at 100 is not taken by any line: one of minute 1 that
+    was not received is still the first that crosses."""
+    lost = Hueco(at(3), at(8), at(30), ((at(0), at(62)),))
+    proofs = tuple(at(k) for k in (*range(4), *range(30, 400)))
+    came = Operacion(at(40), D(late), 1, at(100), at(100))
+    m = replace(
+        market(
+            [op(1, 1, "100"), came, *ops],
+            [received("C1", 0), *(received(f"C{k}", 30 * k, bid="94.5") for k in range(2, 9))],
+        ),
+        velas=(vela(0, "101", "99", 62),),
+        canales=(CanalSucesos("last", proofs, (lost,)),),
+    )
+    found = worlds(m, series({minute(1): PROBABLE}))
+    assert found.rango == want, f"S44 | {late}: {found.rango}, {found.falta}"
 
 
 def test_the_target_that_executed_may_have_been_crossed_later() -> None:

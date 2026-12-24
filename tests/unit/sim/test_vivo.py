@@ -15,8 +15,16 @@ from kbot.ledger.entries import EntryError
 from kbot.ledger.events import Correccion
 from kbot.sim import vivo
 from kbot.sim.libros import LibroRecibido
-from kbot.sim.lote import Nivel
-from kbot.sim.motor import Mercado, Plan, TasaFunding, ValorMark
+from kbot.sim.lote import Libro, Nivel
+from kbot.sim.motor import (
+    Mercado,
+    MotorError,
+    Plan,
+    SalidaPlan,
+    TasaFunding,
+    ValorMark,
+    simular,
+)
 from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import Orden, Posicion
 from kbot.sim.vivo import Caso, Paso, avanzar, iniciar
@@ -140,11 +148,52 @@ def test_a_late_liquidation_corrects_the_settled_exit_to_the_worst() -> None:
 
 
 def test_a_mark_before_the_exit_counts_with_a_worse_one_after_it_in_its_minute() -> None:
-    """Both liquidate, and only the first one can come before the exit."""
-    marks = [ValorMark(at(15), D("199.8"), at(35)), ValorMark(at(50), D("210"), at(52))]
-    p, m = position(direction=-1), short_market(marks)
-    two = step(first(p, SHORT, m, 30), p, SHORT, m, 55)
-    assert two.retenido == D("-100"), "S36 | the most adverse mark of a minute is not the only one"
+    """The first one liquidates with the funding already paid, and the exit knew it. The worse one
+    may go after the exit: alone, it would leave a branch where the exit closes first."""
+    pl = plan(contracts=2, stop="250", target=None)
+    pl = replace(pl, salidas=(SalidaPlan("cierre", at(200), "tiempo", D(2)),))
+    m = replace(
+        market([], [received("C1", 0), received("C2", 199)]),
+        marks=tuple(
+            ValorMark(at(tau), D(value), at(tau + 2))
+            for tau, value in ((120, "100"), (185, "197"), (230, "210"))
+        ),
+        funding=(TasaFunding(at(120), D("-0.01"), at(150)),),
+    )
+    s = simular(position(direction=-1), pl, m, TIEMPOS, Q, at(300), 24)
+    names = [[p.suceso.id for p in a.partes] for a in s.asentados[1:]]
+    assert names == [["funding:20261211T120200000000Z"], ["mark:20261211T120305000000Z"]], (
+        f"S36 | the first one liquidates, by itself: {names}"
+    )
+
+
+def test_a_late_mark_before_what_is_settled_only_goes_to_the_free_line() -> None:
+    """A short of two is bought back one by one, and a mark from before the first arrives between
+    the two. It liquidates everything in the free line; what is settled never takes it."""
+    pl = replace(SHORT, aprobada=D(2))
+    books = [
+        LibroRecibido(Libro(c, (Nivel(D(99), D(50)),), (Nivel(D(ask), D(1)),)), at(came), True)
+        for c, came, ask in (("C2", 21, "130"), ("C3", 80, "131"))
+    ]
+    m = replace(
+        short_market([ValorMark(at(15), D("210"), at(35))]),
+        libros=(received("C1", 0), *books, received("C4", 90)),
+    )
+    p = position(direction=-1)
+    one = first(p, pl, m, 30)
+    assert booked(one) == ["entrada", "stop:1"], f"S38 | {booked(one)}"
+    try:
+        two = step(one, p, pl, m, 85)
+    except MotorError as error:
+        raise AssertionError(f"S38 | the settled line took a late mark: {error}") from error
+    assert booked(two) == ["entrada", "stop:1", "stop:2"], f"S38 | {booked(two)}"
+    assert (two.linea.posicion.res, two.libre.posicion.res) == (D(-63), D(-198)), (
+        "S38 | each line with its own end"
+    )
+    three = step(two, p, pl, m, 100)
+    assert three.revision is not None and three.retenido == D(-198), (
+        "S38 | and the correction takes one to the other"
+    )
 
 
 def test_a_late_better_line_never_improves_what_is_retained() -> None:

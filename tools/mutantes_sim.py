@@ -79,6 +79,7 @@ FIXED = [
     "tests/unit/sim/test_mundos.py",
     "tests/unit/sim/test_testigos.py",
     "tests/unit/sim/test_trabajo.py",
+    "tests/unit/sim/test_intentos.py",
 ]
 HUECOS = "tests/unit/sim/test_huecos.py::"
 SEARCH = [
@@ -1017,7 +1018,13 @@ MUTANTS = (
     Mutant(
         "F5E2A-17 la firma del objetivo sin su orden con los sucesos",
         "S28",
-        (Edit(ALTERNATIVAS, "            _como_suceso(ctx, op.tau),\n", ""),),
+        (
+            Edit(
+                ALTERNATIVAS,
+                '        firma += ["ejecuta", _como_suceso(ctx, op.tau)]\n',
+                '        firma += ["ejecuta"]\n',
+            ),
+        ),
     ),
     Mutant(
         "F5E2A-17 los cortes de la liberación sin la decisión ni el intento",
@@ -1037,11 +1044,6 @@ MUTANTS = (
                 "    if True:\n        return recibida\n",
             ),
         ),
-    ),
-    Mutant(
-        "F5E2A-17 la firma del objetivo sin su liberación",
-        "S28",
-        (Edit(ALTERNATIVAS, "            _en_cola(ctx, op.t_lib),  # its release\n", ""),),
     ),
     Mutant(
         "F5E2A-17 sin los cortes de los canales",
@@ -2124,6 +2126,47 @@ MUTANTS = (
                 MOTOR,
                 "        if h[:4] >= _clave(last):\n",
                 "        if h[:4] < h[:4] or True:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m50 el reintento no vuelve a abrir la componente",
+        "S37",
+        (
+            Edit(
+                MOTOR,
+                "        if nxt is None:\n            break\n        mayor = ",
+                "        if nxt is None or len(group) > 1:\n            break\n        mayor = ",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m51 el número, sin los intentos de la componente",
+        "S37",
+        (Edit(MOTOR, "        st.attempts = last.intento or 0\n", "        st.attempts += 0\n"),),
+    ),
+    Mutant(
+        "F5E2C-m52 el reintento, fuera si algo va antes que él",
+        "S37",
+        (
+            Edit(
+                MOTOR,
+                "            first, nuevos = min(mayor, key=_clave), []\n",
+                "            break\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m53 la firma, con lo que un hueco deja fuera",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    ops = (*ctx.operaciones, op) if op is not None and op.t_lib <= hasta "
+                "else ctx.operaciones\n",
+                "    ops = tuple(\n"
+                "        o for o in (*m.operaciones, *((op,) if op else ())) if o.t_lib <= hasta\n"
+                "    )\n",
             ),
         ),
     ),

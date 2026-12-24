@@ -79,6 +79,7 @@ from kbot.sim.motor import (
     Mercado,
     Plan,
     Simulacion,
+    fuentes,
     minutos_vela,
     simular,
     visto_last,
@@ -239,7 +240,7 @@ def _umbrales(
     t_con0 = plan.t_d + lam + tiempos.c
     sucesos, cola = _instantes(linea, plan, mercado, tiempos, q, hasta)
     known = sucesos | cola
-    previas = [o for o in mercado.operaciones if o.t_lib <= t_con0]
+    previas = [o for o in fuentes(mercado, hasta, tiempos.L)[0] if o.t_lib <= t_con0]
     if previas:
         known.add(max(previas, key=lambda o: (o.tau, o.secuencia)).tau)
     # the minutes that a widened event touches, from the minute to the last attempt from it
@@ -414,11 +415,12 @@ def _consumos(plan: Plan, mercado: Mercado, tiempos: Tiempos, hasta: datetime) -
     from its consumption, with the freshness of the last and the last released then; and each
     cierre at its tau_c (against the trigger) and its t_x (the cancellation of the target)."""
     out: list[datetime] = []
+    ops, _ = fuentes(mercado, hasta, tiempos.L)
     for desde, _ in _niveles(plan, hasta):
         out.append(desde)
         if plan.frescura is not None:
             out.append(desde - plan.frescura)
-        previas = [o for o in mercado.operaciones if o.t_lib <= desde]
+        previas = [o for o in ops if o.t_lib <= desde]
         if previas:
             out.append(max(previas, key=lambda o: (o.tau, o.secuencia)).tau)
     for s in plan.salidas:
@@ -470,6 +472,9 @@ class _Contexto:
     cola: tuple[datetime, ...]  # the instants of everything in the queue of the engine
     sucesos: tuple[datetime, ...]  # those of the events with an order (the components)
     decisiones: tuple[datetime, ...]  # those at which the exit of the line decides something
+    # What the line takes of the last (``fuentes``): not what came late to a minute of a gap.
+    operaciones: tuple[Operacion, ...]
+    velas: tuple[VelaLast, ...]
     # The next attempt from each place among the books and the proofs: it depends only on what
     # comes after it (``siguiente_intento``).
     proximos: dict[tuple[int, int, frozenset[str]], object] = field(default_factory=dict)
@@ -492,6 +497,7 @@ def _contexto(
         hi = max(hi, hasta + (hi - minute - MINUTE))
     sucesos = {e for e in sucesos if lo <= e <= hi}
     cola = {e for e in cola if lo <= e <= hi} | sucesos | {hasta}
+    ops, velas = fuentes(mercado, hasta, tiempos.L)
     return _Contexto(
         linea,
         plan,
@@ -502,6 +508,8 @@ def _contexto(
         tuple(sorted(cola)),
         tuple(sorted(sucesos)),
         _decisiones(linea, plan, tiempos, q, hasta),
+        tuple(ops),
+        tuple(velas),
     )
 
 
@@ -546,8 +554,7 @@ def _vistas(
     if plan.objetivo is None:
         return ()
     t_act = plan.t_d + ctx.tiempos.lam + ctx.tiempos.c + ctx.tiempos.lam
-    velas = [v for v in m.velas if v.t_lib <= ctx.hasta]
-    vela = cruce_objetivo_velas(velas, t_act, ctx.linea.posicion.direccion, plan.objetivo)
+    vela = cruce_objetivo_velas(ctx.velas, t_act, ctx.linea.posicion.direccion, plan.objetivo)
     con = m if op is None else replace(m, operaciones=(*m.operaciones, op))
     vistos = [visto_last(x, con, ctx.hasta) for x in (cruce, vela) if x is not None]
     return tuple(tuple(v <= t for t in decisiones) for v in vistos)
@@ -558,8 +565,10 @@ def _firma(ctx: _Contexto, op: Operacion | None) -> tuple:
     itself: an operation with that signature changes nothing): which stop it triggers
     and when (``disparo_stop``), which crossing of the target it is (``cruce_objetivo``),
     the books of the first attempt and of the next one, how the engine orders the events it
-    schedules from it with the rest, for the target, its release against them, and which
-    decisions knew that the target had been crossed (``_vistas``). Two operations with the
+    schedules from it with the rest, and which decisions knew that the target had been crossed
+    (``_vistas``). The release of that crossing is not in it: it only dates what is booked, and
+    tells whether an exit goes on with the position known closed; one that does, decided after
+    that release, finds nothing in any order. Two operations with the
     same signature give the same result, the same range and the same bound, and the same
     residual state while the position closes or the operation does not act itself. The
     instants of an operation that triggers the stop or executes the target (the memory of the
@@ -569,7 +578,7 @@ def _firma(ctx: _Contexto, op: Operacion | None) -> tuple:
     plan, m, tiempos, q, hasta = ctx.plan, ctx.mercado, ctx.tiempos, ctx.q, ctx.hasta
     lam, V = tiempos.lam, tiempos.V
     direccion = ctx.linea.posicion.direccion
-    ops = [o for o in (*m.operaciones, *((op,) if op else ())) if o.t_lib <= hasta]
+    ops = (*ctx.operaciones, op) if op is not None and op.t_lib <= hasta else ctx.operaciones
     t_con0 = plan.t_d + lam + tiempos.c
     firma: list[object] = []
     decisiones = ctx.decisiones
@@ -601,11 +610,7 @@ def _firma(ctx: _Contexto, op: Operacion | None) -> tuple:
         cruce_objetivo(ops, t_act, direccion, plan.objetivo) if plan.objetivo is not None else None
     )
     if cruce is not None and cruce is op:
-        firma += [
-            "ejecuta",
-            _como_suceso(ctx, op.tau),
-            _en_cola(ctx, op.t_lib),  # its release
-        ]
+        firma += ["ejecuta", _como_suceso(ctx, op.tau)]
     else:
         firma.append(cruce)
     return (*firma, _vistas(ctx, op, cruce, decisiones))

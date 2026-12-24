@@ -4,6 +4,7 @@ at all, ``g_1m`` is of Spot and of Futures, ``T_max`` goes by family and version
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -232,9 +233,27 @@ def test_only_an_approved_canonical_set_loads(tmp_path: Path) -> None:
         load_approved(set_path, approved_path)
 
 
-def test_the_repository_has_no_approved_set_yet() -> None:
-    approved = json.loads(Path("config/riesgo/aprobados.json").read_text(encoding="utf-8"))
-    assert approved == {"aprobados": []}
+def test_every_approved_set_of_the_repository_is_the_one_of_its_calibration() -> None:
+    """Each version of ``aprobados.json`` loads, and its record is the one that names it."""
+    listing = Path("config/riesgo/aprobados.json")
+    for entry in json.loads(listing.read_text(encoding="utf-8"))["aprobados"]:
+        version = entry["version"]
+        load_approved(Path(f"config/riesgo/parametros_{version}.json"), listing)
+        record = Path(f"docs/informes/calibracion/registro_{version}.json").read_bytes()
+        assert hashlib.sha256(record).hexdigest() == entry["huella_registro"]
+        assert json.loads(record)["conjunto"]["huella"] == entry["huella"]
+
+
+def test_every_set_of_the_repository_is_the_one_of_its_record() -> None:
+    """Approved or not: the canonical bytes, and the fingerprint that its record names."""
+    for path in sorted(Path("config/riesgo").glob("parametros_*.json")):
+        params = RiskParameters.model_validate_json(path.read_bytes())
+        assert path.name == f"parametros_{params.version}.json"
+        assert canonicalize(params.model_dump()) == path.read_bytes()
+        record = json.loads(
+            Path(f"docs/informes/calibracion/registro_{params.version}.json").read_bytes()
+        )
+        assert record["conjunto"]["huella"] == params.fingerprint()
 
 
 def _git(repository: Path, *arguments: str) -> str:

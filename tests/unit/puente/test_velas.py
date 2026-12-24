@@ -341,6 +341,7 @@ def test_a_change_of_multiplier_empties_the_memory() -> None:
     assert not velas.observar([same]), "P9 | the same multiplier changes nothing"
     assert velas.sin_estado(at(0), at(10)) == (), "P9 | and nothing is read again"
     assert velas.observar([Observation(at(8), D("0.01"))]), "P9 | another one empties it"
+    assert not velas.leida, "P9 | nothing can be taken from it until it is read"
     assert velas.faltantes(at(10)) == ((ventana(senal()), at(10)),), "P9 | all is asked for"
     velas.leer([fila(m, "100") for m in range(10)], [estado(m) for m in range(10)], at(11, 15))
     points = velas.marcos(TREND, ventana(senal()))[ONE_MINUTE].points

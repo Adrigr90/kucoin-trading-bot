@@ -275,6 +275,11 @@ class Velas:
     # --- what it has ---------------------------------------------------------------------
 
     @property
+    def leida(self) -> bool:
+        """Whether anything was read since it was last empty."""
+        return self._corte is not None
+
+    @property
     def corte(self) -> datetime:
         if self._corte is None:
             raise VelasError(f"{self.market} {self.symbol}: nothing was read yet")
@@ -296,6 +301,10 @@ class Velas:
         if 0 not in known:
             return ()
         return tuple(desde + i * MINUTE for i, k in enumerate(known) if not k)
+
+    def con_minutos(self, desde: datetime) -> bool:
+        """Whether the candles of the minutes of its day and the later ones are still held."""
+        return all(self._dias[day].minutos is not None for day in self.dias(floor_to(desde, DIA)))
 
     def con_filas(self, desde: datetime) -> bool:
         """Whether any resolved minute from ``desde`` on has a row."""
@@ -325,7 +334,8 @@ class Velas:
 
     def observar(self, observaciones: Iterable[Observation]) -> bool:
         """The observations of the instrument visible now, old or new. True if they change
-        the multiplier: the memory is empty again, and all of it must be read."""
+        the multiplier of what was read: the memory is empty again, as before its first reading,
+        and all of it must be read."""
         if self.market == "SPOT":
             return False  # always 1 (§3.8), whatever the observations
         for o in observaciones:
@@ -339,6 +349,8 @@ class Velas:
         self._dias.clear()
         self._series = {t: _Serie(self, t) for t in self.temporalidades}
         self._vistas, self._dados, self._previos = {}, {}, {}
+        if had:
+            self._corte = None
         return had
 
     def leer(

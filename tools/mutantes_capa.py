@@ -2397,7 +2397,7 @@ PUENTE = (
         PUENTE_PY,
         "AND t.signal_id = b.signal_id AND t.terminal\n",
         "AND t.signal_id = b.signal_id AND false\n",
-        "given_back and rechaza",
+        "waits_and_asks",
     ),
     M(
         "H08",

@@ -175,6 +175,18 @@ jobs:
               uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo ciclo
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo capa
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo averias
+          - nombre: capa, el puente 1/2
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo puente --parte 1/2
+          - nombre: capa, el puente 2/2
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo puente --parte 2/2
+          - nombre: capa, el precio de referencia
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo referencia
     env:
       KBOT_CI: "1"
     steps:

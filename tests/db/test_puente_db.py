@@ -393,11 +393,14 @@ class Puente:
         self._libera(clave, at)
 
     def cancela(self, clave: str, at: datetime, rng: Any = None) -> None:
-        """Its reservation ends without an execution."""
+        """It is consumed, and its reservation ends without an execution."""
         reservation, rows = self._reserva(clave, at - S, f"pos-{uuid.uuid4().hex}")
         how = "cancelada" if rng is None else rng.choice(("liberada", "caducada", "cancelada"))
         self.fabrica(
             *rows,
+            ("trading.consumptions",
+             {"intent_id": clave, "paper_account_id": self.cuenta, "consumable": True,
+              "outcome": "consumida", "consumed_at": at - S, "latency_us": 0}),
             ("trading.reservation_ends",
              {"paper_account_id": self.cuenta, "reservation_id": reservation, "outcome": how,
               "cause": "prueba", "ended_at": at, "event_id": str(uuid.uuid4())}),
@@ -441,12 +444,15 @@ class Puente:
         if not futures:
             asset = par[1].partition("-")[0]
             key = f"spot_qty:{asset}:{position}"
-            if held is None:
-                rows.append(
+            if held is None:  # and what it cost, that is no quantity
+                cost = f"spot_cost:{asset}:{position}"
+                rows += [
                     ("ledger.accounts",
-                     {"paper_account_id": self.cuenta, "kind": "spot_qty", "asset": asset,
-                      "position_id": position, "unit": asset, "key": key})
-                )  # fmt: skip
+                     {"paper_account_id": self.cuenta, "kind": kind, "asset": asset,
+                      "position_id": position, "unit": unit, "key": k})
+                    for kind, unit, k in (("spot_qty", asset, key), ("spot_cost", "USDT", cost))
+                ]  # fmt: skip
+                rows.append(("ledger.postings", {"_key": cost, "unit": "USDT", "amount": D(700)}))
             amount = quantity - (D(0) if held is None else held.cantidad)
             rows.append(("ledger.postings", {"_key": key, "unit": asset, "amount": amount}))
         return rows
@@ -839,9 +845,10 @@ class Escena(Puente):
     def paso(self, minutes: float, seconds: float = 0, prepara: bool = True) -> Evaluacion:
         """An evaluation that counts."""
         e = self.t(minutes, seconds)
-        if prepara:
-            self.prepara(e)
-        done = self.evalua(e)
+        with rule(str(e)):
+            if prepara:
+                self.prepara(e)
+            done = self.evalua(e)
         check("R12", isinstance(done, Evaluacion), f"{e}: {done}")
         assert isinstance(done, Evaluacion)
         return done
@@ -967,6 +974,10 @@ def test_a_signal_waits_and_asks_for_its_entry(
          ((), (), {}))  # fmt: skip
     p.rechaza(p.pedida(s), p.t(8, 40))
     same("once it is refused", sin_decidir(servicio_riesgo, p.cuenta), ())
+    # another process does not have it waiting again
+    p.reinicia()
+    done = p.paso(8, 45)
+    same("after a restart", (done.resultados, p.registrada(done.e).senales), ((), {}))
     repite(p)
 
 
@@ -1073,14 +1084,16 @@ def test_what_other_account_read_is_read_too(
     s = p.senal()
     p.pasan([5])
     for one in (other, p):
-        one.prepara(p.t(6, 30))
-        one.evalua(p.t(6, 30))
+        with rule("the evaluation of each one"):
+            one.prepara(p.t(6, 30))
+            one.evalua(p.t(6, 30))
         same("the signals read", one.registrada(p.t(6, 30)).senales, {s.signal_id: "pendiente"})
     second = p.senal(commit="b" * 40, recorded=40)
     other.prepara(p.t(6, 45))
     other.evalua(p.t(6, 45))
     for one, waiting in ((p, {s.signal_id}), (other, {s.signal_id, second.signal_id})):
-        found = one.recupera().estado
+        with rule("what waits"):
+            found = one.recupera().estado
         assert found is not None
         same("what waits", set(found.pendientes), waiting)
 
@@ -1147,7 +1160,8 @@ def test_a_lost_evaluation_says_why_and_writes_nothing(
 
     def lost(e: datetime, reason: str, written: bool = False) -> None:
         before = p.memoria
-        done = p.evalua(e)
+        with rule(f"{e}, lost by {reason}"):
+            done = p.evalua(e)
         check("R12", isinstance(done, Perdida), f"{e}: {done}, and not lost by {reason}")
         assert isinstance(done, Perdida)
         same("why", (done.e, done.motivo), (e, reason))
@@ -1206,10 +1220,8 @@ def test_what_came_after_it_was_prepared_is_read_with_the_account(
     p.pasan(range(7, 10), "102", "102", "102")
     s = p.senal(other, recorded=(p.t(10, 5) - p.t(5, 20)) / S)
     p.prepara(p.t(10), [other])
-    try:
+    with rule("what came after it was prepared"):
         done = p.evalua(p.t(10, 30))
-    except PuenteError as e:
-        raise AssertionError(f"R12 | what came after it was prepared: {e}") from e
     assert isinstance(done, Evaluacion)
     same("the close of the life", [x.clase for x in done.pedidos], ["cierre"])
     same("the signal", p.registrada(done.e).senales, {s.signal_id: "pendiente"})
@@ -1491,7 +1503,7 @@ def test_a_new_multiplier_makes_its_candles_be_read_again(
     p.observa(p.par, Observation(p.t(6, 10), D("0.001")), p.t(6, 20))
     p.paso(6, 45, prepara=False)
     p.observa(p.par, Observation(p.t(6, 40), D("0.01")), p.t(6, 50))
-    p.observa(p.par, Observation(p.t(6, 41), D("0.01")), p.t(7, 20))  # known after the cut
+    p.observa(p.par, Observation(p.t(6, 41), D("0.1")), p.t(7, 40))  # never known here
     lost = p.evalua(p.t(7, 15))
     check("R12", isinstance(lost, Perdida) and lost.motivo == "sin_cargar", f"{lost}")
     p.pasan([6], "101")

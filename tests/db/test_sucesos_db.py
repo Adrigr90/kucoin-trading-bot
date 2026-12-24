@@ -23,6 +23,7 @@ from tests.db.conftest import Partitions
 from tests.db.test_alimento import after, second
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
+    COMPONENT,
     CROSSING,
     FUNDING,
     SECOND,
@@ -188,15 +189,25 @@ def test_a_liquidation_does_not_ask_for_a_funding_that_changes_nothing(desk: Des
     booked(desk, built, "a liquidation that T_1 follows")
 
 
-def test_a_funding_due_before_its_component_is_known_is_asked(desk: Desk) -> None:
+def test_a_funding_due_by_the_last_release_is_asked_and_not_a_later_one(desk: Desk) -> None:
     late = Late(desk)
     steps = late.crossing(1), late.due.paid(late.position, 2), late.cancel
     data = late.component(*steps)[0]
     with rehearsed(desk, data, "a component with every T_k"):
         pass
-    # another one, after the last of its data came and before the component is known
-    desk.announce(late.symbol, late.acts + C / 2, late.at)
-    bad(desk, data, "a component without the last T_k", "funding_pendiente")
+    # by the release, and not by the instant of what is released
+    short = late.component(late.crossing(1), late.due.paid(late.position, 2))[0]
+    with desk.conn.transaction(force_rollback=True):
+        desk.announce(late.symbol, late.due.released, late.at)
+        bad(desk, short, "a component without the T_k due at its last release", "funding_pendiente")
+    # one due after the last of its data came and before the component is known was not known when
+    # it was resolved (§7.2.12, point 10): what follows has it
+    with desk.conn.transaction(force_rollback=True):
+        desk.announce(late.symbol, late.acts + TINY, late.at)
+        with rehearsed(desk, data, "a component without a T_k due after its last release"):
+            pass
+    desk.announce(late.symbol, late.acts, late.at)
+    bad(desk, data, "a component without the T_k due at its last release", "funding_pendiente")
 
 
 # each one is what the base has recorded ----------------------------------------------------
@@ -231,6 +242,17 @@ def acting(desk: Desk, order: str, at: datetime) -> None:
         desk.conn.execute(
             "UPDATE trading.sim_orders SET decided_at = %(at)s - latency_us * interval"
             " '1 microsecond', acts_at = %(at)s WHERE order_id = %(order)s",
+            {"at": at, "order": order},
+        )
+
+
+def deciding(desk: Desk, order: str, at: datetime) -> None:
+    """Takes the decision of an order to an instant, and leaves when it acts."""
+    with desk.conn.transaction():
+        desk.conn.execute("SET LOCAL session_replication_role = replica")
+        desk.conn.execute(
+            "UPDATE trading.sim_orders SET decided_at = %(at)s, latency_us = round(extract("
+            "epoch FROM acts_at - %(at)s) * 1000000) WHERE order_id = %(order)s",
             {"at": at, "order": order},
         )
 
@@ -424,6 +446,7 @@ def test_a_target_sells_nothing_once_cancelled(desk: Desk) -> None:
     other = desk.closing(desk.position(), "1")
     all_, rest = late.due.paid(late.position, 3), late.due.paid(late.position, 2)
     nothing, lot, cancel = late.crossing(0), late.crossing(1), late.cancel
+    deciding(desk, late.order, late.at)  # before any of them is known: every order is a branch
 
     def says(what: str, right: tuple[Step, ...], wrong: tuple[Step, ...]) -> None:
         with rehearsed(desk, late.component(*right)[0], f"{what}, right"):
@@ -444,6 +467,74 @@ def test_a_target_sells_nothing_once_cancelled(desk: Desk) -> None:
     says("a crossing before the exit", (lot, rest), (nothing, all_))
     acting(desk, late.order, before)
     says("a crossing after the exit", (nothing, all_), (lot, rest))
+
+
+def test_what_a_decision_had_seen_goes_before_what_it_does(desk: Desk) -> None:
+    """§7.2.12, point 10: a trade, a mark or a T_k released by the decision of the exit goes before
+    the cancellation that it sends, and before its attempts."""
+    late = Late(desk)
+    all_, rest = late.due.paid(late.position, 3), late.due.paid(late.position, 2)
+    cancel, order = late.cancel, late.order
+    mark: Step = (f"mark:{stamp(late.at - SECOND)}", "sin_efecto", (late.at - SECOND, late.known))
+    for what, steps, released in (
+        ("a trade", (all_, cancel, late.crossing(0)), late.known),
+        ("a T_k", (late.crossing(1), cancel, rest), late.due.released),
+        ("a mark", (late.crossing(1), rest, cancel, mark), late.known),
+    ):
+        data = late.component(*steps)[0]
+        deciding(desk, order, released)
+        bad(desk, data, f"{what} seen by the decision, behind the cancellation", "rama")
+        deciding(desk, order, released - TINY)
+        with rehearsed(desk, data, f"{what} released after the decision"):
+            pass
+    # the attempts of the exit too, by the latency of its order
+    acting(desk, order, late.due.released + SECOND)
+    t = late.due.released + SECOND
+    idle: Step = (f"{order}:1", "sin_efecto", (t, t))
+    sold = late.crossing(3)
+    whole = desk.component(late.position, t, sold, idle, late.due.nothing(), delta_us=29_000_000)[0]
+    deciding(desk, order, late.due.released)
+    with rehearsed(desk, whole, "a T_k without effect, whose release says nothing"):
+        pass
+    turned = desk.component(
+        late.position, t, late.due.paid(late.position, 3), idle, sold, delta_us=29_000_000
+    )[0]
+    bad(desk, turned, "a trade seen by the attempt that goes before it", "rama")
+
+
+def test_the_attempts_without_effect_count_and_go_after_the_cancellation(desk: Desk) -> None:
+    """§7.2.12, point 10: in the branch where a liquidation goes before both attempts of an exit,
+    neither sells, and the second one is still the second."""
+    trace = Trace(desk)
+    data, desk.libro.book = trace.zero.alone(trace.position, 3)
+    accepted("R7", "T_0 by itself", lambda: desk.send(FUNDING, data))
+    order, one = desk.closing(trace.position, "3"), trace.one
+    first = trace.liquidation(one.at - SECOND)
+    acting(desk, order, one.at)
+    cancel = desk.cancelled(trace.position, order)
+
+    def attempt(number: int, seconds: float) -> Step:
+        at = one.at + seconds * SECOND
+        return f"{order}:{number}", "sin_efecto", (at, at)
+
+    def build(*steps: Step) -> dict[str, Any]:
+        return desk.component(trace.position, trace.latest, first, *steps, one.nothing(), **CLOSE)[
+            0
+        ]
+
+    for what, steps in (
+        ("the second one first", (attempt(2, 0.5), attempt(1, 1))),
+        ("only the second one", (attempt(2, 1),)),
+        ("the third one after the first", (attempt(1, 0.5), attempt(3, 1))),
+    ):
+        bad(desk, build(*steps), f"attempts without effect: {what}", "suceso")
+    late = attempt(1, 0.5), cancel, attempt(2, 1)
+    bad(desk, build(*late), "the cancellation after an attempt later than it", "rama")
+    data = build(cancel, attempt(1, 0.5), attempt(2, 1))
+    accepted("R7", "both attempts, with nothing open", lambda: desk.send(COMPONENT, data))
+    names = [name for name, *_ in known(desk, trace.position)]
+    want = [first[0], cancel[0], f"{order}:1", f"{order}:2", one.name]
+    check("R7", names == want, f"the base has {names}, and not {want}")
 
 
 @pytest.mark.parametrize(("funds", "dust"), [("400", True), ("305", False)])

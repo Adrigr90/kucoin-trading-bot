@@ -2804,6 +2804,47 @@ BEGIN
 END
 $$;
 
+-- Whether the order of a component breaks the causal one of a decision (§7.2.12): what an exit had
+-- seen when it decided goes before what that decision does, an attempt or the cancellation of the
+-- target; and the cancellation, before the later attempts. The decision is the instant of what it
+-- does less the latency of its order. A T_k without effect may still lack its mark and its rate,
+-- and its release says nothing. Nobody executes it.
+CREATE FUNCTION trading.breaks_cause(p_component uuid) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_broken bool;
+BEGIN
+    SELECT EXISTS (
+        SELECT 1
+        FROM trading.component_events a
+        JOIN trading.component_events b ON b.component_id = a.component_id AND b.place > a.place
+        WHERE a.component_id = p_component
+          AND a.name !~ '^(funding|mark|objetivo|cancelacion):'
+          AND b.name LIKE 'cancelacion:%' AND b.economic_at < a.economic_at
+    ) OR EXISTS (
+        SELECT 1
+        FROM trading.component_events a
+        JOIN trading.sim_orders o ON o.paper_account_id = a.paper_account_id
+            AND o.position_id = a.position_id AND o.class IN ('stop', 'salida', 'polvo')
+            AND CASE split_part(a.name, ':', 1)
+                WHEN 'cancelacion' THEN o.acts_at = a.economic_at
+                WHEN 'stop' THEN o.class = 'stop'
+                ELSE o.order_id::text = split_part(a.name, ':', 1)
+            END
+        JOIN trading.component_events b ON b.component_id = a.component_id AND b.place > a.place
+        WHERE a.component_id = p_component
+          AND (b.name ~ '^(mark|objetivo):' OR b.outcome = 'funding')
+          AND b.released_at <= a.economic_at - o.latency_us * interval '1 microsecond'
+    ) INTO v_broken;
+    RETURN v_broken;
+END
+$$;
+
 -- Whether an event goes after what is booked of its position (§7.5.7): nothing booked has a
 -- later economic instant, except what its own component settles before it, in the order of its
 -- branch. Nobody executes it.
@@ -4167,9 +4208,14 @@ BEGIN
             LIMIT 1;
         END IF;
     ELSE
-        -- the attempts of an order go one by one, each with its lot
+        -- the attempts of an order go one by one: those booked, each with its lot, and those
+        -- before it in this branch, which found nothing open and left none
         SELECT v_class || ':' || (1 + (
             SELECT count(*) FROM trading.lots l WHERE l.order_id = o.order_id
+        ) + (
+            SELECT count(*) FROM trading.component_events e
+            WHERE e.component_id = p_component AND e.place < p_place
+              AND split_part(e.name, ':', 1) = v_class AND e.outcome = 'sin_efecto'
         )) INTO v_name
         FROM trading.sim_orders o
         WHERE o.paper_account_id = v_event.paper_account_id
@@ -4271,7 +4317,7 @@ DECLARE
     v_instants timestamptz[];
     v_chains text[];
     v_any bool;
-    v_known timestamptz;
+    v_released timestamptz;
     v_symbol text;
     v_through timestamptz;
     v_left timestamptz[];
@@ -4339,22 +4385,26 @@ BEGIN
             ELSE e.order_id::text
         END ORDER BY e.place),
         bool_or(e.outcome IN ('lote', 'funding')),
-        max(e.released_at) + (p_request ->> 'confirmation_us')::int8 * interval '1 microsecond'
-    INTO v_instants, v_chains, v_any, v_known
+        max(e.released_at)
+    INTO v_instants, v_chains, v_any, v_released
     FROM trading.component_events e
     WHERE e.component_id = v_id;
     IF trading.is_branch(v_instants, v_chains, v_delta) IS NOT TRUE THEN
         RAISE EXCEPTION 'rama: % in this order, with a delta of % us, is not one of a component',
             v_instants, v_delta;
     END IF;
+    IF trading.breaks_cause(v_id) THEN
+        RAISE EXCEPTION 'rama: % in this order puts after a decision what it had seen', v_name;
+    END IF;
     IF v_any IS NOT TRUE THEN
         RAISE EXCEPTION 'componente: % books nothing', v_name;
     END IF;
-    -- a T_k due when the component is known is one of its events, unless it is known to come after
-    -- every execution of it: its funding is of other contracts before and after each. Every lot is
-    -- one, the liquidation too (F5E5A-16), and so are an attempt and a crossing with nothing left
-    -- to sell; a mark that liquidates nothing and a cancellation are not. Only a T_k whose rate is
-    -- 0 changes nothing
+    -- a T_k due when its last event is released is one of its events, unless it is known to come
+    -- after every execution of it: its funding is of other contracts before and after each. One due
+    -- later was not known, and what follows resolves it (§7.2.12). Every lot is an execution, the
+    -- liquidation too (F5E5A-16), and so are an attempt and a crossing with nothing left to sell; a
+    -- mark that liquidates nothing and a cancellation are not. Only a T_k whose rate is 0 changes
+    -- nothing
     SELECT p.symbol INTO v_symbol
     FROM trading.paper_positions p
     WHERE p.paper_account_id = p_paper_account AND p.position_id = v_position
@@ -4366,7 +4416,7 @@ BEGIN
         ORDER BY s.seq DESC
         LIMIT 1;
         SELECT array_agg(d.due) INTO v_left
-        FROM unnest(trading.funding_instants(v_symbol, v_through, v_known)) AS d (due)
+        FROM unnest(trading.funding_instants(v_symbol, v_through, v_released)) AS d (due)
         WHERE EXISTS (
             SELECT 1 FROM trading.component_events e
             WHERE e.component_id = v_id
@@ -4888,6 +4938,7 @@ REVOKE ALL ON FUNCTION trading.consume(int8, text, int8) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.position_balance(int8, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.compete(timestamptz, timestamptz, int8) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.is_branch(timestamptz[], text[], int8) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.breaks_cause(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.in_order(int8, text, timestamptz, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.funding_instants(text, timestamptz, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.book_in_force(text, text, int8, timestamptz, int8, timestamptz, int8)
@@ -5106,6 +5157,9 @@ ALTER FUNCTION trading.compete(timestamptz, timestamptz, int8) OWNER TO kbot_fn_
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.is_branch(timestamptz[], text[], int8) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.breaks_cause(uuid) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.in_order(int8, text, timestamptz, uuid) OWNER TO kbot_fn_owner;

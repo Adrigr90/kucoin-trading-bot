@@ -82,7 +82,7 @@ $g(\tau)$ es el mayor de las dos fuentes de cada instrumento, y después el mayo
 
 - **ZECUSDTM fija los seis puntos.** Sin él, los fijaría XRP-USDT. La regla no elige: un instrumento con todas sus coberturas entra (§6.11.4), y no se puede sacar por lo que da.
 - **Lo que cuesta:** un $g_{cont}$ de 0,045 en vez de 0,0276, y un $g_{val}$ de 0,0113 en vez de 0,0068, para cualquier posición de la cuenta. El riesgo se mide más alto y las entradas salen más pequeñas. Es el lado prudente.
-- **Lo que no recoge el cuantil:** el percentil 99 de las ventanas de 4 h del grabador deja fuera su peor 1 %, unas 430 de 43.070. Las ventanas se solapan, así que un episodio breve cae en unas 240. **Uno solo, aunque sea el peor del mes, no llega al cuantil.** La sección 6 lo enseña: XRPUSDTM da 0,2105 con las ventanas que no usan ninguna regla y 0,0937 con todas. El límite de $g(\tau)$ es ese, y por eso no es una cota del movimiento posible.
+- **Lo que no recoge el cuantil:** el percentil 99 no es una cota del movimiento posible. De las 43.070 ventanas de 4 h del grabador, unas 430 quedan por encima. Un pico breve cae en unas 240, porque las ventanas se solapan, y puede quedar entero por encima del cuantil, que no garantiza recoger su amplitud máxima. Cuántas ventanas toca no dice, por sí solo, si ese pico fija el cuantil o lo mueve. Y el cuantil depende de su población: en la sección 6, XRPUSDTM da 0,2105 con las ventanas que no usan ninguna regla y 0,0937 con todas.
 
 ## 5. Quién entra y quién no
 

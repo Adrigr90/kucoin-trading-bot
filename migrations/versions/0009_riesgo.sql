@@ -638,7 +638,7 @@ CREATE TABLE trading.bridge_evaluations (
 -- The steps of a signal: pendiente, and one terminal result.
 CREATE TABLE trading.bridge_signal_states (
     paper_account_id int8 NOT NULL,
-    signal_id text NOT NULL CHECK (signal_id <> ''),
+    signal_id uuid NOT NULL REFERENCES trading.signals (signal_id),
     state text NOT NULL CHECK (state ~ '^[a-z_]+$'),
     terminal bool NOT NULL,
     evaluated_at timestamptz NOT NULL,
@@ -4299,7 +4299,8 @@ $$;
 -- An evaluation of the bridge, whole (§7.5.8): its record, the steps of the signals, the
 -- cursors, what it read and its effects in their canonical order, each with the registration of
 -- its intent, with the same bytes. A target is born only with the lot of its entry (§7.5.7):
--- here, only the one already recorded is admitted.
+-- here, only the one already recorded is admitted. While a signal is pending, its instrument is
+-- fed (§7.3.3): its alta comes with its pendiente and its baja with its end.
 CREATE FUNCTION trading.record_bridge(p_paper_account int8, p_request jsonb) RETURNS jsonb
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -4313,6 +4314,12 @@ DECLARE
     v_sha256 text;
     v_existing text;
     v_last timestamptz;
+    v_step jsonb;
+    v_signal uuid;
+    v_pending bool;
+    v_market text;
+    v_symbol text;
+    v_interest int8;
     v_effect jsonb;
     v_kind text;
     v_key text;
@@ -4351,12 +4358,38 @@ BEGIN
     VALUES (
         p_paper_account, v_evaluated, p_request ->> 'body', p_request ->> 'body_sha256', v_sha256
     );
-    INSERT INTO trading.bridge_signal_states (
-        paper_account_id, signal_id, state, terminal, evaluated_at
-    )
-    SELECT p_paper_account, t.value ->> 'signal_id', t.value ->> 'state',
-        t.value ->> 'state' <> 'pendiente', v_evaluated
-    FROM jsonb_array_elements(p_request -> 'signals') AS t (value);
+    FOR v_step IN
+        SELECT t.value
+        FROM jsonb_array_elements(p_request -> 'signals') WITH ORDINALITY AS t (value, n)
+        ORDER BY t.n
+    LOOP
+        v_signal := (v_step ->> 'signal_id')::uuid;
+        v_pending := v_step ->> 'state' = 'pendiente';
+        IF v_pending AND EXISTS (
+            SELECT 1 FROM trading.bridge_signal_states b
+            WHERE b.paper_account_id = p_paper_account AND b.signal_id = v_signal AND b.terminal
+        ) THEN
+            RAISE EXCEPTION 'senal: % has already ended', v_signal;
+        END IF;
+        INSERT INTO trading.bridge_signal_states (
+            paper_account_id, signal_id, state, terminal, evaluated_at
+        )
+        VALUES (p_paper_account, v_signal, v_step ->> 'state', NOT v_pending, v_evaluated);
+        -- one that is read and ends in the same evaluation was never pending
+        IF EXISTS (
+            SELECT 1 FROM trading.bridge_signal_states b
+            WHERE b.paper_account_id = p_paper_account AND b.signal_id = v_signal
+              AND NOT b.terminal
+        ) THEN
+            SELECT s.market, s.symbol INTO v_market, v_symbol
+            FROM trading.signals s
+            WHERE s.signal_id = v_signal;
+            v_interest := market.feed_interest_set(
+                v_market, v_symbol, 'senal', 'senal:' || p_paper_account || ':' || v_signal,
+                v_pending
+            );
+        END IF;
+    END LOOP;
     INSERT INTO trading.bridge_cursors (
         paper_account_id, position_id, kind, open_time, evaluated_at
     )
@@ -4754,9 +4787,10 @@ GRANT SELECT, INSERT ON TABLE
     trading.bridge_effects, trading.fee_observations, trading.fee_observation_pairs
     TO kbot_fn_owner;
 -- the metadata, the batches and the cuts of the feed and the rates that a consumption or a lot
--- reads
+-- reads, and the instrument of a signal
 GRANT SELECT ON TABLE
-    market.instruments, market.feed_batches, market.feed_disconnections, market.funding_rates
+    market.instruments, market.feed_batches, market.feed_disconnections, market.funding_rates,
+    trading.signals
     TO kbot_fn_owner;
 GRANT UPDATE (event_id) ON TABLE ops.events TO kbot_fn_owner;
 
@@ -4810,7 +4844,7 @@ GRANT SELECT ON TABLE
     ops.events, ops.event_claims, ops.event_results, ops.event_resolutions, ops.halt_flags,
     ops.admin_requests, trading.risk_evaluations, trading.risk_states, trading.risk_effects,
     trading.owner_actions, trading.owner_action_results, trading.parameter_sets,
-    trading.parameter_captures
+    trading.parameter_captures, trading.signals, market.minute_status
     TO kbot_risk;
 
 -- The statements that run as the administrator that applies the migrations (as in 0006). The

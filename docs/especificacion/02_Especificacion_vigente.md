@@ -5519,7 +5519,7 @@ Con el código de la parte 3, la vida de 1 h con un minuto dudoso tardaba 1,61 s
 
 **Mutantes:** los grupos `reducida` y `lectura` de `tools/mutantes_capa.py`, 17 y 12, y cinco de `tools/mutantes_sim.py` (F5E5B-m1 a m5; el primero es de la parte 3). Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 34, cada uno con su regla. Para tres hicieron falta pruebas nuevas: la vela de un hueco que acaba después del dato, una mirada del stop junto a un hueco y la pieza que falta sin que cambie el resultado. Un recorte de la lectura que no podía cambiar nada se quitó.
 
-### 7.7 F5-E6: los procesos [diseño del 25 dic 2026, rama `fase-5-e6`. Primera revisión en `8a2cd92`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5E6-01 a F5E6-08, corregidos y pendientes de la segunda]
+### 7.7 F5-E6: los procesos [diseño del 25 dic 2026, rama `fase-5-e6`. Primera revisión en `8a2cd92`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5E6-01 a F5E6-08. Segunda en `2ff6cbc`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5E6-01, 02, 05, 07 y 08 cerrados, y F5E6-03, 04, 06, 09 y 10 corregidos y pendientes de la tercera]
 
 #### 7.7.1 Qué es y cómo se entrega
 
@@ -5541,13 +5541,32 @@ Cada parte lleva su revisión de código. La instalación es F5-E7. La migració
 4. **Un latido anterior a una caída de la base sigue pareciendo reciente** si la caída dura menos de 60 s (§7.7.3).
 5. **Una infracción que solo vio el watchdog se perdería** al volver `svc-risk`, si para entonces el precio se ha recuperado (§7.7.7).
 
-**Y una enmienda de la F4 (F5E6-03).** Con `stops_sin_supervisar` (la marca tiene $\tau_{ejec}$ o más), una evaluación **no mueve el pico ni $E_0$ y no empieza `limite_diario` ni `halt_dd`**. Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan y se guardan. La parada general no cambia: el déficit y los invariantes son hechos asentados, no una valoración.
-- **Por qué.** Mientras el bróker recupera una vida detrás de otra, la cuenta mezcla vidas al día y vidas atrasadas. Con dos cierres pendientes de −300 y +300 y $E_0$ = 10.000, asentar primero la pérdida enseñaría 9.700 y activaría `limite_diario`, que se queda; en el otro orden, subiría el pico. Ninguno de los dos ha pasado.
-- **Las acciones del propietario que usan la valoración** (reiniciar el pico y reanudar) se rechazan con ese motivo hasta que la marca esté al día.
-- **No abre ninguna puerta:** con ese bloqueo no hay entradas, y lo que haría una parada es bloquearlas. La primera evaluación con la marca al día decide con la cuenta entera.
-- **Lo que no hace:** no reconstruye lo que la cuenta habría tocado mientras nadie la evaluaba. Los límites se miran en las evaluaciones, como siempre.
-- Si la marca está atrasada durante todo el primer minuto del día ($\tau_{max}$), $E_0$ queda pendiente, como ya pasa sin una valoración determinable: ese día no hay entradas.
-- Es la regla **G18**, con su oráculo y sus mutantes en el modelo de la F4. El texto de §6.10 cambia con su código.
+**Y una enmienda de la F4 (F5E6-03).** Una evaluación **no mueve el pico ni $E_0$ y no empieza `limite_diario` ni `halt_dd`** en cualquiera de estos dos casos:
+- **`cuenta_a_medias`:** unas vidas están puestas al día y otras no. Lo dice la base (abajo);
+- **`stops_sin_supervisar`:** la marca tiene $\tau_{ejec}$ o más.
+
+Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan y se guardan. La parada general no cambia: el déficit y los invariantes son hechos asentados, no una valoración.
+- **Por qué.** Mientras el bróker pone al día una vida detrás de otra, la cuenta mezcla dos momentos. Con dos cierres pendientes de −300 y +300 y $E_0$ = 10.000, asentar primero la pérdida enseñaría 9.700 y activaría `limite_diario`, que se queda; en el otro orden, subiría el pico. Ninguno de los dos ha pasado.
+- **La edad de la marca no basta.** En una caída corta, la marca de antes todavía tiene menos de 12 s cuando se asienta el primero de los dos cierres. Por eso hace falta la primera condición, que no mira ningún reloj.
+
+**`cuenta_a_medias` la lleva la base, no el bróker.** Está en `trading.account_rounds`, de solo inserción, con una fila cada vez que cambia:
+
+| | Cuándo | Quién |
+|---|---|---|
+| **empieza** | al abrir una sesión `svc-broker`, antes de que pueda dar un paso | `ops.begin_session` |
+| **empieza** | con cualquier asiento de una vida, **en su misma transacción:** nadie puede ver el asiento sin la condición | `settle_lot`, `settle_component` |
+| **termina** | al declarar la marca de una **ronda completa** | `trading.supervise` (§7.7.5) |
+
+- **Una ronda es completa** si la última evidencia de cada vida abierta, o con una orden consumida sin asentar, llega al lote de la ronda sin haber agotado el límite en lo asentado. Lo comprueba la base. Una vida que nació después de ese lote no tiene nada anterior que asentar. Con una vida que falla, la cuenta sigue a medias.
+- **Si el bróker muere entre dos asientos,** la condición ya está puesta y sigue hasta la primera ronda completa del siguiente, reinicie o no `svc-risk`.
+- **No abre ninguna puerta:** las dos condiciones bloquean las entradas en la F4. Con la cuenta a medias, `decidir_intencion` ni siquiera decide una entrada: espera, como espera la cobertura, y su plazo sigue corriendo.
+- **No deja los límites sin mirar.** En marcha normal solo está puesta desde un asiento hasta el final de esa ronda, y entre dos rondas hay medio segundo o más (§7.7.5). `svc-risk` y el watchdog repiten su evaluación cada 250 ms hasta tener la cuenta completa, con un tope de 3 s [R]; pasado el tope evalúan igual, con lo que esta regla permite: déficit e invariantes.
+- **Las acciones del propietario que usan la valoración** (reiniciar el pico y reanudar) siguen pendientes mientras la cuenta está a medias, y se rechazan con su motivo si la marca es vieja.
+- **Lo que no hace:**
+  - no reconstruye lo que la cuenta habría tocado mientras nadie la evaluaba. Los límites se miran en las evaluaciones, como siempre;
+  - entre un cruce y su asiento, la posición se valora a mercado. Ese retraso, de menos de $\tau_{ejec}$, es el que la F4 ya admite, con una sola vida o con varias.
+- Si alguna de las dos dura todo el primer minuto del día ($\tau_{max}$), $E_0$ queda pendiente, como ya pasa sin una valoración determinable: ese día no hay entradas.
+- Es la regla **G18**, con su oráculo y sus mutantes en el modelo de la F4. La foto lleva un campo nuevo, `cuenta_a_medias`. El texto de §6.10 cambia con su código.
 
 #### 7.7.2 Lo común
 
@@ -5583,12 +5602,13 @@ Si solo el watchdog pierde la base, `svc-risk` puede seguir aprobando hasta 60 s
 | desde $E_n$ − 8 s | la preparación del puente y la auditoría de lo guardado, como mucho 100 y hasta $E_n$ − 2 s, las dos sin la cuenta | `preparar`, `auditar` |
 | $E_n$ | la evaluación del puente | `evaluar_puente` |
 | cada 250 ms, el resto del tiempo | mirar si hay solicitudes sin decidir y decidirlas | `decidir_intencion` |
-| una vez por vuelta | si nada evaluó la cuenta desde $E_n$, una evaluación; las reservas caducadas; el latido | `evaluar_cuenta`, `expire_reservation`, `ops.beat` |
+| una vez por vuelta | si no hay una evaluación con la cuenta completa desde $E_n$, una (§7.7.1); las reservas caducadas; el latido | `evaluar_cuenta`, `expire_reservation`, `ops.beat` |
 
 **La atención de las solicitudes:**
 - **Una entrada recién registrada tiene que esperar.** Su propio interés pide cobertura, y el grabador responde en uno de sus lotes, normalmente en el segundo siguiente. Hasta entonces `decidir_intencion` devuelve `sin_respuesta`.
 - **Cada intento es una transacción que suelta la cuenta.** Mirar si hay algo es una lectura sin la cuenta. Primero las salidas; dentro de cada clase, la de plazo más próximo. Una que espera respuesta se reintenta a los 250 ms, y las demás pasan por delante.
-- **Siempre acaba.** El primer intento después de su plazo la rechaza, con `sin_cobertura` si nunca tuvo respuesta y `admision_vencida` si la tuvo tarde (§7.5.6). Un intento que se repite porque se perdió la respuesta devuelve la decisión que ya hay.
+- **Nunca se decide a favor después de su plazo, y acaba en cuanto `svc-risk` puede trabajar.** El primer intento después del plazo la rechaza, con `sin_cobertura` si nunca tuvo respuesta y `admision_vencida` si la tuvo tarde (§7.5.6). Un intento que se repite porque se perdió la respuesta devuelve la decisión que ya hay.
+- **Llegar dentro del plazo no garantiza consumirse dentro de él (F5E6-09).** Entre la cobertura y el consumo caben un intento (hasta 250 ms), la decisión, una ronda a medias, otros 250 ms del bróker y el consumo, y los procesos y la cuenta tienen que estar disponibles. Con el plazo en 5 s, la cobertura en 4,99 y el intento siguiente en 5,125, lo correcto es rechazarla. El plazo no se alarga por eso.
 - A 2 s de $E_n$ ya no empieza el intento de una entrada; el de una salida, sí.
 
 **Y además:**
@@ -5615,9 +5635,9 @@ Si solo el watchdog pierde la base, `svc-risk` puede seguir aprobando hasta 60 s
 #### 7.7.5 `svc-broker`
 
 **Una ronda:**
-1. **Un paso de cada vida abierta,** hasta el último lote, empezando por la que lleva más tiempo sin paso.
-2. **Declarar la marca de supervisión.**
-3. Un paso de las vidas ya cerradas que faltan por clasificar o soltar, como mucho una por ronda, y el latido.
+1. **Un paso de una vida ya cerrada** que falte por clasificar o soltar, como mucho una por ronda.
+2. **Un paso de cada vida abierta,** hasta el último lote que había al empezar la ronda, el mismo para todas, empezando por la que lleva más tiempo sin paso.
+3. **Declarar la marca de supervisión,** que si la ronda es completa termina `cuenta_a_medias` (§7.7.1), y el latido.
 
 **Lo consumible no espera a la ronda.** Antes de cada paso, y cada 250 ms durante la pausa, consume lo pendiente: primero las salidas y los stops, después las entradas. Una entrada solo se admite hasta 5 s después de su evaluación (§7.4.4), y una ronda puede durar eso.
 
@@ -5625,15 +5645,22 @@ Si solo el watchdog pierde la base, `svc-risk` puede seguir aprobando hasta 60 s
 - **Una caída de la base corta todas las sesiones,** así que nada de lo autorizado antes se consume después, arranque quien arranque primero. Lo autorizado después ya ha pasado la barrera de `svc-risk`: su arranque completo, un latido del watchdog posterior a su sesión y ninguna actuación sin integrar.
 - **Lo que cuesta:** una entrada autorizada en los segundos anteriores a la caída, o a un reinicio del bróker, se pierde. Su plazo era de 5 s.
 - Las salidas, los stops y la recuperación no la pasan.
+- **Es solo para el primer consumo.** Repetir uno ya confirmado devuelve su resultado, y una orden ya consumida sigue su recuperación.
 
 La ronda siguiente empieza **un segundo después del inicio de la anterior, o tras una pausa igual a lo que duró esta, con un tope de 3 s [R]**: así no ocupa un procesador entero ni deja a `svc-risk` sin la cuenta.
 
-**La marca de supervisión: `trading.supervise(cuenta, hasta)`,** nueva, de clase `broker`. **Comprueba** que la `marca` de la última evidencia de cada vida abierta, o con una orden consumida sin asentar, es `hasta` o posterior; si no, es un error. Nunca retrocede.
+**La marca de supervisión: `trading.supervise(cuenta, lote, hasta)`,** nueva, de clase `broker`. **Comprueba** que la `marca` de la última evidencia de cada vida abierta, o con una orden consumida sin asentar, es `hasta` o posterior; si no, es un error. Nunca retrocede.
 - `hasta` es el menor $W$ (§7.2.3) de los últimos pasos de esas vidas. El paso escribe en su evidencia, en el campo `marca`, **hasta dónde ha asentado**, no hasta dónde hay alimento: uno que agota su límite en lo asentado no la mueve. $W$ va al menos $L$ (2 s) por detrás del mercado, y más si un canal calla. Con $\tau_{ejec}$ = 12 s en el conjunto de hoy, quedan unos 10 s para el lote, la ronda y ese silencio.
 - Sin ninguna posición abierta, es el `hasta` del último lote.
 - `settle_lot` y `settle_component` dejan de aceptar una marca: una vida no puede responder por las demás.
 
 Una vida que no avanza, sea por sus datos, por un error o por tiempo, detiene la marca, y al llegar a $\tau_{ejec}$ la F4 bloquea las entradas. No hace falta otra parada.
+
+**Un cruce que se descubre tarde (F5E6-06).** La marca dice que todo lo recibido hasta ella está asentado. No puede decir que no falte nada por llegar: una operación de $\tau$ = 5 puede recibirse en 21, con la marca ya en 18. En ese caso la marca no ha protegido nada, y no puede retroceder.
+- **Cómo se reconoce:** el cruce (de un stop, un objetivo o una liquidación) que se escribe es anterior a la marca vigente. No depende de cuánto haya tardado.
+- **Qué se hace:** la función que escribe el cruce pone en la misma transacción la parada **`cruce_tardio`**, un tipo nuevo de `ops.halt_flags`, de las entradas. Con ella ni `svc-risk` autoriza (§7.5.9) ni `trading.consume` consume una entrada. El cruce se asienta como siempre y las salidas siguen. No suspende los límites financieros: la cuenta no está a medias por esto.
+- **Cuánto dura:** hasta que la marca llega a la hora en que se descubrió más $\tau_{ejec}$ **[R]**, sin otro cruce tardío entre medias. La quita `trading.supervise`. Exige que el alimento haya vuelto a ir al día durante un plazo entero; no basta con que pase el tiempo.
+- **Lo que no se pudo proteger se dice.** Con el cruce se guardan la marca que había y la hora en que se escribió. El intervalo sin protección va de $\tau + \tau_{ejec}$ a esa hora. La alerta lo lleva, con las entradas que se autorizaron o se consumieron en él. No se deshacen: tienen su propio stop y su propio riesgo.
 
 **Un paso que falla** (la vida no se puede leer, o lo asentado no se repite) no escribe nada. Las demás vidas siguen. Una alerta crítica por vida y error, y se reintenta cada minuto.
 
@@ -5641,7 +5668,7 @@ Una vida que no avanza, sea por sus datos, por un error o por tiempo, detiene la
 - **en los mundos,** lo asentado sigue y la cuenta queda sin entradas. Repetirlo en cada lote costaría segundos cada vez para nada, así que **los mundos se aplazan:** tras $n$ agotamientos seguidos, el siguiente intento es en el primer lote con `hasta` ≥ el del último intento + 10 s × $2^{n-1}$, con un tope de 5 min. Los pasos de en medio solo asientan, y su evidencia lo dice (`mundos: aplazados`). **Depende solo de lo guardado en la evidencia,** no de la hora ni de la carga, así que la reproducción hace lo mismo;
 - **en lo asentado,** la vida no puede seguir. Alerta crítica, y la marca se detiene. La salida es instalar un límite mayor: **el límite de trabajo pasa a ser el mayor entre el de la vida y el del servicio** (cambia §7.5.18), y cada evidencia dice el que usó. Con 5.000 caben más de 1.200 fundings (§7.5.19).
 
-**La recuperación (C25) es la primera ronda.** Tras una parada, cada vida da un paso hasta el último lote: el motor asienta en orden cronológico los stops, las liquidaciones y el funding que pasaron entre medias, con su hora económica. La marca se declara después de la ronda entera. Hasta entonces no hay entradas, y ninguna foto mueve el estado financiero (la enmienda de §7.7.1).
+**La recuperación (C25) es la primera ronda.** Tras una parada, cada vida da un paso hasta el último lote: el motor asienta en orden cronológico los stops, las liquidaciones y el funding que pasaron entre medias, con su hora económica. La marca se declara después de la ronda entera. La cuenta está a medias desde que se abre la sesión hasta que esa ronda es completa: hasta entonces no hay entradas, y ninguna foto mueve el estado financiero, por corta que sea la caída (§7.7.1).
 - **Entre vidas distintas no se impone un orden.** Los asientos son de cada una, y el efectivo es su suma. El estado del riesgo sí depende de las fotos intermedias, y por eso esas no lo mueven. Es la regla **PR4**, que se prueba con órdenes al azar y con evaluaciones de `svc-risk` y del watchdog entre medias.
 - El alimento que hace falta está retenido por el interés de la vida (§7.3.7).
 
@@ -5664,13 +5691,21 @@ Una vida que no avanza, sea por sus datos, por un error o por tiempo, detiene la
 
 **Lo que guarda de ella (F5E6-04)** es todo lo que hace falta para repetirla: la foto; el número y la huella del estado del que partió; las huellas del conjunto de parámetros, de los límites y del código de la F4; y la huella del estado que resultó, con la infracción. La identidad es la huella de todo eso, más la cuenta y la causa.
 
-**Cuándo una infracción vista en $t_w$ pasa a ser una actuación:**
-- **`riesgo_parado`:** 30 s después no hay ningún estado nuevo. Es más que los 20 s de la transacción más larga de `svc-risk`, así que ninguna empezada antes de $t_w$ puede confirmarse después;
-- **`desacuerdo`:** `svc-risk` ha evaluado después de $t_w$, no la tiene, y al partir de su estado nuevo el watchdog la vuelve a ver en dos rondas seguidas.
+**Una infracción vista en $t_w$ no se retira nunca (F5E6-04).** La F4 conserva un límite que se ha tocado, aunque la cuenta se recupere un segundo después: que otra foto posterior no lo enseñe no dice nada de la primera. Acaba de una de estas formas:
 
-Si `svc-risk` evalúa después de $t_w$ y la infracción ya no se da, no hay actuación: queda `retirada`. Son dos muestras distintas del mismo mercado, y la de `svc-risk` es la que cuenta. El registro lo dice.
+| Qué ha hecho `svc-risk` | Cómo acaba |
+|---|---|
+| un estado de una evaluación en $t_w$ o después tiene la infracción, aunque luego la F4 la haya quitado por sus reglas | `atendida`: la F4 ya la vio. Sin actuación |
+| ha evaluado en $t_w$ o después **pudiendo verla** (abajo), y ningún estado la tiene | actuación por `desacuerdo`, en esa misma ronda |
+| 30 s después no ha evaluado así desde $t_w$ | actuación por `riesgo_parado` |
 
-**Una infracción anotada está pendiente hasta que acaba** en una actuación o `retirada`, también para un proceso nuevo, que la retoma. **Con una pendiente no hay latido.** Si la base ha caído entre medias y al volver no hay un estado nuevo, pasa a actuación sin esperar los 30 s: así `svc-risk` no puede evaluar antes una cuenta que ya se ha recuperado. Mientras haya una actuación sin acabar por la misma parada, no se crea otra.
+- **Pudiendo verla:** para las dos paradas financieras, una evaluación que G18 no haya suspendido. Una con la cuenta a medias no contradice nada: no podía activarlas.
+- **La actuación** acaba integrada en el estado o en un conflicto con la parada puesta, según la tabla de abajo.
+- **Por qué 30 s:** es más que los 20 s de la transacción más larga de `svc-risk`, así que al acabar la espera ninguna empezada antes de $t_w$ puede confirmarse ya. Las que se confirmen durante la espera las resuelve la comparación de estados.
+- **No hay falsos positivos por ver el precio en otro instante:** la foto de $t_w$ es tan buena como la de `svc-risk`. Y una cuenta a medias no da infracciones financieras (§7.7.1).
+- **Lo que cuesta:** un límite tocado durante menos tiempo del que hay entre dos evaluaciones de `svc-risk`, y que solo vio el watchdog, para las entradas hasta que lo resuelva el propietario.
+
+**Una infracción anotada está pendiente hasta que acaba,** también para un proceso nuevo, que la retoma. **Con una pendiente no hay latido.** Si la base ha caído entre medias y al volver no hay un estado nuevo, pasa a actuación sin esperar los 30 s: así `svc-risk` no puede evaluar antes una cuenta que ya se ha recuperado. Mientras haya una actuación sin acabar por la misma parada, no se crea otra.
 
 Un servicio parado **sin** infracción da una alerta, no una parada: sin `svc-risk` nadie aprueba, y sin `svc-broker` la marca se detiene.
 
@@ -5684,8 +5719,8 @@ Un servicio parado **sin** infracción da una alerta, no una parada: sin `svc-ri
 | Al aplicarla | Estado | Parada | Cómo acaba |
 |---|---|---|---|
 | el último estado es el del que partió | `aplicada` | sí | `integrada`, por `svc-risk` |
-| es otro, y ya tiene la infracción | `superada` | no | ya ha acabado |
-| es otro, y no la tiene | `en_conflicto` | sí | `resuelta`, por el propietario |
+| es otro, y alguno desde $t_w$ tiene la infracción | `superada` | no | ya ha acabado |
+| es otro, y ninguno desde $t_w$ la tiene | `en_conflicto` | sí | `resuelta`, por el propietario |
 | causa `sin_evidencia` (§7.7.8) | `en_conflicto` | sí | `resuelta`, por el propietario |
 
 Cada cambio de estado es una fila de `ops.watchdog_action_states`, de solo inserción. Van de izquierda a derecha y ninguno vuelve atrás; una `aplicada` también puede pasar a `en_conflicto` (abajo).
@@ -5699,7 +5734,7 @@ Si la cuenta está tomada, espera 5 s y reintenta cada 2 s. Mientras otro la tie
 
 **Una caída sin infracción no deja ninguna parada:** queda una alerta en el registro, y una línea al volver.
 
-**La parada también para lo ya autorizado.** `trading.consume` (cambia §7.5.7) termina una **entrada** como `vencida`, con el motivo `parada`, si la cuenta tiene puesta la parada `watchdog` o `pausa_propietario`. La reserva se libera por el camino de siempre. Las salidas y los stops se consumen igual.
+**La parada también para lo ya autorizado.** `trading.consume` (cambia §7.5.7) termina una **entrada** como `vencida`, con el motivo `parada`, si la cuenta tiene puesta la parada `watchdog`, `cruce_tardio` o `pausa_propietario`. La reserva se libera por el camino de siempre. Las salidas y los stops se consumen igual.
 
 **Cómo la integra `svc-risk`.** Lo que el watchdog vio puede haber desaparecido cuando `svc-risk` vuelve (una pérdida diaria que tocó el límite y se recuperó), y la F4 conserva esas paradas. **Con una actuación `aplicada`, la base no admite otra evaluación que la suya:**
 1. `svc-risk` **repite la evaluación del watchdog:** su foto, en $t_w$, desde el mismo estado, sin acciones del propietario. `record_evaluation` admite un instante anterior al del bloqueo solo para esto;
@@ -5719,7 +5754,7 @@ Si la cuenta está tomada, espera 5 s y reintenta cada 2 s. Mientras otro la tie
 - **Una última línea a medias** es lo que deja un corte de luz: se aparta y se anota. **Cualquier otra rotura** no se repara: se abre un archivo nuevo, `registro-2.jsonl`, que nombra al roto por su huella.
 - No se borra en la F5.
 
-**La ronda (F5E6-05): saber, tras un reinicio, si el proceso anterior pudo ver algo y no dejarlo escrito.** Un archivo aparte, `ronda`, de un bloque de tamaño fijo que se crea una vez y se reescribe en su sitio con `fsync`, así que un disco lleno no lo impide. Dice:
+**La ronda (F5E6-05): saber, tras un reinicio, si el proceso anterior pudo ver algo y no dejarlo escrito.** Un archivo aparte, `ronda`, de un bloque de tamaño fijo que se crea una vez y se reescribe en su sitio con `fsync`, así que un disco lleno no lo impide. Un error al escribirlo sí: entonces no observa ni late. Dice:
 - **`abierta n`,** antes de leer la foto de la ronda $n$;
 - **`cerrada n`,** cuando todo lo que esa ronda vio está en la cadena y toda actuación tiene su resultado en la base o su línea pendiente. Lleva el número y la huella de la última línea.
 
@@ -5728,6 +5763,7 @@ Con eso:
 - **si falla una línea a mitad de la ronda,** intenta igualmente la actuación en la base, pero la ronda sigue abierta, y sin cerrarla no late. El mismo proceso la completa y la cierra cuando el disco vuelve a escribir;
 - **si arranca y la última ronda está abierta** (o el bloque no se lee), el proceso anterior murió a mitad: pudo ver algo que no está. Aplica una actuación **`sin_evidencia`**, con la identidad de esa ronda y sin foto. Queda `en_conflicto`, con la parada puesta, y a partir de ahí puede latir: la parada ya está en la base;
 - **una rotura de la cadena** es otra `sin_evidencia`: en lo que no se puede leer pudo haber una actuación pendiente. Lo que hay antes de la rotura sí cuenta;
+- **un watchdog que sigue vivo y solo pierde la conexión** acaba de anotar lo que vio y cierra su ronda. Una caída de PostgreSQL no es una `sin_evidencia`;
 - **un corte de luz o una caída de la base con la ronda cerrada** se recupera solo. Una ronda dura una fracción de segundo de cada 15 s, así que lo normal es que esté cerrada. Que un reinicio del servidor la pille abierta costará una resolución manual de vez en cuando, y es el precio de no suponer nada.
 
 **`python -m kbot.watchdog verificar`** comprueba la cadena, que la línea que nombra la última ronda cerrada está donde dice y, con la base, que cada actuación está en las dos partes con la misma huella.
@@ -5758,18 +5794,39 @@ Con eso:
 
 La del alcance, «hasta el intento de ejecución, con la confirmación aparte», es el reparto por tramos: el del modelo ya dice en cuál se pasa el plazo. Como `conformidad` no cambia, no cambia ningún contrato, prueba ni resultado anterior.
 
-**Lo que se guarda para la de la operación (F5E6-06).** Los instantes de hoy no bastan: `recorded_at` de un lote es anterior a su confirmación, y el de un paso es el momento en que toma la cuenta. `trading.step_times`, de solo inserción, una fila por cada paso que escribe un cruce o asienta algo, con el reloj de la base:
+**Lo que se guarda para la de la operación (F5E6-06 y F5E6-10).** Los instantes de hoy no bastan: `recorded_at` de un lote es anterior a su confirmación, y el de un paso es el momento en que toma la cuenta. Se guardan en dos veces, con el reloj de la base.
 
-| Instante | Qué es |
+**1. Con el paso, en su misma transacción:** `trading.step_times`, de solo inserción. Su identidad es la del paso: el resultado y la revisión de la evidencia que escribe. Si el paso existe, sus tiempos existen; si no se confirmó, no hay paso, y el siguiente intento trae los suyos.
+
+| Instante | Qué es | Qué acota |
+|---|---|---|
+| `no_visto_at` | el **inicio** de la última consulta que no vio el lote (`statement_timestamp()` en ella misma). Falta si es la primera consulta de la sesión | el lote se confirmó después |
+| `visto_at` | la hora leída **dentro** de la primera consulta que lo vio (`clock_timestamp()`) | el lote se confirmó antes |
+| `pide_at`, `toma_at` | justo antes de pedir la cuenta y justo después de tenerla | |
+| `calculado_at` | cuándo acabó el motor y empezó a escribir | |
+| `escrito_at` | la última sentencia antes del `COMMIT` | el paso se confirmó después |
+
+Cada una de esas consultas es su propia transacción: así su vista no es anterior a su inicio. El lote se confirmó también después de su `recorded_at`, y eso acota por abajo cuando falta `no_visto_at`. Los tiempos no entran en la huella de la evidencia: no deciden nada.
+
+**2. Después de confirmar:** `trading.step_confirmations`, una fila por paso que escribe un cruce o asienta algo, con `confirmado_at` y su clase. El paso es la clave, así que repetirla devuelve la que hay.
+- **`medida`:** la hora que el mismo proceso leyó justo después de que el `COMMIT` volviera. Si falla al guardarla, repite con la misma hora;
+- **`acotada`:** el proceso murió, o no supo si el `COMMIT` llegó. La sesión siguiente busca los pasos sin confirmación y les pone la hora de esa consulta. Es solo una cota por arriba: no dice que tardara tanto.
+
+**El recorrido real es un intervalo,** de `escrito_at` $-\ \tau$ a `confirmado_at` $-\ \tau$, y el resultado es uno de tres:
+
+| Resultado | Cuándo |
 |---|---|
-| `no_visto_at` y `visto_at` | la última consulta que no vio el lote y la primera que lo vio. La publicación está entre las dos |
-| `pide_at` y `toma_at` | cuándo pidió la cuenta y cuándo la tuvo |
-| `calculado_at` | cuándo acabó el motor y empezó a escribir |
-| `confirmado_at` | la hora de la base leída justo después de que el `COMMIT` volviera: una cota por arriba |
+| **cumplimiento demostrado** | la cota de arriba no pasa de $\tau_{ejec}$ |
+| **exceso demostrado** | la de abajo pasa de $\tau_{ejec}$ |
+| **indeterminado** | $\tau_{ejec}$ queda entre las dos, o aún no hay confirmación |
 
-- **La escribe el bróker en una transacción aparte,** después del paso, con la orden o el cruce a que se refiere. Si muere entre medias, la escribe al volver, con `confirmado_at` = ese momento y la marca `acotado`: el tiempo real fue menor o igual.
-- **Los tramos** son recepción, liberación, publicación (acotada), espera entre pasos, espera de la cuenta, cálculo, y escritura y confirmación.
-- **Pasarse de $\tau_{ejec}$ da una alerta,** que emite la función que guarda la fila. **El bloqueo ya está:** mientras un suceso de $\tau$ no está asentado, la marca no puede pasar de $\tau$, así que desde $\tau + \tau_{ejec}$ hay `stops_sin_supervisar`, venga el retraso de donde venga.
+Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es indeterminado, no un exceso de 100 s.
+
+- **Los tramos** son recepción, liberación, publicación, espera entre pasos, espera de la cuenta, cálculo, escritura y confirmación. **Los percentiles solo usan tramos con los dos extremos medidos.** La publicación y la confirmación salen aparte, como cotas; las `acotada` se cuentan y no entran en ningún percentil.
+- **Las alertas:** la del exceso demostrado sale en la transacción del propio paso, así que no se pierde con el proceso. La del indeterminado la emite la función que guarda la confirmación, y lo llama así.
+- **La protección** es otra cosa, y depende de cuándo se supo:
+  - **un atraso conocido** (falta un lote, un canal calla, el paso no llega): mientras el suceso de $\tau$ no esté asentado y la marca no haya pasado de $\tau$, desde $\tau + \tau_{ejec}$ hay `stops_sin_supervisar`;
+  - **un cruce descubierto tarde,** con la marca ya más allá: la parada `cruce_tardio` desde que se escribe, y el intervalo anterior declarado sin protección (§7.7.5).
 - `tools/medir_recorrido.py` da el reparto de los dos recorridos por separado, y nunca mezcla un instante simulado con uno medido. Se mide en el servidor durante la F5-E7.
 
 **Los parámetros provisionales** que este diseño hereda, y con qué se fijan:
@@ -5788,21 +5845,26 @@ La del alcance, «hasta el intento de ejecución, con la confirmación aparte»,
 |---|---|
 | **PR1** | matar un proceso en cualquier sentencia y volver a arrancarlo, con los mismos lotes y los mismos instantes de decisión, da el mismo ledger, las mismas vidas, decisiones y resultados, y el mismo estado del riesgo. Una parada real cambia $q$, y con él puede cambiar una ejecución: eso no es un fallo |
 | **PR2** | ninguna entrada se aprueba antes de completar el arranque de esa sesión, ni sin un latido que valga; ninguna se consume si se autorizó antes de la sesión del bróker; las salidas, sí |
-| **PR3** | la marca de supervisión nunca pasa de lo asentado por alguna vida, y avanza en una cuenta tranquila |
-| **PR4** | tras una parada, con los mismos insumos y cortes, el ledger, los efectos, el pico, $E_0$ y las paradas no dependen del orden de las vidas, ni de en cuántos pasos se recuperan, ni de las evaluaciones y rondas del watchdog que haya entre medias |
+| **PR3** | la marca de supervisión nunca pasa de lo asentado por alguna vida con lo que había llegado, y avanza en una cuenta tranquila |
+| **PR4** | tras una parada, con los mismos insumos y cortes, el ledger, los efectos, el pico, $E_0$ y las paradas no dependen del orden de las vidas, ni de en cuántos pasos se recuperan, ni de las evaluaciones y rondas del watchdog que haya entre medias, dure la parada lo que dure; ninguna foto con un asiento de una ronda sin completar deja de llevar `cuenta_a_medias`; y con asientos en todas las rondas, cada 15 s hay una evaluación con la cuenta completa |
 | **PR5** | una actuación del watchdog tiene efecto una vez y acaba en un solo estado, caiga lo que caiga y cuando caiga; con la base de vuelta, va antes que cualquier aprobación y que cualquier consumo de una entrada |
-| **PR6** | una infracción que solo vio el watchdog queda en el estado de la F4 con la misma huella que él obtuvo, o en un conflicto con la parada puesta; una caída sin infracción y con la ronda cerrada no deja parada |
+| **PR6** | toda infracción que vio el watchdog acaba en el estado de la F4 (porque ella la vio, o con la misma huella que él obtuvo) o en un conflicto con la parada puesta; ninguna se descarta; una caída sin infracción y con la ronda cerrada no deja parada |
 | **PR7** | con la parada puesta no se consume ninguna entrada, y las salidas se consumen |
 | **PR8** | el registro detecta una línea de en medio cambiada, quitada o cambiada de sitio, se recupera de un corte en cualquier byte de la última y, con el archivo `ronda`, ve que falta el final hasta la última cerrada |
 | **PR9** | el aplazamiento de los mundos es el mismo en vivo y en reproducción, con el contador guardado, y nunca retrasa algo asentado |
-| **PR10** | una entrada cuya cobertura llega dentro de su plazo se decide y se consume dentro de él; una que no, acaba rechazada; ninguna queda sin final |
+| **PR10** | con la base y la cuenta disponibles, cada solicitud se mira con la cadencia y las prioridades de §7.7.4; ninguna entrada se autoriza ni se consume después de su plazo; y ninguna queda sin final cuando el servicio puede avanzar |
 | **PR11** | si el proceso pudo ver algo que no dejó escrito, no hay latido que habilite entradas sin una parada en la base antes |
-| **PR12** | todo retraso real por encima de $\tau_{ejec}$ sale en la medida de la operación, con su alerta, y durante él no hay entradas |
+| **PR12** | todo recorrido real sale como cumplimiento demostrado, exceso demostrado o indeterminado, sin afirmar nunca más de lo que dicen sus cotas, y los dos últimos dan una alerta. Con un atraso conocido no se autoriza ninguna entrada desde $\tau + \tau_{ejec}$; con un cruce descubierto tarde, ninguna desde que se escribe hasta que la marca se recupera, y el intervalo anterior queda declarado |
 
 **Casos fijos,** además de los mundos al azar:
 - una sola entrada con la cobertura 1 s después: se autoriza y se consume antes de su plazo. Con la cobertura después del plazo, no;
 - una caída de la base menor que el plazo que le queda a una entrada, antes y después de confirmarse `watchdog_act`, con el bróker primero;
-- los dos cierres de −300 y +300, en los dos órdenes;
+- los dos cierres de −300 y +300, en los dos órdenes, con evaluaciones de `svc-risk` y del watchdog antes, entre los dos y después: tras una caída larga, tras una de menos de 12 s con la marca todavía reciente, reiniciando solo el bróker, y con el bróker muerto entre los dos asientos;
+- un asiento en cada ronda durante un minuto;
+- `limite_diario` tocado en $t_w$ y recuperado en $t_w$ + 1 s, con `svc-risk` colgado que sigue sin reconectar antes de los 30 s, y con `svc-risk` parado; y el mismo límite visto por los dos;
+- una operación de $\tau$ = 5 que llega en 21 con la marca en 18, sola y con otra igual antes de que acabe la parada;
+- la decisión y el consumo de una entrada en $A$ − 1 µs, $A$ y $A$ + 1 µs, siendo $A$ su plazo, y la cobertura en $A$ − 10 ms: ninguno se ejecuta tarde ni alarga el plazo;
+- la muerte después del `COMMIT` y antes de la medida, la respuesta del `COMMIT` perdida, la medida repetida, y un arranque sin ninguna consulta negativa antes;
 - una evaluación de `svc-risk` con el instante anterior a $t_w$ y confirmada después, y otra con una acción del propietario pendiente;
 - el disco lleno, un `fsync` que falla, la caída antes del `COMMIT` y la muerte del proceso, en cada combinación; y una rotura sobre una actuación pendiente;
 - un retraso después de tomar la cuenta, otro en el `COMMIT` y otro entre dos pasos, con los mismos parámetros del modelo;
@@ -9738,3 +9800,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Tercera revisión del código de F5-E2c (`84a24d8`): APROBADO.** F5E2C-08 y F5E2C-11 quedan cerrados, sin hallazgos nuevos. Con el diseño, cierra la enmienda del simulador. Integrada en `main`; no se instala antes de F5-E7. |
 | 25 dic 2026 | **Diseño de F5-E6: los procesos (§7.7).** `svc-risk`, `svc-broker` y `svc-watchdog`: su bucle, su arranque, la recuperación, los latidos, el registro local del watchdog, el resumen diario y las medidas. Cierra cinco huecos de lo aprobado: nadie declaraba la marca de supervisión de los stops, el consumo no miraba las paradas, una transacción colgada tenía la cuenta sin límite, un latido anterior a una caída corta de la base seguía valiendo y una infracción que solo vio el watchdog se perdía. Pendiente de su primera revisión |
 | 25 dic 2026 | **Primera revisión del diseño de F5-E6 (`8a2cd92`): APROBABLE CON CORRECCIONES DE DISEÑO,** con F5E6-01 a F5E6-08. Corregidos en §7.7: las solicitudes se atienden cada 250 ms, aparte del puente; el consumo de una entrada exige que se autorizara después de empezar la sesión del bróker; una foto con la cuenta atrasada no mueve el pico, $E_0$ ni las paradas financieras (enmienda de la F4, G18); una actuación del watchdog guarda todos sus insumos y se integra solo si da la misma huella; cada ronda del watchdog se abre y se cierra en disco; el recorrido real se mide con instantes nuevos, y `conformidad` no cambia; y lo que demuestra el registro queda acotado. Pendiente de la segunda revisión |
+| 25 dic 2026 | **Segunda revisión del diseño de F5-E6 (`2ff6cbc`): APROBABLE CON CORRECCIONES DE DISEÑO.** Cierra F5E6-01, 02, 05, 07 y 08. Corregidos en §7.7 los residuales de F5E6-03, 04 y 06 y los nuevos F5E6-09 y 10: la base dice cuándo la cuenta está a medias, desde el primer asiento hasta una ronda completa, y G18 depende de eso además de la edad de la marca; una infracción que vio el watchdog no se retira nunca; un cruce descubierto tarde pone la parada `cruce_tardio`, y el intervalo que no se pudo proteger se declara; PR10 deja de prometer el consumo dentro del plazo; y los tiempos de un paso se guardan en su propia transacción, con el recorrido como un intervalo y tres resultados posibles. Pendiente de la tercera revisión |

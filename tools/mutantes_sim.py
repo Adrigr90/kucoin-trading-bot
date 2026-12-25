@@ -61,6 +61,7 @@ FIXED = [
     "tests/unit/sim/test_clasificador.py",
     "tests/unit/sim/test_ventanas.py",
     "tests/unit/sim/test_marca.py",
+    "tests/unit/sim/test_liberador.py",
     "tests/unit/sim/test_libros.py",
     "tests/unit/sim/test_orden.py",
     "tests/unit/sim/test_ramas.py",
@@ -2387,6 +2388,39 @@ MUTANTS = (
                 "    if precios and minute is None:",
             ),
         ),
+    ),
+    # F5-E5b, part 4 (02 §7.5.19): the releases looked up.
+    Mutant(
+        "F5E5B-m7 la liberación directa, sin mirar los huecos",
+        "S18",
+        (
+            Edit(
+                MARCA,
+                "                if all(\n                    known > first",
+                "                if True or all(\n                    known > first",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m8 un hueco resuelto que acaba después del dato",
+        "S18",
+        (Edit(MARCA, " and closed <= first and end < tau)\n", " and closed <= first)\n"),),
+    ),
+    Mutant(
+        "F5E5B-m9 la liberación sin esperar a la prueba de vida",
+        "S18",
+        (
+            Edit(
+                MARCA,
+                "                first = max(alone, proofs[n])\n",
+                "                first = alone\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m10 el valor que no avanza un canal periódico",
+        "S18",
+        (Edit(MARCA, "            if not taus or tau > taus[-1]:\n", "            if True:\n"),),
     ),
     Mutant(
         "F5E5B-m11 la otra versión de una operación, fuera de la cota",

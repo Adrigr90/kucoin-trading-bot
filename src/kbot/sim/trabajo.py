@@ -15,8 +15,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Events played for one result. Provisional: F5-E5b fixes it with its measure on the server.
-B_TRABAJO = 50_000
+# Events played for one result: some 2 s on the server, and 12 s with the dearest life that
+# ``tools.medir_trabajo`` makes up (02 §7.5.19).
+B_TRABAJO = 5_000
 
 
 class SinTrabajo(Exception):

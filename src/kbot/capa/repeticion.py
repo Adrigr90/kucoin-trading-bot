@@ -9,6 +9,9 @@ replay needs, and a row received later by another path does not exist yet.
 is before its entry (§7.3.3), so the first look of its stop finds the last operation of before.
 A gap that began before is read too, with its candles.
 
+**A step does not read it whole** (§7.5.19): with ``pedido``, of the operations, the marks and the
+books it brings what ``kbot.capa.reducida`` asks for, with which the engine says the same.
+
 **The release of an observation** is worked out here, for all of them at once: the instant from
 which every channel has reached it, and never before its reception. It gives the same as
 ``kbot.sim.marca.t_lib``, one by one.
@@ -18,29 +21,32 @@ life waits for its owner."""
 
 from __future__ import annotations
 
-from bisect import bisect_left
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
 
 import psycopg
 
-from kbot.capa.alimento import PRUEBAS, Corte, Lectura, huecos
+from kbot.capa.alimento import PRUEBAS, VENTANA, Corte, Lectura, huecos
 from kbot.capa.captura import Par
 from kbot.capa.mercado import EPOCA, _positivo
+from kbot.capa.reducida import Cruces, Tramos, reducir
 from kbot.market.last_candles import CandleState
 from kbot.market.store import minute_statuses
 from kbot.sim.libros import Desconexion, LibroRecibido
 from kbot.sim.lote import Libro, Nivel
-from kbot.sim.marca import Canal, CanalPeriodico, CanalSucesos, Hueco, progreso
+from kbot.sim.marca import Canales, CanalPeriodico, CanalSucesos, Hueco, Liberador
 from kbot.sim.motor import Mercado, TasaFunding, ValorMark, Variante, contradichas
 from kbot.sim.ordenes import Operacion, VelaLast
 from kbot.sim.resultado import Series
 from kbot.sim.ventanas import MinutoLast, MinutoMark
+from kbot.sim.vivo import Caso
 
+MICRO: Final = timedelta(microseconds=1)
 DISCREPANTE: Final = CandleState.DISCREPANTE.value
+PAGINA: Final = 20  # the books whose levels are read together
 # The recorder tries the check of a minute for two days (``CHECK_HORIZON``, §7.3.13). One that has
 # not come an hour later never will.
 SIN_CONTRASTE: Final = timedelta(hours=49)
@@ -69,11 +75,103 @@ WHERE m.symbol = %(symbol)s AND m.batch_id <= %(lote)s
 ORDER BY m.recibido, m.orden
 """
 LIBROS: Final = """
-SELECT b.valid, b.recibido, b.sequence, b.bids, b.asks
+SELECT b.valid, b.recibido, b.sequence
 FROM market.feed_books b
 WHERE b.market = %(market)s AND b.symbol = %(symbol)s AND b.depth = %(nivel)s
   AND b.batch_id <= %(lote)s AND b.recibido BETWEEN %(desde)s AND %(hasta)s
 ORDER BY b.segundo, b.recibido, b.orden
+"""
+# One sequence is one operation, as for the recorder (F5E3C2-15), and the engine names it by it: of
+# its versions, with another time or another price, the first one received since the coverage began,
+# before anything else is asked of it (F5E5B-08). The others count for the bound, also those that
+# came much later (F5E5B-09). Those of a list are looked up all at once: asked one by one, as when
+# the table has no statistics yet, each one reads the whole life.
+VERSIONES: Final = """
+SELECT a.sequence, a.recibido, a.orden, a.kucoin_time, a.price
+FROM market.feed_trades a
+WHERE a.market = %(market)s AND a.symbol = %(symbol)s AND a.batch_id <= %(lote)s
+  AND a.recibido BETWEEN %(cobertura)s AND %(hasta)s AND a.sequence = ANY(%(secuencias)s)
+ORDER BY a.recibido, a.orden
+"""
+UNICA: Final = """
+  AND NOT EXISTS (
+      SELECT 1 FROM market.feed_trades a
+      WHERE a.market = t.market AND a.symbol = t.symbol AND a.sequence = t.sequence
+        AND a.batch_id <= %(lote)s AND a.recibido >= %(cobertura)s
+        AND (a.recibido, a.orden) < (t.recibido, t.orden)
+  )
+"""
+# One that came with one version only: what it says is certain (F5E5B-10).
+SOLA: Final = """
+  AND NOT EXISTS (
+      SELECT 1 FROM market.feed_trades a
+      WHERE a.market = t.market AND a.symbol = t.symbol AND a.sequence = t.sequence
+        AND a.batch_id <= %(lote)s AND a.recibido >= %(cobertura)s
+        AND (a.kucoin_time, a.price) <> (t.kucoin_time, t.price)
+  )
+"""
+# Of the operations, those that cross an order, those of some minutes or spans of time, and those
+# said to happen more than five minutes after their reception, that no span of receptions would
+# find. One that is not a positive number comes too, to fail the reading.
+IMPORTAN: Final = """
+SELECT t.kucoin_time, t.price, t.sequence, t.recibido, t.orden
+FROM market.feed_trades t
+WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
+  AND t.recibido BETWEEN %(desde)s AND %(hasta)s
+  AND (t.price::numeric >= %(arriba)s::numeric OR t.price::numeric <= %(abajo)s::numeric
+       OR t.price::numeric <= 0 OR t.adelantada
+       OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[])
+       OR t.kucoin_time::numeric <@ %(tramos)s::nummultirange)
+ORDER BY t.recibido, t.orden
+"""
+TRAMO: Final = """
+SELECT t.kucoin_time, t.price, t.sequence, t.recibido, t.orden
+FROM market.feed_trades t
+WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
+  AND t.recibido BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric >= %(suelo)s
+ORDER BY t.recibido, t.orden
+"""
+PRIMERA: Final = f"""
+SELECT t.kucoin_time, t.recibido
+FROM market.feed_trades t
+WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
+  AND t.recibido BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s
+{SOLA}
+ORDER BY t.recibido
+LIMIT 1
+"""  # noqa: S608 - only the constant above
+ULTIMA: Final = f"""
+SELECT t.kucoin_time
+FROM market.feed_trades t
+WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
+  AND t.recibido BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric <= %(techo)s
+  AND div(t.kucoin_time::numeric, 60000000000) <> ALL(%(fuera)s::numeric[])
+{UNICA}
+ORDER BY t.recibido DESC
+LIMIT 1
+"""  # noqa: S608 - only the constant above
+ULTIMO_LIBRO: Final = """
+SELECT b.segundo, b.recibido
+FROM market.feed_books b
+WHERE b.market = %(market)s AND b.symbol = %(symbol)s AND b.depth = %(nivel)s
+  AND b.batch_id <= %(lote)s AND b.recibido BETWEEN %(desde)s AND %(fin)s
+  AND b.segundo <= %(fin)s
+ORDER BY b.segundo DESC, b.recibido DESC
+LIMIT 1
+"""
+LIBRO: Final = """
+SELECT b.valid, b.recibido, b.sequence
+FROM market.feed_books b
+WHERE b.market = %(market)s AND b.symbol = %(symbol)s AND b.depth = %(nivel)s
+  AND b.batch_id <= %(lote)s AND b.segundo = %(segundo)s AND b.recibido = %(recibido)s
+ORDER BY b.orden
+"""
+# The levels of the valid ones, one a second (the unique index of ``0008``).
+NIVELES: Final = """
+SELECT b.recibido, b.bids, b.asks
+FROM market.feed_books b
+WHERE b.market = %(market)s AND b.symbol = %(symbol)s AND b.depth = %(nivel)s
+  AND b.batch_id <= %(lote)s AND b.segundo = ANY(%(segundos)s) AND b.valid
 """
 # When the connection was cut: a disconnection, known at its reception, or what the recorder
 # lost, known when it was back.
@@ -158,58 +256,6 @@ def _numero(text: object, what: str) -> Decimal:
     return value
 
 
-class Liberador:
-    """The release of the observations of a set of channels (``marca.t_lib``).
-
-    The progress of a channel never goes back, so the first instant at which it has reached a
-    time is looked up by bisection in its arrivals; between two of them, an event channel gets
-    there at ``tau + L``."""
-
-    def __init__(self, canales: Sequence[Canal], L: timedelta, V: timedelta) -> None:
-        self.L, self.V = L, V
-        self.alcances = [self._alcance(canal) for canal in canales]
-
-    def _alcance(self, canal: Canal) -> Callable[[datetime], datetime | None]:
-        if isinstance(canal, CanalPeriodico):
-            taus: list[datetime] = []  # the greatest one received by each arrival
-            when: list[datetime] = []
-            for tau, disponible in canal.valores:
-                if not taus or tau > taus[-1]:
-                    taus.append(tau)
-                    when.append(disponible)
-
-            def periodico(tau: datetime) -> datetime | None:
-                n = bisect_left(taus, tau)
-                return when[n] if n < len(when) else None
-
-            return periodico
-
-        arrivals = canal.llegadas()
-
-        def sucesos(tau: datetime) -> datetime | None:
-            def reached(t: datetime) -> bool:
-                done = progreso(canal, t, self.L, self.V)
-                return done is not None and done >= tau
-
-            n = bisect_left(arrivals, True, key=reached)
-            first = arrivals[n] if n < len(arrivals) else None
-            alone = tau + self.L
-            if (first is None or alone < first) and reached(alone):
-                return alone
-            return first
-
-        return sucesos
-
-    def __call__(self, tau: datetime, disponible_en: datetime) -> datetime | None:
-        out = disponible_en
-        for alcance in self.alcances:
-            when = alcance(tau)
-            if when is None:
-                return None
-            out = max(out, when)
-        return out
-
-
 @dataclass(frozen=True)
 class Alimento:
     """What the feed of a life says up to the mark of the cut."""
@@ -231,19 +277,204 @@ def _nivel(level: Sequence[object], what: str) -> Nivel:
     return Nivel(_numero(level[0], what), _numero(level[1], what))
 
 
-def _libros(rows: Sequence[tuple[Any, ...]], symbol: str) -> tuple[LibroRecibido, ...]:
+Lados = tuple[tuple[Nivel, ...], tuple[Nivel, ...]]
+
+
+class Pagina:
+    """The levels of some books in a row, read from the base all together, the first time that
+    one of them is looked at."""
+
+    def __init__(self, lectura: Lectura, nivel: int, recibidos: Sequence[datetime]) -> None:
+        self.lectura, self.nivel, self.recibidos = lectura, nivel, recibidos
+        self.leidos: dict[datetime, Lados] | None = None
+
+    def __getitem__(self, recibido: datetime) -> Lados:
+        if self.leidos is None:
+            found = {}
+            asked = [at.replace(microsecond=0) for at in self.recibidos]
+            for at, *sides in self.lectura.rows(NIVELES, nivel=self.nivel, segundos=asked):
+                what = f"a book of {self.lectura.par[1]} received at {at}"
+                bids, asks = (tuple(_nivel(level, what) for level in side) for side in sides)
+                found[at] = bids, asks
+            self.leidos = found
+        if recibido not in self.leidos:
+            raise DatoInvalido(f"the book received at {recibido} is not there any more")
+        return self.leidos[recibido]
+
+
+class LibroDiferido(Libro):
+    """A book as any other, whose levels are read when they are looked at (§7.5.19): of the books
+    that a life has to know, the engine buys and sells with very few. To be used in the
+    transaction that read it."""
+
+    __slots__ = ("_pagina", "_recibido")
+    _pagina: Pagina
+    _recibido: datetime
+
+    def __init__(self, book_id: str, pagina: Pagina, recibido: datetime) -> None:
+        for name, value in (("book_id", book_id), ("_pagina", pagina), ("_recibido", recibido)):
+            object.__setattr__(self, name, value)
+
+    @property
+    def bids(self) -> tuple[Nivel, ...]:  # type: ignore[override]
+        return self._pagina[self._recibido][0]
+
+    @property
+    def asks(self) -> tuple[Nivel, ...]:  # type: ignore[override]
+        return self._pagina[self._recibido][1]
+
+    def __repr__(self) -> str:
+        return repr(Libro(self.book_id, self.bids, self.asks))
+
+
+def _libros(
+    lectura: Lectura, nivel: int, rows: Sequence[tuple[Any, ...]]
+) -> tuple[LibroRecibido, ...]:
     """The books in the order of their reception. An invalid one has no levels, and it still
     decides: the one before it is not in force any more (F5E3-01)."""
-    out = []
-    for valid, recibido, sequence, bids, asks in rows:
-        what = f"a book of {symbol} received at {recibido}"
-        if not valid:
-            empty = Libro(f"invalido:{recibido.isoformat()}", (), ())
-            out.append(LibroRecibido(empty, recibido, False))
-            continue
-        sides = [tuple(_nivel(level, what) for level in side) for side in (bids, asks)]
-        out.append(LibroRecibido(Libro(str(sequence), *sides), recibido, True))
-    return tuple(out)
+    valid = [recibido for good, recibido, _ in rows if good]
+    pages = {
+        recibido: page
+        for k in range(0, len(valid), PAGINA)
+        for page in [Pagina(lectura, nivel, valid[k : k + PAGINA])]
+        for recibido in page.recibidos
+    }
+    return tuple(
+        LibroRecibido(LibroDiferido(str(sequence), pages[recibido], recibido), recibido, True)
+        if good
+        else LibroRecibido(Libro(f"invalido:{recibido.isoformat()}", (), ()), recibido, False)
+        for good, recibido, sequence in rows
+    )
+
+
+def _nanosegundos(moment: datetime) -> int:
+    return (moment - EPOCA) // timedelta(microseconds=1) * 1000
+
+
+def _minutos(minutes: Collection[datetime]) -> list[int]:
+    return [(m - EPOCA) // timedelta(minutes=1) for m in minutes]
+
+
+class Base:
+    """The operations and the books of an instrument, as ``reducida.Fuente`` asks for them, and
+    never what was received after the cut."""
+
+    def __init__(self, lectura: Lectura, desde: datetime, nivel: int, liberar: Liberador) -> None:
+        self.lectura, self.liberar = lectura, liberar
+        self.symbol, self.hasta = lectura.par[1], lectura.given["hasta"]
+        self.desde, self.nivel = desde, nivel
+        self._variantes: dict[Variante, None] = {}  # of the operations with more than one version
+
+    def _otra(self, number: int, *versions: tuple[Any, ...]) -> None:
+        """Two versions (time, price, reception) of an operation that are not the same."""
+        for time, price, recibido in versions:
+            tau = _instante(time, True)
+            amount = _numero(price, f"an operation of {self.symbol} at {tau}")
+            self._variantes[Variante(tau, amount, number, recibido)] = None
+
+    def variantes(self) -> tuple[Variante, ...]:
+        return contradichas(self._variantes)
+
+    def _suelo(self, tau: datetime) -> dict[str, Any]:
+        """From when one of ``tau`` or later was received, but for those ``adelantadas``."""
+        near = tau <= self.desde + VENTANA
+        since = self.desde if near else tau - VENTANA
+        return {"cobertura": self.desde, "desde": since, "suelo": _nanosegundos(tau)}
+
+    def operaciones(self, rows: Iterable[tuple[Any, ...]]) -> list[Operacion]:
+        """The released ones, each as it came first: until that version is released there is
+        none, though a later one might be. The others go apart."""
+        out: list[Operacion] = []
+        seen: dict[int, tuple[Any, ...]] = {}
+        for time, price, sequence, recibido in rows:
+            number, row = int(sequence), (time, price, recibido)
+            if number in seen:
+                if seen[number][:2] != row[:2]:
+                    self._otra(number, seen[number], row)
+                continue
+            seen[number] = row
+            tau = _instante(time, True)
+            when = self.liberar(tau, recibido)
+            if when is not None and when <= self.hasta:
+                amount = _numero(price, f"an operation of {self.symbol} at {tau}")
+                out.append(Operacion(tau, amount, number, recibido, when))
+        return sorted(out, key=lambda o: (o.tau, o.secuencia))
+
+    def primeras(self, rows: Sequence[tuple[Any, ...]]) -> list[Operacion]:
+        """Of those found, with their place, the ones that are the first version of theirs."""
+        if not rows:
+            return []
+        asked = {"cobertura": self.desde, "secuencias": sorted({row[2] for row in rows})}
+        first: dict[str, tuple[Any, ...]] = {}
+        for sequence, recibido, orden, *said in self.lectura.rows(VERSIONES, **asked):
+            kept = first.setdefault(sequence, (recibido, orden, *said))
+            if kept[2:] != tuple(said):
+                self._otra(int(sequence), (*kept[2:], kept[0]), (*said, recibido))
+        return self.operaciones(row[:4] for row in rows if row[3:] == first[row[2]][:2])
+
+    def importan(
+        self, cruces: Cruces, minutos: Collection[datetime], tramos: Tramos
+    ) -> list[Operacion]:
+        spans = ",".join(f"[{_nanosegundos(a)},{_nanosegundos(b) + 999}]" for a, b in tramos)
+        given = {
+            "arriba": cruces.arriba,
+            "abajo": cruces.abajo,
+            "minutos": _minutos(minutos),
+            "tramos": f"{{{spans}}}",
+        }
+        return self.primeras(self.lectura.rows(IMPORTAN, desde=self.desde, **given))
+
+    def tramo(self, tau: datetime, recibida: datetime) -> list[Operacion]:
+        fin = min(recibida, self.hasta)
+        return self.primeras(self.lectura.rows(TRAMO, fin=fin, **self._suelo(tau)))
+
+    def primera(self, tau: datetime) -> datetime | None:
+        found = self.lectura.row(PRIMERA, **self._suelo(tau))
+        if found is None:
+            return None
+        when = self.liberar(_instante(found[0], True), found[1])
+        return self.hasta if when is None else min(when, self.hasta)
+
+    def ultima(self, at: datetime, fuera: Collection[datetime]) -> datetime | None:
+        reached = self.liberar.progreso(at)
+        if reached is None:
+            return None
+        given = {
+            "fin": min(at, self.hasta),
+            "techo": _nanosegundos(reached) + 999,
+            "fuera": _minutos(fuera),
+            "cobertura": self.desde,
+        }
+        found = self.lectura.row(ULTIMA, desde=self.desde, **given)
+        return None if found is None else _instante(found[0], True)
+
+    def _ultimo(self, at: datetime) -> list[tuple[Any, ...]]:
+        given = {"desde": self.desde, "nivel": self.nivel}
+        found = self.lectura.row(ULTIMO_LIBRO, fin=min(at, self.hasta), **given)
+        if found is None:
+            return []
+        return self.lectura.rows(LIBRO, segundo=found[0], recibido=found[1], nivel=self.nivel)
+
+    def libro(self, at: datetime) -> LibroRecibido | None:
+        found = _libros(self.lectura, self.nivel, self._ultimo(at))
+        return found[-1] if found else None
+
+    def libros(self, entrada: datetime, desde: datetime) -> tuple[LibroRecibido, ...]:
+        # ``desde`` may be before the entry (a doubtful minute that had begun): then the one of
+        # the entry is among the later ones, or it is that of ``desde`` (F5E5B-07)
+        first, last = self._ultimo(min(entrada, desde)), self._ultimo(desde)
+        rows = last if first and last and first[0][1] == last[0][1] else first + last
+        after = max(desde, self.desde - MICRO) + MICRO
+        rows += self.lectura.rows(LIBROS, desde=after, nivel=self.nivel)
+        return _libros(self.lectura, self.nivel, rows)
+
+
+@dataclass(frozen=True)
+class Pedido:
+    """What the reading of a life depends on."""
+
+    caso: Caso
+    dudas: tuple[datetime, ...] = ()  # the minutes that may give more than one world
 
 
 def leer(
@@ -253,8 +484,10 @@ def leer(
     interes: int,
     L: timedelta,
     V: timedelta,
+    pedido: Pedido | None = None,
 ) -> Alimento:
-    """All the feed of the life of ``interes``, up to the cut."""
+    """The feed of the life of ``interes`` up to the cut: all of it or, with ``pedido``, what is
+    enough to know the same."""
     lectura, hasta = Lectura(conn, corte, par), corte.hasta
     found = lectura.row(COBERTURA, interes=interes)
     if found is None or found[0] is None:
@@ -263,7 +496,7 @@ def leer(
     futuros, nivel = par[0] == "FUTURES", 50 if l50 else 5
     pruebas = tuple(p for (p,) in lectura.rows(PRUEBAS, antes=desde, fin=hasta))
     gaps = huecos(lectura, desde, L)
-    canales: list[Canal] = [CanalSucesos("last", pruebas, gaps)]
+    last, mark = CanalSucesos("last", pruebas, gaps), []
 
     values: dict[tuple[datetime, Decimal], datetime] = {}
     if futuros:
@@ -272,37 +505,14 @@ def leer(
             tau = _instante(time, False)
             arrived.append((tau, recibido))
             values.setdefault((tau, _numero(value, f"a mark of {par[1]} at {tau}")), recibido)
-        canales.append(CanalPeriodico("mark", tuple(arrived)))
-    liberar = Liberador(canales, L, V)
+        mark.append(CanalPeriodico("mark", tuple(arrived)))
+    canales = Canales((last, *mark))
+    liberar = canales.liberador(L, V)
 
     def liberada(tau: datetime, disponible: datetime) -> datetime | None:
         when = liberar(tau, disponible)
         return when if when is not None and when <= hasta else None
 
-    # One sequence is one operation, as for the recorder (F5E3C2-15), and the engine names it by
-    # it: of its versions, with another time or another price, the first one received; and until
-    # that one is released there is none. All of them go apart, for the bound (F5E5B-09).
-    operaciones: list[Operacion] = []
-    first: dict[int, tuple[Any, ...]] = {}
-    variantes: dict[int, list[Variante]] = {}
-
-    def variante(number: int, row: tuple[Any, ...]) -> Variante:
-        tau = _instante(row[0], True)
-        return Variante(tau, _numero(row[1], f"an operation of {par[1]} at {tau}"), number, row[2])
-
-    for time, price, sequence, recibido in lectura.rows(OPERACIONES, desde=desde):
-        number, row = int(sequence), (time, price, recibido)
-        if number in first:
-            if first[number][:2] != row[:2]:
-                kept = variantes.setdefault(number, [variante(number, first[number])])
-                kept.append(variante(number, row))
-            continue
-        first[number] = row
-        tau = _instante(time, True)
-        when = liberada(tau, recibido)
-        if when is not None:
-            amount = _numero(price, f"an operation of {par[1]} at {tau}")
-            operaciones.append(Operacion(tau, amount, number, recibido, when))
     marks = []
     received: dict[datetime, datetime] = {}
     for (tau, value), recibido in values.items():
@@ -311,7 +521,6 @@ def leer(
             marks.append(ValorMark(tau, value, when))
             received[tau] = recibido
 
-    books = _libros(lectura.rows(LIBROS, desde=desde, nivel=nivel), par[1])
     tasas, tks = {}, ()
     funding = []
     if futuros:
@@ -323,17 +532,29 @@ def leer(
         due = lectura.row(VENCIMIENTOS, desde=desde)
         tks = tuple(due[0]) if due is not None else ()
     mercado = Mercado(
-        operaciones=tuple(sorted(operaciones, key=lambda o: (o.tau, o.secuencia))),
-        marks=tuple(sorted(marks, key=lambda m: m.tau)),
-        libros=books,
         pruebas_libro=pruebas,
         desconexiones=tuple(Desconexion(*row) for row in lectura.rows(CORTES, desde=desde)),
         funding=tuple(funding),
         tks=tks,
-        canales=tuple(canales),
+        canales=canales,
         velas=_velas(lectura, gaps, L),
-        variantes=contradichas(v for group in variantes.values() for v in group),
     )
+    marks.sort(key=lambda m: m.tau)
+    base = Base(lectura, desde, nivel, liberar)
+    if pedido is not None:
+        caso = pedido.caso
+        mercado = reducir(
+            *(base, mercado, marks, caso.posicion, caso.plan, caso.tiempos, caso.q),
+            *(caso.b_ramas, hasta, pedido.dudas),
+        )
+    else:
+        mercado = replace(
+            mercado,
+            operaciones=tuple(base.operaciones(lectura.rows(OPERACIONES, desde=desde))),
+            marks=tuple(marks),
+            libros=_libros(lectura, nivel, lectura.rows(LIBROS, desde=desde, nivel=nivel)),
+            variantes=base.variantes(),
+        )
     return Alimento(corte, mercado, received, tasas, nivel)
 
 
@@ -412,8 +633,10 @@ def series(lectura: Lectura, desde: datetime, L: timedelta) -> Series:
 
 __all__ = [
     "Alimento",
+    "Base",
     "DatoInvalido",
-    "Liberador",
+    "LibroDiferido",
+    "Pedido",
     "SinCobertura",
     "leer",
     "series",

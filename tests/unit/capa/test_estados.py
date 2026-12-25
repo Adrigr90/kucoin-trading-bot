@@ -13,6 +13,7 @@ import pytest
 from kbot.capa import repeticion
 from kbot.capa.alimento import DESCONEXIONES, Corte, Lectura
 from kbot.capa.repeticion import COBERTURA, CONTRASTES, OPERACIONES, ULTIMOS, leer, series
+from kbot.sim.marca import Canales
 from kbot.sim.motor import Variante
 from kbot.sim.ventanas import MinutoLast
 
@@ -179,7 +180,7 @@ def test_all_the_versions_of_an_operation_go_apart(monkeypatch: pytest.MonkeyPat
     ]
     given = {COBERTURA: [(M, True)], OPERACIONES: rows}
     monkeypatch.setattr(repeticion, "Lectura", lambda conn, corte, par: Rows(corte.hasta, given))
-    monkeypatch.setattr(repeticion, "Liberador", lambda canales, L, V: lambda tau, known: known)
+    monkeypatch.setattr(Canales, "liberador", lambda self, L, V: lambda tau, known: known)
     found = leer(None, Corte(7, NOW), ("SPOT", "BTC-USDT"), 1, 2 * S, 20 * S).mercado  # type: ignore[arg-type]
     seen = [(o.secuencia, o.tau, o.precio) for o in found.operaciones]
     assert seen == [(1, M + 5 * S, D(100)), (2, M + 20 * S, D(101)), (3, M + 30 * S, D(100))], (
@@ -187,6 +188,6 @@ def test_all_the_versions_of_an_operation_go_apart(monkeypatch: pytest.MonkeyPat
     )
     assert found.variantes == (
         Variante(M + 20 * S, D(101), 2, M + 21 * S),
-        Variante(M + 70 * S, D(101), 2, M + 71 * S),
         Variante(M + 20 * S, D(94), 2, M + 72 * S),
+        Variante(M + 70 * S, D(101), 2, M + 71 * S),
     ), f"{found.variantes}"

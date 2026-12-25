@@ -33,7 +33,8 @@ from kbot.capa import cierre
 from kbot.capa.alimento import Lectura, corte
 from kbot.capa.caso import MICRO, CasoInvalido, Modelo, Vida
 from kbot.capa.libro import Seguidor
-from kbot.capa.repeticion import Alimento, leer, series
+from kbot.capa.reducida import dudosos
+from kbot.capa.repeticion import Alimento, Pedido, leer, series
 from kbot.capa.riesgo import ESPACIO, canonico, huella
 from kbot.ledger import accounts
 from kbot.ledger.book import aplicar
@@ -421,8 +422,9 @@ def dar(
     if vida.hasta is not None and until.hasta <= vida.hasta:
         return done
     times = vida.caso.tiempos
-    feed = leer(conn, until, vida.par, vida.interes, times.L, times.V)
     states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L)
+    asked = Pedido(vida.caso, dudosos(states, until.hasta))
+    feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
 

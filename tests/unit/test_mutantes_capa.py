@@ -34,7 +34,7 @@ def collected(where: str) -> tuple[str, ...]:
 def test_each_mutant_changes_its_file(group: str, mutant: tool.Mutant) -> None:
     text = (tool.SRC / mutant.path).read_text(encoding="utf-8")
     assert text.count(mutant.old) == 1 and mutant.new != mutant.old, mutant.name
-    assert re.fullmatch(r"R(?:[1-9]|1[0-6])", mutant.rule)
+    assert re.fullmatch(r"R(?:[1-9]|1[0-7])", mutant.rule)
     for word in set(re.findall(r"\w+", mutant.tests)) - {"or", "and", "not"}:
         names = collected(tool.TESTS[group])
         assert any(word in name for name in names), f"{word}: no test of {tool.TESTS[group]}"

@@ -59,7 +59,7 @@ from kbot.sim.lote import (
     entrada_futuros,
     entrada_spot,
 )
-from kbot.sim.marca import Canal, CanalSucesos, admitida, marca
+from kbot.sim.marca import Canal, Canales, CanalSucesos, admitida, marca
 from kbot.sim.orden import Suceso, cierre, compite_hasta
 from kbot.sim.ordenes import (
     Disparo,
@@ -128,16 +128,17 @@ class Variante:
 
 
 def contradichas(variantes: Iterable[Variante]) -> tuple[Variante, ...]:
-    """The versions of the operations that came with more than one: another time or another price.
-    Each version goes once, when it was first received: a copy of it says nothing else
-    (F5E5B-11)."""
+    """The versions of the operations that came with more than one, another time or another price,
+    in the order of their times. Each version goes once, when it was first received: a copy of it
+    says nothing else (F5E5B-11)."""
     by_id: dict[int, dict[tuple[datetime, Decimal], Variante]] = {}
     for v in variantes:
         said = by_id.setdefault(v.secuencia, {})
         before = said.get((v.tau, v.precio))
         if before is None or v.disponible_en < before.disponible_en:
             said[v.tau, v.precio] = v
-    return tuple(v for said in by_id.values() if len(said) > 1 for v in said.values())
+    found = [v for said in by_id.values() if len(said) > 1 for v in said.values()]
+    return tuple(sorted(found, key=lambda v: (v.tau, v.secuencia, v.disponible_en, v.precio)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +172,7 @@ class Mercado:
     def __post_init__(self) -> None:
         object.__setattr__(self, "libros", Libros(self.libros))
         object.__setattr__(self, "pruebas_libro", Pruebas(self.pruebas_libro))
+        object.__setattr__(self, "canales", Canales(self.canales))
 
     def conocido(self, hasta: datetime) -> Mercado:
         """What was known of it at ``hasta``: the values released and the deliveries received
@@ -186,7 +188,7 @@ class Mercado:
             libros=Libros(self.libros).conocido(hasta),
             pruebas_libro=Pruebas(self.pruebas_libro).conocido(hasta),
             desconexiones=tuple(d for d in self.desconexiones if d.disponible_en <= hasta),
-            canales=tuple(c.conocido(hasta) for c in self.canales),
+            canales=Canales(c.conocido(hasta) for c in self.canales),
             variantes=contradichas(v for v in self.variantes if v.disponible_en <= hasta),
         )
 

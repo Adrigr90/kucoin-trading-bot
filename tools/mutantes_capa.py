@@ -3,9 +3,9 @@ the bugs of its rules in ``kbot.capa`` and in what F5-E5b changes of the approve
 checks that the tests catch each one by its rule.
 
 The classification is the one of ``tools/mutantes_riesgo_db.py``: every cause of every failing
-test must be an ``AssertionError`` whose message starts with ``R<n> | ``; any other cause measures
-nothing. The mutants go in groups, each with its tests; one that needs the database also names
-the ones that must catch it, and only those run.
+test must be an ``AssertionError`` whose message starts with ``R<n> | ``, or ``PR<n> | `` in the
+processes; any other cause measures nothing. The mutants go in groups, each with its tests; one
+that needs the database also names the ones that must catch it, and only those run.
 
 * ``unidad``: without a database;
 * ``capa``, ``foto``, ``mercado`` and ``ciclo``: the tests over PostgreSQL;
@@ -13,7 +13,9 @@ the ones that must catch it, and only those run.
 * ``referencia``: the reference price of the bridge (§7.5.17);
 * ``puente``: the bridge over the base;
 * ``broker`` and ``consumidor``: the steps of a life and what is consumed (§7.5.18);
-* ``reducida``, without a database, and ``lectura``: what a step reads (§7.5.19).
+* ``reducida``, without a database, and ``lectura``: what a step reads (§7.5.19);
+* ``bucles``, without a database: what each process does first (§7.7.4 and §7.7.5);
+* ``tareas`` and ``tareas_broker``: what each thing of a process does over the base.
 
 It edits the files of the checkout and restores them: never while something else runs on it. The
 groups that need a database run only against one said to be the one of the tests:
@@ -54,7 +56,11 @@ TESTS = {
     "consumidor": "tests/db/test_eventos_db.py",
     "reducida": "tests/unit/capa/test_reducida.py",
     "lectura": "tests/db/test_reducida_db.py",
+    "bucles": "tests/unit/procesos",
+    "tareas": "tests/db/test_tareas_db.py",
+    "tareas_broker": "tests/db/test_tareas_broker_db.py",
 }
+SIN_BASE = ("unidad", "reducida", "bucles")
 CUENTA = "capa/cuenta.py"
 LIBRO = "capa/libro.py"
 FOTO = "capa/foto.py"
@@ -81,6 +87,11 @@ REPETICION_PY = "capa/repeticion.py"
 ALTERNATIVAS_PY = "sim/alternativas.py"
 MOTOR_PY = "sim/motor.py"
 STORE_PY = "market/store.py"
+COMUN_PY = "procesos/comun.py"
+BUCLE_BROKER = "procesos/broker.py"
+BUCLE_RIESGO = "procesos/riesgo.py"
+TAREAS_BROKER = "procesos/tareas_broker.py"
+TAREAS_RIESGO = "procesos/tareas_riesgo.py"
 
 
 @dataclass(frozen=True)
@@ -3958,6 +3969,132 @@ ESTADOS = (
         "        counted = state if minute in checks else counted\n",
     ),
 )
+# the processes (§7.7): in what order each one does its things
+BUCLES = (
+    M("PR-01", "el intento de una entrada hasta el mismo instante de la evaluación", "PR10",
+      BUCLE_RIESGO, "self.reloj.ahora() < self.e - SIN_ENTRADAS", "self.reloj.ahora() < self.e"),
+    M("PR-02", "una solicitud se decide antes de la primera evaluación de la cuenta", "PR2",
+      BUCLE_RIESGO, "        if not self.evaluada:\n            return None\n", ""),
+    M("PR-03", "las cuatro evaluaciones perdidas no se avisan", "PR10",
+      BUCLE_RIESGO, "if before < PERDIDAS <= self.perdidas:", "if False:"),
+    M("PR-04", "una entrada que espera no deja hacer nada más", "PR10",
+      BUCLE_RIESGO, "            self.debe = request.entrada\n",
+      "            self.debe = False\n"),
+    M("PR-05", "la primera evaluación no espera al watchdog", "PR2",
+      BUCLE_RIESGO, "if not self.evaluada and now - self.inicio < ESPERA_WATCHDOG_S:", "if False:"),
+    M("PR-06", "la primera evaluación espera al watchdog para siempre", "PR2",
+      BUCLE_RIESGO, "if not self.evaluada and now - self.inicio < ESPERA_WATCHDOG_S:",
+      "if not self.evaluada:"),
+    M("PR-07", "la cuenta se evalúa a medias sin esperar", "PR4",
+      BUCLE_RIESGO, "if half is not False and (lap.tope or now - lap.inicio < A_MEDIAS_S):",
+      "if half is not False and lap.tope:"),
+    M("PR-08", "una evaluación a medias vale por la de la vuelta", "PR4",
+      BUCLE_RIESGO, "lap.entera, lap.tope = whole, True", "lap.entera, lap.tope = True, True"),
+    M("PR-09", "la cuenta a medias espera sin tope", "PR4",
+      BUCLE_RIESGO, "if half is not False and (lap.tope or now - lap.inicio < A_MEDIAS_S):",
+      "if half is not False:"),
+    M("PR-10", "late sin haber evaluado la cuenta", "PR11",
+      BUCLE_RIESGO, "if not lap.latida and (lap.entera or lap.tope):", "if not lap.latida:"),
+    M("PR-11", "una solicitud que falla se repite sin espera", "PR10",
+      BUCLE_RIESGO, "(REINTENTO_S if failed else MIRADA_S)", "0.0"),
+    M("PR-12", "de las vidas cerradas, una sola aunque la cuenta esté a medias", "PR4",
+      BUCLE_BROKER, "(closed if plan.medias else closed[:1])", "closed[:1]"),
+    M("PR-13", "lo consumible espera a la ronda entera", "PR10",
+      BUCLE_BROKER, "                self.consumir()\n                self._paso(vida, plan.lote)\n",
+      "                self._paso(vida, plan.lote)\n"),
+    M("PR-14", "todas las vidas cerradas en cada ronda", "PR10",
+      BUCLE_BROKER, "(closed if plan.medias else closed[:1])", "closed"),
+    M("PR-15", "una vida que falla se repite en cada ronda", "PR1",
+      BUCLE_BROKER, "opened = [v for v in plan.abiertas if not self.averias.espera(_vida(v))]",
+      "opened = list(plan.abiertas)"),
+    M("PR-16", "una cuenta ocupada, como una avería", "PR1",
+      COMUN_PY, "except (CuentaOcupada, SinAcuerdo) as error:", "except SinAcuerdo as error:"),
+    M("PR-17", "la conexión perdida, como una avería más", "PR1",
+      COMUN_PY, "            if self.perdida():\n                raise ConexionPerdida(f\"{que}:",
+      "            if False:\n                raise ConexionPerdida(f\"{que}:"),
+    M("PR-18", "la misma avería se avisa cada vez", "PR1",
+      COMUN_PY, "        if key in self.dichas:\n            return\n", ""),
+    M("PR-19", "la espera entre sesiones no crece", "PR1",
+      COMUN_PY, "wait = min(2 * wait, ESPERA_TOPE_S)", "wait = ESPERA_S"),
+    M("PR-20", "la primera que falla deja sin hacer las demás", "PR1",
+      COMUN_PY, "            failed = failed or error\n", "            raise error\n"),
+)  # fmt: skip
+
+# what each thing of svc-risk does over the base (§7.7.4)
+TAREAS = (
+    M("PR-30", "vale el último latido de antes de la sesión", "PR2",
+      TAREAS_RIESGO, "h.number > s.after_beat", "h.number >= s.after_beat", "own_session"),
+    M("PR-31", "la foto dice que el arranque está completo sin estarlo", "PR2",
+      TAREAS_RIESGO, "arranque=self.completo,", "arranque=True,", "own_session"),
+    M("PR-32", "un latido de cualquier edad completa el arranque", "PR2",
+      TAREAS_RIESGO, "alive = beat is not None and at - beat < WATCHDOG_LIMIT",
+      "alive = beat is not None", "beat_recent"),
+    M("PR-33", "el arranque no mira el ledger", "PR2",
+      TAREAS_RIESGO, "[] if ledger.consistente else", "[] if True else", "asks_for"),
+    M("PR-34", "el arranque no mira los límites", "PR2",
+      TAREAS_RIESGO, "[] if limits == (installed,) else", "[] if True else", "asks_for"),
+    M("PR-35", "el arranque no mira las vidas", "PR2",
+      TAREAS_RIESGO, 'found["vidas"] = self._vidas(', 'found["ninguna"] = [] and self._vidas(',
+      "asks_for"),
+    M("PR-36", "una reserva caducada sin barrer no estorba al arranque", "PR2",
+      TAREAS_RIESGO, "r.expires_at <= %(at)s", "r.expires_at IS NULL AND %(at)s IS NOT NULL",
+      "asks_for"),
+    M("PR-37", "el arranque con un lote viejo", "PR2",
+      TAREAS_RIESGO, "if batch is None or at - batch.hasta >= limit:", "if batch is None:",
+      "asks_for"),
+    M("PR-38", "el arranque con una marca vieja", "PR2",
+      TAREAS_RIESGO, "if mark is None or at - mark[0] >= limit:", "if mark is None:", "asks_for"),
+    M("PR-39", "las entradas antes que las salidas", "PR10",
+      TAREAS_RIESGO, "ORDER BY i.kind = 'entrada', i.deadline", "ORDER BY i.deadline",
+      "in_their_order"),
+    M("PR-40", "la de plazo más lejano primero", "PR10",
+      TAREAS_RIESGO, "ORDER BY i.kind = 'entrada', i.deadline,",
+      "ORDER BY i.kind = 'entrada', i.deadline DESC,", "in_their_order"),
+    M("PR-41", "una solicitud rechazada se vuelve a mirar", "PR10",
+      TAREAS_RIESGO,
+      "trading.intent_refusals r WHERE r.intent_id = i.intent_id",
+      "trading.intent_refusals r WHERE r.intent_id = i.kind", "once_its_deadline"),
+    M("PR-42", "lo auditado se da también a la evaluación siguiente", "PR1",
+      TAREAS_RIESGO, "        self.auditoria = None\n        return not (isinstance",
+      "        return not (isinstance", "goes_on or not_told_again"),
+    M("PR-43", "la auditoría empieza de cero en cada parte", "PR1",
+      AUDITORIA, "if previa is None or previa.desde != start:", "if True:", "goes_on"),
+    M("PR-44", "un proceso nuevo vuelve a auditar desde el principio", "PR1",
+      TAREAS_RIESGO,
+      "self.auditoria = auditar(self.conn, self.cuenta, self.base.limites, tope=0)",
+      "self.auditoria = capa.Auditoria(0, 0, False)", "goes_on"),
+    M("PR-45", "una evaluación a medias pasa por entera", "PR4",
+      TAREAS_RIESGO, "and done.foto.health.cuenta_a_medias)", "and False)", "half_settled"),
+    M("PR-46", "sin conjunto no se avisa", "PR2",
+      TAREAS_RIESGO, "            self._sin_evaluar(done)\n", "", "without_a_set"),
+    M("PR-47", "la evaluación que aún no toca, como perdida", "PR10",
+      TAREAS_RIESGO, 'if found.motivo == "pronto":', "if False:", "instant_comes"),
+)  # fmt: skip
+
+# and what each thing of svc-broker does (§7.7.5)
+TAREAS_DEL_BROKER = (
+    M("PR-60", "la marca, la del lote y no la de la vida más atrasada", "PR3",
+      TAREAS_BROKER, "until = min([lote.hasta, *(row[5] for row in lives if row[1])])",
+      "until = lote.hasta", "leaves_the_account_whole"),
+    M("PR-61", "cada paso con su propio lote", "PR4",
+      TAREAS_BROKER, "return after, broker.dar(conn, at, self.servicio, after, vida, lote)",
+      "return after, broker.dar(conn, at, self.servicio, after, vida)", "began_with"),
+    M("PR-62", "una vida agotada no se dice", "PR3",
+      TAREAS_BROKER, "        if done.agotada is not None:\n", "        if False:\n",
+      "work_left"),
+    M("PR-63", "una orden sin asentar se dice en cuanto actúa", "PR12",
+      TAREAS_BROKER, '"plazo": modelo.ejecucion + modelo.L,', '"plazo": timedelta(0),',
+      "in_its_time"),
+    M("PR-64", "una orden sin asentar no se dice", "PR12",
+      TAREAS_BROKER,
+      '            self.sesion.alertar(f"orden_sin_asentar:{order}", said)\n', "",
+      "not_settled_in_its_time"),
+    M("PR-65", "el barrido acaba lo que aún no ha caducado", "PR1",
+      COMUN_PY, "r.expires_at <= clock_timestamp()", "r.expires_at IS NOT NULL", "sweep"),
+    M("PR-66", "una vida sin soltar no está en la ronda", "PR1",
+      TAREAS_BROKER, "tuple(row[0] for row in lives if row[1]),", "(),",
+      "leaves_the_account_whole"),
+)  # fmt: skip
 GROUPS = {
     "unidad": (*UNIDAD, *NECESITA, *ESTADOS),
     "capa": CAPA,
@@ -3971,6 +4108,9 @@ GROUPS = {
     "consumidor": CONSUMIDOR,
     "reducida": REDUCIDA,
     "lectura": LECTURA,
+    "bucles": BUCLES,
+    "tareas": TAREAS,
+    "tareas_broker": TAREAS_DEL_BROKER,
 }
 
 
@@ -4028,7 +4168,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--only", nargs="*", default=[], help="the numbers of the mutants")
     args = parser.parse_args(argv)
-    host = None if args.grupo in ("unidad", "reducida") else args.destino.strip()
+    host = None if args.grupo in SIN_BASE else args.destino.strip()
     if host is not None and os.environ.get("KBOT_TEST_DB") != "1":
         print("NO SE MIDE  falta KBOT_TEST_DB=1: no es la base de las pruebas")
         return 2

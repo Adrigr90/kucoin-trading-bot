@@ -61,7 +61,6 @@ FIXED = [
     "tests/unit/sim/test_clasificador.py",
     "tests/unit/sim/test_ventanas.py",
     "tests/unit/sim/test_marca.py",
-    "tests/unit/sim/test_liberador.py",
     "tests/unit/sim/test_libros.py",
     "tests/unit/sim/test_orden.py",
     "tests/unit/sim/test_ramas.py",
@@ -2343,9 +2342,53 @@ MUTANTS = (
             ),
         ),
     ),
+    # A minute whose received operations are not checked, or have two versions (F5E5B-05).
+    Mutant(
+        "F5E5B-m2 un minuto que espera su comprobación, completo",
+        "S15",
+        (Edit(VENTANAS, '    "pendiente": Minuto.ESPERA,\n', '    "pendiente": Minuto.CUMPLE,\n'),),
+    ),
+    Mutant(
+        "F5E5B-m3 un minuto que se quedó sin comprobar, completo",
+        "S15",
+        (Edit(VENTANAS, '    "ausente": Minuto.FALLA,\n', '    "ausente": Minuto.CUMPLE,\n'),),
+    ),
+    Mutant(
+        "F5E5B-m4 dos versiones de una operación, completo",
+        "S15",
+        (
+            Edit(
+                VENTANAS,
+                '    "contradictoria": Minuto.ALTERNATIVA,',
+                '    "contradictoria": Minuto.CUMPLE,',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m5 un discrepante sin comprobar que ya falla",
+        "S15",
+        (
+            Edit(
+                VENTANAS,
+                'if minuto.estado == "discrepante" and minuto.contraste != "pendiente":',
+                'if minuto.estado == "discrepante":',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m6 dos versiones de una operación, con cota",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                '    if precios and caso.series.last[minute].contraste == "contradictoria":',
+                "    if precios and minute is None:",
+            ),
+        ),
+    ),
     # F5-E5b, part 4 (02 §7.5.19): the releases looked up.
     Mutant(
-        "F5E5B-m2 la liberación directa, sin mirar los huecos",
+        "F5E5B-m7 la liberación directa, sin mirar los huecos",
         "S18",
         (
             Edit(
@@ -2356,12 +2399,12 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "F5E5B-m3 un hueco resuelto que acaba después del dato",
+        "F5E5B-m8 un hueco resuelto que acaba después del dato",
         "S18",
         (Edit(MARCA, " and closed <= first and end < tau)\n", " and closed <= first)\n"),),
     ),
     Mutant(
-        "F5E5B-m4 la liberación sin esperar a la prueba de vida",
+        "F5E5B-m9 la liberación sin esperar a la prueba de vida",
         "S18",
         (
             Edit(
@@ -2372,7 +2415,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "F5E5B-m5 el valor que no avanza un canal periódico",
+        "F5E5B-m10 el valor que no avanza un canal periódico",
         "S18",
         (Edit(MARCA, "            if not taus or tau > taus[-1]:\n", "            if True:\n"),),
     ),

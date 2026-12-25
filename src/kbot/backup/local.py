@@ -70,6 +70,7 @@ from psycopg import sql
 import kbot
 from kbot.archive import archiver, parquet
 from kbot.archive.canonical import Fingerprint, decimal_text, json_text
+from kbot.core.jcs import MAX_SAFE_INTEGER
 from kbot.db.roles import DATABASE, SOCKET_DIR
 from kbot.upload import borrados, durable
 from kbot.upload import retention as copy_rules
@@ -262,10 +263,37 @@ def _qualified(conn: psycopg.Connection, schema: str, name: str) -> str:
     return sql.Identifier(schema, name).as_string(conn)
 
 
+def _exact(value: Any) -> str:
+    """The JCS text of a JSON value, with each number that JCS does not take as its exact
+    digits: a number, so it is never the same as the string that says it."""
+    if isinstance(value, Decimal):
+        return decimal_text(value)
+    if isinstance(value, dict):
+        names = sorted(value, key=lambda name: name.encode("utf-16-be"))
+        return "{" + ",".join(f"{json_text(n)}:{_exact(value[n])}" for n in names) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(map(_exact, value)) + "]"
+    return json_text(value)
+
+
 def _json_text(stored: str) -> str:
-    """The canonical text of a ``jsonb``. A number that is no integer goes as its exact text: the
-    levels of a signal are floats, of any number of decimals (§7.5.17)."""
-    return json_text(json.loads(stored, parse_float=lambda x: decimal_text(Decimal(x))))
+    """The canonical text of a ``jsonb``: that of JCS, unless it holds a number that JCS does not
+    take, with decimals or beyond 2**53 - 1. The levels of a signal are floats, of any number of
+    decimals (§7.5.17)."""
+    exact: list[Decimal] = []
+    digits = len(str(-MAX_SAFE_INTEGER))
+
+    def number(text: str) -> Decimal:
+        exact.append(Decimal(text))
+        return exact[-1]
+
+    def integer(text: str) -> int | Decimal:
+        # by its length first: Python refuses to make an int of a very long text
+        fits = len(text) <= digits and abs(int(text)) <= MAX_SAFE_INTEGER
+        return int(text) if fits else number(text)
+
+    value = json.loads(stored, parse_float=number, parse_int=integer)
+    return _exact(value) if exact else json_text(value)
 
 
 def _relation_fingerprint(conn: psycopg.Connection, schema: str, name: str) -> Fingerprint:

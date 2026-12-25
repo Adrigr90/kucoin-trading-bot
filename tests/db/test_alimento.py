@@ -1244,9 +1244,10 @@ def feed_trade(recibido: datetime, symbol: str, m: datetime, sequence: int, pric
     return (recibido, "FUTURES", symbol, ns_of(m), str(sequence), price, "1", "buy")
 
 
-def rest_candle(conn: psycopg.Connection, symbol: str, minute: datetime, volume: str = "4") -> None:
+def rest_candle(conn: psycopg.Connection, symbol: str, minute: datetime, volume: str = "8") -> None:
     """The REST candle of last of ``minute``: 100, 101, 99, 100.5 and ``volume``, recorded
-    after the last mark, so the first batch marked after it is one still to be written."""
+    after the last mark, so the first batch marked after it is one still to be written. A UTA
+    candle counts each trade twice: 8 for four of size 1."""
     _, last = last_batch(conn)
     if last is not None:
         after(last)
@@ -1351,7 +1352,7 @@ def test_a7_the_base_refuses_a_check_of_another_candle_or_cut(
     b = now_batch(ingest)
     b.trades = minute_trades(b, symbol, m)
     write(ingest, b)
-    rest_candle(ingest, symbol, m, volume="5")  # one trade short: it discrepa
+    rest_candle(ingest, symbol, m, volume="10")  # one trade short: it discrepa
     write(ingest, now_batch(ingest))
     hecha = alimento_db.leer_comprobacion(ingest, candidate(ingest, symbol, m))
     assert hecha is not None and hecha.resultado is not None

@@ -12,6 +12,7 @@ import random
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -26,15 +27,27 @@ from kbot.capa.mercado import EPOCA
 from kbot.capa.repeticion import Alimento, Pedido, leer
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
-from kbot.sim.libros import LibroRecibido
-from kbot.sim.motor import Mercado, Plan, simular
+from kbot.sim.libros import LibroRecibido, LibrosError
+from kbot.sim.motor import Mercado, NivelStop, Plan, simular
 from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import Series
 from kbot.sim.tiempos import Tiempos
 from tests.db.conftest import create_partitions
 from tests.db.test_alimento import Batch, insert_rows, second
 from tests.unit.capa.test_reducida import apretado, completa
-from tests.unit.sim.azar import MIN, T0, TRABAJO, Q, S, casos, con_salida, con_todo, estados_de
+from tests.unit.sim.azar import (
+    MIN,
+    PROBABLE,
+    T0,
+    TRABAJO,
+    Q,
+    S,
+    casos,
+    con_salida,
+    con_todo,
+    estados_de,
+    libro,
+)
 
 pytestmark = pytest.mark.db
 
@@ -114,9 +127,11 @@ class Escrito:
                 came = tau - rng.choice((299, 300, 301, 400)) * S
             time = nanos(tau) + rng.choice((0, 0, 1, 999))
             rows.append((came, time, number, price, 0))
-            if rng.random() < 0.15:  # said again, perhaps with another price
+            if rng.random() < 0.15:  # said again, perhaps with another price or nanosecond
                 again = came + rng.choice((0, 1, 40)) * S
                 other = price if rng.random() < 0.5 else price + rng.choice((-12, 12))
+                later = rng.choice((0, 0, 0, 0, 1, 40, -40)) * S
+                time = nanos(tau + later) + rng.choice((time - nanos(tau), 0, 1, 999, 1000))
                 rows.append((again, time, number, other, int(again == came)))
         for came, time, number, price, place in rows:
             batch = 2 if rng.random() < 0.04 else 1  # a later one does not exist at the cut
@@ -207,6 +222,18 @@ World = tuple[Posicion, Plan, Mercado, Tiempos, bool, dict[datetime, Any]]
 def world(rng: random.Random, dudas: float) -> World:
     spot = rng.random() < 0.2
     p, plan, m, tiempos = apretado(rng, con_todo(rng, spot))
+    if rng.random() < 0.5:  # around the entry, that is after the beginning of its minute
+        more = [
+            libro(
+                f"A{k}",
+                D(rng.choice((98, 99))),
+                D(50),
+                rng.choice((-3, 0.6)) + rng.uniform(-0.6, 0.6),
+                rng.random() < 0.7,
+            )
+            for k in range(rng.choice((1, 2)))
+        ]
+        m = replace(m, libros=tuple(sorted((*m.libros, *more), key=lambda b: b.disponible_en)))
     doubts = estados_de(rng, plan, m, p.direccion)[0] if rng.random() < dudas else {}
     return p, plan, m, tiempos, spot, doubts
 
@@ -250,7 +277,7 @@ def test_a_step_reads_what_gives_the_same(
     worlds = casos(10)
     with connect("postgres") as conn, alone(conn):
         for n in range(worlds):
-            seed = 90_000 + 1000 * parte + n
+            seed = 113_000 + 1000 * parte + n
             with conn.transaction(force_rollback=True):
                 one(conn, random.Random(seed), seed, parte % 2, seen)
     enough = seen["fuera"] > 10 * worlds and seen["salidas"] >= worlds and seen["libros"] > 0
@@ -267,13 +294,34 @@ def one(
         plan = con_salida(plan, end - 30 * S)
     caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
     escrito = Escrito(conn, rng, m, spot)
-    conn.execute("SET LOCAL ROLE kbot_broker")
-    states, at = (None, None), plan.t_d + 1 * S
+    ats, at = [], plan.t_d + 1 * S
     while at < end:
         at = min(at + round(rng.uniform(15, 120), 3) * S, end)
+        ats.append(at)
+    compared(escrito, caso, ats, doubts, str(seed), seen)
+
+
+def compared(
+    escrito: Escrito,
+    caso: live.Caso,
+    ats: list[datetime],
+    doubts: dict[datetime, Any],
+    seed: str,
+    seen: Counter[str],
+) -> live.Paso:
+    """The steps at those instants with each of the two readings, and the last of them."""
+    p, plan, tiempos = caso.posicion, caso.plan, caso.tiempos
+    escrito.conn.execute("SET LOCAL ROLE kbot_broker")
+    states: tuple[Any, Any] = (None, None)
+    for at in ats:
         known = {t: s for t, s in doubts.items() if t + 2 * MIN <= at}
         series = Series(known, {}) if known else None
-        feeds = whole, less = escrito.leer(caso, at), escrito.leer(caso, at, known)
+        whole = escrito.leer(caso, at)
+        try:
+            less = escrito.leer(caso, at, known)
+        except LibrosError as error:
+            raise AssertionError(f"R17 | {seed} at {at}: {error}") from error
+        feeds = whole, less
         seen["fuera"] += len(whole.mercado.operaciones) - len(less.mercado.operaciones)
         same(whole.marks, less.marks, f"{seed} at {at}, when its marks came")
         try:
@@ -305,3 +353,165 @@ def one(
             worlds = [mundos(p, plan, x.mercado, *args, series, b_trabajo=TRABAJO) for x in feeds]
             same(*worlds, f"{seed} at {at}, the worlds")
             seen["mundos"] += len(worlds[0].mundos) > 1
+    return steps[1]
+
+
+# Fixed worlds: the rows, one by one ----------------------------------------------------------
+
+
+class Fijo(Escrito):
+    """The rows of an instrument, as they are given: of its operations, the second of their time
+    and its nanoseconds of more, their sequence, their price, and the second of their reception
+    with its place and, if it is not the first one, its batch; and of its books, the second of
+    their reception, whether they are valid and their place. The entry acts at 1.2 s."""
+
+    def __init__(
+        self,
+        conn: psycopg.Connection,
+        operaciones: list[tuple[Any, ...]],
+        libros: list[tuple[float, bool, int]],
+    ) -> None:
+        self.operaciones, self.recibidos = operaciones, libros
+        super().__init__(conn, random.Random(0), Mercado(), False)
+
+    def trades(self, m: Mercado) -> None:
+        for t, ns, number, price, came, place, *batch in self.operaciones:
+            time = str(nanos(T0 + t * S) + ns)
+            self.conn.execute(
+                "INSERT INTO market.feed_trades (recibido, batch_id, market, symbol, kucoin_time,"
+                " sequence, price, size, side, orden)"
+                " VALUES (%s, %s, 'FUTURES', %s, %s, %s, %s, '1', 'buy', %s)",
+                (
+                    T0 + came * S,
+                    *(batch or [1]),
+                    self.symbol,
+                    time,
+                    str(number),
+                    price,
+                    place,
+                ),
+            )
+
+    def books(self, books: tuple[LibroRecibido, ...]) -> list[tuple[Any, ...]]:
+        self.niveles = {}
+        for number, (came, good, place) in enumerate(self.recibidos, 10):
+            made = libro(str(number), D(99), D(50), came).libro
+            self.niveles[str(number)] = made.bids, made.asks
+            sides = [Jsonb([[str(x.price), str(x.qty)] for x in s]) for s in (made.bids, made.asks)]
+            t = T0 + came * S
+            said = (number, t, *sides, None) if good else (*[None] * 4, "secuencia_retrocede")
+            self.conn.execute(
+                "INSERT INTO market.feed_books (segundo, recibido, batch_id, market, symbol, depth,"
+                " valid, sequence, published_at, bids, asks, reason, orden)"
+                " VALUES (%s, %s, 1, 'FUTURES', %s, 50, %s, %s, %s, %s, %s, %s, %s)",
+                (second(t), t, self.symbol, good, *said, place),
+            )
+        return []
+
+
+def largo() -> live.Caso:
+    """A long at 100, with its stop at 95 and its target at 110."""
+    seed = 0
+    while True:
+        p, plan, _, tiempos = con_todo(random.Random(seed), False)
+        if p.direccion == 1 and not plan.stops and not plan.salidas:
+            tiempos = replace(tiempos, V=300 * S)
+            return live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
+        seed += 1
+
+
+CALM = [(0.5, 0, 1, "100", 2.5, 0), (30.0, 0, 2, "100", 32.0, 0), (155.0, 0, 3, "100", 157.0, 0)]
+
+
+@pytest.mark.parametrize(
+    "libros",
+    [
+        [(-1, True, 0), (1, True, 0), (150, True, 0)],  # the reviewer's of F5E5B-07
+        [(1, True, 0), (150, True, 0)],  # none before the minute
+        [(-1, True, 0), (150, True, 0)],  # the same one for the minute and for the entry
+        [(-1, True, 0), (0, True, 0), (1, True, 0), (1.2, False, 0), (150, True, 0)],
+        # two rows of the same reading, in their order
+        [(-1, False, 0), (-1, True, 1), (1, True, 0), (1, False, 1), (150, True, 0)],
+        [(-1, True, 0), (-1, False, 1), (1, False, 0), (1, True, 1), (150, True, 0)],
+    ],
+)
+def test_the_books_of_a_doubtful_minute_that_began_before_the_entry(
+    connect: Callable[..., psycopg.Connection], libros: list[tuple[float, bool, int]]
+) -> None:
+    """F5E5B-07: they come once and in the order of their reception."""
+    with connect("postgres") as conn, alone(conn):
+        escrito = Fijo(conn, CALM, libros)
+        seen: Counter[str] = Counter()
+        compared(escrito, largo(), [T0 + 130 * S, T0 + 160 * S], {T0: PROBABLE}, "libros", seen)
+
+
+@pytest.mark.parametrize(
+    ("versiones", "cierra"),
+    [
+        # the reviewer's of F5E5B-08: the first version does not cross the stop, the later one does
+        ([(20, 1, 7, "100", 22, 0), (20, 999, 7, "94", 23, 0)], False),
+        ([(20, 999, 7, "94", 22, 0), (20, 1, 7, "100", 23, 0)], True),
+        ([(20, 999, 7, "100", 22, 0), (20, 1000, 7, "94", 23, 0)], False),  # another microsecond
+        ([(80, 0, 7, "100", 82, 0), (20, 0, 7, "94", 83, 0)], False),  # another minute
+        ([(20, 0, 7, "94", 22, 0), (80, 0, 7, "100", 83, 0)], True),
+        # the first one says to be ahead: until it is released there is none
+        ([(140, 0, 7, "100", 22, 0), (20, 0, 7, "94", 23, 0)], False),
+        ([(20, 1, 7, "100", 22, 0), (20, 999, 7, "94", 22, 1)], False),  # in the same reading
+        ([(20, 1, 7, "94", 22, 0), (20, 999, 7, "100", 22, 1)], True),
+        ([(20, 1, 7, "100", 22, 0), (20, 999, 8, "94", 23, 0)], True),  # another operation
+        ([(20, 1, 7, "100", 22, 0), (20, 1, 7, "94", 23, 0)], False),  # the same nanosecond
+    ],
+)
+def test_the_first_version_of_an_operation_is_the_one_that_counts(
+    connect: Callable[..., psycopg.Connection],
+    versiones: list[tuple[float, int, int, str, float, int]],
+    cierra: bool,
+) -> None:
+    """F5E5B-08: also if a span of the feed brings the others afterwards."""
+    with connect("postgres") as conn, alone(conn):
+        escrito = Fijo(conn, CALM + versiones, [(-1, True, 0), (1, True, 0), (24, True, 0)])
+        seen: Counter[str] = Counter()
+        last = compared(escrito, largo(), [T0 + 60 * S, T0 + 160 * S], {}, "versiones", seen)
+        if last.linea.posicion.cerrada != cierra:
+            raise AssertionError(f"R17 | {versiones}: closed is not {cierra}")
+
+
+UNO = [(-5.0, 0, 7, "100", -3.0, 0), (30.0, 0, 2, "100", 32.0, 0)]
+
+
+@pytest.mark.parametrize(
+    ("operaciones", "mira", "duda"),
+    [
+        # the later version, of a span that begins when the first one was already received
+        ([*UNO, (335, 0, 8, "100", 337, 0), (336, 0, 7, "94", 338, 0)], 340, None),
+        # it is not the witness of a doubtful minute: the one that comes after it is
+        ([*UNO, (61, 0, 7, "100", 63, 0), (62, 0, 9, "100", 64, 0)], None, 0),
+        # nor if the first one came more than five minutes before
+        ([*UNO, (301, 0, 7, "100", 303, 0), (302, 0, 9, "100", 304, 0)], None, 4),
+        # nor the last operation that the stop looks at: the one before it is
+        ([*UNO, (70, 0, 9, "100", 72, 0), (75, 0, 7, "94", 76, 0)], 80, None),
+        # one that was received more than five minutes before its time is the last one too
+        ([*UNO, (335, 0, 8, "100", 32, 0)], 340, None),
+        # and one of a later batch does not exist: the other is the first, and the last
+        ([(70, 0, 9, "94", 71, 0, 2), (70, 0, 9, "100", 72, 0)], 80, None),
+    ],
+)
+def test_a_later_version_is_not_a_witness_nor_the_last_one(
+    connect: Callable[..., psycopg.Connection],
+    operaciones: list[tuple[Any, ...]],
+    mira: float | None,
+    duda: int | None,
+) -> None:
+    """F5E5B-08, in the other questions of a step."""
+    caso = largo()
+    if mira is not None:
+        stops = (NivelStop(T0 + mira * S, D(96)),)
+        caso = replace(caso, plan=replace(caso.plan, stops=stops, frescura=30 * S))
+    with connect("postgres") as conn, alone(conn):
+        escrito = Fijo(conn, operaciones, [(-1, True, 0), (1, True, 0), (24, True, 0)])
+        assert escrito.desde <= T0 - 3 * S
+        seen: Counter[str] = Counter()
+        doubts = {} if duda is None else {T0 + duda * MIN: PROBABLE}
+        last = compared(escrito, caso, [T0 + 130 * S, T0 + 365 * S], doubts, "testigos", seen)
+        if last.linea.posicion.cerrada:
+            raise AssertionError("R17 | a version that does not count closed the life")

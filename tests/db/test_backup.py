@@ -295,6 +295,16 @@ def test_a_json_with_decimals_has_its_fingerprint(connect: Connect) -> None:
     assert fingerprint('{"otros": [1.1, 100.00, 7], "nivel": 0.00300000000000000050}') == whole
     assert fingerprint('{"nivel": 0.0030000000000000004, "otros": [1.10, 100.0, 7]}') != whole
     assert fingerprint('{"nivel": 0.0030000000000000005, "otros": [1.10, 100.1, 7]}') != whole
+    # a number is not the string that says it, at any depth (F5E5B-04)
+    assert fingerprint('{"nivel": "0.0030000000000000005", "otros": [1.10, 100.0, 7]}') != whole
+    assert fingerprint('{"nivel": 0.0030000000000000005, "otros": ["1.1", 100.0, 7]}') != whole
+    assert fingerprint('{"nivel": 0.0030000000000000005, "otros": [1.10, 100.0, "7"]}') != whole
+    # an integer that Python does not take as one, alone or inside
+    long = "1" + "0" * 4999
+    for form in ("%s", '{"a": [%s]}'):
+        assert fingerprint(form % long) == fingerprint(form % f"{long}.0")
+        assert fingerprint(form % long) != fingerprint(form % f'"{long}"')
+        assert fingerprint(form % long) != fingerprint(form % (long[:-1] + "1"))
 
 
 def test_fingerprints_see_a_changed_value_and_a_moved_partition_bound(

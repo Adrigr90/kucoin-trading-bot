@@ -1477,7 +1477,7 @@ def test_r14_the_recorder_checks_each_covered_minute_once_and_a_left_out_one_onc
     recorder, sink, _ = setup
     m = START.replace(second=0) + timedelta(minutes=1)  # the start's own minute is a gap
     gap = m + timedelta(minutes=1)
-    one = Decimal("1")
+    one = Decimal("2")  # KuCoin's candle counts both sides of its only trade
     price = Decimal("100.1")
     sink.feed_candles = [
         Vela("SPOT", "BTC-USDT", m, m + timedelta(seconds=61), price, price, price, price, one),

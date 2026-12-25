@@ -68,7 +68,8 @@ class Fuente(Protocol):
 
     def libros(self, entrada: datetime, desde: datetime) -> Iterable[LibroRecibido]:
         """The last one received by ``entrada``, the last one by ``desde`` and all the later ones,
-        valid or not."""
+        valid or not, each once and in the order of their reception. ``desde`` may be before
+        ``entrada``."""
 
 
 def dudosos(series: Series, hasta: datetime) -> tuple[datetime, ...]:

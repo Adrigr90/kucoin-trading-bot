@@ -1695,14 +1695,25 @@ def test_a_signal_goes_on_to_its_end_with_the_gate_and_the_broker(
     p.servicio = replace(p.servicio, version=lambda commit, digest: "v")
     par = mesa.feed.plaza.par
     p.plazas[par] = mesa.feed.plaza
-    # what ``market`` wrote of the last hour, with its states
-    admin.execute(
-        "INSERT INTO market.minute_status (market, symbol, minute_start, status, candle_state,"
-        " flow_channel, flow_state, candle_series, recorded_at) SELECT market, symbol, open_time,"
-        " 'datos', state, 'trade', flow_state, series, clock_timestamp() FROM market.candles"
-        " WHERE series = 'last' AND symbol = %s",
-        (par[1],),
-    )
+
+    def written() -> None:
+        """What ``market`` writes until now: the candles of the last hour and those of the minutes
+        that closed since, with their states."""
+        last = call(admin, "SELECT max(open_time) FROM market.candles WHERE symbol = %s", par[1])
+        now = p.now()
+        if new := (floor(now, MIN) - MIN - last) // MIN:
+            mesa.feed.plaza.candles(last + new * MIN, now, count=new)
+        admin.execute(
+            "INSERT INTO market.minute_status (market, symbol, minute_start, status, candle_state,"
+            " flow_channel, flow_state, candle_series, recorded_at) SELECT market, symbol,"
+            " open_time, 'datos', state, 'trade', flow_state, series, clock_timestamp()"
+            " FROM market.candles c WHERE series = 'last' AND symbol = %s AND NOT EXISTS ("
+            "SELECT 1 FROM market.minute_status s WHERE s.symbol = c.symbol"
+            " AND s.minute_start = c.open_time)",
+            (par[1],),
+        )
+
+    written()
     t0, traded = floor(p.now(), 5 * MIN) - 40 * MIN, p.now()
 
     def senal(n: int) -> SenalLeida:
@@ -1759,8 +1770,12 @@ def test_a_signal_goes_on_to_its_end_with_the_gate_and_the_broker(
     )
     p.pares_de[position] = par
     p.nacidas[position] = Vida(position, second, floor(opened, MIN), frozenset(), None)
-    busy = senal(2)
+    # its level is of the last closed candle, and no other one closes from here to the step
+    if (closes := floor(p.now(), 5 * MIN) + 5 * MIN) - p.now() < 30 * S:
+        after(closes)
+    written()
     card._trail[floor(p.now(), 5 * MIN) - 5 * MIN] = 97.0
+    busy = senal(2)
     states, (closer,) = paso(busy)
     same("one while it is open", states, {busy.signal_id: "ocupado"})
     same("its stop", closer["kind"], "acercar_stop")

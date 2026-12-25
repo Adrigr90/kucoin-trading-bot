@@ -112,22 +112,24 @@ WHERE p.market = %(market)s AND p.batch_id <= %(lote)s
   ), '-infinity')
 ORDER BY p.segundo
 """
-# The same of the marks: the greatest time received by ``antes`` is among those of the five
-# minutes before its last one. Only a mark that came later than that after its own time, with a
-# silence as long, could leave out a greater one, and the progress would be lower, never higher.
+# The progress of the marks is the greatest time received so far, and not that of the last one: a
+# mark can come any time after its own. So, of those received by ``antes``, the one with it; and
+# every one received later, to ``fin``.
 MARKS: Final = """
+(
+    SELECT n.kucoin_time, n.recibido
+    FROM market.feed_marks n
+    WHERE n.symbol = %(symbol)s AND n.batch_id <= %(lote)s
+      AND n.recibido BETWEEN %(desde)s AND %(antes)s
+    ORDER BY n.kucoin_time::numeric DESC, n.recibido DESC
+    LIMIT 1
+)
+UNION ALL
 SELECT m.kucoin_time, m.recibido
 FROM market.feed_marks m
 WHERE m.symbol = %(symbol)s AND m.batch_id <= %(lote)s
-  AND m.recibido BETWEEN %(desde)s AND %(fin)s
-  AND m.recibido >= coalesce((
-      SELECT n.recibido FROM market.feed_marks n
-      WHERE n.symbol = %(symbol)s AND n.batch_id <= %(lote)s
-        AND n.recibido BETWEEN %(desde)s AND %(antes)s
-      ORDER BY n.recibido DESC
-      LIMIT 1
-  ) - %(ventana)s, '-infinity')
-ORDER BY m.recibido
+  AND m.recibido > %(antes)s AND m.recibido <= %(fin)s
+ORDER BY recibido
 """
 # The last operation received among those released.
 ULTIMA: Final = """
@@ -183,7 +185,6 @@ class Lectura:
         self.par = par
         self.given = {
             "market": par[0], "symbol": par[1], "lote": corte.lote, "hasta": corte.hasta,
-            "ventana": VENTANA,
         }  # fmt: skip
 
     def rows(self, sql: str, **more: Any) -> list[tuple[Any, ...]]:

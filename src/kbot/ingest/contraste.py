@@ -26,7 +26,8 @@ and what the check says. ``alimento_db`` reads its inputs and writes its row to
   and never the caller's (F5E3C2-13): ``contradictoria``, ``rest_sin_feed`` (the candle has
   volume and the feed no trade), ``feed_sin_rest`` (the
   reverse), ``apertura``, ``maximo``, ``minimo`` and ``cierre`` (by ``M`` and sequence, as
-  numbers) and ``volumen`` (the candle's volume is not the sum of the sizes). With none it is
+  numbers) and ``volumen`` (the candle's volume is not ``LADOS`` times the sum of the sizes:
+  UTA counts the two sides of each trade in its candles). With none it is
   ``compatible``; otherwise ``discrepa``, with all its reasons. It says how the aggregates
   differ, not why: a discrepancy is no proven loss, and equal extremes do not rule out
   another first crossing (F5E3C2-12). F5-E5 resolves it.
@@ -57,6 +58,9 @@ from kbot.market.timeutil import floor_to
 MINUTO = timedelta(minutes=1)
 L = timedelta(seconds=2)  # D26: the delay of §7.3.6, the same as S29's
 VENTANA = timedelta(minutes=5)  # the quick read of the base; earlier rows are adelantadas
+# How many times a UTA candle counts each trade [H, 25 Dec 2026: 4,009 minutes with trades of
+# Spot and Futures, all exactly double; the Classic candles and the 24 h figures count it once].
+LADOS = 2
 MOTIVOS = (
     "contradictoria",
     "rest_sin_feed",
@@ -264,7 +268,7 @@ def _contraste(
     ):
         if mine != theirs:
             reasons.append(name)
-    if volume != vela.volume:
+    if LADOS * volume != vela.volume:
         reasons.append("volumen")
     return Resultado(len(trades), *found, volume, tuple(reasons))
 

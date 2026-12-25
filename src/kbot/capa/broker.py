@@ -422,7 +422,7 @@ def dar(
     if vida.hasta is not None and until.hasta <= vida.hasta:
         return done
     times = vida.caso.tiempos
-    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d)
+    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L)
     asked = Pedido(vida.caso, dudosos(states, until.hasta))
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)

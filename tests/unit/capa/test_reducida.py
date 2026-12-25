@@ -107,13 +107,22 @@ def completa(
     dudas: Collection[datetime] = (),
 ) -> None:
     """It brings at least what the reading of reference does (``tests.unit.sim.lectura``, the table
-    of §7.2.12, point 13): that a result does not change without a piece says nothing of others."""
+    of §7.2.12, point 13): that a result does not change without a piece says nothing of others.
+    And nothing that the whole market does not have, nor twice, nor in another order."""
     least = lectura.reducir(m, p, plan, tiempos, hasta, dudas)
     for what in ("operaciones", "marks"):
         lost = set(getattr(least, what)) - set(getattr(red, what))
         assert not lost, f"{len(lost)} {what} of the table are missing: {next(iter(lost))}"
     books, got = ({(b.disponible_en, b.libro.book_id) for b in x.libros} for x in (least, red))
     assert not books - got, f"books of the table are missing: {sorted(books - got)}"
+    for what in ("operaciones", "marks", "libros"):
+        all_, read = ([_clave(x) for x in getattr(y, what)] for y in (m, red))
+        chosen = set(read)
+        assert read == [x for x in all_ if x in chosen], f"{what} that the whole market has not"
+
+
+def _clave(x: Any) -> Any:
+    return (x.disponible_en, x.libro.book_id, x.comprobado) if isinstance(x, LibroRecibido) else x
 
 
 def igual(a: Any, b: Any, what: str) -> None:

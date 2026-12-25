@@ -7,11 +7,13 @@ R13, the check: exact, by ``M`` and sequence as numbers, with every reason.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
 from kbot.ingest.alimento import Operacion
 from kbot.ingest.contraste import (
+    EXACTO,
     VENTANA,
     Cobertura,
     LoteEscrito,
@@ -36,7 +38,9 @@ def ns(s: float) -> int:
 
 
 def candle(o: str = "100", h: str = "102", lo: str = "99", c: str = "101", v: str = "4") -> Vela:
-    return Vela("SPOT", "BTC-USDT", M, REST, D(o), D(h), D(lo), D(c), D(v))
+    """The candle of trades of sizes that add up to ``v``: UTA counts each one twice."""
+    twice = EXACTO.multiply(2, D(v))
+    return Vela("SPOT", "BTC-USDT", M, REST, D(o), D(h), D(lo), D(c), twice)
 
 
 def lote(batch_id: int, s: float, lost: tuple[float, float] | None = None) -> LoteEscrito:
@@ -138,6 +142,15 @@ def test_r13_the_same_trades_as_the_candle_are_compatible() -> None:
     assert (result.operaciones, result.volume) == (4, D(4)), f"R13 | {result}"
     exact = contraste(candle(o="100.00", v="4.0"), TRADES, 3)
     assert exact.resultado == "compatible", f"R13 | the same numbers: {exact}"
+
+
+def test_r13_the_candle_counts_the_two_sides_of_each_trade() -> None:
+    """As KuCoin gave it on 25 Dec 2026: 8 contracts in the candle for the 4 of its trades."""
+    vela = Vela("SPOT", "BTC-USDT", M, REST, D(100), D(102), D(99), D(101), D(8))
+    result = contraste(vela, TRADES, 3)
+    assert result.motivos == () and result.volume == D(4), f"R13 | the two sides: {result}"
+    once = contraste(replace(vela, volume=D(4)), TRADES, 3)
+    assert once.motivos == ("volumen",), f"R13 | half of its trades: {once}"
 
 
 def test_r13_no_trade_against_a_candle_with_volume_and_without() -> None:

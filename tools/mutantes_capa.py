@@ -78,6 +78,7 @@ CONSUMO_PY = "capa/consumo.py"
 EVENTOS_PY = "capa/eventos.py"
 REDUCIDA_PY = "capa/reducida.py"
 REPETICION_PY = "capa/repeticion.py"
+STORE_PY = "market/store.py"
 
 
 @dataclass(frozen=True)
@@ -3211,6 +3212,78 @@ BROKER = (
         "        pass\n",
         "answers_for_the_interval",
     ),
+    M(
+        "T11",
+        "una comprobación conocida antes de tiempo",
+        "R16",
+        REPETICION_PY,
+        ' AND k.conocido <= %(hasta)s\n"""',
+        '\n"""',
+        "may_have_crossed",
+    ),
+    M(
+        "T12",
+        "los estados de los minutos, como están hoy",
+        "R16",
+        REPETICION_PY,
+        'given["symbol"], day, hasta)',
+        'given["symbol"], day)',
+        "known_later or as_they_were",
+    ),
+    M(
+        "T13",
+        "una vela tardía del WebSocket en los extremos, antes de tiempo",
+        "R16",
+        REPETICION_PY,
+        "          AND l.latest AND l.recorded_at <= %(hasta)s\n",
+        "          AND l.latest\n",
+        "as_they_were",
+    ),
+    M(
+        "T14",
+        "la última vela del WebSocket, la de hoy",
+        "R16",
+        STORE_PY,
+        'l.open_time = q.minute_start AND l.latest AND l.recorded_at <= k.known"',
+        'l.open_time = q.minute_start AND l.latest"',
+        "as_they_were",
+    ),
+    M(
+        "T15",
+        "una vela tardía con operaciones, antes de tiempo",
+        "R16",
+        STORE_PY,
+        'AND l.volume > 0"\n    " AND l.recorded_at <= k.known)"',
+        'AND l.volume > 0)"',
+        "as_they_were",
+    ),
+    M(
+        "T17",
+        "una operación tardía, antes de tiempo",
+        "R16",
+        STORE_PY,
+        '" AND t.recorded_at <= k.known)"',
+        '" AND k.known IS NOT NULL)"',
+        "as_they_were",
+    ),
+    M(
+        "T18",
+        "otra operación con la misma secuencia y otra hora",
+        "R16",
+        REPETICION_PY,
+        "        number = int(sequence)\n",
+        "        number = int(sequence) + int(time) * 10**12\n",
+        "two_versions",
+    ),
+    M(
+        "T16",
+        "un estado terminal, antes de tiempo",
+        "R16",
+        STORE_PY,
+        '" AND recorded_at <= %s::timestamptz",\n            (market, symbol, day',
+        '" AND %s::timestamptz IS NOT NULL",\n            (market, symbol, day',
+        "known_later",
+    ),
 )
 CONSUMIDOR = (
     M(
@@ -3280,7 +3353,7 @@ CONSUMIDOR = (
 # R17: the reading of a step (§7.5.19), over a market in memory
 REDUCIDA = (
     M(
-        "T01",
+        "U01",
         "sin las operaciones de los minutos dudosos",
         "R17",
         REDUCIDA_PY,
@@ -3288,7 +3361,7 @@ REDUCIDA = (
         "    kept = list(fuente.importan(cruces(plan, direccion, hasta), ()))\n",
     ),
     M(
-        "T02",
+        "U02",
         "sin el testigo de lo que cruza",
         "R17",
         REDUCIDA_PY,
@@ -3296,7 +3369,7 @@ REDUCIDA = (
         "    spans = []\n",
     ),
     M(
-        "T03",
+        "U03",
         "sin el testigo de un minuto dudoso",
         "R17",
         REDUCIDA_PY,
@@ -3304,7 +3377,7 @@ REDUCIDA = (
         "    ends = []\n",
     ),
     M(
-        "T04",
+        "U04",
         "sin el testigo de la vela que cruza el objetivo",
         "R17",
         REDUCIDA_PY,
@@ -3312,7 +3385,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "T05",
+        "U05",
         "sin la última operación de cada mirada",
         "R17",
         REDUCIDA_PY,
@@ -3320,7 +3393,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "T06",
+        "U06",
         "la última, sin apartar los minutos de vela",
         "R17",
         REDUCIDA_PY,
@@ -3328,7 +3401,7 @@ REDUCIDA = (
         "        if False:\n",
     ),
     M(
-        "T07",
+        "U07",
         "los niveles movidos no cruzan",
         "R17",
         REDUCIDA_PY,
@@ -3336,7 +3409,7 @@ REDUCIDA = (
         "    levels = [plan.stop]\n",
     ),
     M(
-        "T08",
+        "U08",
         "solo se mira al entrar",
         "R17",
         REDUCIDA_PY,
@@ -3344,7 +3417,7 @@ REDUCIDA = (
         "(t_con,)",
     ),
     M(
-        "T09",
+        "U09",
         "sin los marks de los T_k",
         "R17",
         REDUCIDA_PY,
@@ -3352,7 +3425,7 @@ REDUCIDA = (
         "        if top is None or",
     ),
     M(
-        "T10",
+        "U10",
         "sin los marks que pueden liquidar",
         "R17",
         REDUCIDA_PY,
@@ -3360,7 +3433,7 @@ REDUCIDA = (
         "top is None:",
     ),
     M(
-        "T11",
+        "U11",
         "sin el testigo de los marks",
         "R17",
         REDUCIDA_PY,
@@ -3368,7 +3441,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "T12",
+        "U12",
         "sin el testigo de cada T_k",
         "R17",
         REDUCIDA_PY,
@@ -3376,7 +3449,7 @@ REDUCIDA = (
         "        if i in kept:\n",
     ),
     M(
-        "T13",
+        "U13",
         "los libros, sin contar los minutos dudosos",
         "R17",
         REDUCIDA_PY,
@@ -3384,7 +3457,7 @@ REDUCIDA = (
         "    out += [s.t_d for s in plan.salidas]\n",
     ),
     M(
-        "T14",
+        "U14",
         "los libros, sin contar los cierres",
         "R17",
         REDUCIDA_PY,
@@ -3392,7 +3465,7 @@ REDUCIDA = (
         "    out += list(dudas)\n",
     ),
     M(
-        "T15",
+        "U15",
         "los libros, sin contar el stop por la vela",
         "R17",
         REDUCIDA_PY,
@@ -3400,7 +3473,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "T16",
+        "U16",
         "los libros, sin contar la entrada más allá de su stop",
         "R17",
         REDUCIDA_PY,
@@ -3408,7 +3481,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "T17",
+        "U17",
         "el alcance, sin los fundings de la vida",
         "R17",
         REDUCIDA_PY,
@@ -3528,7 +3601,8 @@ LECTURA = (
         "R17",
         REPETICION_PY,
         "a.symbol = t.symbol AND a.sequence = t.sequence\n",
-        "a.symbol = t.symbol AND a.sequence = t.sequence\n        AND a.kucoin_time = t.kucoin_time\n",
+        "a.symbol = t.symbol AND a.sequence = t.sequence\n"
+        "        AND a.kucoin_time = t.kucoin_time\n",
     ),
     M(
         "W15",
@@ -3574,8 +3648,91 @@ LECTURA = (
         "            seen |= {number} if when is not None and when <= self.hasta else set()\n",
     ),
 )
+# The states of the minutes of a life (F5E5B-05 and F5E5B-06): T01 to T10, without a base.
+ESTADOS = (
+    M(
+        "T01",
+        "un minuto sin su comprobación, dado por completo",
+        "R16",
+        REPETICION_PY,
+        '            left = "ausente" if hasta >= minute + SIN_CONTRASTE else "pendiente"\n',
+        "            left = None\n",
+    ),
+    M(
+        "T02",
+        "una comprobación que se espera para siempre",
+        "R16",
+        REPETICION_PY,
+        '"ausente" if hasta >= minute + SIN_CONTRASTE else "pendiente"',
+        '"pendiente"',
+    ),
+    M(
+        "T03",
+        "una comprobación que falta antes de tiempo",
+        "R16",
+        REPETICION_PY,
+        '"ausente" if hasta >= minute + SIN_CONTRASTE else "pendiente"',
+        '"ausente"',
+    ),
+    M(
+        "T04",
+        "una discrepancia con el alimento que no cuenta",
+        "R16",
+        REPETICION_PY,
+        '            if result == "discrepa":\n                counted = DISCREPANTE\n',
+        '            if result == "discrepa":\n',
+    ),
+    M(
+        "T05",
+        "los extremos del alimento, fuera",
+        "R16",
+        REPETICION_PY,
+        "                    versions.append((feed_low, feed_high))\n",
+        "                    pass\n",
+    ),
+    M(
+        "T06",
+        "los extremos del WebSocket, fuera",
+        "R16",
+        REPETICION_PY,
+        "            versions.append((other_low, other_high))\n",
+        "            pass\n",
+    ),
+    M(
+        "T07",
+        "dos versiones de una operación, como otra discrepancia",
+        "R16",
+        REPETICION_PY,
+        '"contradictoria" if reasons.startswith("contradictoria") else None',
+        "None",
+    ),
+    M(
+        "T08",
+        "un minuto de un hueco que espera su comprobación",
+        "R16",
+        REPETICION_PY,
+        "        elif not de_hueco(minute):\n",
+        "        else:\n",
+    ),
+    M(
+        "T09",
+        "el hueco que acaba cuando empieza el primer minuto, fuera",
+        "R16",
+        REPETICION_PY,
+        "primero - timedelta.resolution, L), L)",
+        "primero, L), L)",
+    ),
+    M(
+        "T10",
+        "la discrepancia de las velas, borrada por la comprobación",
+        "R16",
+        REPETICION_PY,
+        "        counted = DISCREPANTE if DISCREPANTE in (state, counted) else state\n",
+        "        counted = state if minute in checks else counted\n",
+    ),
+)
 GROUPS = {
-    "unidad": (*UNIDAD, *NECESITA),
+    "unidad": (*UNIDAD, *NECESITA, *ESTADOS),
     "capa": CAPA,
     "foto": FOTO_DB,
     "mercado": MERCADO_DB,

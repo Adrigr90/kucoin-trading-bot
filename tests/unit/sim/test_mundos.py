@@ -209,6 +209,37 @@ def test_the_minutes_of_every_world_are_judged() -> None:
     waits("S44", lambda: judged(worlds(m, only, pl=pl), only, valid, pl))
 
 
+# The reviewer's of F5E5B-05: the target is crossed before the stop, and the book sells at 90.
+BOTH = market(
+    [op(1, 5, "100"), op(2, 20, "111"), op(3, 40, "95"), op(4, 50, "100")],
+    [received("C1", 0), received("C2", 15, bid="90"), received("C3", 100, bid="90")],
+)
+
+
+def test_the_same_extremes_do_not_say_which_crossing_was_first() -> None:
+    """F5E5B-05: with one operation more in the candle, of the same extremes, it may have been one
+    at 95 before the one at 111, and then the stop was first."""
+    calm = worlds(BOTH, series())
+    assert calm.rango == (D(20), D(20)), f"S44 | with all its operations: {calm.rango}"
+    found = worlds(BOTH, series({minute(0): discrepant(("95", "95"), ("111", "111"))}))
+    assert found.acotados and found.rango == (D(20), D(-20)), f"S44 | one more: {found.rango}"
+
+
+def test_two_versions_of_an_operation_have_no_bound_if_they_reach_a_level() -> None:
+    """F5E5B-05: nothing says which one is true, so there is no world to simulate."""
+
+    def with_two(m: Mercado, bajo: str, alto: str) -> Mundos:
+        state = replace(discrepant((bajo, bajo), (alto, alto)), contraste="contradictoria")
+        return worlds(m, series({minute(0): state}))
+
+    for low, high in (("95", "111"), ("95", "101"), ("96", "111")):
+        found = with_two(BOTH, low, high)
+        assert not found.acotados, f"S44 | {low} and {high}: a bound with an operation in doubt"
+        assert found.falta is not None and "two versions" in found.falta, f"S44 | {found.falta}"
+    calm = market([op(1, 5, "100"), op(2, 20, "101"), op(3, 40, "99")])
+    assert with_two(calm, "99", "101").acotados, "S44 | no level is within its reach"
+
+
 def test_two_suppositions_give_the_end_of_one_of_them() -> None:
     """Minute 0 may hide the crossing of the stop, of the target, or of both, in any order."""
     s = series({minute(0): discrepant(("96", "94"), ("101", "111"))})

@@ -28,7 +28,7 @@ from kbot.capa.repeticion import Alimento, Pedido, leer
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
 from kbot.sim.libros import LibroRecibido
-from kbot.sim.motor import Mercado, Plan, simular
+from kbot.sim.motor import Mercado, NivelStop, Plan, simular
 from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import Series
 from kbot.sim.tiempos import Tiempos
@@ -468,3 +468,46 @@ def test_the_first_version_of_an_operation_is_the_one_that_counts(
         last = compared(escrito, largo(), [T0 + 60 * S, T0 + 160 * S], {}, "versiones", seen)
         if last.linea.posicion.cerrada != cierra:
             raise AssertionError(f"R17 | {versiones}: closed is not {cierra}")
+
+
+@pytest.mark.parametrize(
+    ("operaciones", "mira", "duda"),
+    [
+        # the later version, of a span that begins when the first one was already received
+        (
+            [
+                (30, 0, 7, "100", 32, 0),
+                (335, 0, 8, "100", 337, 0),
+                (336, 0, 7, "94", 338, 0),
+            ],
+            340,
+            False,
+        ),
+        # it is not the witness of a doubtful minute: the one that comes after it is
+        (
+            [(30, 1, 7, "100", 32, 1), (61, 0, 7, "100", 63, 0), (62, 0, 9, "100", 64, 0)],
+            None,
+            True,
+        ),
+        # nor the last operation that the stop looks at: the one before it is
+        ([(30, 1, 7, "100", 32, 1), (70, 0, 9, "100", 72, 0), (75, 0, 7, "94", 76, 0)], 80, False),
+    ],
+)
+def test_a_later_version_is_not_a_witness_nor_the_last_one(
+    connect: Callable[..., psycopg.Connection],
+    operaciones: list[tuple[float, int, int, str, float, int]],
+    mira: float | None,
+    duda: bool,
+) -> None:
+    """F5E5B-08, in the other questions of a step."""
+    caso = largo()
+    if mira is not None:
+        stops = (NivelStop(T0 + mira * S, D(96)),)
+        caso = replace(caso, plan=replace(caso.plan, stops=stops, frescura=30 * S))
+    with connect("postgres") as conn, alone(conn):
+        escrito = Fijo(conn, CALM[:2] + operaciones, [(-1, True, 0), (1, True, 0), (24, True, 0)])
+        seen: Counter[str] = Counter()
+        doubts = {T0: PROBABLE} if duda else {}
+        last = compared(escrito, caso, [T0 + 130 * S, T0 + 344 * S], doubts, "testigos", seen)
+        if last.linea.posicion.cerrada:
+            raise AssertionError("R17 | a version that does not count closed the life")

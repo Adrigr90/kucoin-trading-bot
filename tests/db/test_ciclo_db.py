@@ -115,7 +115,9 @@ def market(feed: Feed) -> None:
     plaza.tiers(now, now, "0.004", "0.005", "0.006")
     plaza.fees(now, now, "0.0006")
     plaza.candles(now.replace(second=0, microsecond=0) - MINUTO, now, count=60)
-    following = now.replace(hour=now.hour // 8 * 8, minute=0, second=0, microsecond=0) + EIGHT
+    # its next funding is six hours away or more, and the last one an hour ago, whatever the hour of
+    # the run: a position that a test opens, or puts some minutes back, never meets one
+    following = now.replace(minute=0, second=0, microsecond=0) + EIGHT - HORA
     past = [following - n * EIGHT for n in range(6, 0, -1)]
     plaza.announced(past[0] - HORA, now, past[0], "0.0001")
     for at in past:

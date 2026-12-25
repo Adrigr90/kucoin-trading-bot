@@ -53,6 +53,7 @@ CORRECCION = SIM / "correccion.py"
 VIVO = SIM / "vivo.py"
 RESULTADO = SIM / "resultado.py"
 ALTERNATIVAS = SIM / "alternativas.py"
+TRABAJO = SIM / "trabajo.py"
 CONTEXTO = "tests/unit/sim/test_contexto.py::"
 FIXED = [
     "tests/unit/sim/test_lote.py",
@@ -2537,6 +2538,44 @@ MUTANTS = (
         "F5E5B-m25 un testigo de un cruce que no compite, sin cota",
         "S44",
         (Edit(ALTERNATIVAS, "                and _floor(v.desde) <= minute <= v.hasta\n", ""),),
+    ),
+    Mutant(
+        "F5E6A-m01 la espera de los mundos no se dobla",
+        "S46",
+        (Edit(TRABAJO, "min(ESPERA * 2**pasos, TOPE)", "min(ESPERA, TOPE)"),),
+    ),
+    Mutant(
+        "F5E6A-m02 la espera de los mundos, sin tope",
+        "S46",
+        (Edit(TRABAJO, "min(ESPERA * 2**pasos, TOPE)", "ESPERA * 2**pasos"),),
+    ),
+    Mutant(
+        "F5E6A-m03 los mundos se intentan un lote más tarde",
+        "S46",
+        (Edit(TRABAJO, "return hasta < self.hasta", "return hasta <= self.hasta"),),
+    ),
+    Mutant(
+        "F5E6A-m04 con los mundos aplazados, la cuenta libre",
+        "S46",
+        (Edit(VIVO, 'agotada = alcance != "completos"', 'agotada = alcance == "agotados"'),),
+    ),
+    Mutant(
+        "F5E6A-m05 los mundos aplazados se calculan igual",
+        "S46",
+        (Edit(VIVO, "    if not aplazar:\n", "    if True:\n"),),
+    ),
+    Mutant(
+        "F5E6A-m06 un paso que aplaza no asienta",
+        "S46",
+        (
+            Edit(
+                VIVO,
+                "        return Paso(estado, linea, libre, nuevos, None, found, alcance)\n",
+                "        return Paso(\n"
+                "            estado, linea, libre, () if aplazar else nuevos, None, found, alcance\n"
+                "        )\n",
+            ),
+        ),
     ),
 )
 

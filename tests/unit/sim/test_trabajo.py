@@ -15,7 +15,7 @@ from kbot.sim.alternativas import Mundos, mundos
 from kbot.sim.clasificador import Criterio
 from kbot.sim.motor import Mercado, MotorError, TasaFunding, ValorMark, simular
 from kbot.sim.resultado import evaluar
-from kbot.sim.trabajo import B_TRABAJO, SinTrabajo, Trabajo
+from kbot.sim.trabajo import B_TRABAJO, Agotados, SinTrabajo, Trabajo
 from kbot.sim.vivo import Caso, Paso, Vivo, avanzar, clasificar, iniciar, retomar
 from tests.unit.sim.reglas import admite
 from tests.unit.sim.test_alternativas import discrepant
@@ -422,3 +422,92 @@ def test_with_each_limit_what_is_resumed_is_what_there_was() -> None:
         tried += 1
         assert three.vivo.distinta and three.vivo.bloqueada, f"S40 | {limit}: known, no bound"
     assert tried, "S40 | some limit settles, and does not compare"
+
+
+# -- The worlds that did not fit wait (§7.7.5) ----------------------------------------------------
+
+
+def test_each_time_in_a_row_doubles_the_wait_up_to_five_minutes() -> None:
+    said, waits, now = None, [], 0
+    for _ in range(9):
+        said = Agotados.otra(said, at(now))
+        wait = next(s for s in range(1, 1000) if not said.esperan(at(now + s)))
+        assert said.esperan(at(now + wait - 0.001)), "S46 | tried before its time"
+        waits.append(wait)
+        now += wait + 3  # the batch that tries again comes later than it could
+    assert waits == [10, 20, 40, 80, 160, 300, 300, 300, 300], f"S46 | {waits}"
+    assert said == Agotados(9, at(now - 303)), f"S46 | {said}"
+    many = Agotados(10**9, at(0))
+    assert many.esperan(at(299)) and not many.esperan(at(300)), "S46 | and no more than that"
+
+
+APLAZADOS = {name: (m, plan(), end) for name, (m, end) in PREFIJOS.items()} | {
+    "the target in doubt": (MARKET, plan(), 300),
+    "conservada": (CONSERVADA[0], CIERRE, 120),
+    "corregida": (CORREGIDA[0], CIERRE, 140),
+}
+
+
+@pytest.mark.parametrize("name", APLAZADOS)
+def test_worlds_that_wait_delay_nothing_of_what_is_settled(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With any of the steps in between without its worlds: the same is booked, at the same step,
+    and the last one, that works them out, leaves what there would be."""
+    m, pl, end = APLAZADOS[name]
+    case, until = Caso(position(), pl, TIEMPOS, Q, 24, "r-p"), [end * k / 6 for k in range(1, 7)]
+    whole, worked = vivo.mundos, []
+
+    def counted(*args):
+        worked.append(1)
+        return whole(*args)
+
+    monkeypatch.setattr(vivo, "mundos", counted)
+
+    def run(waits: set[int]) -> list[Paso]:
+        steps = [iniciar(case, m.conocido(at(until[0])), at(until[0]), series())]
+        for k, t in enumerate(until[1:], 1):
+            before, done = steps[-1].vivo, len(worked)
+            step = avanzar(before, case, m.conocido(at(t)), at(t), series(), aplazar=k in waits)
+            assert step.alcance == ("aplazados" if k in waits else "completos"), "S46 | it says so"
+            if k in waits:
+                assert len(worked) == done, "S46 | they are not worked out"
+                assert step.vivo.bloqueada and step.revision is None, "S46 | the account waits"
+                kept = (before.correcciones, before.revision, before.distinta, before.corregidos)
+                state = step.vivo
+                assert kept == (
+                    *(state.correcciones, state.revision),
+                    *(state.distinta, state.corregidos),
+                ), "S46 | what was known stays"
+            assert _retomado(step.vivo, case, m.conocido(at(t))) == step.vivo, "S46 | resumed"
+            steps.append(step)
+        return steps
+
+    want = run(set())
+    opened = [s.revision.desenlace for s in want[1:5] if s.revision is not None]
+    assert opened == [name] * (name in ("conservada", "corregida")), f"S46 | {name}: {opened}"
+    for mask in range(1, 16):
+        got = run({k + 1 for k in range(4) if mask >> k & 1})
+        for one, other in zip(want, got, strict=True):
+            assert one.asentados == other.asentados, f"S46 | {name}, {mask}: booked another way"
+        a, b = want[-1], got[-1]
+        assert (a.retenido, a.vivo.bloqueada, a.mundos) == (
+            *(b.retenido, b.vivo.bloqueada),
+            b.mundos,
+        ), f"S46 | {name}, {mask}: it ends in another way"
+
+
+def test_a_step_without_enough_work_says_so() -> None:
+    m, end = PREFIJOS["a component and its memories"]
+    case = Caso(position(), plan(), TIEMPOS, Q, 24, "r-p")
+    half = iniciar(case, m.conocido(at(end / 2)), at(end / 2), series()).vivo
+    seen = set()
+    for limit in range(1, 200):
+        try:
+            step = avanzar(half, replace(case, b_trabajo=limit), m.conocido(at(end)), at(end))
+        except SinTrabajo:
+            continue
+        short = step.mundos.falta == f"more than {limit} events played"
+        assert step.alcance == ("agotados" if short else "completos"), f"S46 | {step.alcance}"
+        seen.add(step.alcance)
+    assert seen == {"agotados", "completos"}, f"S46 | {seen}"

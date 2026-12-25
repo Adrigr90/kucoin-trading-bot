@@ -41,7 +41,7 @@ from kbot.sim.lote import Comision, Futuros, Spot
 from kbot.sim.motor import CAUSAS_SALIDA, Asentado, Fijado, Mercado, NivelStop, Plan, SalidaPlan
 from kbot.sim.posicion import Posicion
 from kbot.sim.tiempos import Tiempos
-from kbot.sim.trabajo import B_TRABAJO
+from kbot.sim.trabajo import B_TRABAJO, Agotados
 from kbot.sim.vivo import Caso, Vivo, retomar
 
 MICRO: Final = timedelta(microseconds=1)
@@ -186,6 +186,14 @@ class Vida:
     def base(self) -> int:
         return self.correcciones[-1].revision if self.correcciones else 1
 
+    @property
+    def agotados(self) -> Agotados | None:
+        """How many times in a row its worlds ran out of work, if the last time they did."""
+        said = self.evidencia.get("agotados")
+        if said is None:
+            return None
+        return Agotados(said["veces"], datetime.fromisoformat(said["hasta"]))
+
     def cruzada(self, seq: int, orden: str, q: timedelta) -> Vida:
         """The same life with the crossing of its stop, just written: the name of its order and
         the wait of its queue."""
@@ -271,7 +279,9 @@ def _antes(vida: str, order: str, reserved: Decimal, at: datetime) -> Book:
 
 
 def leer(conn: psycopg.Connection, cuenta: int, reserva: str, modelo: Modelo) -> Vida:
-    """A life, from the base. ``modelo`` is only for one that has nothing booked yet."""
+    """A life, from the base. ``modelo`` is only for one that has nothing booked yet, but for its
+    limit of work: a life uses the greater of the two, because a larger one, installed later, is
+    the way out of one that cannot go on (§7.7.5)."""
     row = conn.execute(VIDA, (cuenta, reserva)).fetchone()
     if row is None:
         raise CasoInvalido(f"{reserva}: no life of the account {cuenta}")
@@ -282,7 +292,8 @@ def leer(conn: psycopg.Connection, cuenta: int, reserva: str, modelo: Modelo) ->
         for revision, text, until in conn.execute(EVIDENCIAS, (result,)).fetchall()
     ]
     if said:
-        modelo = Modelo.de(said[-1][1]["modelo"])
+        given = Modelo.de(said[-1][1]["modelo"])
+        modelo = replace(given, b_trabajo=max(given.b_trabajo, modelo.b_trabajo))
     par: Par = (market, symbol)
     stops = conn.execute(STOPS, (cuenta, vida)).fetchall()
     orders = conn.execute(ORDENES, (cuenta, vida)).fetchall()

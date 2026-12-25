@@ -8,6 +8,7 @@ kept between two steps: each one starts from the evidence of the last.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -16,7 +17,8 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from kbot.capa.alimento import Corte, Lectura
+from kbot.capa import broker
+from kbot.capa.alimento import Corte, Lectura, corte
 from kbot.capa.arranque import arranque
 from kbot.capa.broker import Hecho, Servicio, dar, soltar
 from kbot.capa.caso import CasoInvalido, Modelo, Vida, muertas, vivas
@@ -26,7 +28,9 @@ from kbot.capa.repeticion import DatoInvalido, SinCobertura, series
 from kbot.ingest import alimento_db
 from kbot.market.depth import slot_start
 from kbot.puente.senales import SenalLeida
+from kbot.sim import vivo
 from kbot.sim.resultado import Series
+from kbot.sim.trabajo import SinTrabajo
 from kbot.strategies.ficha import Ficha
 from kbot.strategies.rules import Signal
 from tests.db.conftest import create_partitions
@@ -241,13 +245,17 @@ class Operativa:
         after(b.hasta)
         return t
 
-    def step(self, look: Callable[[psycopg.Connection, Hecho], None] | None = None) -> Hecho:
+    def step(
+        self,
+        look: Callable[[psycopg.Connection, Hecho], None] | None = None,
+        lote: Corte | None = None,
+    ) -> Hecho:
         """A step, and with ``look``, that sees what it wrote before it is confirmed."""
 
         def work(conn: psycopg.Connection, at: datetime) -> Hecho:
             follower = Seguidor(self.desk.paper).al_dia(conn)
             check("R16", follower.resultado.consistente, f"{follower.resultado}")
-            done = dar(conn, at, self.service, follower, self.reservation)
+            done = dar(conn, at, self.service, follower, self.reservation, lote)
             if look is not None:
                 look(conn, done)
             return done
@@ -266,6 +274,10 @@ class Operativa:
                 check("R16", done.grupos == groups, f"{what}: {done.grupos} groups")
                 return done
         raise AssertionError(f"R16 | {what}: nothing booked in {tries} steps")
+
+    def after_a_batch(self, **feed: Any) -> Hecho:
+        self.feed(**(feed or self.quiet))
+        return self.step()
 
     def enter(self) -> Hecho:
         self.feed(**self.quiet)
@@ -593,7 +605,9 @@ def test_an_entry_beyond_its_stop_begins_with_its_crossing(desk: Mesa) -> None:
     low = {"price": "95", "mark": "95", "book": ("94.9", "95")}
     life = Operativa(desk, first=low)
     life.feed(**low)
-    life.until("the entry", **low)
+    first = life.until("the entry", **low)
+    mark = reached(life)
+    check("R16", first.asentada is None and mark[1:] == (None, False, False), f"up to date: {mark}")
     crossed = desk.conn.execute(
         "SELECT stop_seq, observation FROM trading.stop_crossings WHERE position_id = %s",
         (life.position,),
@@ -603,6 +617,7 @@ def test_an_entry_beyond_its_stop_begins_with_its_crossing(desk: Mesa) -> None:
     end = life.until("the stop", **low)
     check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
     check("R16", life.lots()[-1] == ("stop", "libro", 3), f"{life.lots()}")
+    check("R16", reached(life)[1:] == (end.asentada, False, True), f"{reached(life)}, {end}")
 
 
 def test_an_entry_without_a_book_gives_its_cash_back(desk: Mesa) -> None:
@@ -738,6 +753,173 @@ def rehearsed(life: Operativa) -> tuple[Any, ...]:
     with pytest.raises(Undone):
         life.step(look)
     return tuple(out)
+
+
+# How far a step got (§7.7.5): what the round of the broker declares from it.
+
+
+def reached(life: Operativa) -> tuple[Any, ...]:
+    """What the last step of a life says: its batch, up to where all is settled, whether it ran
+    out of work, and whether nothing is booked after it."""
+    row = life.desk.conn.execute(
+        "SELECT batch_id, processed_until, exhausted, settled FROM trading.life_steps"
+        " WHERE reservation_id = %s",
+        (life.reservation,),
+    ).fetchone()
+    assert row is not None, "R16 | the step says nothing of how far it got"
+    return row
+
+
+def last_batch(desk: Mesa) -> int:
+    return call(desk.conn, "SELECT max(batch_id) FROM market.feed_batches")
+
+
+def work_of(written: tuple[Any, ...]) -> int:
+    return written[1][1]["modelo"]["b_trabajo"]
+
+
+def limited(life: Operativa, limit: int) -> None:
+    life.service = replace(life.service, modelo=replace(MODELO, b_trabajo=limit))
+
+
+def test_each_step_says_how_far_it_got(desk: Mesa) -> None:
+    life = Operativa(desk)
+    before = None
+    for act in (life.enter, *[life.after_a_batch] * 3):
+        done = act()
+        mark = reached(life)
+        check("R16", mark == (last_batch(desk), done.asentada, False, True), f"{mark}, {done}")
+        check("R16", done.asentada == done.paso.linea.procesado_hasta, f"another mark: {done}")
+        check("R16", before is None or done.asentada > before, f"it does not advance: {done}")
+        before = done.asentada
+    mark, again = reached(life), life.step()
+    check("R16", again.paso is None and reached(life) == mark, f"the same batch, twice: {again}")
+
+
+def test_a_step_goes_up_to_the_batch_of_its_round_and_no_further(desk: Mesa) -> None:
+    life = Operativa(desk)
+    life.enter()
+    life.feed(**life.quiet)
+    round_ = corte(desk.conn, desk.now())
+    for _ in range(4):
+        life.feed("94", "95", ("94", "94.1"))
+    done = life.step(lote=round_)
+    check("R16", (done.hasta, done.cruce) == (round_.hasta, False), f"beyond its round: {done}")
+    check("R16", reached(life)[0] == round_.lote, f"{reached(life)}, {round_}")
+    known = said(life)
+    now = life.step()
+    check("R16", now.cruce and now.hasta > round_.hasta, f"the crossing: {now}")
+    mark = reached(life)
+    late = life.step(lote=round_)
+    check("R16", late.paso is None and reached(life) == mark, f"it goes back: {late}")
+    check("R16", said(life) != known or now.grupos == 0, "nothing was written")
+
+
+def test_what_comes_late_does_not_take_the_mark_back(
+    desk: Mesa, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the line now waits at an instant before what was settled, by something that arrives
+    late, what was said stands: it is of what had arrived."""
+    life = Operativa(desk)
+    life.enter()
+    quiet = life.after_a_batch()
+    whole = broker.avanzar
+
+    def behind(*args: Any, **options: Any) -> Any:
+        paso = whole(*args, **options)
+        earlier = quiet.asentada - SECOND
+        return replace(paso, linea=replace(paso.linea, procesado_hasta=earlier))
+
+    monkeypatch.setattr(broker, "avanzar", behind)
+    for _ in range(2):
+        waits = life.after_a_batch()
+        check("R16", waits.asentada == quiet.asentada, f"the mark goes back: {waits.asentada}")
+        mark = (last_batch(desk), quiet.asentada, False, True)
+        check("R16", reached(life) == mark, f"{reached(life)}, and not {mark}")
+    monkeypatch.setattr(broker, "avanzar", whole)
+    then = life.after_a_batch()
+    check("R16", then.asentada > quiet.asentada, f"and it does not go on: {then.asentada}")
+
+
+def test_what_is_settled_without_enough_work_leaves_nothing(desk: Mesa) -> None:
+    """The stop is crossed, and booking it takes more than the limit: the step writes only that it
+    ran out. A service with a larger one goes on, and the life keeps it."""
+    beyond: dict[str, Any] = {"price": "94", "mark": "95", "book": ("94", "94.1")}
+    life = Operativa(desk)
+    limited(life, 1)
+    life.enter()
+    quiet = life.after_a_batch()
+    known = said(life)
+    check("R16", work_of(known) == 1, f"the limit of the evidence: {known[1][1]}")
+    for _ in range(2):
+        for _ in range(3):
+            life.feed(**beyond)
+        done = life.step()
+        check("R16", done.agotada == "more than 1 events played", f"it did it: {done}")
+        check("R16", (done.grupos, done.cruce, done.paso) == (0, False, None), f"{done}")
+        check("R16", done.asentada == quiet.asentada, f"how far it got: {done}")
+        mark = (last_batch(desk), quiet.asentada, True, True)
+        check("R16", reached(life) == mark, f"{reached(life)}")
+        check("R16", said(life) == known, f"it left something: {said(life)}")
+        crossed = call(
+            desk.conn,
+            "SELECT count(*) FROM trading.stop_crossings WHERE position_id = %s",
+            life.position,
+        )
+        check("R16", crossed == 0, "the crossing of a step that wrote nothing")
+    limited(life, 5_000)
+    end = life.step()  # the same batch: with more work, it is another attempt
+    what = (end.agotada, end.cruce, end.grupos)
+    check("R16", what == (None, True, 0), f"it does not go on: {what}")
+    check("R16", reached(life) == (last_batch(desk), end.asentada, False, True), f"{reached(life)}")
+    life.until("the stop", **beyond)
+    limited(life, 1)
+    end = life.after_a_batch(**beyond)
+    check("R16", end.agotada is None, f"the limit of the life is not kept: {end.agotada}")
+    check("R16", work_of(said(life)) == 5_000, f"{said(life)[1][1]}")
+
+
+def test_the_worlds_that_do_not_fit_wait(desk: Mesa, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR9: they are tried again 10 s after they ran out, and then after 20 s more, by what the
+    evidence says and nothing else: each step starts from it. The stop does not wait for them, and
+    with enough work the third time, the account is free again."""
+    life = Operativa(desk)
+    life.enter()
+    whole, tried = vivo.mundos, []
+    at: list[datetime] = []  # of the attempts
+
+    def worlds(*args: Any) -> Any:
+        tried.append(args[5])
+        if len(at) < 2:
+            raise SinTrabajo("more than 5000 events played")
+        return whole(*args)
+
+    monkeypatch.setattr(vivo, "mundos", worlds)
+    beyond: dict[str, Any] = {"price": "94", "mark": "95", "book": ("94", "94.1")}
+    waits = [timedelta(0), 10 * SECOND, 20 * SECOND]
+    booked = 0
+    while len(at) < 3:
+        n = len(at)
+        done = life.after_a_batch(**(beyond if n == 2 else life.quiet))
+        booked += done.grupos
+        evidence = said(life)[1][1]
+        attempt = len(tried) > n
+        check("R16", attempt == (not at or done.hasta >= at[-1] + waits[n]), f"{done.hasta}: {at}")
+        want = "aplazados" if not attempt else "agotados" if n < 2 else "completos"
+        check("R16", done.paso.alcance == want, f"{done.paso.alcance}, and not {want}")
+        if attempt:
+            at.append(done.hasta)
+            kept = evidence["agotados"] and (
+                evidence["agotados"]["veces"],
+                datetime.fromisoformat(evidence["agotados"]["hasta"]),
+            )
+            check("R16", kept == ((n + 1, at[-1]) if n < 2 else None), f"for the next: {kept}")
+            check("R16", evidence["mundos"] == want, f"the evidence says {evidence['mundos']}")
+        check("R16", evidence["bloqueada"] is (len(at) < 3), f"blocked, {want}: {evidence}")
+        check("R16", reached(life)[1:] == (done.asentada, False, True), f"{reached(life)}")
+        if n == 2 and not attempt:
+            check("R16", not done.liberada and not life.judged(), "classified without its worlds")
+    check("R16", booked == 1 and done.paso.linea.posicion.cerrada, f"the stop waited: {booked}")
 
 
 def test_an_operation_that_did_not_arrive_may_have_crossed_the_stop_first(

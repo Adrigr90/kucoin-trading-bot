@@ -55,6 +55,8 @@ from kbot.sim.tiempos import Tiempos
 from kbot.sim.trabajo import B_TRABAJO, SinTrabajo, Trabajo
 
 Desenlace = Literal["corregida", "confirmada", "conservada", "sin_cota"]
+# The worlds of a step: worked out, without enough work for them, or left for a later step
+Alcance = Literal["completos", "agotados", "aplazados"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +110,7 @@ class Paso:
     asentados: tuple[Asentado, ...]  # what this step books, in order, and then its correction
     revision: Revision | None
     mundos: Mundos  # the worlds of the free line: its bound, its range and what they rest on
+    alcance: Alcance = "completos"
 
     @property
     def retenido(self) -> Decimal:
@@ -173,6 +176,7 @@ def _evaluar(
     mercado: Mercado,
     hasta: datetime,
     series: Series | None,
+    aplazar: bool,
 ) -> Paso:
     """What is booked at ``hasta``, from what was (``vivo``), and the comparison with the free
     line.
@@ -180,20 +184,23 @@ def _evaluar(
     Each of the two lines has its limit of work (``kbot.sim.trabajo``). Without enough for the
     settled one, ``SinTrabajo``: the step books nothing at all. Without enough for the free one,
     what is settled goes on, as the stops need, but nothing can be compared: the account is
-    blocked, there is no revision, and what was known of the difference stays as it was."""
+    blocked, there is no revision, and what was known of the difference stays as it was. The same
+    without working it out (``aplazar``)."""
     c = caso
     visto = hasta - c.tiempos.c
     fijado = vivo.fijado if vivo is not None else ()
     linea = _asentada(c, mercado, hasta, fijado)
     # Without the state of the minutes (``series``), only what was observed.
-    agotada = False
-    try:
-        found = mundos(
-            c.posicion, c.plan, mercado, c.tiempos, c.q, visto, c.b_ramas, series, c.b_trabajo
-        )
-    except SinTrabajo as error:
-        agotada = True
-        found = Mundos((Mundo((), linea, (), mercado),), False, falta=str(error))
+    alcance: Alcance = "aplazados" if aplazar else "completos"
+    found = Mundos((Mundo((), linea, (), mercado),), False, falta="the worlds wait")
+    if not aplazar:
+        try:
+            found = mundos(
+                c.posicion, c.plan, mercado, c.tiempos, c.q, visto, c.b_ramas, series, c.b_trabajo
+            )
+        except SinTrabajo as error:
+            alcance, found = "agotados", replace(found, falta=str(error))
+    agotada = alcance != "completos"
     libre, cota = found.peor.linea, found.acotados
     entry, after = linea.asentados[:1], _efectivos(linea)
     nuevos = (*(entry if vivo is None or not vivo.entrada else ()), *after[len(fijado) :])
@@ -222,7 +229,7 @@ def _evaluar(
         corregidos,
     )
     if agotada:
-        return Paso(estado, linea, libre, nuevos, None, found)
+        return Paso(estado, linea, libre, nuevos, None, found, alcance)
     numero = last + 1
     desenlace: Desenlace | None = None
     fix: Correccion | None = None
@@ -257,17 +264,23 @@ def _evaluar(
 def iniciar(caso: Caso, mercado: Mercado, hasta: datetime, series: Series | None = None) -> Paso:
     """The first step. With ``series``, the state of the minutes known by ``hasta - c``, their
     alternatives count."""
-    return _evaluar(None, caso, mercado, hasta, series)
+    return _evaluar(None, caso, mercado, hasta, series, False)
 
 
 def avanzar(
-    vivo: Vivo, caso: Caso, mercado: Mercado, hasta: datetime, series: Series | None = None
+    vivo: Vivo,
+    caso: Caso,
+    mercado: Mercado,
+    hasta: datetime,
+    series: Series | None = None,
+    aplazar: bool = False,
 ) -> Paso:
     """One step from ``vivo.hasta`` to ``hasta``: what is known since, and the revision that late
-    evidence opens or closes."""
+    evidence opens or closes. With ``aplazar`` the worlds wait (``trabajo.Agotados``): it books
+    the same, and the account is blocked."""
     if hasta <= vivo.hasta:
         raise MotorError("a step goes forward in time")
-    return _evaluar(vivo, caso, mercado, hasta, series)
+    return _evaluar(vivo, caso, mercado, hasta, series, aplazar)
 
 
 def retomar(
@@ -322,6 +335,7 @@ def clasificar(
 
 
 __all__ = [
+    "Alcance",
     "Caso",
     "Desenlace",
     "Paso",

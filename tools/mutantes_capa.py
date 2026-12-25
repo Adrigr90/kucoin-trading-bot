@@ -3431,7 +3431,7 @@ LECTURA = (
         "otra copia con otro precio",
         "R17",
         REPETICION_PY,
-        "        AND a.recibido >= %(desde)s AND (a.recibido, a.orden) < (t.recibido, t.orden)\n",
+        "        AND (a.recibido, a.orden) < (t.recibido, t.orden)\n",
         "        AND false\n",
     ),
     M(
@@ -3439,8 +3439,8 @@ LECTURA = (
         "la primera copia, de un lote que aún no existe",
         "R17",
         REPETICION_PY,
-        "        AND a.kucoin_time = t.kucoin_time AND a.batch_id <= %(lote)s\n",
-        "        AND a.kucoin_time = t.kucoin_time\n",
+        "        AND a.batch_id <= %(lote)s AND a.recibido >= %(cobertura)s\n",
+        "        AND a.recibido >= %(cobertura)s\n",
     ),
     M(
         "W04",
@@ -3513,6 +3513,65 @@ LECTURA = (
         REPETICION_PY,
         "        return self.leidos[recibido]\n",
         "        return next(iter(self.leidos.values()))\n",
+    ),
+    M(
+        "W13",
+        "el libro de la entrada, delante de otro anterior",
+        "R17",
+        REPETICION_PY,
+        "self._ultimo(min(entrada, desde)), self._ultimo(desde)",
+        "self._ultimo(entrada), self._ultimo(desde)",
+    ),
+    M(
+        "W14",
+        "la primera versión de una operación, por su nanosegundo",
+        "R17",
+        REPETICION_PY,
+        "a.symbol = t.symbol AND a.sequence = t.sequence\n",
+        "a.symbol = t.symbol AND a.sequence = t.sequence\n        AND a.kucoin_time = t.kucoin_time\n",
+    ),
+    M(
+        "W15",
+        "la primera versión de una operación, de las que pide el tramo",
+        "R17",
+        REPETICION_PY,
+        "a.recibido >= %(cobertura)s\n",
+        "a.recibido >= %(desde)s\n",
+    ),
+    M(
+        "W16",
+        "el tramo, con las versiones posteriores",
+        "R17",
+        REPETICION_PY,
+        "BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric >= %(suelo)s\n{UNICA}\n",
+        "BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric >= %(suelo)s\n",
+    ),
+    M(
+        "W17",
+        "el testigo, una versión posterior",
+        "R17",
+        REPETICION_PY,
+        "BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s\n{UNICA}\n",
+        "BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s\n",
+    ),
+    M(
+        "W18",
+        "la última de una mirada, una versión posterior",
+        "R17",
+        REPETICION_PY,
+        "<> ALL(%(fuera)s::numeric[])\n{UNICA}\n",
+        "<> ALL(%(fuera)s::numeric[])\n",
+    ),
+    M(
+        "W19",
+        "una versión posterior, liberada antes que la primera",
+        "R17",
+        REPETICION_PY,
+        "            seen.add(number)\n            tau = _instante(time, True)\n"
+        "            when = self.liberar(tau, recibido)\n",
+        "            tau = _instante(time, True)\n"
+        "            when = self.liberar(tau, recibido)\n"
+        "            seen |= {number} if when is not None and when <= self.hasta else set()\n",
     ),
 )
 GROUPS = {

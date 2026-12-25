@@ -78,10 +78,21 @@ WHERE b.market = %(market)s AND b.symbol = %(symbol)s AND b.depth = %(nivel)s
   AND b.batch_id <= %(lote)s AND b.recibido BETWEEN %(desde)s AND %(hasta)s
 ORDER BY b.segundo, b.recibido, b.orden
 """
+# One sequence is one operation, as for the recorder (F5E3C2-15), and the engine names it by it: of
+# its versions, with another time or another price, the first one received since the coverage began,
+# before anything else is asked of it (F5E5B-08).
+UNICA: Final = """
+  AND NOT EXISTS (
+      SELECT 1 FROM market.feed_trades a
+      WHERE a.market = t.market AND a.symbol = t.symbol AND a.sequence = t.sequence
+        AND a.batch_id <= %(lote)s AND a.recibido >= %(cobertura)s
+        AND (a.recibido, a.orden) < (t.recibido, t.orden)
+  )
+"""
 # Of the operations, those that cross an order, those of some minutes, and those said to happen
 # more than five minutes after their reception, that no span of receptions would find. One that
-# is not a positive number comes too, to fail the reading. Of the copies of one, the first.
-IMPORTAN: Final = """
+# is not a positive number comes too, to fail the reading.
+IMPORTAN: Final = f"""
 SELECT t.kucoin_time, t.price, t.sequence, t.recibido
 FROM market.feed_trades t
 WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
@@ -89,38 +100,36 @@ WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
   AND (t.price::numeric >= %(arriba)s::numeric OR t.price::numeric <= %(abajo)s::numeric
        OR t.price::numeric <= 0 OR t.adelantada
        OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[]))
-  AND NOT EXISTS (
-      SELECT 1 FROM market.feed_trades a
-      WHERE a.market = t.market AND a.symbol = t.symbol AND a.sequence = t.sequence
-        AND a.kucoin_time = t.kucoin_time AND a.batch_id <= %(lote)s
-        AND a.recibido >= %(desde)s AND (a.recibido, a.orden) < (t.recibido, t.orden)
-  )
+{UNICA}
 ORDER BY t.recibido, t.orden
-"""
-TRAMO: Final = """
+"""  # noqa: S608 - only the constant above
+TRAMO: Final = f"""
 SELECT t.kucoin_time, t.price, t.sequence, t.recibido
 FROM market.feed_trades t
 WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
   AND t.recibido BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric >= %(suelo)s
+{UNICA}
 ORDER BY t.recibido, t.orden
-"""
-PRIMERA: Final = """
+"""  # noqa: S608 - only the constant above
+PRIMERA: Final = f"""
 SELECT t.kucoin_time, t.recibido
 FROM market.feed_trades t
 WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
   AND t.recibido BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s
+{UNICA}
 ORDER BY t.recibido
 LIMIT 1
-"""
-ULTIMA: Final = """
+"""  # noqa: S608 - only the constant above
+ULTIMA: Final = f"""
 SELECT t.kucoin_time
 FROM market.feed_trades t
 WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
   AND t.recibido BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric <= %(techo)s
   AND div(t.kucoin_time::numeric, 60000000000) <> ALL(%(fuera)s::numeric[])
+{UNICA}
 ORDER BY t.recibido DESC
 LIMIT 1
-"""
+"""  # noqa: S608 - only the constant above
 ULTIMO_LIBRO: Final = """
 SELECT b.segundo, b.recibido
 FROM market.feed_books b
@@ -329,24 +338,29 @@ class Base:
     def _suelo(self, tau: datetime) -> dict[str, Any]:
         """From when one of ``tau`` or later was received, but for those ``adelantadas``."""
         near = tau <= self.desde + VENTANA
-        return {"desde": self.desde if near else tau - VENTANA, "suelo": _nanosegundos(tau)}
+        since = self.desde if near else tau - VENTANA
+        return {"cobertura": self.desde, "desde": since, "suelo": _nanosegundos(tau)}
 
     def operaciones(self, rows: Iterable[tuple[Any, ...]]) -> list[Operacion]:
-        """The released ones, each once, as it came first."""
-        out: dict[tuple[datetime, int], Operacion] = {}
+        """The released ones, each as it came first: until that version is released there is
+        none, though a later one might be."""
+        out: list[Operacion] = []
+        seen: set[int] = set()
         for time, price, sequence, recibido in rows:
-            tau = _instante(time, True)
-            key = tau, int(sequence)
-            if key in out:
+            number = int(sequence)
+            if number in seen:
                 continue
+            seen.add(number)
+            tau = _instante(time, True)
             when = self.liberar(tau, recibido)
             if when is not None and when <= self.hasta:
                 amount = _numero(price, f"an operation of {self.symbol} at {tau}")
-                out[key] = Operacion(tau, amount, key[1], recibido, when)
-        return [out[k] for k in sorted(out)]
+                out.append(Operacion(tau, amount, number, recibido, when))
+        return sorted(out, key=lambda o: (o.tau, o.secuencia))
 
     def importan(self, cruces: Cruces, minutos: Collection[datetime]) -> list[Operacion]:
         given = {"arriba": cruces.arriba, "abajo": cruces.abajo, "minutos": _minutos(minutos)}
+        given["cobertura"] = self.desde
         return self.operaciones(self.lectura.rows(IMPORTAN, desde=self.desde, **given))
 
     def tramo(self, tau: datetime, recibida: datetime) -> list[Operacion]:
@@ -369,6 +383,7 @@ class Base:
             "fin": min(at, self.hasta),
             "techo": _nanosegundos(reached) + 999,
             "fuera": _minutos(fuera),
+            "cobertura": self.desde,
         }
         found = self.lectura.row(ULTIMA, desde=self.desde, **given)
         return None if found is None else _instante(found[0], True)
@@ -385,7 +400,9 @@ class Base:
         return found[-1] if found else None
 
     def libros(self, entrada: datetime, desde: datetime) -> tuple[LibroRecibido, ...]:
-        first, last = self._ultimo(entrada), self._ultimo(desde)
+        # ``desde`` may be before the entry (a doubtful minute that had begun): then the one of
+        # the entry is among the later ones, or it is that of ``desde`` (F5E5B-07)
+        first, last = self._ultimo(min(entrada, desde)), self._ultimo(desde)
         rows = last if first and last and first[0][1] == last[0][1] else first + last
         after = max(desde, self.desde - MICRO) + MICRO
         rows += self.lectura.rows(LIBROS, desde=after, nivel=self.nivel)

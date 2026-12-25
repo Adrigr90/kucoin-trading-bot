@@ -375,6 +375,15 @@ def test_with_the_account_always_half_settled_it_looks_at_it_once_per_lap() -> N
     assert len(ends.de("latir")) == 4, "PR11 | it beats: it does what it can"
 
 
+def test_the_entries_that_wait_leave_time_for_the_rest() -> None:
+    """There is always one of them to try again: between two, one thing of the lap."""
+    many = [Pedida(f"e{n}", 15.1, 99.0, 90.0) for n in range(40)]
+    ends = hacer(many)
+    for que in ("barrer", "evaluar", "latir"):
+        late = [a % LAP for a, _, _ in ends.de(que) if a > 15]
+        assert len(late) >= 3 and max(late) < 2, f"PR10 | {que} waits for the entries: {late}"
+
+
 def test_an_evaluation_that_fails_leaves_no_beat() -> None:
     ends = hacer([], falla=lambda que, t: que == "evaluar" and 14 < t < 31)
     assert [int(a // LAP) for a, _, _ in ends.de("latir")] == [0, 2, 3], "PR11 | the beats"

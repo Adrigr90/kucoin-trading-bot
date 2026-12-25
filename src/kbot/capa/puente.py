@@ -635,6 +635,16 @@ def _leidas(
     return found, sin_version
 
 
+def leida_de(
+    conn: psycopg.Connection, servicio: Servicio, signal_id: str, riesgo: str
+) -> SenalLeida:
+    """The signal of an entry, with the version for the risk ``riesgo`` that it entered with,
+    whatever the code says now."""
+    entered = replace(servicio, version=lambda _, digest: digest)
+    leida = _leidas(conn, entered, [signal_id])[0][signal_id]
+    return replace(leida, version=replace(leida.version, riesgo=riesgo))
+
+
 def _nuevas(
     conn: psycopg.Connection, servicio: Servicio, corte: datetime
 ) -> tuple[dict[str, SenalLeida], list[str]]:
@@ -954,6 +964,7 @@ __all__ = [
     "Servicio",
     "a_juzgar",
     "evaluar_puente",
+    "leida_de",
     "preparar",
     "recuperar",
     "resolver",

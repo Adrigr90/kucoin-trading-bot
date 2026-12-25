@@ -7,6 +7,7 @@ kept between two steps: each one starts from the evidence of the last.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -15,11 +16,15 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from kbot.capa.arranque import arranque
 from kbot.capa.broker import Hecho, Servicio, dar
 from kbot.capa.caso import Modelo, Vida, vivas
 from kbot.capa.cuenta import en_cuenta
 from kbot.capa.libro import Seguidor
 from kbot.market.depth import slot_start
+from kbot.puente.senales import SenalLeida
+from kbot.strategies.ficha import Ficha
+from kbot.strategies.rules import Signal
 from tests.db.conftest import create_partitions
 from tests.db.test_alimento import after, batch_after, just_before, proof, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
@@ -27,7 +32,9 @@ from tests.db.test_asiento_db import SECOND, Desk, future_metadata, future_symbo
 from tests.db.test_asiento_db import desk as desk
 from tests.db.test_asiento_reglas_db import MINUTE
 from tests.db.test_componentes_db import Due
+from tests.db.test_puente_db import Puente
 from tests.db.test_resultados import call, check
+from tests.unit.puente.test_velas import BREAK, MEAN, TREND
 
 pytestmark = pytest.mark.db
 
@@ -45,7 +52,13 @@ MODELO = Modelo(
 class Operativa:
     """An entry of 3 contracts, consumed, and the broker that follows its life."""
 
-    def __init__(self, desk: Desk, direction: int = 1, stop: str = "95.1") -> None:
+    def __init__(
+        self,
+        desk: Desk,
+        direction: int = 1,
+        stop: str = "95.1",
+        senal: Callable[[str], tuple[Puente, SenalLeida]] | None = None,
+    ) -> None:
         self.desk, self.direction, self.symbol = desk, direction, future_symbol()
         self.born = desk.now()
         past = self.born - 10 * MINUTE
@@ -58,7 +71,16 @@ class Operativa:
         )
         t = second(desk.now())
         desk.announce(self.symbol, t + timedelta(hours=7), past)
-        entry = desk.entry(self.symbol, direction=direction, stop=stop)
+        start, said = self.start, {}
+        if senal is not None:  # the start of the bridge, with the signal of the entry
+            puente, leida = senal(self.symbol)
+            start = arranque(puente.servicio)
+            said = {
+                "signal_id": leida.signal_id,
+                "family": leida.version.family,
+                "strategy_version": leida.version.riesgo,
+            }
+        entry = desk.entry(self.symbol, direction=direction, stop=stop, **said)
         desk.ready(entry)
         desk.allowed(
             entry,
@@ -80,7 +102,7 @@ class Operativa:
         desk.consume(entry)
         self.reservation, self.position = desk.reservation(entry)
         self.limit = "110" if direction == 1 else "90"
-        self.service = Servicio(desk.paper, MODELO, self.start)
+        self.service = Servicio(desk.paper, MODELO, start)
 
     def start(
         self, conn: psycopg.Connection, vida: Vida, mean: tuple[Decimal, Decimal], at: datetime
@@ -256,3 +278,56 @@ def test_a_closed_life_is_classified_with_its_minutes_and_released(desk: Desk, s
     check("R16", told[0][5] == ("final_modelo" if good else "no_verificable"), f"{told}")
     check("R16", end.liberada and life.released(), f"{end}")
     check("R16", vivas(desk.conn, desk.paper) == (), "the life goes on after its release")
+
+
+def signalled(
+    desk: Desk, card: Ficha, levels: Mapping[str, float]
+) -> Callable[[str], tuple[Puente, SenalLeida]]:
+    """The signal of a long entry, written as svc-strategy does, and the bridge of its card."""
+
+    def write_it(symbol: str) -> tuple[Puente, SenalLeida]:
+        puente = Puente(desk.conn, desk.conn, cards=(card,), cuenta=desk.paper)
+        closed = second(desk.now()).replace(second=0, minute=0) - timedelta(hours=1)
+        opened, frame = closed - timedelta(hours=1), card.params.signal
+        regime = ((None, None), (None, None))
+        given = tuple(sorted({"atr": 1.0, **levels}.items()))
+        senal = Signal(card.family, "FUTURES", symbol, frame, opened, 1, closed, opened, given,
+                       *regime, ((opened, closed),))  # fmt: skip
+        return puente, puente.escribe(puente.leida(senal, card, desk.now()))
+
+    return write_it
+
+
+BANDS = {"inferior": 95.0, "superior": 110.0}
+
+
+@pytest.mark.parametrize(
+    ("card", "levels", "limit", "cause"),
+    [
+        (TREND, {}, None, None),
+        # 100 + 2 (100 - 95.1), that its card gives as the float 109.80000000000001
+        (BREAK, {"H": 99.0, "L": 90.0}, "109.9", None),
+        (MEAN, BANDS | {"objetivo": 105.0312}, "105.1", None),  # away from the entry
+        (MEAN, BANDS | {"objetivo": 100.0}, None, "objetivo_pasado"),
+    ],
+    ids=["none", "of its risk", "of its level", "passed"],
+)
+def test_the_start_of_a_life_is_the_one_of_its_card(
+    desk: Desk, card: Ficha, levels: dict[str, float], limit: str | None, cause: str | None
+) -> None:
+    life = Operativa(desk, senal=signalled(desk, card, levels))
+    life.enter()
+    targets = desk.conn.execute(
+        "SELECT limit_price, acts_at - decided_at FROM trading.sim_orders"
+        " WHERE position_id = %s AND class = 'objetivo'",
+        (life.position,),
+    ).fetchall()
+    want = [] if limit is None else [(D(limit), timedelta(microseconds=desk.latency))]
+    check("R16", targets == want, f"its target: {targets}")
+    asked = desk.conn.execute(
+        "SELECT i.intent_id, i.origin FROM trading.intents i WHERE i.position_id = %s"
+        " AND i.kind = 'cierre'",
+        (life.position,),
+    ).fetchall()
+    closes = [] if cause is None else [(f"cierre:{life.position}:{cause}", "estrategia")]
+    check("R16", asked == closes, f"its close: {asked}")

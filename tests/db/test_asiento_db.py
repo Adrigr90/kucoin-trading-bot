@@ -40,6 +40,7 @@ from kbot.ledger.events import (
 from tests.db.test_alimento import after, batch_after, just_before, ns_of, proof, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_intenciones_db import (
+    LONG,
     Connect,
     Layer,
     moment,
@@ -97,8 +98,8 @@ def stamp(t: datetime) -> str:
 class Desk(Layer):
     """The broker of an account: it books what the simulator decided."""
 
-    def __init__(self, conn: psycopg.Connection) -> None:
-        super().__init__(conn)
+    def __init__(self, conn: psycopg.Connection, ttl: int = LONG) -> None:
+        super().__init__(conn, ttl)
         self.latency = 20_000
         self.sequence = itertools.count(100)
         self.results: dict[str | None, str] = {}

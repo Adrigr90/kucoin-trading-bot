@@ -535,8 +535,14 @@ MUTANTS = [
     _c(
         "R13 sin el volumen",
         "R13",
-        '    if volume != vela.volume:\n        reasons.append("volumen")\n',
+        '    if LADOS * volume != vela.volume:\n        reasons.append("volumen")\n',
         "",
+    ),
+    _c(
+        "R13 el volumen de una vela cuenta cada operación una vez",
+        "R13",
+        "LADOS = 2\n",
+        "LADOS = 1\n",
     ),
     _c(
         "R13 la apertura por precio",

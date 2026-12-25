@@ -695,19 +695,32 @@ def _the_results_survive(conn: psycopg.Connection) -> None:
         "  GROUP BY event_id HAVING count(*) > 1) AS twice)"
     ).fetchone()
     assert broken == (0, 0, 0), broken
-    paper, result, revision, request, event_id = corrections[0]
     for paper_id in {row[0] for row in corrections}:
         assert reconciliar_cuenta(conn, paper_id).consistente
-    group = next(g for g in stored_events(conn, paper) if g["event_id"] == event_id)
-    classified = conn.execute(
-        "SELECT classification, seq FROM trading.sim_classifications"
-        " WHERE result_id = %s AND revision = %s",
-        (result, revision),
-    ).fetchone()
-    assert classified is not None, "the correction of the copy was classified"
-    # F5E2B-01: the same whole request (its classification included) gives the original answer.
-    again = correct(conn, paper, result, revision, request["base"], group, classified[0])
-    assert (again["event_id"], again["seq"]) == (event_id, classified[1])
+    # F5E2B-01: the same whole request, its classification included, gives the original answer,
+    # and the other one is refused: a correction of an open position has none, and its revision
+    # may be classified later.
+    with_one = 0
+    for paper, result, revision, request, event_id in corrections:
+        group = next(g for g in stored_events(conn, paper) if g["event_id"] == event_id)
+        classified = conn.execute(
+            "SELECT classification, seq FROM trading.sim_classifications"
+            " WHERE result_id = %s AND revision = %s",
+            (result, revision),
+        ).fetchall()
+        answers = []
+        for given, seq in [(None, None), *classified]:
+            try:
+                with conn.transaction():
+                    again = correct(conn, paper, result, revision, request["base"], group, given)
+            except psycopg.errors.RaiseException as error:
+                assert "conflicto_idempotencia" in str(error), error
+            else:
+                assert (again["event_id"], again["seq"]) == (event_id, seq)
+                answers.append(given)
+        assert len(answers) == 1, (result, revision, answers)
+        with_one += answers != [None]
+    assert with_one, "the copy carries no correction with its classification"
 
 
 def test_a_hot_copy_of_the_current_head_restores_with_the_global_objects_installed(

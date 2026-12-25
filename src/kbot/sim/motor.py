@@ -117,6 +117,30 @@ class TasaFunding:
 
 
 @dataclass(frozen=True, slots=True)
+class Variante:
+    """One of the versions of an operation that came with more than one: its tau, its price, and
+    when it was received."""
+
+    tau: datetime
+    precio: Decimal
+    secuencia: int
+    disponible_en: datetime
+
+
+def contradichas(variantes: Iterable[Variante]) -> tuple[Variante, ...]:
+    """The versions of the operations that came with more than one: another time or another price.
+    Each version goes once, when it was first received: a copy of it says nothing else
+    (F5E5B-11)."""
+    by_id: dict[int, dict[tuple[datetime, Decimal], Variante]] = {}
+    for v in variantes:
+        said = by_id.setdefault(v.secuencia, {})
+        before = said.get((v.tau, v.precio))
+        if before is None or v.disponible_en < before.disponible_en:
+            said[v.tau, v.precio] = v
+    return tuple(v for said in by_id.values() if len(said) > 1 for v in said.values())
+
+
+@dataclass(frozen=True, slots=True)
 class Mercado:
     """What the replay reads of one instrument, already released (``t_lib``, §7.2.3)."""
 
@@ -140,6 +164,9 @@ class Mercado:
     sin_confirmar: tuple[Operacion, ...] = ()
     # Those of ``operaciones`` that were not received: a version of their minute supposes them.
     supuestas: frozenset[Operacion] = frozenset()
+    # All the versions of the operations that came with more than one (F5E5B-09). Only the first
+    # one received is in ``operaciones``, and nothing says which of them is true.
+    variantes: tuple[Variante, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "libros", Libros(self.libros))
@@ -160,6 +187,7 @@ class Mercado:
             pruebas_libro=Pruebas(self.pruebas_libro).conocido(hasta),
             desconexiones=tuple(d for d in self.desconexiones if d.disponible_en <= hasta),
             canales=tuple(c.conocido(hasta) for c in self.canales),
+            variantes=contradichas(v for v in self.variantes if v.disponible_en <= hasta),
         )
 
 
@@ -1797,7 +1825,9 @@ __all__ = [
     "Simulacion",
     "TasaFunding",
     "ValorMark",
+    "Variante",
     "Visto",
+    "contradichas",
     "simular",
     "visto_last",
 ]

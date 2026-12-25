@@ -23,6 +23,7 @@ from kbot.sim.motor import (
     Simulacion,
     TasaFunding,
     ValorMark,
+    Variante,
     simular,
 )
 from kbot.sim.orden import compite_hasta
@@ -207,6 +208,343 @@ def test_the_minutes_of_every_world_are_judged() -> None:
     waits("S44", lambda: verdict({minute(3): MinutoLast(None, "datos")}))
     only = Series({k: v for k, v in whole.last.items() if k != minute(3)}, whole.mark)
     waits("S44", lambda: judged(worlds(m, only, pl=pl), only, valid, pl))
+
+
+# The reviewer's of F5E5B-05: the target is crossed before the stop, and the book sells at 90.
+BOTH = market(
+    [op(1, 5, "100"), op(2, 20, "111"), op(3, 40, "95"), op(4, 50, "100")],
+    [received("C1", 0), received("C2", 15, bid="90"), received("C3", 100, bid="90")],
+)
+
+
+def test_the_same_extremes_do_not_say_which_crossing_was_first() -> None:
+    """F5E5B-05: with one operation more in the candle, of the same extremes, it may have been one
+    at 95 before the one at 111, and then the stop was first."""
+    calm = worlds(BOTH, series())
+    assert calm.rango == (D(20), D(20)), f"S44 | with all its operations: {calm.rango}"
+    found = worlds(BOTH, series({minute(0): discrepant(("95", "95"), ("111", "111"))}))
+    assert found.acotados and found.rango == (D(20), D(-20)), f"S44 | one more: {found.rango}"
+
+
+def test_two_versions_of_an_operation_have_no_bound_if_they_reach_a_level() -> None:
+    """F5E5B-05: nothing says which one is true, so there is no world to simulate."""
+
+    def with_two(m: Mercado, bajo: str, alto: str) -> Mundos:
+        state = replace(discrepant((bajo, bajo), (alto, alto)), contraste="contradictoria")
+        return worlds(m, series({minute(0): state}))
+
+    for low, high in (("95", "111"), ("95", "101"), ("96", "111")):
+        found = with_two(BOTH, low, high)
+        assert not found.acotados, f"S44 | {low} and {high}: a bound with an operation in doubt"
+        assert found.falta is not None and "two versions" in found.falta, f"S44 | {found.falta}"
+    calm = market([op(1, 5, "100"), op(2, 20, "101"), op(3, 40, "99")])
+    assert with_two(calm, "99", "101").acotados, "S44 | no level is within its reach"
+
+
+# The reviewer's of F5E5B-09: out at the target of minute 1, for +20. The operation 2 also came with
+# another price or in another minute, which its minute does not say. The books sell at 90, and those
+# of the short buy at 110.
+QUIET = market(
+    [op(1, 5, "100"), op(2, 20, "101"), op(3, 40, "100"), op(4, 90, "111")],
+    [received("C1", 0), received("C2", 15, bid="90"), received("C3", 150, bid="90")],
+)
+SHORT_QUIET = market(
+    [op(1, 5, "100"), op(2, 20, "99"), op(3, 40, "100"), op(4, 90, "89")],
+    [
+        received("C1", 0, bid="100", ask="101"),
+        received("C2", 15, ask="110"),
+        received("C3", 150, ask="110"),
+    ],
+)
+SHORT_PLAN = plan(stop="105", target="90")
+
+
+def seen_twice(m: Mercado, tau: float, price: str, known: float) -> Mercado:
+    """The operation 2 of ``m``, received again at ``known`` with another time or price."""
+    first = next(o for o in m.operaciones if o.secuencia == 2)
+    both = (
+        Variante(first.tau, first.precio, 2, first.disponible_en),
+        Variante(at(tau), D(price), 2, at(known)),
+    )
+    return replace(m, variantes=both)
+
+
+def _known(o: Operacion, known: float) -> Operacion:
+    return replace(o, disponible_en=at(known), t_lib=at(known))
+
+
+def of_both(direction: int, m: Mercado, until: float = 300, pl: Plan | None = None) -> Mundos:
+    given = pl or (plan() if direction == 1 else SHORT_PLAN)
+    return _tagged(
+        "S44",
+        lambda: mundos(
+            position(direction=direction), given, m, TIEMPOS, Q, at(until), 24, series()
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("direction", "m", "stop", "target", "calm"),
+    [(1, QUIET, "94", "112", "102"), (-1, SHORT_QUIET, "106", "88", "98")],
+    ids=["long", "short"],
+)
+def test_the_other_version_of_an_operation_counts_for_the_bound(
+    direction: int, m: Mercado, stop: str, target: str, calm: str
+) -> None:
+    """F5E5B-09: every minute is closed and checked, and no extreme reaches a level."""
+    alone = of_both(direction, m)
+    assert alone.acotados and alone.rango == (D(20), D(20)), f"S44 | {alone.rango}"
+    true = replace(m, operaciones=(*m.operaciones[:1], extra(20.001, stop, 2), *m.operaciones[2:]))
+    pl = plan() if direction == 1 else SHORT_PLAN
+    assert of(true, pl, direction).posicion.res == D(-20), "S44 | the other one is the stop"
+    # its minute, one more, and the one of the target; and the one that may take the target away
+    for tau, price, motivo in (
+        (20.001, stop, "stop"),
+        (20.001, target, "objetivo"),
+        (70, stop, "stop"),
+    ):
+        found = of_both(direction, seen_twice(m, tau, price, 23))
+        assert not found.acotados and "two versions" in (found.falta or ""), (
+            f"S44 | {price} at {tau}: {found.rango}, {found.falta}"
+        )
+        assert (minute(int(tau // 60)), motivo) in found.dudosos, f"S44 | {found.dudosos}"
+    # nothing with either of them, nor once the position is closed
+    for tau, price in ((20.001, calm), (200, stop)):
+        found = of_both(direction, seen_twice(m, tau, price, 230))
+        assert found.acotados and found.rango == (D(20), D(20)), f"S44 | {tau}: {found.falta}"
+
+
+def test_the_first_version_may_be_the_false_one() -> None:
+    """The crossing of the target is of an operation that also came as another one."""
+    crossing = QUIET.operaciones[-1]
+    both = (
+        Variante(crossing.tau, crossing.precio, 4, crossing.disponible_en),
+        Variante(crossing.tau, D("100"), 4, at(95)),
+    )
+    found = of_both(1, replace(QUIET, variantes=both))
+    assert not found.acotados and "two versions" in (found.falta or ""), f"S44 | {found.falta}"
+
+
+def test_another_version_counts_since_it_is_received() -> None:
+    m = seen_twice(QUIET, 20.001, "94", 200)
+    before, then = of_both(1, m, 199.999), of_both(1, m, 200)
+    assert before.acotados and before.rango == (D(20), D(20)), f"S44 | before: {before.falta}"
+    assert not then.acotados, "S44 | since it is known, there is no bound"
+    assert then.mundos[0].linea.posicion.res == D(20), "S44 | the line is still the first one"
+    crossing = QUIET.operaciones[-1]
+    copy = Variante(crossing.tau, crossing.precio, 4, crossing.disponible_en)
+    same = of_both(1, replace(QUIET, variantes=(copy, replace(copy, disponible_en=at(95)))))
+    assert same.acotados, f"S44 | a copy is not another version: {same.falta}"
+
+
+def test_another_version_may_matter_only_in_one_of_the_worlds() -> None:
+    """What was observed sells at the target of 90 s, and nothing of minute 3 competes with that.
+    Without that operation, that its minute does not confirm, the position goes on until the one of
+    200 s, and the stop is looked at then."""
+    s = series({minute(1): discrepant(maximos=("101", "111"))})
+    two = with_ops(QUIET, op(5, 200, "112"))
+    for tau, bound in ((40, True), (190, False)):
+        m = seen_twice(two, tau, "94" if not bound else "102", 195)
+        found = worlds(m, s)
+        assert found.acotados is bound, f"S44 | another one at {tau}: {found.falta}"
+    assert worlds(two, s).acotados, "S44 | with one version of each"
+
+
+def test_another_version_may_be_the_last_one_of_a_look() -> None:
+    """The look at 70 s with a level of 98 (F5E2C-07): the last one received then decides, and
+    none of these crosses anything."""
+    m = market([op(1, 40, "99"), op(2, 50, "99.5"), op(3, 200, "97")], LOOK.libros)
+    assert worlds(m, series(), pl=LEVEL).acotados, "S44 | with one version of each"
+    for tau, bound in ((50.001, False), (65, False), (45, False), (71, False)):
+        found = worlds(seen_twice(m, tau, "99.4", 68), series(), pl=LEVEL)
+        assert found.acotados is bound, f"S44 | another one at {tau}: {found.falta}"
+    before = replace(
+        m,
+        variantes=(
+            Variante(at(40), D("99"), 1, at(42)),
+            Variante(at(41), D("99"), 1, at(43)),
+        ),
+    )
+    assert worlds(before, series(), pl=LEVEL).acotados, "S44 | none of the two is the last one"
+
+
+# The reviewer's of F5E5B-10: the operation 1 crosses the target at 10 and is received at 30. When
+# the exit is decided, at 20, only the operation 2 says that it had been crossed.
+WITNESS = {
+    1: market(
+        [_known(op(1, 10, "111"), 30), _known(op(2, 15, "100"), 17), _known(op(3, 60, "100"), 62)],
+        [received("C1", 0, bid="90"), received("C2", 190, bid="90")],
+    ),
+    -1: market(
+        [_known(op(1, 10, "89"), 30), _known(op(2, 15, "100"), 17), _known(op(3, 60, "100"), 62)],
+        [received("C1", 0, bid="100", ask="110"), received("C2", 190, ask="110")],
+    ),
+}
+
+
+def exit_at(direction: int, t_d: float) -> Plan:
+    pl = plan() if direction == 1 else SHORT_PLAN
+    return replace(pl, salidas=(SalidaPlan("x", at(t_d), "tiempo", D(2)),))
+
+
+@pytest.mark.parametrize("direction", [1, -1], ids=["long", "short"])
+def test_a_witness_with_two_versions_may_say_two_things(direction: int) -> None:
+    """F5E5B-10: with the other version of the operation 2, before the crossing, nothing said by
+    20 that the target had been crossed, and the exit may come first, for -20."""
+    m, pl = WITNESS[direction], exit_at(direction, 20)
+    alone = of_both(direction, m, 200, pl)
+    assert alone.acotados and alone.rango == (D(20), D(20)), f"S44 | {alone.rango}"
+    other = _known(op(2, 5, "100"), 35)
+    true = replace(m, operaciones=(other, m.operaciones[0], m.operaciones[2]))
+    assert of_both(direction, true, 200, pl).rango == (D(20), D(-20)), "S44 | the other one"
+    found = of_both(direction, seen_twice(m, 5, "100", 35), 200, pl)
+    assert not found.acotados and "what a decision knew" in (found.falta or ""), (
+        f"S44 | {found.rango}, {found.falta}"
+    )
+    assert found.dudosos == {(minute(0), "objetivo")}, f"S44 | {found.dudosos}"
+    assert found.mundos[0].linea.posicion.res == D(20), "S44 | the line is still the first one"
+    # until the other one is received, and without a decision between
+    before = of_both(direction, seen_twice(m, 5, "100", 35), 34.999, pl)
+    assert before.acotados and before.rango == (D(20), D(20)), f"S44 | before: {before.falta}"
+    late = of_both(direction, seen_twice(m, 5, "100", 35), 200, exit_at(direction, 40))
+    assert late.acotados and late.rango == (D(20), D(20)), f"S44 | its own reception: {late.falta}"
+
+
+@pytest.mark.parametrize(
+    ("tau", "known", "bound"),
+    [
+        (12, 18, True),  # both after the crossing, and received before the decision
+        (12, 20, True),  # at the decision: what is released by then counts
+        (12, 20.001, False),  # after it
+        (10, 18, True),  # at the instant of the crossing, with a later sequence
+        (9.999999, 18, False),  # a microsecond before it
+        (5, 18, False),
+        (5, 35, False),
+        (70, 72, False),  # after the crossing, and nobody knew it at the decision
+    ],
+)
+def test_what_a_witness_says_with_each_version(tau: float, known: float, bound: bool) -> None:
+    for direction, m in WITNESS.items():
+        # The same price, and another one that crosses nothing.
+        for price in ("100", "101" if direction == 1 else "99"):
+            found = of_both(
+                direction, seen_twice(m, tau, price, known), 200, exit_at(direction, 20)
+            )
+            assert found.acotados is bound, f"S44 | {price} at {tau}, {known}: {found.falta}"
+            assert not bound or found.rango == (D(20), D(20)), f"S44 | {found.rango}"
+
+
+def test_the_false_witness_may_be_the_second_version() -> None:
+    """What was received first says nothing of the crossing, and the other version does."""
+    m, pl = WITNESS[1], exit_at(1, 20)
+    first = _known(op(2, 5, "100"), 7)
+    m = replace(m, operaciones=(first, m.operaciones[0], m.operaciones[2]))
+    alone = of_both(1, m, 200, pl)
+    assert alone.acotados and alone.rango == (D(20), D(-20)), f"S44 | {alone.rango}"
+    assert not of_both(1, seen_twice(m, 15, "100", 17), 200, pl).acotados, "S44 | one does"
+    assert of_both(1, seen_twice(m, 6, "100", 17), 200, pl).acotados, "S44 | none of them does"
+
+
+def test_a_copy_of_a_version_says_nothing_else() -> None:
+    """F5E5B-11: the two versions of the operation 2 are received by 20, and both are of after the
+    crossing. Either of them again, later, changes nothing; a third one does."""
+    for direction, m in WITNESS.items():
+        pl = exit_at(direction, 20)
+        first, second = m.operaciones[1], _known(op(2, 12, "100"), 18)
+        two = tuple(Variante(o.tau, o.precio, 2, o.disponible_en) for o in (first, second))
+        for tau, price, bound in (
+            (12, "100", True),
+            (12, "100.00", True),
+            (15, "100", True),
+            (13, "100", False),
+        ):
+            again = Variante(at(tau), D(price), 2, at(25))
+            for order in ((*two, again), (again, *two)):
+                found = of_both(direction, replace(m, variantes=order), 200, pl)
+                assert found.acotados is bound, f"S44 | {direction}, {tau}, {price}: {found.falta}"
+                if bound:
+                    assert found.rango == (D(20), D(20)), f"S44 | {found.rango}"
+
+
+def test_a_copy_of_a_version_leaves_the_range_of_the_worlds() -> None:
+    """F5E5B-11, with a minute whose candle has a price that no operation says: the range is of
+    more than one world, and the copy, of after the exit is decided, does not take it away."""
+    m, pl = WITNESS[1], exit_at(1, 100)
+    crossing, first, last = m.operaciones
+    m = replace(m, operaciones=(_known(crossing, 150), first, _known(last, 200)))
+    seen = [
+        Variante(o.tau, o.precio, 2, o.disponible_en) for o in (first, _known(op(2, 12, "100"), 80))
+    ]
+    states = series({at(0): discrepant(("100", "100"), ("100", "111"))})
+    before, then = (
+        worlds(replace(m, variantes=(*seen, *more)), states, pl=pl)
+        for more in ((), (replace(seen[1], disponible_en=at(120)),))
+    )
+    assert before.acotados and before.rango == (D(20), D(-20)), f"S44 | {before.rango}"
+    assert (then.acotados, then.rango) == (True, before.rango), f"S44 | {then.falta}"
+
+
+def test_another_witness_keeps_what_the_decision_knew() -> None:
+    m, pl = WITNESS[1], exit_at(1, 20)
+    for tau, known, bound in ((16, 18, True), (16, 21, False), (9, 18, False)):
+        third = _known(op(4, tau, "100"), known)
+        ops = sorted((*m.operaciones, third), key=lambda o: (o.tau, o.secuencia))
+        found = of_both(1, seen_twice(replace(m, operaciones=tuple(ops)), 5, "100", 35), 200, pl)
+        assert found.acotados is bound, f"S44 | another one at {tau}, {known}: {found.falta}"
+        assert not bound or found.rango == (D(20), D(20)), f"S44 | {found.rango}"
+
+
+def test_a_witness_of_what_competes_with_nothing_leaves_the_bound() -> None:
+    """The exit of 20 s sold before the crossing of 200 s: whoever says that one happened, and
+    whatever is decided later, the position was closed."""
+    m = market(
+        [op(1, 5, "100"), op(2, 210, "100"), op(3, 200, "111")],
+        [received("C1", 0), received("C2", 15, bid="90")],
+    )
+    m = replace(
+        m, operaciones=(*m.operaciones[:1], _known(m.operaciones[2], 240), op(2, 210, "100"))
+    )
+    pl = exit_at(1, 20)
+    pl = replace(pl, salidas=(*pl.salidas, SalidaPlan("y", at(220), "tiempo", D(2))))
+    found = of_both(1, seen_twice(m, 100, "100", 215), 300, pl)
+    assert found.acotados and found.rango == (D(-20), D(-20)), f"S44 | {found.rango} {found.falta}"
+
+
+def test_a_witness_may_matter_only_in_one_of_the_worlds() -> None:
+    """What was observed goes to the target without a decision. With an operation of the stop that
+    was not received, up to 11.95, the exit is decided up to 12.15, and only the operation 2 says
+    by then that the target had been crossed."""
+    first, _, last = WITNESS[1].operaciones
+    m = replace(WITNESS[1], operaciones=(first, _known(op(2, 10.05, "100"), 12.06), last))
+    s = series({minute(0): discrepant(("96", "94"), ("111", "111"))})
+    alone = mundos(position(), plan(), m, TIEMPOS, Q, at(200), 24, s)
+    assert alone.acotados and alone.rango == (D(20), D(-20)), f"S44 | {alone.falta}"
+    # The last one says the same, but for a decision between the two receptions.
+    for tau, known in ((5, 35), (10.1, 35), (10.1, 12.07)):
+        two = seen_twice(m, tau, "100", known)
+        found = mundos(position(), plan(), two, TIEMPOS, Q, at(200), 24, s)
+        assert not found.acotados and "what a decision knew" in (found.falta or ""), (
+            f"S44 | {tau}, {known}: {found.falta}"
+        )
+        assert of_both(1, two, 200).acotados, "S44 | in the observed one nothing is decided"
+    # What only a second version says takes no order away from the range: those of both are in it.
+    early = replace(m, operaciones=(_known(op(2, 9.9, "100"), 10.1), first, last))
+    two = mundos(
+        position(), plan(), seen_twice(early, 10.1, "100", 11.5), TIEMPOS, Q, at(200), 24, s
+    )
+    assert two.acotados and two.rango == (D(20), D(-20)), f"S44 | {two.falta}"
+
+
+def test_in_a_minute_of_a_gap_the_candle_is_the_source() -> None:
+    """02 §7.3.6: the operations received of it are not looked at, nor their versions."""
+    lost = Hueco(at(3), at(8), at(30), ((at(0), at(62)),))
+    m = replace(
+        seen_twice(QUIET, 20.001, "94", 23),
+        velas=(vela(0, "101", "100", 62),),
+        canales=(CanalSucesos("last", QUIET.pruebas_libro, (lost,)),),
+    )
+    found = of_both(1, m)
+    assert found.acotados, f"S44 | {found.falta}"
 
 
 def test_two_suppositions_give_the_end_of_one_of_them() -> None:

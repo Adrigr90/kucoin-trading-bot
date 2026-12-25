@@ -228,15 +228,18 @@ def _late_minute(item: LateEvidence) -> datetime:
 #   volume, in time (ws_candles.traded, even if a later one had none) or late (also an older
 #   one that never became the latest), or a late trade. Once true it stays true, apart from
 #   which candle is the latest (review of E2, sixth and seventh rounds).
+# Each query that uses them says up to when, in ``k.known``: only what was recorded by then takes
+# part (F5E5B-06). ``infinity`` is all that the database holds.
+_ALL = sql.SQL("'infinity'")
 _LATEST_WS = sql.SQL(
     "SELECT x.open, x.high, x.low, x.close, x.volume, x.turnover FROM ("
     " SELECT w.open, w.high, w.low, w.close, w.volume, w.turnover, w.published_at"
     " FROM market.ws_candles AS w WHERE w.market = q.market AND w.symbol = q.symbol"
-    " AND w.open_time = q.minute_start"
+    " AND w.open_time = q.minute_start AND w.recorded_at <= k.known"
     " UNION ALL"
     " SELECT l.open, l.high, l.low, l.close, l.volume, l.turnover, l.published_at"
     " FROM market.late_ws_candles AS l WHERE l.market = q.market AND l.symbol = q.symbol"
-    " AND l.open_time = q.minute_start AND l.latest"
+    " AND l.open_time = q.minute_start AND l.latest AND l.recorded_at <= k.known"
     ") AS x ORDER BY x.published_at DESC LIMIT 1"
 )
 _MAX_PUBLISHED = sql.SQL(
@@ -253,20 +256,24 @@ _MAX_PUBLISHED = sql.SQL(
 )
 _ACTIVE = sql.SQL(
     "EXISTS (SELECT 1 FROM market.trading_seen_late AS t WHERE t.market = q.market"
-    " AND t.symbol = q.symbol AND t.minute_start = q.minute_start)"
+    " AND t.symbol = q.symbol AND t.minute_start = q.minute_start"
+    " AND t.recorded_at <= k.known)"
     " OR EXISTS (SELECT 1 FROM market.ws_candles AS w WHERE w.market = q.market"
-    " AND w.symbol = q.symbol AND w.open_time = q.minute_start AND w.traded)"
+    " AND w.symbol = q.symbol AND w.open_time = q.minute_start AND w.traded"
+    " AND w.recorded_at <= k.known)"
     " OR EXISTS (SELECT 1 FROM market.late_ws_candles AS l WHERE l.market = q.market"
-    " AND l.symbol = q.symbol AND l.open_time = q.minute_start AND l.volume > 0)"
+    " AND l.symbol = q.symbol AND l.open_time = q.minute_start AND l.volume > 0"
+    " AND l.recorded_at <= k.known)"
 )
 _LATE_STATE = sql.SQL(
     "SELECT q.flow_state, q.messages, q.anomalies, q.reconnections,"
     " w.open, w.high, w.low, w.close, w.volume, w.turnover,"
     " ({max_published}), ({active})"
     " FROM market.data_quality_minute AS q"
+    " CROSS JOIN (SELECT {known}::timestamptz AS known) AS k"
     " LEFT JOIN LATERAL ({latest}) AS w ON true"
     " WHERE q.market = %s AND q.symbol = %s AND q.channel = 'trade' AND q.minute_start = %s"
-).format(max_published=_MAX_PUBLISHED, active=_ACTIVE, latest=_LATEST_WS)
+).format(max_published=_MAX_PUBLISHED, active=_ACTIVE, latest=_LATEST_WS, known=_ALL)
 
 
 def write_late_minutes(
@@ -648,15 +655,21 @@ def close_day(conn: psycopg.Connection, market: str, symbol: str, day: datetime)
 
 
 def _late_minutes(
-    conn: psycopg.Connection, market: str, symbol: str, start: datetime, end: datetime
+    conn: psycopg.Connection,
+    market: str,
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    known: datetime | str = "infinity",
 ) -> set[datetime]:
-    """Minutes in [start, end) with a trade or a WebSocket candle kept after they closed."""
+    """Minutes in [start, end) with a trade or a WebSocket candle kept after they closed, by
+    ``known``."""
     rows = conn.execute(
         "SELECT minute_start FROM market.trading_seen_late WHERE market = %s AND symbol = %s"
-        " AND minute_start >= %s AND minute_start < %s"
+        " AND minute_start >= %s AND minute_start < %s AND recorded_at <= %s::timestamptz"
         " UNION SELECT open_time FROM market.late_ws_candles WHERE market = %s AND symbol = %s"
-        " AND open_time >= %s AND open_time < %s",
-        (market, symbol, start, end, market, symbol, start, end),
+        " AND open_time >= %s AND open_time < %s AND recorded_at <= %s::timestamptz",
+        (market, symbol, start, end, known) * 2,
     ).fetchall()
     return {row[0] for row in rows}
 
@@ -664,24 +677,26 @@ def _late_minutes(
 # What a minute is decided from, as the database holds it: its trade flow, its REST candle
 # if it has one, its latest WebSocket candle (in time or late), whether the WebSocket ever
 # saw trading in it besides the trades in time, and the tick size in force when it ended.
-_EVIDENCE = sql.SQL(
+_EVIDENCE_AT = sql.SQL(
     "SELECT q.flow_state, q.messages, q.anomalies, q.reconnections,"
     " c.open, c.high, c.low, c.close, c.volume, c.turnover,"
     " w.open, w.high, w.low, w.close, w.volume, w.turnover,"
     " ({active}), i.tick_size, q.market, q.symbol, q.minute_start"
     " FROM market.data_quality_minute AS q"
+    " CROSS JOIN (SELECT {known}::timestamptz AS known) AS k"
     " LEFT JOIN market.candles AS c ON c.series = 'last' AND c.market = q.market"
-    "   AND c.symbol = q.symbol AND c.open_time = q.minute_start"
+    "   AND c.symbol = q.symbol AND c.open_time = q.minute_start AND c.recorded_at <= k.known"
     " LEFT JOIN LATERAL ({latest}) AS w ON true"
     " LEFT JOIN LATERAL (SELECT n.tick_size FROM market.instruments AS n"
     "   WHERE n.market = q.market AND n.symbol = q.symbol"
     "   ORDER BY n.observed_at < q.minute_start + interval '1 minute' DESC,"
     "   n.observed_at DESC LIMIT 1) AS i ON true"
     " WHERE q.channel = 'trade'"
-).format(active=_ACTIVE, latest=_LATEST_WS)
-_EVIDENCE_OF_MINUTE = _EVIDENCE + sql.SQL(
-    " AND q.market = %s AND q.symbol = %s AND q.minute_start = %s"
 )
+_EVIDENCE = _EVIDENCE_AT.format(active=_ACTIVE, latest=_LATEST_WS, known=_ALL)
+_EVIDENCE_OF_MINUTE = _EVIDENCE_AT.format(
+    active=_ACTIVE, latest=_LATEST_WS, known=sql.SQL("%s")
+) + sql.SQL(" AND q.market = %s AND q.symbol = %s AND q.minute_start = %s")
 _PENDING = _EVIDENCE + sql.SQL(
     " AND q.minute_start >= %s AND c.open_time IS NULL"
     " AND NOT EXISTS (SELECT 1 FROM market.minute_status AS s WHERE s.market = q.market"
@@ -704,7 +719,11 @@ def _evidence(row: tuple) -> tuple[FlowMinute, Ohlcv | None, Ohlcv | None, bool]
 
 
 def minute_statuses(
-    conn: psycopg.Connection, market: str, symbol: str, day: datetime
+    conn: psycopg.Connection,
+    market: str,
+    symbol: str,
+    day: datetime,
+    known: datetime | str = "infinity",
 ) -> dict[datetime, tuple[str, str]]:
     """What each minute of a closed day counts as (02 §3.5): its terminal status and candle
     state, as written, except for a minute in which the WebSocket saw a trade or a candle
@@ -713,18 +732,23 @@ def minute_statuses(
     counts as the worse of the two results (02 §3.6): a discrepancy found by either stands,
     and a probable absence of trades that the WebSocket contradicts is ``sin_explicar``,
     still pending (reviews of E2, fourth to sixth rounds). Readers use this, never
-    ``minute_status`` alone."""
+    ``minute_status`` alone.
+
+    With ``known``, what it counted as at that instant: nothing recorded later takes part,
+    neither the status, nor the late evidence, nor what a minute is decided again from
+    (F5E5B-06)."""
     end = day + timedelta(days=1)
     statuses = {
         row[0]: (row[1], row[2])
         for row in conn.execute(
             "SELECT minute_start, status, candle_state FROM market.minute_status"
-            " WHERE market = %s AND symbol = %s AND minute_start >= %s AND minute_start < %s",
-            (market, symbol, day, end),
+            " WHERE market = %s AND symbol = %s AND minute_start >= %s AND minute_start < %s"
+            " AND recorded_at <= %s::timestamptz",
+            (market, symbol, day, end, known),
         ).fetchall()
     }
-    for minute in sorted(_late_minutes(conn, market, symbol, day, end) & set(statuses)):
-        row = conn.execute(_EVIDENCE_OF_MINUTE, (market, symbol, minute)).fetchone()
+    for minute in sorted(_late_minutes(conn, market, symbol, day, end, known) & set(statuses)):
+        row = conn.execute(_EVIDENCE_OF_MINUTE, (known, market, symbol, minute)).fetchone()
         if row is None or row[17] is None:
             continue  # no flow row or no tick size: nothing to decide it again with
         flow, rest, ws, active = _evidence(row)

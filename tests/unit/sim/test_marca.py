@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import hypothesis.strategies as st
 from hypothesis import HealthCheck, given, settings
 
-from kbot.sim.marca import CanalPeriodico, CanalSucesos, MarcaError, marca, progreso, t_lib
+from kbot.sim.marca import CanalPeriodico, CanalSucesos, Hueco, MarcaError, marca, progreso, t_lib
 from tests.unit.sim.reglas import rechaza
 
 T0 = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
@@ -31,6 +31,18 @@ def test_a_healthy_channel_advances_by_time_even_without_trades() -> None:
     assert progreso(trades, at(10.5), L, V) == at(8.5), "S17 | sano: t - L"
     w = marca([trades], at(10.5), L, V)
     assert w == at(8.5), "S17 | un canal sano sin operaciones no bloquea"
+
+
+def test_a_second_gap_never_takes_back_what_the_first_one_reached() -> None:
+    """The candle of the minute in which the second gap begins says all of that minute: what it
+    gave stays, although the second gap does not have it."""
+    minutes = [(at(60 * k), at(60 * k + 61)) for k in (-1, 0, 1)]
+    first = Hueco(at(0), at(3), at(63), tuple(minutes))
+    trades = CanalSucesos("trades", (at(0), at(63), at(81)), (first, Hueco(at(81), at(125))))
+    assert progreso(trades, at(121), L, V) == at(120), "S17 | the end of the minute of r"
+    assert progreso(trades, at(130), L, V) == at(120), "S17 | it goes back with the second gap"
+    values = [progreso(trades, at(s / 2), L, V) for s in range(0, 400)]
+    assert all(b >= a for a, b in itertools.pairwise(values)), "S17 | it goes back"
 
 
 def test_a_quiet_event_channel_freezes_and_never_goes_back() -> None:

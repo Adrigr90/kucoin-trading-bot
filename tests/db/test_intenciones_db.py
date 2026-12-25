@@ -65,7 +65,9 @@ FIND = "SELECT trading.find_intent(%s, %s, %s, %s)"
 
 
 def ttl_set(seconds: int) -> dict[str, Any]:
-    body = canonical({"conjunto": "v1", "reservation_ttl_seconds": seconds})
+    body = canonical(
+        {"conjunto": "v1", "reservation_ttl_seconds": seconds, "tau_fresh_seconds": 30}
+    )
     calibration, capture = canonical({"de": "v1"}), canonical({"comisiones": "v1"})
     return {
         "version": "v1",
@@ -89,6 +91,8 @@ def moment(at: datetime) -> str:
 class Layer:
     """The services of an account: the risk that decides and the broker that consumes, with
     the ledger of the library beside the one of the database."""
+
+    ring = timedelta(0)  # from how long before its answer the recorder covers an instrument
 
     def __init__(self, conn: psycopg.Connection, ttl: int = LONG) -> None:
         self.conn = conn
@@ -195,7 +199,7 @@ class Layer:
         ).fetchall()
         for market, symbol, alta in rows:
             if kind == "abierta":
-                b.coverage.append((market, symbol, kind, alta, t, None, None, l50))
+                b.coverage.append((market, symbol, kind, alta, t - self.ring, None, None, l50))
             else:
                 b.coverage.append((market, symbol, kind, alta, None, None, "grabador_parado"))
         write(self.conn, b)

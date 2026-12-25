@@ -5090,9 +5090,16 @@ GRANT SELECT ON TABLE
 GRANT SELECT ON TABLE
     ops.events, ops.event_claims, ops.event_results, ops.event_resolutions, ops.halt_flags,
     ops.admin_requests, trading.risk_evaluations, trading.risk_states, trading.risk_effects,
-    trading.owner_actions, trading.owner_action_results, trading.parameter_sets,
-    trading.parameter_captures, trading.signals, market.minute_status
+    trading.owner_actions, trading.owner_action_results, trading.parameter_captures
     TO kbot_risk;
+GRANT SELECT ON TABLE trading.parameter_sets, trading.signals, market.minute_status
+    TO kbot_risk, kbot_broker;
+-- the state of each minute and of each interval of the books that a result rests on (§7.2.7)
+GRANT SELECT ON TABLE
+    market.data_quality_minute, market.ws_candles, market.late_ws_candles,
+    market.late_ws_repeats, market.trading_seen_late, market.depth_slot_status,
+    market.depth_late_books
+    TO kbot_broker;
 
 -- The statements that run as the administrator that applies the migrations (as in 0006). The
 -- EXECUTE of kbot_owner in the functions of its procedure goes after the change of owner,

@@ -463,6 +463,9 @@ BROKER_EXECUTABLE = frozenset(
         BOOK_FUNDING,
         SETTLE_COMPONENT,
         RELEASE_LIFE,
+        ADD_EVIDENCE,
+        CLASSIFY_RESULT,
+        APPLY_CORRECTION,
     }
 )
 WATCHDOG_EXECUTABLE = frozenset({LOCK_ACCOUNT, SET_HALT})
@@ -488,7 +491,21 @@ RISK_READS = (
     "trading.signals",
     "market.minute_status",
 )
-BROKER_READS = SERVICE_READS
+# The broker reads besides the signal of a life, the set that sized it, and the state of each
+# minute and of each interval of the books that a result rests on (§7.2.7).
+BROKER_READS = (
+    *SERVICE_READS,
+    "trading.parameter_sets",
+    "trading.signals",
+    "market.minute_status",
+    "market.data_quality_minute",
+    "market.ws_candles",
+    "market.late_ws_candles",
+    "market.late_ws_repeats",
+    "market.trading_seen_late",
+    "market.depth_slot_status",
+    "market.depth_late_books",
+)
 # The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it
 # (but the lock, that each takes with its own class).

@@ -61,6 +61,7 @@ FIXED = [
     "tests/unit/sim/test_clasificador.py",
     "tests/unit/sim/test_ventanas.py",
     "tests/unit/sim/test_marca.py",
+    "tests/unit/sim/test_liberador.py",
     "tests/unit/sim/test_libros.py",
     "tests/unit/sim/test_orden.py",
     "tests/unit/sim/test_ramas.py",

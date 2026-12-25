@@ -64,6 +64,23 @@ MODELO = Modelo(
 )
 
 
+@pytest.fixture(autouse=True, scope="module")
+def conectados(connect: Callable[..., psycopg.Connection], feed_partitions: None) -> None:
+    """Both markets were connected again before these tests. Another test may leave one cut, and
+    then the first life would begin inside a gap: the engine uses no operation of the minute in
+    which the connection comes back."""
+    with connect("postgres") as conn, conn.transaction():
+        conn.execute("SET LOCAL session_replication_role = replica")
+        conn.execute(
+            "INSERT INTO market.feed_proofs (segundo, recibido, batch_id, market)"
+            " SELECT date_trunc('second', t), t, b.batch_id, m"
+            " FROM (SELECT now() - interval '61 seconds') a (t),"
+            " unnest(ARRAY['FUTURES', 'SPOT']) m,"
+            " (SELECT max(batch_id) FROM market.feed_batches) b (batch_id)"
+            " WHERE b.batch_id IS NOT NULL ON CONFLICT DO NOTHING"
+        )
+
+
 @pytest.fixture
 def desk(admin: psycopg.Connection, connect: Callable[..., psycopg.Connection]) -> Iterator[Mesa]:
     with connect("kbot_broker") as broker:

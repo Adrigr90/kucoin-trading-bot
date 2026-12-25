@@ -3931,7 +3931,7 @@ $t^*$ es el primer instante en el que se puede decidir una salida: el disparo de
 - **Si se agota la línea libre,** lo asentado sigue adelante, porque los stops lo necesitan, y la cuenta se bloquea. No se abre ninguna revisión, y lo que se sabía de la diferencia entre las dos líneas se conserva. El paso siguiente vuelve a comparar.
 - **Si se agota la línea asentada,** el paso no asienta nada, ni siquiera una parte.
 
-El valor, `B_TRABAJO`, es de 50.000 sucesos, provisional: lo fija F5-E5b con su medida en el servidor.
+El valor, `B_TRABAJO`, es de **5.000 sucesos**. Lo fija F5-E5b con su medida en el servidor (§7.5.19); el provisional era de 50.000.
 
 **14. La salida precautoria** (§7.2.5 y §7.4.6). La vela del minuto en que empieza una supervisión, el de la entrada o el de un nivel del stop, pudo cruzar antes de que empezara o después. Son dos líneas: una con la salida, y otra sin ella **y con el stop todavía supervisado,** que se dispara con su siguiente cruce.
 - Vale igual si esa salida solo la toma una rama que continúa sola, porque la línea que se sigue se ha cerrado antes (defecto 18). Si ese cruce es otra vela dudosa, la del minuto de otro nivel, hay una línea más: una con la salida de cada vela dudosa, en su orden, y la última sin ninguna.
@@ -5446,7 +5446,7 @@ Lo que hace `svc-broker` con una cuenta: consume lo autorizado, da los pasos de 
 - una vida usa los metadatos del instrumento que había en la decisión de su entrada, y una sola latencia para todas sus órdenes;
 - el estado de los minutos cerrados se lee sin el corte del lote: solo decide cuándo se clasifica, no lo que se asienta;
 - un minuto sin operaciones dentro de un hueco se queda sin resolver, y su resultado, sin clasificar, mientras ninguna fuente independiente diga si las hubo. Es la enmienda que §7.2.12 deja para antes de F5-E7;
-- **la medida que fija `B_TRABAJO`** en el servidor está pendiente. La lectura reducida de §7.2.12, punto 13, es la parte 4 (§7.5.19).
+- **cada paso de la parte 3 lee el alimento entero de la vida.** La lectura reducida de §7.2.12, punto 13, y la medida que fija `B_TRABAJO` son la parte 4 (§7.5.19).
 
 **Pruebas** (regla **R16**):
 - `tests/db/test_broker_db.py`: vidas enteras en PostgreSQL, con el alimento escrito lote a lote y un paso en cada uno. Largos y cortos de Futures y un largo de Spot hasta su objetivo o su stop; un funding; un funding que compite con el objetivo, en una componente; una liquidación; un mark tardío que corrige lo que dejó el stop; una entrada más allá de su stop, otra sin libro y una reserva caducada; la clasificación y la suelta, y el arranque con una ficha real;
@@ -5478,6 +5478,8 @@ Un paso ya no lee el alimento entero de la vida. Lee lo que pide la tabla de §7
 
 **Un cambio en el motor aprobado, que no cambia ningún resultado: la hora de liberación se busca, no se recorre.** Los mundos calculaban $t_{lib}$ de cada versión recorriendo todas las observaciones de la vida, así que el coste de un minuto dudoso crecía con la duración. Ahora un canal de sucesos llega a $\tau$ en $\tau+L$, o con la primera prueba de vida desde $\tau+L-V$ si llega después. Solo cerca de un hueco se busca entre sus llegadas. `marca.t_lib` sigue igual y es la referencia de la prueba.
 
+**El JSON canónico escribe de una vez los textos que no llevan nada que escapar** (`kbot.core.jcs`, §5.7), y da los mismos bytes. Cada suceso simulado calcula tres huellas, y mirar los textos letra a letra era cerca de un tercio del tiempo de los mundos.
+
 **La clasificación** (§7.5.18) usa la misma lectura. El único libro que puede quedarse sin su sucesor es el de la entrada, y ese ya responde solo por el instante en que se tomó.
 
 **Lo que tarda** (25 dic 2026, PC de desarrollo, PostgreSQL 18 local, una medida de cada caso). El alimento es sintético: 3 operaciones, un mark, una prueba de vida y un libro de 50 niveles por segundo.
@@ -5490,12 +5492,24 @@ Un paso ya no lee el alimento entero de la vida. Lee lo que pide la tabla de §7
 | 8 h | 0 | 0,53 s | 0,01 s | 0,02 s |
 | 8 h | 1 | 0,64 s | 0,01 s | 0,15 s |
 
-Con el código de la parte 3, la vida de 1 h con un minuto dudoso tardaba 1,61 s en leer y 2,49 s en los mundos. No está medido lo que tarda en escribir el paso, ni nada de esto en el servidor.
+Con el código de la parte 3, la vida de 1 h con un minuto dudoso tardaba 1,61 s en leer y 2,49 s en los mundos. La tabla es anterior a la vía rápida del JSON. No está medido lo que tarda en escribir el paso, ni la lectura en el servidor.
+
+**`B_TRABAJO` = 5.000** (§7.2.12, punto 13). Lo que cuesta un suceso simulado, medido en el servidor el 25 dic 2026 con `tools/medir_trabajo.py`: vidas inventadas, en memoria, con la prioridad más baja y el grabador en marcha.
+
+| Vida | Sucesos | Tiempo | Por suceso |
+|---|---|---|---|
+| 5 a 20 minutos, todos dudosos y con la vela cruzando el stop, con 0 o 3 $T_k$ | 333 a 3.496 | 0,14 a 1,40 s | 0,39 a 0,47 ms |
+| sin dudas, con 10, 90 y 270 $T_k$ | 49, 369 y 1.089 | 0,02, 0,15 y 0,47 s | 0,37 a 0,43 ms |
+| 24 h, todos los minutos dudosos, hasta agotar 1.000 y 2.500 | 1.001 y 2.501 | 2,34 y 5,85 s | 2,34 ms |
+
+- **Con 5.000,** agotar el límite serían unos 2 s, y unos 12 s en la vida de 24 h (calculado con esos costes, no medido). En vivo hay dos límites iguales, así que un paso puede tardar el doble.
+- **Con 50.000,** el provisional, serían unos 20 s y cerca de 2 minutos, con la cuenta tomada.
+- **Lo que cabe:** repetir un funding ya asentado cuesta 4 sucesos o menos, así que caben más de 1.200, que a tres al día son más de un año. En los mundos caben unos 79 minutos dudosos con la vela cruzando el stop, o unos 28 si hay además tres $T_k$ (calculado con la tabla).
 
 **Limitaciones:**
 - un paso todavía lee todos los marks y todas las pruebas de vida desde la entrada, así que su coste crece con la duración de la vida;
 - las operaciones de un minuto dudoso que no cruzan nada se leen porque la tabla las pide. Ninguna prueba encuentra un resultado que cambie sin ellas;
-- `B_TRABAJO` sigue siendo provisional hasta su medida en el servidor.
+- el límite de trabajo no es un plazo. Un paso que lo agota puede tener tomada la cuenta varios segundos, y una evaluación del puente admite 5 s de retraso: F5-E6 decide qué hace entonces.
 
 **Pruebas** (regla **R17**):
 - `tests/unit/capa/test_reducida.py`: mundos al azar en memoria. La repetición, los mundos conjuntos y cada paso en vivo, con la lectura entera y con la que se pide. Además, lo que se pide contiene siempre la lectura de referencia de F5-E2c (`tests/unit/sim/lectura.py`): que un resultado no cambie sin una pieza no dice nada del siguiente;
@@ -9419,5 +9433,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **F5E2C-08 (residual) y F5E2C-11, corregidos** (S24, S30 y S47). El signo se calcula dentro del contexto propio; las pruebas de contextos añaden el caso corto y los límites de exponentes. Los dos mutantes que escapaban tienen su prueba fija, y los que fallaban sin nombrar su regla ya la nombran |
 | 25 dic 2026 | **Código de F5-E5b, parte 3: el bróker (§7.5.18).** Consume lo autorizado, da los pasos de cada vida con el motor de §7.2.12, clasifica su resultado y la suelta, con el rol `kbot_broker`. Las pruebas cazan los 38 mutantes de sus dos grupos. Queda para la parte 4 la lectura reducida y la medida que fija `B_TRABAJO` |
 | 25 dic 2026 | **El progreso de un canal con dos huecos seguidos ya no retrocede** (§7.3.6 y §7.5.18; S17). Es un cambio pequeño en el motor aprobado de F5-E3, encontrado al preparar el bróker. No cambia ningún resultado con un solo hueco |
-| 25 dic 2026 | **Código de F5-E5b, parte 4: lo que lee un paso (§7.5.19).** Un paso lee solo lo que pide la tabla de §7.2.12, punto 13, y da lo mismo. Las pruebas cazan los 29 mutantes de sus dos grupos. `B_TRABAJO` sigue siendo provisional hasta su medida en el servidor |
+| 25 dic 2026 | **Código de F5-E5b, parte 4: lo que lee un paso (§7.5.19).** Un paso lee solo lo que pide la tabla de §7.2.12, punto 13, y da lo mismo. Las pruebas cazan los 29 mutantes de sus dos grupos. Con la medida en el servidor, `B_TRABAJO` baja de 50.000 a 5.000 sucesos |
 | 25 dic 2026 | **Tercera revisión del código de F5-E2c (`84a24d8`): APROBADO.** F5E2C-08 y F5E2C-11 quedan cerrados, sin hallazgos nuevos. Con el diseño, cierra la enmienda del simulador. Integrada en `main`; no se instala antes de F5-E7. |

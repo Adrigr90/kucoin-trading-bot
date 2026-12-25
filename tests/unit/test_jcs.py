@@ -207,6 +207,20 @@ def test_control_characters_and_escapes() -> None:
     )
 
 
+special = st.sampled_from([*map(chr, range(0x21)), '"', BACKSLASH, "/", chr(0x7F), chr(0x2028)])
+
+
+@settings(max_examples=500, deadline=None)
+@given(st.text(st.characters() | special | st.characters(categories=("Cs",)), max_size=12))
+def test_a_text_is_written_as_the_standard_encoder_does(text: str) -> None:
+    """Most of them go through the short way, without a look at each character."""
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+        with pytest.raises(JcsError):
+            canonicalize(text)
+    else:
+        assert canonicalize(text) == json.dumps(text, ensure_ascii=False).encode()
+
+
 @pytest.mark.parametrize("bad", [{1: "a"}, {(1, 2): "a"}, {"a": {1, 2}}, b"bytes", object()])
 def test_unsupported_values_are_rejected(bad: object) -> None:
     with pytest.raises(JcsError):

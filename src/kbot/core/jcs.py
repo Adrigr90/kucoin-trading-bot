@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
@@ -20,6 +21,8 @@ from kbot.core.decimal import to_canonical
 
 MAX_SAFE_INTEGER = 2**53 - 1
 
+# A text that is written as it is: nothing to escape and no lone surrogate.
+_AS_IT_IS = re.compile(r'[^"\\\x00-\x1f\ud800-\udfff]*')
 _CONTROL_ESCAPES = {0x08: "\\b", 0x09: "\\t", 0x0A: "\\n", 0x0C: "\\f", 0x0D: "\\r"}
 
 
@@ -90,6 +93,8 @@ def _object(value: Mapping[object, object], out: list[str], allow_float: bool) -
 
 
 def _string(text: str) -> str:
+    if _AS_IT_IS.fullmatch(text):
+        return f'"{text}"'
     chunks = ['"']
     for char in text:
         code = ord(char)

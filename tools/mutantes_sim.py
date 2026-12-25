@@ -82,6 +82,7 @@ FIXED = [
     "tests/unit/sim/test_trabajo.py",
     "tests/unit/sim/test_intentos.py",
     CONTEXTO + "test_the_worlds_do_not_depend_on_the_context_of_the_caller",
+    CONTEXTO + "test_nor_those_of_a_short_one",
     CONTEXTO + "test_the_marks_that_liquidate_do_not_depend_on_it_either",
 ]
 HUECOS = "tests/unit/sim/test_huecos.py::"
@@ -2267,6 +2268,20 @@ MUTANTS = (
                 ALTERNATIVAS,
                 "    with accounting():  # exact, never the caller's context: it has to cross",
                 "    if True:  # exact, never the caller's context: it has to cross",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m63 el signo del paso del objetivo, con el contexto de fuera (F5E2C-08)",
+        "S47",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    with accounting():  # exact, never the caller's context: it has to cross "
+                "(F5E2C-08)\n"
+                "        paso = _PASO if direccion == 1 else -_PASO  # its sign too: a minus also "
+                "rounds\n",
+                "    paso = _PASO if direccion == 1 else -_PASO\n    with accounting():\n",
             ),
         ),
     ),

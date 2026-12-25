@@ -758,8 +758,8 @@ def _alcanzados(
     that of a book and that of a target, its own price, so any other of the set does the same."""
     if motivo == "stop":
         return [n for n in niveles if extremo is None or stop_atravesado(direccion, n, extremo)]
-    paso = _PASO if direccion == 1 else -_PASO
     with accounting():  # exact, never the caller's context: it has to cross (F5E2C-08)
+        paso = _PASO if direccion == 1 else -_PASO  # its sign too: a minus also rounds
         return [
             n + paso
             for n in niveles

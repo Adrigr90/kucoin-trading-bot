@@ -867,6 +867,73 @@ def test_another_version_of_an_operation_is_in_no_extreme(
     check("R16", (life.judged(), said(life)[0]) == (told, known[0]), "written again")
 
 
+@pytest.mark.parametrize(
+    ("direction", "other"),
+    [(1, False), (-1, False), (1, True)],
+    ids=["long", "short", "two-say-it"],
+)
+def test_a_witness_of_the_target_with_two_versions(
+    desk: Mesa, connect: Callable[..., psycopg.Connection], direction: int, other: bool
+) -> None:
+    """F5E5B-10: the crossing of the target comes late, after a close is decided, and an operation
+    received before says that it had been crossed by then. That one comes again when its minute
+    has been checked, from before the crossing: the close may have sold first. Unless there is
+    another one that says it (``other``)."""
+    stop, target, books = (
+        ("95.1", "111", ("90", "90.1")) if direction == 1 else ("104.9", "89", ("109.9", "110"))
+    )
+    life = Operativa(desk, direction, stop, early=True)
+    life.enter()
+    crossing = next(desk.sequence)
+    t = life.feed("100", "100", books)
+    witness = call(
+        desk.conn,
+        "SELECT sequence FROM market.feed_trades WHERE symbol = %s AND recibido = %s",
+        *(life.symbol, t),
+    )
+    life.feed("100" if other else None, "100", books)
+    for _ in range(3):  # until it is released
+        life.feed(mark="100", book=books)
+    check("R16", life.step().grupos == 0, "nothing has happened yet")
+    desk.closing(life.position, "3")
+
+    def said_late(before: int, sequence: object, price: str) -> None:
+        b = batch_after(desk.conn, desk.now())
+        nanos, at = f"{int(t.timestamp() * 1000) - before}000000", just_before(b)
+        b.trades = [(at, "FUTURES", life.symbol, nanos, str(sequence), price, "1", "buy")]
+        b.marks = [(at, life.symbol, str(int(at.timestamp() * 1000)), "100")]
+        b.proofs = [proof(at)]
+        write(desk.conn, b)
+        after(b.hasta)
+
+    said_late(100, crossing, target)
+    end = life.step()
+    if not end.grupos:
+        end = life.until("the target", mark="100", book=books)
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    check("R16", life.lots()[-1][:2] == ("objetivo", "op"), f"the target came first: {life.lots()}")
+    life.minutes(checked=False)
+    life.slots()
+    found = life.checks()
+    check("R16", found[0] == ("compatible", ()), f"the check of its minute: {found}")
+    booked = said(life)[0]
+    said_late(200, witness, "100")
+    done = life.step()
+    told, known = life.judged(), said(life)
+    check("R16", known[0] == booked, f"what is booked does not change: {known[0]}, {booked}")
+    if other:
+        check("R16", [j[2] for j in told] == ["cumple"] and done.liberada, f"{told}, {done}")
+        kept = known[1][1]["retenido"], known[1][1]["final"]["rango"]
+        check("R16", kept == ("29.622", None), f"the target, without a range: {known[1]}")
+        return
+    check("R16", [j[2] for j in told] == ["falla"], f"{told}")
+    check("R16", known[1][1]["bloqueada"] and not done.liberada, f"a bound: {known[1]}")
+    with connect("kbot_broker") as desk.broker:
+        life.feed(mark="100", book=books)
+        life.step()
+    check("R16", (life.judged(), said(life)[0]) == (told, known[0]), "written again")
+
+
 @pytest.mark.parametrize("late", ["terminal", "candle"])
 def test_what_is_known_later_does_not_exist_yet(
     desk: Mesa, connect: Callable[..., psycopg.Connection], late: str

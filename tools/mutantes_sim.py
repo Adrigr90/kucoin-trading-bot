@@ -2478,6 +2478,42 @@ MUTANTS = (
         "S44",
         (Edit(ALTERNATIVAS, "                _sin_variantes(caso, otro)\n", ""),),
     ),
+    Mutant(
+        "F5E5B-m21 un testigo con dos versiones, por cierto",
+        "S44",
+        (Edit(ALTERNATIVAS, "        _sin_testigo(caso, mundo)\n", "        pass\n"),),
+    ),
+    Mutant(
+        "F5E5B-m22 un testigo que solo dice de más",
+        "S44",
+        (Edit(ALTERNATIVAS, "for ops in (minimo, todas)", "for ops in (minimo,)"),),
+    ),
+    Mutant(
+        "F5E5B-m23 un testigo que solo dice de menos",
+        "S44",
+        (Edit(ALTERNATIVAS, "for ops in (minimo, todas)", "for ops in (todas,)"),),
+    ),
+    Mutant(
+        "F5E5B-m24 un testigo desde la primera de sus versiones",
+        "S44",
+        (Edit(ALTERNATIVAS, "t_lib=max(o.t_lib for o in ops)", "t_lib=min(o.t_lib for o in ops)"),),
+    ),
+    Mutant(
+        "F5E5B-m25 un testigo de un cruce que no compite, sin cota",
+        "S44",
+        (Edit(ALTERNATIVAS, "                and _floor(v.desde) <= minute <= v.hasta\n", ""),),
+    ),
+    Mutant(
+        "F5E5B-m26 las versiones de un testigo, fuera de las alternativas",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    for v in mercado.variantes:  # since when each one says it\n",
+                "    for v in ():\n",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

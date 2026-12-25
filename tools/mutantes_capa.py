@@ -73,6 +73,7 @@ CIERRE_PY = "capa/cierre.py"
 CONSUMO_PY = "capa/consumo.py"
 EVENTOS_PY = "capa/eventos.py"
 REPETICION_PY = "capa/repeticion.py"
+ALTERNATIVAS_PY = "sim/alternativas.py"
 STORE_PY = "market/store.py"
 
 
@@ -3278,6 +3279,15 @@ BROKER = (
         "        variantes=contradichas(v for group in variantes.values() for v in group),\n",
         "",
         "in_no_extreme",
+    ),
+    M(
+        "T20",
+        "un testigo con dos versiones, por cierto",
+        "R16",
+        ALTERNATIVAS_PY,
+        "        _sin_testigo(caso, mundo)\n",
+        "        pass\n",
+        "a_witness_of_the_target",
     ),
     M(
         "T16",

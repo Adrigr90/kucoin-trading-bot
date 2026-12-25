@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -90,7 +90,7 @@ SELECT EXISTS (
 )
 """
 
-# The halts of the actions that have not ended: there is no other action for them.
+# The halts of the actions that have not ended.
 SIN_ACABAR: Final = """
 SELECT DISTINCT p.name
 FROM ops.watchdog_actions a
@@ -131,6 +131,11 @@ class Infraccion:
         """The request of its action. Its hash is the identity, so the same one is one."""
         return canonico({**self.datos, "causa": causa})
 
+    def salvo(self, paradas: Collection[str]) -> Infraccion | None:
+        """The same one, of the halts that are not among ``paradas``; nothing if none is left."""
+        left = [name for name in self.paradas if name not in paradas]
+        return replace(self, datos={**self.datos, "paradas": left}) if left else None
+
 
 def sin_evidencia(cuenta: int, origen: str) -> str:
     """The request for what may have been lost: ``origen`` is the round, or the line, of it."""
@@ -143,7 +148,7 @@ class Vista:
 
     at: datetime
     infraccion: Infraccion | None = None
-    motivo: str | None = None  # why nothing was evaluated
+    motivo: Literal["sin_conjunto", "sin_estado"] | None = None  # there is nothing to evaluate
 
 
 def infringidas(antes: RiskState | str, despues: RiskState) -> tuple[str, ...]:
@@ -178,18 +183,15 @@ def _conjunto(conn: psycopg.Connection, vigia: Vigia, memoria: Memoria) -> Memor
 
 
 def observar(conn: psycopg.Connection, vigia: Vigia, memoria: Memoria) -> tuple[Vista, Memoria]:
-    """The F4 over the account as it is now, from the last state stored."""
+    """The F4 over the account as it is now, from the last state stored. Without the halts of an
+    action that has not ended: there is no other for them. ``Irrecuperable`` if the set in force
+    cannot be read."""
     with mirando(conn) as at:
         after = replace(memoria, seguidor=memoria.seguidor.al_dia(conn))
         row = conn.execute(ESTADO, (vigia.cuenta,)).fetchone()
         if row is None:
             return Vista(at, motivo="sin_estado"), after  # nobody has evaluated it yet
-        try:
-            after = _conjunto(conn, vigia, after)
-        except Irrecuperable as error:
-            return Vista(at, motivo=f"conjunto_irrecuperable: {error}"), replace(
-                after, vigente=None
-            )
+        after = _conjunto(conn, vigia, after)
         if after.vigente is None:
             return Vista(at, motivo="sin_conjunto"), after
         conjunto = after.vigente[1]
@@ -202,6 +204,7 @@ def observar(conn: psycopg.Connection, vigia: Vigia, memoria: Memoria) -> tuple[
             latido_watchdog=at,
         )
         taken = tomar(conn, vigia.cuenta, at, conjunto, process, ())
+        covered = {name for (name,) in conn.execute(SIN_ACABAR, (vigia.cuenta,)).fetchall()}
     start = Partida.de(row, False)
     found = evaluar(taken.foto, start.estado, (), conjunto.parametros, vigia.limites)
     halts = infringidas(start.estado, found.state)
@@ -220,12 +223,7 @@ def observar(conn: psycopg.Connection, vigia: Vigia, memoria: Memoria) -> tuple[
         "paradas": list(halts),
         "visto": to_rfc3339(at),
     }
-    return Vista(at, Infraccion(given, taken.texto)), after
-
-
-def sin_acabar(conn: psycopg.Connection, cuenta: int) -> frozenset[str]:
-    """The halts that an action already has, until it ends."""
-    return frozenset(name for (name,) in conn.execute(SIN_ACABAR, (cuenta,)).fetchall())
+    return Vista(at, Infraccion(given, taken.texto).salvo(covered)), after
 
 
 def desenlace(
@@ -359,6 +357,5 @@ __all__ = [
     "integrar",
     "mirando",
     "observar",
-    "sin_acabar",
     "sin_evidencia",
 ]

@@ -28,7 +28,6 @@ from kbot.capa.actuaciones import (
     desenlace,
     integrar,
     observar,
-    sin_acabar,
     sin_evidencia,
 )
 from kbot.capa.auditoria import auditar
@@ -183,7 +182,9 @@ def test_a_breach_that_only_the_watchdog_saw(guardia: Guardia) -> None:
     check("PR5", guardia.parada(), "an applied action raises no halt")
     check("PR5", guardia.actua(found) == "aplicada", "the same one is not the same")
     check("PR5", guardia.estados() == [["aplicada"]], f"{guardia.estados()}")
-    check("PR6", sin_acabar(guardia.vigia.conn, guardia.paper) == set(found.paradas), "sin acabar")
+    guardia.precio("60")
+    check("PR6", guardia.observa() is None, "another action for the same halt")
+    guardia.precio("98.5")
 
     before = guardia.mesa.count()
     guardia.evalua()
@@ -199,7 +200,6 @@ def test_a_breach_that_only_the_watchdog_saw(guardia: Guardia) -> None:
     check("PR6", (at, origin) == (found.visto, True), f"evaluated at {at}")
     check("PR5", guardia.actua(found) == "integrada", "after it ended, it begins again")
     check("PR5", not guardia.parada(), "after it ended, it raises the halt again")
-    check("PR6", not sin_acabar(guardia.vigia.conn, guardia.paper), "sin acabar")
     audited = auditar(guardia.mesa.conn, guardia.paper, LIMITS)
     check("PR5", audited.completa and not audited.diferencias, f"{audited}")
     alerts = guardia.mesa.conn.execute(

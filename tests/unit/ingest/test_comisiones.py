@@ -196,6 +196,7 @@ def test_one_a_day_at_its_hour(test_client: Factory) -> None:
 def test_what_it_keeps_is_what_came(test_client: Factory) -> None:
     world = World(test_client, start=DUE)
     world.run(DUE + timedelta(minutes=1))
+    check(len(world.kept) == 1, f"{len(world.kept)} captures")
     (kept,) = world.kept
     body: str = kept["body"]
     check(hashlib.sha256(body.encode()).hexdigest() == kept["body_sha256"], "its hash")

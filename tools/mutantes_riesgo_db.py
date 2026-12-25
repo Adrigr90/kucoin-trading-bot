@@ -138,6 +138,7 @@ CONSUMED_ALIVE = "trading.check_consumed_alive()"
 RELEASED = "trading.check_released()"
 CALLING = "ops.calling_service()"
 ASSERT_SESSION = "ops.assert_session(int8, text)"
+THIS_CONNECTION = "ops.this_connection()"
 IS_HALF = "trading.is_half_settled(int8)"
 OPEN_ROUND = "trading.open_round(int8, text)"
 BEGIN_SESSION = "ops.begin_session(int8, text)"
@@ -212,6 +213,7 @@ FUNCTIONS = (
     CONSUMED_ALIVE,
     RELEASED,
     CALLING,
+    THIS_CONNECTION,
     ASSERT_SESSION,
     IS_HALF,
     OPEN_ROUND,
@@ -3371,15 +3373,28 @@ PROCESS_MUTANTS = (
         "la sesión de otra conexión",
         "PR2",
         ASSERT_SESSION,
-        (("      AND s.backend_pid = pg_backend_pid()\n", ""),),
+        (("\n      AND s.connection = v_connection;", ";"),),
         only="a_session_is",
     ),
     Mutant(
         "Y03",
-        "la sesión de otro arranque del servidor",
+        "la sesión de una conexión que acabó, con su número de proceso",
         "PR2",
         ASSERT_SESSION,
-        (("\n      AND s.server_started_at = pg_postmaster_start_time();", ";"),),
+        (("s.connection = v_connection", "s.backend_pid = pg_backend_pid()"),),
+        only="a_session_is",
+    ),
+    Mutant(
+        "Y127",
+        "el último número que se dio, y no el de esta conexión",
+        "PR2",
+        THIS_CONNECTION,
+        (
+            (
+                "RETURN currval('ops.sessions_connection_seq');",
+                "RETURN (SELECT last_value FROM ops.sessions_connection_seq);",
+            ),
+        ),
         only="a_session_is",
     ),
     Mutant(

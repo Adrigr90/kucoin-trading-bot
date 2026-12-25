@@ -273,6 +273,8 @@ def test_a_process_that_hangs_with_the_account_lets_it_go(vivos: Vivos, connect:
     """§7.7.2: PostgreSQL ends its transaction, and the other one goes on."""
     vivos.arranca("broker")
     vivos.espera("PR1", "it does not beat", lambda: vivos.latido("svc-broker", "completa"))
+    # the first beat of an account needs it, and the recorder of the test ends if it cannot
+    vivos.espera("PR1", "the test does not beat", lambda: vivos.latido("svc-watchdog", "sana"))
     count = "SELECT count(*) FROM trading.stop_watermarks WHERE paper_account_id = %s"
     with connect("kbot_risk", autocommit=False) as hung:
         hung.execute("SELECT trading.lock_account(%s, 'riesgo')", (vivos.paper,))

@@ -61,6 +61,16 @@ class ConexionPerdida(Exception):
     """The session is over: nothing of it goes on."""
 
 
+# What ends a session and not the service. PostgreSQL closes one that passes a limit of time of
+# its role (§7.7.2), and says so with errors that psycopg does not count among the operational.
+ACABADA: Final = (
+    ConexionPerdida,
+    psycopg.OperationalError,
+    psycopg.errors.TransactionTimeout,
+    psycopg.errors.IdleInTransactionSessionTimeout,
+)
+
+
 class Reloj(Protocol):
     def ahora(self) -> datetime:
         """The instant of the machine, in UTC."""
@@ -158,7 +168,7 @@ def mantener(
             with sesiones() as sesion:
                 log.info("sesion", cuenta=sesion.cuenta, run_id=sesion.run_id)
                 servir(sesion)
-        except (ConexionPerdida, psycopg.OperationalError) as error:
+        except ACABADA as error:
             log.warning("sesion_perdida", error=f"{type(error).__name__}: {error}")
         else:
             continue
@@ -248,6 +258,7 @@ class Averias:
 
 
 __all__ = [
+    "ACABADA",
     "LISTO",
     "VIVO",
     "Averias",

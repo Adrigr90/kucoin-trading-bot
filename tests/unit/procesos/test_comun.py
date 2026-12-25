@@ -27,6 +27,10 @@ from kbot.procesos.comun import (
 from tests.unit.procesos.reloj import RelojFalso
 
 LOST = psycopg.OperationalError("the connection is lost")
+ENDED = (
+    psycopg.errors.TransactionTimeout("terminating connection due to transaction timeout"),
+    psycopg.errors.IdleInTransactionSessionTimeout("terminating connection due to idle"),
+)
 
 
 class Sesiones:
@@ -51,8 +55,11 @@ class Sesiones:
 
 def test_after_a_lost_session_another_one_each_time_later() -> None:
     reloj, said = RelojFalso(fin=1000.0), []
-    many = Sesiones(reloj, 5.0, LOST, LOST, LOST, LOST, LOST, LOST, 61.0, 2.0)
-    mantener(many, many.servir, reloj, said.append)
+    many = Sesiones(reloj, 5.0, LOST, *ENDED, LOST, LOST, LOST, 61.0, 2.0)
+    try:
+        mantener(many, many.servir, reloj, said.append)
+    except psycopg.Error as error:
+        raise AssertionError(f"PR1 | the service ends with its session: {error}") from error
     waits = [6, 8, 12, 20, 36, 66, 96, 158, 162]  # 1, 2, 4, 8, 16, 30 and 30; and after 61 s, 1
     assert many.inicios == [0, *waits], f"PR1 | {many.inicios}"
     assert said == [VIVO] * 9, "PR1 | systemd would kill what only waits for the base"

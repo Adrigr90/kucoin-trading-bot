@@ -168,6 +168,8 @@ class Mundo:
     def sesiones(self) -> Iterator[Any]:
         self.muere()
         if self.reloj.t < self.caida:
+            if self.reloj.t % 2 < 1:  # it is there, and does not answer in time
+                raise psycopg.errors.TransactionTimeout("terminating connection")
             raise psycopg.OperationalError("the base is not there")
         yield Sesion(1, f"run-{self.reloj.t}", self.reloj.t)
 

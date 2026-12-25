@@ -307,7 +307,8 @@ def test_a_process_that_hangs_with_the_account_lets_it_go(vivos: Vivos, connect:
                      lambda: call(vivos.conn, count, vivos.paper) > marks + 1)  # fmt: skip
         lasted = time.monotonic() - began
         check("PR1", 15 < lasted < 35, f"it waited {lasted:.1f} s, and the limit is of 20 s")
-        with pytest.raises(psycopg.OperationalError):
+        # a broken socket where the reason is not read, as in Windows
+        with pytest.raises((psycopg.OperationalError, psycopg.errors.TransactionTimeout)):
             hung.execute("SELECT 1")
 
 

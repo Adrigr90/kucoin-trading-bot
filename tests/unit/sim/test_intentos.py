@@ -6,10 +6,12 @@ from decimal import Decimal as D
 
 from kbot.sim.motor import Mercado, Simulacion, TasaFunding, ValorMark, simular
 from kbot.sim.ordenes import Operacion
+from tests.unit.sim.reglas import admite, sola
 from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received
 from tests.unit.sim.test_mundos import line
 from tests.unit.sim.test_vivo import thin
 
+simular = admite("S37")(simular)
 T_K = "funding:20261211T120200000000Z"
 
 
@@ -28,7 +30,7 @@ def settled(s: Simulacion) -> list[set[str]]:
 
 def numbers(s: Simulacion) -> dict[str, set[int]]:
     """Of each attempt of the component, the numbers it has in its branches."""
-    (component,) = s.resoluciones
+    component = sola("S37", s.resoluciones)
     found: dict[str, set[int]] = {}
     for rama in component.ramas or ():
         for paso in rama.pasos:
@@ -66,14 +68,14 @@ def test_a_retry_that_competes_opens_the_component_again() -> None:
         f"S37 | the second attempt goes with the T_k, and the third, that knew it, alone. What "
         f"goes before the second and competes with nothing, first: {settled(s)}"
     )
-    (component,) = s.resoluciones
+    component = sola("S37", s.resoluciones)
     where = {r.orden.index(T_K) for r in component.ramas or ()}
     assert where == {0, 1, 2}, f"S37 | the T_k before both, between them and after both: {where}"
 
 
 def test_an_attempt_that_finds_nothing_is_an_event_with_its_number() -> None:
     s = replay(CROSSED, 3)
-    (component,) = s.resoluciones
+    component = sola("S37", s.resoluciones)
     idle = [
         r
         for r in component.ramas or ()

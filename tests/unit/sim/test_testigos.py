@@ -24,8 +24,10 @@ from kbot.sim.motor import (
 )
 from kbot.sim.ordenes import Operacion, VelaLast
 from kbot.sim.vivo import Caso, avanzar, iniciar
+from tests.unit.sim.reglas import admite, sola
 from tests.unit.sim.test_motor import T0, TIEMPOS, Q, at, market, plan, position, received
 
+simular, iniciar, avanzar = (admite("S35")(f) for f in (simular, iniciar, avanzar))
 US = timedelta(microseconds=1)
 CIERRE = replace(plan(), salidas=(SalidaPlan("cierre", at(20), "tiempo", D("2")),))
 LATE = Operacion(at(10), D("111"), 1, at(50), at(50))  # crosses the target at 10, known at 50
@@ -70,7 +72,7 @@ def test_each_attempt_knows_what_its_own_decision_knew() -> None:
     late = op(1, 10, 50, "111")
     s = simular(position(), CIERRE, market((late, op(2, 11, 25)), books), TIEMPOS, Q, at(100), 24)
     # The first attempt sells one at 99, decided at 20; the second, decided at 30, knew it.
-    (component,) = s.resoluciones
+    component = sola("S35", s.resoluciones)
     names = {tuple(p.suceso.id for p in rama.pasos) for rama in component.ramas or ()}
     assert all(n.index("objetivo:op:1") < n.index("cierre:2") for n in names if "cierre:2" in n), (
         "S35 | the crossing goes before the second attempt in every branch"
@@ -96,11 +98,11 @@ def test_a_later_mark_shows_that_a_tk_had_passed_without_its_own_mark() -> None:
         "S35 | T_k had passed when the exit was decided: it pays, in every branch"
     )
     either = futures((own, ValorMark(at(61), D("100"), at(64))), (rate,))
-    (component,) = either.resoluciones
+    component = sola("S35", either.resoluciones)
     assert component.mejor != component.peor, "S35 | the mark came after the decision: either"
     assert paid.posicion.res == component.peor, "S35 | the branch where it pays"
     early = TasaFunding(at(60), D("-0.001"), at(61))
-    (component,) = futures((own,), (early,)).resoluciones
+    component = sola("S35", futures((own,), (early,)).resoluciones)
     assert component.mejor != component.peor, "S35 | the arrival of its rate shows nothing"
 
 
@@ -111,7 +113,7 @@ def test_a_later_mark_shows_that_a_late_one_had_liquidated_before_the_exit() -> 
         "entrada",
         "mark",
     ], "S35 | liquidated before the exit was decided"
-    (component,) = futures((hit, ValorMark(at(62), D("100"), at(64)))).resoluciones
+    component = sola("S35", futures((hit, ValorMark(at(62), D("100"), at(64)))).resoluciones)
     assert len(component.ramas or ()) == 2, "S35 | known after the decision: either"
 
 
@@ -151,6 +153,6 @@ def test_a_late_crossing_shown_before_the_exit_opens_a_revision_with_its_bound()
     assert not two.vivo.bloqueada, "S38 | with its bound, nothing is blocked"
     m = market((LATE,), books)
     blind = avanzar(iniciar(caso, m, at(30)).vivo, caso, m, at(60))
-    (component,) = blind.libre.resoluciones
+    component = sola("S35", blind.libre.resoluciones)
     assert (component.mejor, component.peor) == (D("20"), D("-2")), "S35 | without it, either"
     assert blind.revision is None, "S38 | and the worst of them is what is settled"

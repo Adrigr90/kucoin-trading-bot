@@ -15,7 +15,8 @@ from kbot.sim.alternativas import mundos
 from kbot.sim.marca import CanalSucesos, Hueco, MarcaError, admitida, progreso
 from kbot.sim.motor import MotorError, TasaFunding, ValorMark, fuentes, minutos_vela
 from kbot.sim.ordenes import Operacion
-from tests.unit.sim.test_alternativas import discrepant
+from tests.unit.sim.reglas import admite
+from tests.unit.sim.test_alternativas import _tagged, discrepant
 from tests.unit.sim.test_motor import (
     TIEMPOS,
     Q,
@@ -294,7 +295,7 @@ def test_the_first_released_crossing_triggers_the_stop() -> None:
 
 def test_the_first_released_crossing_executes_the_target() -> None:
     m = gapped([op(1, 50, "111")], [vela(2, "112", "99", 195)], d=100, r=150)
-    sim = run(position(), plan(), m, until=300)
+    sim = _tagged("S30", lambda: run(position(), plan(), m, until=300))
     targets = [s for s in sim.asentados if s.suceso.startswith("objetivo:")]
     assert targets and targets[0].suceso == "objetivo:op:1", "S30 | the operation of 50 s first"
 
@@ -305,7 +306,7 @@ def live(p, pl, m, steps):
         paso = first(p, pl, m, steps[0])
         for until in steps[1:]:
             paso = step(paso, p, pl, m, until)
-    except MotorError as error:
+    except (MotorError, ValueError) as error:
         raise AssertionError(f"S30 | the live engine through a gap: {error}") from error
     return paso
 
@@ -571,7 +572,9 @@ def test_a_candle_after_24_hours_gives_no_version_to_the_alternatives() -> None:
     c = CanalSucesos("last", tuple(at(i) for i in range(301)), (h,))
     m = replace(market([op(1, 3, "100")]), velas=(vela(1, "100", "99", came),), canales=(c,))
     s = series({minute(1): discrepant(("99", "99"), ("101", "111"))})
-    found = mundos(position(), plan(), m, TIEMPOS, Q, at(300), 24, s)
-    assert found.dudosos == {(minute(1), "objetivo")} and not found.acotados, (
-        "S30 | the version of the minute without its late candle sells at 110: no bound"
-    )
+    for until in (300, came + 10):  # before the late candle comes, and with it already there
+        with admite("S30"):
+            found = mundos(position(), plan(), m, TIEMPOS, Q, at(until), 24, s)
+        assert found.dudosos == {(minute(1), "objetivo")} and not found.acotados, (
+            f"S30 | {until}: the version of the minute without its late candle sells at 110"
+        )

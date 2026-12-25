@@ -28,6 +28,7 @@ from kbot.sim.motor import (
 from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import Orden, Posicion
 from kbot.sim.vivo import Caso, Paso, avanzar, iniciar
+from tests.unit.sim.reglas import admite
 from tests.unit.sim.test_motor import TIEMPOS, Q, at, book_, market, plan, position, received
 
 
@@ -107,6 +108,9 @@ def test_a_line_without_late_data_books_each_event_once_when_known() -> None:
     assert booked(one) == ["entrada"], (
         "S24 | at 22.5 the exit has acted (t_x 22.3) but is not known (t_con 22.8)"
     )
+    assert one.revision is None and not one.vivo.distinta, (
+        f"S24 | nor does the free line know it: there is no difference yet: {one.revision}"
+    )
     two = step(one, p, SHORT, m, 30)
     assert two.revision is None, "S24 | nothing late, no revision"
     assert booked(two) == ["entrada", "stop:1"] and two.retenido == D("-60"), (
@@ -160,7 +164,8 @@ def test_a_mark_before_the_exit_counts_with_a_worse_one_after_it_in_its_minute()
         ),
         funding=(TasaFunding(at(120), D("-0.01"), at(150)),),
     )
-    s = simular(position(direction=-1), pl, m, TIEMPOS, Q, at(300), 24)
+    with admite("S36"):
+        s = simular(position(direction=-1), pl, m, TIEMPOS, Q, at(300), 24)
     names = [[p.suceso.id for p in a.partes] for a in s.asentados[1:]]
     assert names == [["funding:20261211T120200000000Z"], ["mark:20261211T120305000000Z"]], (
         f"S36 | the first one liquidates, by itself: {names}"
@@ -259,7 +264,8 @@ def test_a_component_booked_without_a_bound_opens_its_revision_when_it_does_some
     m = market([op(1, 60, "111")], [received("C1", 0)], marks=marks, funding=funding)
     c = replace(caso(position(), plan()), tiempos=replace(TIEMPOS, delta=timedelta(seconds=20)))
     try:
-        one = iniciar(c, m, at(72))
+        with admite("S36"):
+            one = iniciar(c, m, at(72))
     except TypeError as error:
         raise AssertionError(f"S36 | a branch without a result has no bound: {error}") from error
     assert booked(one) == ["entrada", "objetivo:op:1+funding:20261211T120100000000Z"], (

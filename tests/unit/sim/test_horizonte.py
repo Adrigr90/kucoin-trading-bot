@@ -28,6 +28,7 @@ from kbot.sim.motor import (
 )
 from kbot.sim.ramas import Resolucion
 from kbot.sim.resultado import rango
+from tests.unit.sim.reglas import admite, sola
 from tests.unit.sim.test_alternativas import judge
 from tests.unit.sim.test_motor import (
     TIEMPOS,
@@ -43,6 +44,8 @@ from tests.unit.sim.test_motor import (
 )
 from tests.unit.sim.test_ramas_vivas import OPS, PARTIAL
 from tests.unit.sim.test_resultado import series
+
+simular = admite("S36")(simular)
 
 
 def line(m: Mercado, until: float, pl: Plan | None = None) -> Simulacion:
@@ -64,6 +67,7 @@ def test_the_range_of_an_open_component_holds_the_later_ones() -> None:
     books = [received("C1", 0), PARTIAL, received("LATER", 119.5, bid="94"), received("NEW", 130)]
     marks, rate = [ValorMark(at(120), D(100), at(122))], [TasaFunding(at(120), D("0.01"), at(122))]
     sim = line(market(OPS, books, marks=marks, funding=rate), 200)
+    assert len(sim.resoluciones) == 2, f"S20 | two components: {sim.resoluciones}"
     first, second = sim.resoluciones
     assert not sim.sin_cota and (second.mejor, second.peor) == (D(-11), D(-12)), (
         f"S36 | the funding and the last contract: {second.mejor}, {second.peor}"
@@ -284,10 +288,10 @@ def test_a_mark_left_behind_is_not_judged_after_what_it_came_before() -> None:
     tiempos = replace(TIEMPOS, delta=29 * S)
     pl = plan(stop="105", target="90")
     waits = simular(position(direction=-1), pl, m, tiempos, Q, at(290), 24)
-    (r,) = waits.resoluciones
+    r = sola("S20", waits.resoluciones)
     assert not r.acotada, "S36 | one contract is still open in some branches"
     ended = simular(position(direction=-1), pl, m, tiempos, Q, at(420), 24)
-    (r,) = ended.resoluciones
+    r = sola("S20", ended.resoluciones)
     assert r.acotada and r.peor == D("-10.5"), (
         f"S36 | one at 105, one at 104 and its funding, and no liquidation: {r.acotada}, {r.peor}"
     )

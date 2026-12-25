@@ -1,0 +1,433 @@
+"""The step of a life in ``svc-broker`` (``02`` §7.2.12 and §7.5.18): what the engine books of it
+with the feed recorded so far, written in the base in one transaction.
+
+**A step keeps nothing.** It reads the life and the feed again, and starts from the last evidence.
+A process that dies in the middle leaves nothing written; the next one begins from the same place.
+
+**The engine sees the feed up to the mark of the last batch,** and never up to the hour of the
+transaction: what was received before it and is not written yet would change what is booked
+(§7.3.3).
+
+**The crossing goes first.** The order of a stop is decided when its crossing is written, so the
+first step that sees it writes it, and plays the line again with the wait that this gives. The
+entry goes alone: its target, which the line needs from then on, is born with it.
+
+**The names.** The keys of the events, the orders and the components are those of the engine
+(``kbot.capa.caso``). Only the entry is translated: its events name the reservation."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Final
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from kbot.capa import caso as casos
+from kbot.capa.alimento import Lectura, corte
+from kbot.capa.caso import MICRO, CasoInvalido, Modelo, Vida
+from kbot.capa.libro import Seguidor
+from kbot.capa.repeticion import Alimento, leer, series
+from kbot.capa.riesgo import ESPACIO, canonico, huella
+from kbot.ledger import accounts
+from kbot.ledger.book import aplicar
+from kbot.ledger.db import payload
+from kbot.ledger.events import Event
+from kbot.sim.libros import LibroRecibido, ultimo_libro
+from kbot.sim.lote import Futuros, Spot
+from kbot.sim.motor import Asentado, Parte
+from kbot.sim.ordenes import Disparo, DisparoEntrada, DisparoVela
+from kbot.sim.posicion import Cancelacion, FundingTk, Limitada, MarkLiquidacion, SalidaMercado
+from kbot.sim.vivo import Paso, avanzar, iniciar
+
+# The table of tiers that sized the entry, by its instant: it stays with the position.
+TRAMOS: Final = """
+SELECT level, min_risk_limit, max_risk_limit, maintain_margin
+FROM market.risk_tiers
+WHERE market = 'FUTURES' AND symbol = %s AND observed_at = %s
+ORDER BY level
+"""
+
+ENTRADA: Final = "entrada"  # the name of what the engine books first
+
+# What a life starts with (§7.4.6): its target or its close, from the exact mean of its entry.
+Arranque = Callable[[psycopg.Connection, Vida, tuple[Decimal, Decimal], datetime], dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class Servicio:
+    """What does not change from step to step."""
+
+    cuenta: int
+    modelo: Modelo
+    arranque: Arranque
+
+
+@dataclass(frozen=True)
+class Hecho:
+    """What a step wrote."""
+
+    vida: str
+    hasta: datetime | None = None  # None: no batch yet, or nothing new since the last evidence
+    paso: Paso | None = None
+    grupos: int = 0
+    revision: int = 0  # that of its last evidence
+    cruce: bool = False
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat()
+
+
+def _us(span: timedelta) -> int:
+    return span // MICRO
+
+
+def cruce(vida: Vida, disparo: Disparo | DisparoVela | DisparoEntrada) -> dict[str, Any]:
+    """The request of a crossing. It is released when the supervisor knows it: that is the
+    instant whose stop in force it crosses."""
+    if isinstance(disparo, DisparoEntrada):
+        seen = "entrada"
+    elif isinstance(disparo, DisparoVela):
+        seen = f"vela:{disparo.vela.minuto.astimezone(UTC):%Y%m%dT%H%M%S%fZ}"
+    else:
+        seen = f"op:{disparo.operacion.secuencia}"
+    return {
+        "position_id": vida.caso.posicion.id,
+        "stop_seq": disparo.tramo + 1,
+        "triggered_at": _iso(disparo.cruce),
+        "released_at": _iso(disparo.instante),
+        "observation": seen,
+        "latency_us": _us(vida.caso.tiempos.lam),
+    }
+
+
+def _pedir(conn: psycopg.Connection, sql: str, *args: Any) -> Any:
+    row = conn.execute(sql, args).fetchone()
+    if row is None:
+        raise RuntimeError(f"{sql} gave nothing")
+    return row[0]
+
+
+def _nuevo_cruce(vida: Vida, paso: Paso) -> Disparo | DisparoVela | None:
+    """The trigger of a stop that the step sees and the base does not have yet. One that comes
+    when the position was already known to be closed is of no stop."""
+    disparo = paso.linea.disparo
+    if disparo is None or vida.cruces or isinstance(disparo, DisparoEntrada):
+        return None
+    closed = [a.t_con for a in paso.linea.asentados if a.efecto]
+    late = paso.linea.posicion.cerrada and closed and closed[-1] <= disparo.instante
+    return None if late else disparo
+
+
+class _Envio:
+    """The requests of a step, each on the book that the one before leaves."""
+
+    def __init__(
+        self,
+        conn: psycopg.Connection,
+        vida: Vida,
+        alimento: Alimento,
+        seguidor: Seguidor,
+        paso: Paso,
+    ) -> None:
+        self.conn, self.vida, self.alimento, self.paso = conn, vida, alimento, paso
+        self.cuenta = seguidor.cuenta
+        self.libro = seguidor.libro
+        self.revision = vida.revision
+        self.componentes = [
+            "+".join(sorted(name for name, _, _ in f.sucesos))
+            for f in vida.fijado
+            if len(f.sucesos) > 1
+        ]
+
+    def pedir(self, name: str, *args: Any) -> Any:
+        marks = ", ".join(["%s"] * (1 + len(args)))
+        given = [Jsonb(a) if isinstance(a, dict) else a for a in args]
+        return _pedir(self.conn, f"SELECT {name}({marks})", self.cuenta, *given)
+
+    # the evidence
+
+    def evidencia(self, asentado: Asentado | None = None) -> dict[str, Any]:
+        """The next revision of the evidence (§7.2.12, points 9 and 15): what the next step
+        starts from, and what the result rests on."""
+        state, paso = self.paso.vivo, self.paso
+        self.revision += 1
+        text = canonico(
+            {
+                "revision": self.revision,
+                "sin_cota": state.bloqueada,
+                "bloqueada": state.bloqueada,
+                "distinta": state.distinta,
+                "falta": paso.mundos.falta,
+                "componentes": sorted(self.componentes),
+                "corregidos": sorted(state.corregidos),
+                "libros": sorted(paso.libros),
+                "retenido": paso.retenido,
+                "lote": self.alimento.corte.lote,
+                "modelo": self.vida.modelo.registro(),
+                "grupo": None if asentado is None else casos.grupo(asentado),
+            }
+        )
+        return {
+            "result_id": self.vida.caso.resultado,
+            "revision": self.revision,
+            "evidence": text,
+            "evidence_sha256": huella(text),
+            "available_until": _iso(state.hasta),
+        }
+
+    # what is booked
+
+    def asentar(self, a: Asentado) -> None:
+        if len(a.partes) > 1:
+            self.componentes.append("+".join(sorted(p.suceso.id for p in a.partes)))
+            events = [self._parte(p, a.t_con) for p in a.partes]
+            times = self.vida.caso.tiempos
+            self.pedir(
+                "trading.settle_component",
+                {
+                    "position_id": self.vida.caso.posicion.id,
+                    "delta_us": _us(times.delta),
+                    "confirmation_us": _us(times.c),
+                    "events": events,
+                    "evidence": self.evidencia(a),
+                },
+            )
+            return
+        (parte,) = a.partes
+        name = "book_funding" if isinstance(parte.suceso, FundingTk) else "settle_lot"
+        request = self._parte(parte, a.t_con)["request"]
+        self.pedir(f"trading.{name}", request | {"evidence": self.evidencia(a)})
+
+    def _parte(self, p: Parte, t_con: datetime) -> dict[str, Any]:
+        s = p.suceso
+        nothing = {"economic_at": _iso(s.instante), "released_at": _iso(p.t_lib)}
+        if isinstance(s, FundingTk):
+            if not p.efecto:
+                return {"name": s.id, "outcome": "funding_sin_efecto"} | nothing
+            return {"name": s.id, "outcome": "funding", "request": self._funding(s, p, t_con)}
+        if not p.efecto or isinstance(s, Cancelacion):
+            return {"name": s.id, "outcome": "sin_efecto"} | nothing
+        return {"name": s.id, "outcome": "lote", "request": self._lote(p, t_con)}
+
+    def _eventos(self, events: Sequence[Event]) -> list[dict[str, Any]]:
+        out = []
+        for event in events:
+            record, self.libro = aplicar(self.libro, replace(event, event_id=event.key))
+            out.append(payload(record))
+        return out
+
+    def _funding(self, s: FundingTk, p: Parte, t_con: datetime) -> dict[str, Any]:
+        market = self.alimento.mercado
+        rate = next(r for r in market.funding if r.t_k == s.instante)
+        mark = next(m for m in market.marks if m.tau == s.instante)
+        records = self._eventos(p.eventos)
+        return {
+            "position_id": self.vida.caso.posicion.id,
+            "funding_time": _iso(s.instante),
+            "rate": {
+                "value": str(rate.tasa),
+                "available_at": _iso(self.alimento.tasas[s.instante]),
+                "released_at": _iso(rate.t_lib or s.instante),
+            },
+            "mark": {
+                "value": str(mark.valor),
+                "available_at": _iso(self.alimento.marks[s.instante]),
+                "released_at": _iso(mark.t_lib),
+            },
+            "known_at": _iso(t_con),
+            "confirmation_us": _us(self.vida.caso.tiempos.c),
+            "event": records[0] if records else None,
+        }
+
+    def _lote(self, p: Parte, t_con: datetime) -> dict[str, Any]:
+        s, held = p.suceso, self.vida.caso.posicion.id
+        more: dict[str, Any] = {}
+        if isinstance(s, Limitada):
+            order, trigger, kind = s.orden, s.disparador, "limitada"
+        elif isinstance(s, MarkLiquidacion):
+            order, trigger = str(uuid.uuid5(ESPACIO, f"liquidacion:{held}")), s.id
+            kind = "liquidacion"
+            more["order"] = {"class": kind, "position_id": held, "asset": None}
+        elif isinstance(s, SalidaMercado):
+            order, trigger, kind = s.orden, self._disparador(s.instante), "propia"
+        else:
+            raise CasoInvalido(f"{held}: {s.id} books no lot")
+        events = self._eventos(p.eventos)
+        return self._cuerpo(order, trigger, kind, (s.instante, p.t_lib, t_con), events) | more
+
+    def _libro(self, at: datetime) -> LibroRecibido | None:
+        """The book that an execution at ``at`` takes: the last one received by then, which is
+        the one whose reception the base asks for."""
+        return ultimo_libro(self.alimento.mercado.libros, at)
+
+    def _disparador(self, at: datetime) -> str:
+        book = self._libro(at)
+        if book is None:
+            raise CasoInvalido(f"{self.vida.caso.posicion.id}: a lot at {at} without its book")
+        return f"libro:{book.libro.book_id}"
+
+    def _cuerpo(
+        self,
+        order: str,
+        trigger: str,
+        kind: str,
+        times: tuple[datetime, datetime, datetime],
+        events: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        economic, released, known = times
+        said = self.vida.caso.tiempos
+        book = self._libro(economic) if kind == "propia" else None
+        if book is not None and not book.comprobado:
+            book = None  # only an entry that takes nothing gets here with it
+        text = canonico({"orden": order, "disparador": trigger, "revision": self.revision + 1})
+        return {
+            "order_id": order,
+            "trigger": trigger,
+            "lot": text,
+            "lot_sha256": huella(text),
+            "chronology": {
+                "kind": kind,
+                "economic_at": _iso(economic),
+                "released_at": _iso(released),
+                "known_at": _iso(known),
+                "confirmation_us": _us(said.c),
+                "book_received_at": None if book is None else _iso(book.disponible_en),
+                "book_sequence": None if book is None else int(book.libro.book_id),
+                "max_silence_us": None if book is None else _us(said.V),
+            },
+            "events": events,
+            "state": self._estado(),
+            "risk_tiers": None,
+        }
+
+    def _estado(self) -> dict[str, Any]:
+        """What the lots so far leave of the position, which the base compares with its ledger."""
+        held, tool = self.vida.caso.posicion.id, self.vida.caso.posicion.instrumento
+        if isinstance(tool, Spot):
+            return {
+                "quantity": str(self.libro.balance(accounts.spot_qty(tool.asset, held))),
+                "cost": str(self.libro.balance(accounts.spot_cost(tool.asset, held))),
+            }
+        memory = self.libro.futures.get(held)
+        notional = str(memory.notional) if memory else "0"
+        return {
+            "contracts": memory.contracts if memory else 0,
+            "margin": str(self.libro.balance(accounts.margin(held))),
+            "entry_notional": notional,
+            "opening_value": notional,
+        }
+
+    # the entry
+
+    def entrar(self, a: Asentado, arranque: Arranque) -> None:
+        """The lot of the entry, whole: what it takes and the cash it gives back. With something
+        taken, the position begins, with its tiers and with its target or its close."""
+        vida, linea = self.vida, self.paso.linea
+        plan, taken = vida.caso.plan, linea.entrada_media
+        events = [
+            replace(e, order=vida.reserva) if getattr(e, "order", None) == plan.entrada else e
+            for e in a.eventos
+        ]
+        times = (a.t_eco, a.t_lib, a.t_con)
+        request = self._cuerpo(plan.entrada, "entrada", "propia", times, self._eventos(events))
+        if taken is None or taken[1] == 0:
+            request["state"] = None
+        else:
+            start = arranque(self.conn, vida, taken, a.t_con)
+            if isinstance(linea.disparo, DisparoEntrada):
+                start = start | {"crossing": cruce(vida, linea.disparo)}
+            request["start"] = start
+            if isinstance(vida.caso.posicion.instrumento, Futuros):
+                request["risk_tiers"] = _tramos(self.conn, vida)
+        self.pedir("trading.settle_lot", request | {"evidence": self.evidencia()})
+
+    # the revision
+
+    def corregir(self) -> None:
+        """What late evidence decided (§7.2.8). The engine numbers a revision after the last one
+        that it knew; here each group of the step has taken one in between."""
+        found = self.paso.revision
+        said = self.evidencia()
+        self.pedir(
+            "trading.add_evidence",
+            *(said[k] for k in ("result_id", "revision", "evidence", "evidence_sha256")),
+            said["available_until"],
+        )
+        if found is None or found.correccion is None:
+            return
+        n, result = self.revision, self.vida.caso.resultado
+        fix = replace(
+            found.correccion, key=f"{result}:correccion:{n}", revision=n, base=self.vida.base
+        )
+        (record,) = self._eventos([fix])
+        self.pedir("trading.apply_correction", result, n, self.vida.base, record, None)
+
+
+def _tramos(conn: psycopg.Connection, vida: Vida) -> str:
+    symbol, _, at = vida.tramos.rpartition("@")
+    rows = conn.execute(TRAMOS, (symbol, datetime.fromisoformat(at))).fetchall()
+    if not rows:
+        raise CasoInvalido(f"{vida.reserva}: no tiers {vida.tramos}")
+    names = ("level", "min_risk_limit", "max_risk_limit", "maintain_margin")
+    tiers = [dict(zip(names, row, strict=True)) for row in rows]
+    return canonico({"table_id": vida.tramos, "tiers": tiers})
+
+
+def _cambia(vida: Vida, paso: Paso) -> bool:
+    """Whether the step has something to say without booking anything."""
+    if vida.hasta is None:
+        return False  # before the entry there is nothing to compare
+    said, state = vida.evidencia, paso.vivo
+    before = (said["distinta"], said["bloqueada"])
+    return paso.revision is not None or before != (state.distinta, state.bloqueada)
+
+
+def dar(
+    conn: psycopg.Connection, at: datetime, servicio: Servicio, seguidor: Seguidor, reserva: str
+) -> Hecho:
+    """A step of a life, inside the transaction that has the account taken."""
+    vida = casos.leer(conn, servicio.cuenta, reserva, servicio.modelo)
+    until = corte(conn, at)
+    done = Hecho(reserva, revision=vida.revision)
+    if until is None or vida.terminada or until.hasta > at:
+        return done  # a mark ahead of the clock of the base says what is not known yet
+    if vida.hasta is not None and until.hasta <= vida.hasta:
+        return done
+    times = vida.caso.tiempos
+    feed = leer(conn, until, vida.par, vida.interes, times.L, times.V)
+    span = (feed.mercado, until.hasta, series(Lectura(conn, until, vida.par), vida.caso.plan.t_d))
+    before = vida.vivo(feed.mercado)
+
+    def play(life: Vida) -> Paso:
+        if before is None:
+            return iniciar(life.caso, *span)
+        return avanzar(before, life.caso, *span)
+
+    paso = play(vida)
+    disparo = _nuevo_cruce(vida, paso) if before is not None else None
+    if disparo is not None:
+        sql = "SELECT trading.record_crossing(%s, %s)::text"
+        order = _pedir(conn, sql, servicio.cuenta, Jsonb(cruce(vida, disparo)))
+        vida = vida.cruzada(disparo.tramo + 1, order, at - disparo.instante)
+        paso = play(vida)
+    send = _Envio(conn, vida, feed, seguidor, paso)
+    booked = [a for a in paso.asentados if a.efecto or a.suceso == ENTRADA]
+    if before is None:
+        if booked:
+            send.entrar(booked[0], servicio.arranque)
+        booked = booked[:1]
+    else:
+        for asentado in booked:
+            send.asentar(asentado)
+        if _cambia(vida, paso):
+            send.corregir()
+    return Hecho(reserva, until.hasta, paso, len(booked), send.revision, disparo is not None)
+
+
+__all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar"]

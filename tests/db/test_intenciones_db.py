@@ -65,7 +65,9 @@ FIND = "SELECT trading.find_intent(%s, %s, %s, %s)"
 
 
 def ttl_set(seconds: int) -> dict[str, Any]:
-    body = canonical({"conjunto": "v1", "reservation_ttl_seconds": seconds})
+    body = canonical(
+        {"conjunto": "v1", "reservation_ttl_seconds": seconds, "tau_fresh_seconds": 30}
+    )
     calibration, capture = canonical({"de": "v1"}), canonical({"comisiones": "v1"})
     return {
         "version": "v1",

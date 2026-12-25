@@ -25,15 +25,23 @@ from kbot.db.roles import DATABASE
 from kbot.watchdog.registro import Registro
 from tests.db.test_actuaciones_db import Guardia
 from tests.db.test_alimento import feed_partitions as feed_partitions
+from tests.db.test_asiento_db import Desk, future_symbol
+from tests.db.test_asiento_db import desk as desk
 from tests.db.test_comisiones_db import FEES, una_captura
 from tests.db.test_intenciones_db import Connect
 from tests.db.test_resultados import accepted, call, check
-from tests.db.test_riesgo_db import opened
+from tests.db.test_riesgo_db import halt, opened
 
 pytestmark = pytest.mark.db
 
 REPO = Path(__file__).resolve().parents[2]
 DAY = timedelta(days=1)
+CLAIM = """
+INSERT INTO ops.event_claims (event_id, attempt, run_id, claimed_at, lease_until)
+VALUES (%s, 1, 'prueba', clock_timestamp(), clock_timestamp() + interval '1 minute')
+"""
+FAIL = "SELECT ops.fail_event(%s, 1, 'prueba')"
+OTHERS = "SELECT trading.record_fees(%s)"
 
 
 @pytest.fixture
@@ -98,6 +106,8 @@ def test_the_summary_says_what_the_account_has(
         accepted("PR14", "an alert", lambda k=key, s=said: guardia.vigia.alertar(k, s))
     last = call(conn, "SELECT clock_timestamp()")
     accepted("PR14", "a capture", lambda: call(conn, FEES, Jsonb(una_captura(last))))
+    other = una_captura(call(conn, "SELECT clock_timestamp()")) | {"source": "otra"}
+    accepted("PR14", "of another", lambda: call(conn, OTHERS, Jsonb(other)))
     # of the day; if it ends meanwhile, what is counted is in two
     today = sorted({began, datetime.now(UTC).date()})
     made = [resumen(tmp_path, pghost, paper, day) for day in today]
@@ -180,6 +190,42 @@ def stored(guardia: Guardia) -> tuple[datetime, dict[str, Any], str]:
     ).fetchone()
     assert row is not None
     return row[0].astimezone(UTC), json.loads(row[1])["evaluacion"], row[1]
+
+
+def test_a_closed_position_is_not_there(desk: Desk, tmp_path: Path, pghost: str) -> None:
+    symbols = [future_symbol() for _ in range(2)]
+    _, gone = (desk.position(symbol) for symbol in symbols)
+    desk.settle(desk.exit(desk.closing(gone, "3"), gone, 3, symbols[1]))
+    held = resumen(tmp_path, pghost, desk.paper, datetime.now(UTC).date()).datos["Posiciones"]
+    check("PR14", held[0] == "1 abiertas", f"with the closed one: {held}")
+    check("PR14", held[1].startswith(f"FUTURES {symbols[0]} larga, desde "), f"{held}")
+
+
+def test_what_has_ended_is_not_said(guardia: Guardia, tmp_path: Path, pghost: str) -> None:
+    """The halts that were lifted, and what the owner has already seen."""
+    conn, paper = guardia.mesa.conn, guardia.paper
+    guardia.resuelve(guardia.pierde())
+    for raised in (True, False):
+        halt(conn, paper, "propietario", "pausa_propietario", raised)
+    find = "SELECT event_id FROM ops.events WHERE paper_account_id = %s AND dedupe_key = %s"
+    for name in ("nueva", "vista"):
+        accepted("PR14", "an alert", lambda n=name: guardia.vigia.alertar(n, {"motivo": n}))
+        event = call(conn, find, paper, f"proceso:svc-watchdog:{paper}:{name}")
+        conn.execute(CLAIM, (event,))  # of this one, and not of what others left waiting
+        accepted("PR14", "its end", lambda e=event: call(conn, FAIL, e))
+        if name == "vista":
+            call(conn, "SELECT ops.resolve_event(%s, 'visto')", event)
+    today = datetime.now(UTC).date()
+    found = resumen(tmp_path, pghost, paper, today).datos
+    check("PR14", found["Paradas puestas"] == ["ninguna"], f"{found['Paradas puestas']}")
+    failed = f"eventos fallidos: 1 (proceso:svc-watchdog:{paper}:nueva)"
+    check("PR14", found["Espera al propietario"] == ["1 cosas", failed], f"{found}")
+    halt(conn, paper, "propietario", "pausa_propietario", True)
+    found = resumen(tmp_path, pghost, paper, today).datos
+    many, why = found["Paradas puestas"]
+    check("PR14", many == "1" and why.startswith("pausa_propietario desde "), f"{many}, {why}")
+    expected = ["2 cosas", failed, "paradas: 1 (pausa_propietario)"]
+    check("PR14", found["Espera al propietario"] == expected, f"{found}")
 
 
 def test_of_an_account_that_nobody_evaluated_it_says_so(

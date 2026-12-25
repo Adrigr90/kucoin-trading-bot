@@ -2945,12 +2945,12 @@ BROKER = (
     ),
     M(
         "B05",
-        "un disparo tras un cierre ya conocido",
+        "un cruce ya escrito, otra vez",
         "R16",
         BROKER_PY,
-        "    return None if late else disparo\n",
-        "    return disparo\n",
-        "its_target",
+        "if disparo is None or vida.cruces or isinstance",
+        "if disparo is None or isinstance",
+        "until_its_stop",
     ),
     M(
         "B06",
@@ -2977,7 +2977,7 @@ BROKER = (
         BROKER_PY,
         '                return {"name": s.id, "outcome": "funding_sin_efecto"} | nothing\n',
         '                return {"name": s.id, "outcome": "sin_efecto"} | nothing\n',
-        "component",
+        "charges_nothing",
     ),
     M(
         "B09",
@@ -3038,8 +3038,8 @@ BROKER = (
         "una entrada sin nada que empieza una posición",
         "R16",
         BROKER_PY,
-        "        if taken is None or taken[1] == 0:\n",
         "        if taken is None:\n",
+        "        if False:\n",
         "without_a_book",
     ),
     M(
@@ -3085,7 +3085,7 @@ BROKER = (
         BROKER_PY,
         'key=f"{result}:correccion:{n}", revision=n, base',
         'key=f"{result}:correccion:{n}", base',
-        "late_liquidation",
+        "in_the_step",
     ),
     M(
         "B21",
@@ -3184,7 +3184,7 @@ BROKER = (
         CIERRE_PY,
         "        uses[entry.libro.book_id] = {t_x}\n",
         "        pass\n",
-        "classified",
+        "answers_for_the_interval",
     ),
 )
 CONSUMIDOR = (

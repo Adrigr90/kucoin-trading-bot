@@ -3,7 +3,7 @@ PostgreSQL of the CI: rule R16."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -12,6 +12,7 @@ import pytest
 
 from kbot.capa import consumo, eventos
 from kbot.capa.eventos import Definitivo, Evento
+from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import BRIDGE, Desk, evaluation, future_symbol
 from tests.db.test_asiento_db import desk as desk
 from tests.db.test_resultados import call, check
@@ -21,11 +22,13 @@ pytestmark = pytest.mark.db
 
 
 @pytest.fixture
-def seen(admin: psycopg.Connection) -> str:
-    """A table where the effects of the test are written."""
+def seen(admin: psycopg.Connection) -> Iterator[str]:
+    """A table where the effects of the test are written, gone with it: it is of the administrator,
+    and nothing of ``ops`` may be."""
     name = consumer().replace("-", "_")
     admin.execute(f"CREATE TABLE ops.{name} (event_id uuid PRIMARY KEY)")
-    return name
+    yield name
+    admin.execute(f"DROP TABLE ops.{name}")
 
 
 def effect(seen: str) -> Callable[[psycopg.Connection, Evento], None]:
@@ -85,6 +88,7 @@ def test_an_attempt_without_its_lease_does_nothing(admin: psycopg.Connection, se
 
     check("R16", eventos.atender(admin, to, "run", late) == (), "it says that it did it")
     check("R16", done(admin, seen) == 0, "its effect stays")
+    check("R16", results(admin, event) == [], "it writes the end of an attempt that is not its own")
 
 
 def test_the_broker_consumes_each_life_in_order_and_its_ways_out_first(desk: Desk) -> None:

@@ -119,14 +119,12 @@ def _pedir(conn: psycopg.Connection, sql: str, *args: Any) -> Any:
 
 
 def _nuevo_cruce(vida: Vida, paso: Paso) -> Disparo | DisparoVela | None:
-    """The trigger of a stop that the step sees and the base does not have yet. One that comes
-    when the position was already known to be closed is of no stop."""
+    """The trigger of a stop that the step sees and the base does not have yet. The engine gives
+    none that comes when the position was already known to be closed."""
     disparo = paso.linea.disparo
     if disparo is None or vida.cruces or isinstance(disparo, DisparoEntrada):
         return None
-    closed = [a.t_con for a in paso.linea.asentados if a.efecto]
-    late = paso.linea.posicion.cerrada and closed and closed[-1] <= disparo.instante
-    return None if late else disparo
+    return disparo
 
 
 class _Envio:
@@ -344,7 +342,7 @@ class _Envio:
         ]
         times = (a.t_eco, a.t_lib, a.t_con)
         request = self._cuerpo(plan.entrada, "entrada", "propia", times, self._eventos(events))
-        if taken is None or taken[1] == 0:
+        if taken is None:
             request["state"] = None
         else:
             start = arranque(self.conn, vida, taken, a.t_con)

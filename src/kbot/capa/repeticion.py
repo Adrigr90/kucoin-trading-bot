@@ -35,7 +35,7 @@ from kbot.market.store import minute_statuses
 from kbot.sim.libros import Desconexion, LibroRecibido
 from kbot.sim.lote import Libro, Nivel
 from kbot.sim.marca import Canal, CanalPeriodico, CanalSucesos, Hueco, progreso
-from kbot.sim.motor import Mercado, TasaFunding, ValorMark
+from kbot.sim.motor import Mercado, TasaFunding, ValorMark, Variante, contradichas
 from kbot.sim.ordenes import Operacion, VelaLast
 from kbot.sim.resultado import Series
 from kbot.sim.ventanas import MinutoLast, MinutoMark
@@ -281,14 +281,23 @@ def leer(
 
     # One sequence is one operation, as for the recorder (F5E3C2-15), and the engine names it by
     # it: of its versions, with another time or another price, the first one received; and until
-    # that one is released there is none.
+    # that one is released there is none. All of them go apart, for the bound (F5E5B-09).
     operaciones: list[Operacion] = []
-    seen: set[int] = set()
+    first: dict[int, tuple[Any, ...]] = {}
+    variantes: dict[int, list[Variante]] = {}
+
+    def variante(number: int, row: tuple[Any, ...]) -> Variante:
+        tau = _instante(row[0], True)
+        return Variante(tau, _numero(row[1], f"an operation of {par[1]} at {tau}"), number, row[2])
+
     for time, price, sequence, recibido in lectura.rows(OPERACIONES, desde=desde):
-        number = int(sequence)
-        if number in seen:
+        number, row = int(sequence), (time, price, recibido)
+        if number in first:
+            if first[number][:2] != row[:2]:
+                kept = variantes.setdefault(number, [variante(number, first[number])])
+                kept.append(variante(number, row))
             continue
-        seen.add(number)
+        first[number] = row
         tau = _instante(time, True)
         when = liberada(tau, recibido)
         if when is not None:
@@ -323,6 +332,7 @@ def leer(
         tks=tks,
         canales=tuple(canales),
         velas=_velas(lectura, gaps, L),
+        variantes=contradichas(v for group in variantes.values() for v in group),
     )
     return Alimento(corte, mercado, received, tasas, nivel)
 

@@ -23,6 +23,7 @@ from kbot.sim.motor import (
     Simulacion,
     TasaFunding,
     ValorMark,
+    Variante,
     simular,
 )
 from kbot.sim.orden import compite_hasta
@@ -238,6 +239,138 @@ def test_two_versions_of_an_operation_have_no_bound_if_they_reach_a_level() -> N
         assert found.falta is not None and "two versions" in found.falta, f"S44 | {found.falta}"
     calm = market([op(1, 5, "100"), op(2, 20, "101"), op(3, 40, "99")])
     assert with_two(calm, "99", "101").acotados, "S44 | no level is within its reach"
+
+
+# The reviewer's of F5E5B-09: out at the target of minute 1, for +20. The operation 2 also came with
+# another price or in another minute, which its minute does not say. The books sell at 90, and those
+# of the short buy at 110.
+QUIET = market(
+    [op(1, 5, "100"), op(2, 20, "101"), op(3, 40, "100"), op(4, 90, "111")],
+    [received("C1", 0), received("C2", 15, bid="90"), received("C3", 150, bid="90")],
+)
+SHORT_QUIET = market(
+    [op(1, 5, "100"), op(2, 20, "99"), op(3, 40, "100"), op(4, 90, "89")],
+    [
+        received("C1", 0, bid="100", ask="101"),
+        received("C2", 15, ask="110"),
+        received("C3", 150, ask="110"),
+    ],
+)
+SHORT_PLAN = plan(stop="105", target="90")
+
+
+def seen_twice(m: Mercado, tau: float, price: str, known: float) -> Mercado:
+    """The operation 2 of ``m``, received again at ``known`` with another time or price."""
+    first = next(o for o in m.operaciones if o.secuencia == 2)
+    both = (
+        Variante(first.tau, first.precio, 2, first.disponible_en),
+        Variante(at(tau), D(price), 2, at(known)),
+    )
+    return replace(m, variantes=both)
+
+
+def of_both(direction: int, m: Mercado, until: float = 300, pl: Plan | None = None) -> Mundos:
+    given = pl or (plan() if direction == 1 else SHORT_PLAN)
+    return _tagged(
+        "S44",
+        lambda: mundos(
+            position(direction=direction), given, m, TIEMPOS, Q, at(until), 24, series()
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("direction", "m", "stop", "target", "calm"),
+    [(1, QUIET, "94", "112", "102"), (-1, SHORT_QUIET, "106", "88", "98")],
+    ids=["long", "short"],
+)
+def test_the_other_version_of_an_operation_counts_for_the_bound(
+    direction: int, m: Mercado, stop: str, target: str, calm: str
+) -> None:
+    """F5E5B-09: every minute is closed and checked, and no extreme reaches a level."""
+    alone = of_both(direction, m)
+    assert alone.acotados and alone.rango == (D(20), D(20)), f"S44 | {alone.rango}"
+    true = replace(m, operaciones=(*m.operaciones[:1], extra(20.001, stop, 2), *m.operaciones[2:]))
+    pl = plan() if direction == 1 else SHORT_PLAN
+    assert of(true, pl, direction).posicion.res == D(-20), "S44 | the other one is the stop"
+    # its minute, one more, and the one of the target; and the one that may take the target away
+    for tau, price, motivo in (
+        (20.001, stop, "stop"),
+        (20.001, target, "objetivo"),
+        (70, stop, "stop"),
+    ):
+        found = of_both(direction, seen_twice(m, tau, price, 23))
+        assert not found.acotados and "two versions" in (found.falta or ""), (
+            f"S44 | {price} at {tau}: {found.rango}, {found.falta}"
+        )
+        assert (minute(int(tau // 60)), motivo) in found.dudosos, f"S44 | {found.dudosos}"
+    # nothing with either of them, nor once the position is closed
+    for tau, price in ((20.001, calm), (200, stop)):
+        found = of_both(direction, seen_twice(m, tau, price, 230))
+        assert found.acotados and found.rango == (D(20), D(20)), f"S44 | {tau}: {found.falta}"
+
+
+def test_the_first_version_may_be_the_false_one() -> None:
+    """The crossing of the target is of an operation that also came as another one."""
+    crossing = QUIET.operaciones[-1]
+    both = (
+        Variante(crossing.tau, crossing.precio, 4, crossing.disponible_en),
+        Variante(crossing.tau, D("100"), 4, at(95)),
+    )
+    found = of_both(1, replace(QUIET, variantes=both))
+    assert not found.acotados and "two versions" in (found.falta or ""), f"S44 | {found.falta}"
+
+
+def test_another_version_counts_since_it_is_received() -> None:
+    m = seen_twice(QUIET, 20.001, "94", 200)
+    before, then = of_both(1, m, 199.999), of_both(1, m, 200)
+    assert before.acotados and before.rango == (D(20), D(20)), f"S44 | before: {before.falta}"
+    assert not then.acotados, "S44 | since it is known, there is no bound"
+    assert then.mundos[0].linea.posicion.res == D(20), "S44 | the line is still the first one"
+    same = replace(m, variantes=(m.variantes[0], replace(m.variantes[0], disponible_en=at(30))))
+    assert of_both(1, same).acotados, "S44 | a copy is not another version"
+
+
+def test_another_version_may_matter_only_in_one_of_the_worlds() -> None:
+    """What was observed sells at the target of 90 s. Without that operation, that its minute does
+    not confirm, the position goes on until the one of 200 s, and the stop is looked at then."""
+    s = series({minute(1): discrepant(maximos=("101", "111"))})
+    two = with_ops(QUIET, op(5, 200, "112"))
+    for tau, bound in ((40, True), (160, False)):
+        m = seen_twice(two, tau, "94" if not bound else "102", 165)
+        found = worlds(m, s)
+        assert found.acotados is bound, f"S44 | another one at {tau}: {found.falta}"
+    assert worlds(two, s).acotados, "S44 | with one version of each"
+
+
+def test_another_version_may_be_the_last_one_of_a_look() -> None:
+    """The look at 70 s with a level of 98 (F5E2C-07): the last one received then decides, and
+    none of these crosses anything."""
+    m = market([op(1, 40, "99"), op(2, 50, "99.5"), op(3, 200, "97")], LOOK.libros)
+    assert worlds(m, series(), pl=LEVEL).acotados, "S44 | with one version of each"
+    for tau, bound in ((50.001, False), (65, False), (45, False), (71, False)):
+        found = worlds(seen_twice(m, tau, "99.4", 68), series(), pl=LEVEL)
+        assert found.acotados is bound, f"S44 | another one at {tau}: {found.falta}"
+    before = replace(
+        m,
+        variantes=(
+            Variante(at(40), D("99"), 1, at(42)),
+            Variante(at(41), D("99"), 1, at(43)),
+        ),
+    )
+    assert worlds(before, series(), pl=LEVEL).acotados, "S44 | none of the two is the last one"
+
+
+def test_in_a_minute_of_a_gap_the_candle_is_the_source() -> None:
+    """02 §7.3.6: the operations received of it are not looked at, nor their versions."""
+    lost = Hueco(at(3), at(8), at(30), ((at(0), at(62)),))
+    m = replace(
+        seen_twice(QUIET, 20.001, "94", 23),
+        velas=(vela(0, "101", "100", 62),),
+        canales=(CanalSucesos("last", QUIET.pruebas_libro, (lost,)),),
+    )
+    found = of_both(1, m)
+    assert found.acotados, f"S44 | {found.falta}"
 
 
 def test_two_suppositions_give_the_end_of_one_of_them() -> None:

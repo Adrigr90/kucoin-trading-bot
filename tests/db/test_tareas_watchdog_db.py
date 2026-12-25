@@ -31,7 +31,7 @@ from kbot.watchdog.registro import Registro
 from tests.db.test_actuaciones_db import Guardia
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_ciclo_db import broken
-from tests.db.test_comisiones_db import FEES, una_captura
+from tests.db.test_comisiones_db import FEES, OTHERS, una_captura
 from tests.db.test_intenciones_db import Connect
 from tests.db.test_resultados import accepted, call, check
 from tests.db.test_tareas_db import Sala
@@ -129,6 +129,8 @@ def test_the_owner_knows_before_the_fees_run_out(
     conn = guardia.mesa.conn
     last = call(conn, "SELECT clock_timestamp()")  # after those of any other test
     accepted("PR13", "a capture", lambda: call(conn, FEES, Jsonb(una_captura(last))))
+    other = una_captura(call(conn, "SELECT clock_timestamp()")) | {"source": "otra"}
+    accepted("PR13", "of another", lambda: call(conn, OTHERS, Jsonb(other)))
     tasks = tareas(guardia)
     monkeypatch.setattr(tareas_watchdog, "SIN_CAPTURA", HORA)
     tasks.vigilar()

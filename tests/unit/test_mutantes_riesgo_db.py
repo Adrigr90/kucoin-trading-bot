@@ -36,7 +36,7 @@ def test_each_mutant_changes_the_migration(mutant: tool.Mutant) -> None:
 
 
 def test_every_function_and_trigger_of_the_two_is_known() -> None:
-    created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops)\.\w+)\(", SQL))
+    created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops|market)\.\w+)\(", SQL))
     assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
     assert set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
     deferred = r"REFERENCES ([\w.]+) \([\w, ]+\)\s+DEFERRABLE INITIALLY DEFERRED"

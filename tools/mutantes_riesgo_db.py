@@ -73,6 +73,7 @@ TESTS = {
     "sucesos": "tests/db/test_sucesos_db.py",
     "procesos": "tests/db/test_procesos_db.py",
     "actuaciones": "tests/db/test_actuaciones_db.py",
+    "comisiones": "tests/db/test_comisiones_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -158,6 +159,8 @@ ACT = "ops.watchdog_act(int8, text, text)"
 CONFLICT = "ops.watchdog_conflict(int8, text, text)"
 RESOLVE_ACTION = "ops.resolve_watchdog(int8, text, text)"
 DELIVER = "ops.deliver_alert(uuid, int4)"
+MARKET_FEES = "market.record_fees(jsonb)"
+LAST_FEES = "market.last_fees()"
 FUNCTIONS = (
     ASSERT_CLASS,
     LOCK,
@@ -243,6 +246,8 @@ FUNCTIONS = (
     CONFLICT,
     RESOLVE_ACTION,
     DELIVER,
+    MARKET_FEES,
+    LAST_FEES,
 )
 
 
@@ -4521,6 +4526,23 @@ ACTION_MUTANTS = (
         only="only_the_watchdog_saw",
     ),
 )
+# The two functions of the recorder (02 §7.7.9)
+FEE_MUTANTS = (
+    Mutant(
+        "Y128",
+        "el grabador guarda a nombre de otro",
+        "PR13",
+        MARKET_FEES,
+        (("p_observation || jsonb_build_object('source', 'captura_diaria')", "p_observation"),),
+    ),
+    Mutant(
+        "Y129",
+        "la captura de otro, por la diaria",
+        "PR13",
+        LAST_FEES,
+        (("\n        WHERE f.source = 'captura_diaria'", ""),),
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
@@ -4530,6 +4552,7 @@ GROUPS = {
     "sucesos": EVENT_MUTANTS,
     "procesos": PROCESS_MUTANTS,
     "actuaciones": ACTION_MUTANTS,
+    "comisiones": FEE_MUTANTS,
 }
 
 

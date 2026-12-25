@@ -22,6 +22,7 @@ pytestmark = pytest.mark.db
 
 Connect = Callable[..., psycopg.Connection]
 FEES = "SELECT market.record_fees(%s)"
+OTHERS = "SELECT trading.record_fees(%s)"
 PAIRS = """
 SELECT o.source, p.market, p.symbol, p.identity
 FROM trading.fee_observation_pairs p
@@ -62,7 +63,7 @@ def test_only_its_own_captures_are_its_last_one(admin: psycopg.Connection) -> No
     before = call(admin, "SELECT market.last_fees()")
     at = call(admin, "SELECT clock_timestamp()")
     other = una_captura(at) | {"source": f"otra_{uuid.uuid4().hex}".translate(DIGITS)}
-    accepted("PR13", "another", lambda: call(admin, "SELECT trading.record_fees(%s)", Jsonb(other)))
+    accepted("PR13", "another", lambda: call(admin, OTHERS, Jsonb(other)))
     check("PR13", call(admin, "SELECT market.last_fees()") == before, "the last one is another's")
 
 
@@ -80,7 +81,7 @@ def test_the_recorder_has_nothing_else_of_trading(connect: Connect) -> None:
     with connect("kbot_ingest") as conn:
         for what, sql, args in (
             ("the captures", "SELECT count(*) FROM trading.fee_observations", ()),
-            ("its writer", "SELECT trading.record_fees(%s)", (given,)),
+            ("its writer", OTHERS, (given,)),
         ):
             refused(
                 "PR13",

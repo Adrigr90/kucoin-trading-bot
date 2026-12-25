@@ -28,7 +28,7 @@ from tests.db.test_actuaciones_db import Guardia
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import Desk, future_symbol
 from tests.db.test_asiento_db import desk as desk
-from tests.db.test_comisiones_db import FEES, una_captura
+from tests.db.test_comisiones_db import FEES, OTHERS, una_captura
 from tests.db.test_intenciones_db import Connect
 from tests.db.test_resultados import accepted, call, check
 from tests.db.test_riesgo_db import halt, opened
@@ -42,7 +42,6 @@ INSERT INTO ops.event_claims (event_id, attempt, run_id, claimed_at, lease_until
 VALUES (%s, 1, 'prueba', clock_timestamp(), clock_timestamp() + interval '1 minute')
 """
 FAIL = "SELECT ops.fail_event(%s, 1, 'prueba')"
-OTHERS = "SELECT trading.record_fees(%s)"
 
 
 @pytest.fixture

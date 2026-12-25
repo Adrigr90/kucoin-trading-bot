@@ -4648,6 +4648,7 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 | `ops.heartbeats` | El último latido de cada proceso (§7.7.3) | (cuenta, servicio); se actualiza |
 | `ops.sessions` y `ops.startups` | Las sesiones de los servicios y lo que halló cada arranque (§7.7.2 y §7.7.4) | `run_id`; (`run_id`, número) |
 | `trading.account_rounds`, `trading.life_steps` y `trading.late_crossings` | Si la cuenta está a medias, el último paso de cada vida y los cruces descubiertos detrás de la marca (§7.7.1 y §7.7.5) | (cuenta, número); la vida, y se actualiza; (posición, suceso) |
+| `trading.crossings`, `trading.step_times` y `trading.step_confirmations` | Lo que se mide de cada recorrido (§7.7.10): cada cruce y cada lote que asienta uno, con su plazo; las horas del paso que lo escribe; y cuándo se supo confirmado | (posición, suceso); (vida, lote); (vida, lote) |
 | `ops.admin_requests` | Las peticiones al propietario (`peticion_propietario`), con su identidad de efecto | La identidad |
 
 **Lo que ya existe y se reutiliza:** `trading.paper_accounts`, el ledger (§5.8), los resultados y su evidencia (`0007`, §7.2.9), el alimento con su interés y sus retenciones (`0008`, §7.3), `config.risk_limits` y `trading.signals`.
@@ -5948,6 +5949,19 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 8. **El equity, las posiciones, las paradas y lo que espera al propietario son del momento del resumen;** lo que se cuenta es del día UTC que acabó. Lleva también el mayor hueco entre evaluaciones y la última captura de comisiones.
 9. **`kbot_watchdog` lee además `trading.bridge_evaluations`,** para contar las evaluaciones del puente, hechas y perdidas.
 
+**Y lo que precisa el código de F5-E6b, parte 3:**
+1. **Los cruces que se miden los anota la base,** en `trading.crossings`, desde las mismas funciones que los escriben: nadie tiene que acordarse. Son los de un stop, un objetivo o una liquidación. Una salida propia no cruza nada, y una corrección no ejecuta nada.
+2. **Un stop tiene dos hitos:** `orden`, el cruce que da su orden, y `asiento`, el lote que lo salda, que llega en un paso posterior. Los dos se miden desde el mismo $\tau$, y salen aparte. En un objetivo y en una liquidación, el cruce es su lote.
+3. **El plazo es el $\tau_{ejec}$ del conjunto en vigor** cuando se escribe, y se guarda con el cruce. Un conjunto posterior no cambia lo ya juzgado.
+4. **El cruce visto en una vela no tiene instante, sino un minuto.** Hay exceso solo si se pasa el plazo contado desde el final del minuto, y cumplimiento solo si no se pasa contado desde el principio. Esos recorridos casi siempre serán indeterminados: con velas no se puede decir más.
+5. **La identidad de un paso es su vida y su lote,** no el resultado y la revisión de la evidencia. Un paso que solo escribe un cruce no escribe ninguna evidencia, y una vida da como mucho un paso por lote.
+6. **De qué paso es un cruce lo dice el número de su transacción,** junto con la hora en que tomó la cuenta. Nadie lo pasa como argumento.
+7. **`no_visto_at` es la hora de inicio de la transacción** de esa consulta, `transaction_timestamp()`, y no `statement_timestamp()`. PostgreSQL vuelve a leer esta última después de fijar lo que ve la consulta: un lote confirmado entre las dos no se habría visto, y la cota sería falsa.
+8. **Un lote que ya estaba y no se vio porque el reloj se había atrasado** no tiene `no_visto_at`: no se confirmó después de esa mirada.
+9. **Si las horas de un paso retroceden, no prueban nada:** el recorrido es indeterminado, porque no se sabe cuáles están bien. Un reloj que se adelanta de golpe no se puede distinguir de una espera, y sale como tal.
+10. **Una confirmación no cambia un exceso ya demostrado.** El exceso se conoce con el propio paso, y la confirmación solo podría decir que duró más.
+11. **La medida no para nada.** Si no se puede leer la hora de después del `COMMIT`, el paso está hecho igual, y se acota. Si no se puede guardar, se repite cada segundo con la misma hora, y la ronda sigue.
+
 #### 7.7.2 Lo común
 
 - **Un proceso, un hilo y una conexión,** con el usuario del sistema de su rol y el socket de Unix, sin contraseña (§9). El bucle hace una vuelta detrás de otra; nada se hace en paralelo dentro de un proceso.
@@ -6179,19 +6193,20 @@ La del alcance, «hasta el intento de ejecución, con la confirmación aparte»,
 
 **Lo que se guarda para la de la operación (F5E6-06 y F5E6-10).** Los instantes de hoy no bastan: `recorded_at` de un lote es anterior a su confirmación, y el de un paso es el momento en que toma la cuenta. Se guardan en dos veces, con el reloj de la base.
 
-**1. Con el paso, en su misma transacción:** `trading.step_times`, de solo inserción. Su identidad es la del paso: el resultado y la revisión de la evidencia que escribe. Si el paso existe, sus tiempos existen; si no se confirmó, no hay paso, y el siguiente intento trae los suyos.
+**1. Con el paso, en su misma transacción:** `trading.step_times`, de solo inserción, para cada paso que escribe un cruce o asienta algo. Su identidad es la del paso: la vida y el lote hasta el que llega. Si el paso existe, sus tiempos existen; si no se confirmó, no hay paso, y el siguiente intento trae los suyos.
 
 | Instante | Qué es | Qué acota |
 |---|---|---|
-| `no_visto_at` | el **inicio** de la última consulta que no vio el lote (`statement_timestamp()` en ella misma). Falta si es la primera consulta de la sesión | el lote se confirmó después |
+| `no_visto_at` | el **inicio** de la última consulta que no vio el lote (`transaction_timestamp()` en ella misma). Falta si es la primera consulta de la sesión | el lote se confirmó después |
 | `visto_at` | la hora leída **dentro** de la primera consulta que lo vio (`clock_timestamp()`) | el lote se confirmó antes |
 | `pide_at`, `toma_at` | justo antes de pedir la cuenta y justo después de tenerla | |
 | `calculado_at` | cuándo acabó el motor y empezó a escribir | |
 | `escrito_at` | la última sentencia antes del `COMMIT` | el paso se confirmó después |
+| `recibidos` | cuándo se recibió lo que hizo cada cruce del paso: su operación, su mark o su vela | |
 
 Cada una de esas consultas es su propia transacción: así su vista no es anterior a su inicio. El lote se confirmó también después de su `recorded_at`, y eso acota por abajo cuando falta `no_visto_at`. Los tiempos no entran en la huella de la evidencia: no deciden nada.
 
-**2. Después de confirmar:** `trading.step_confirmations`, una fila por paso que escribe un cruce o asienta algo, con `confirmado_at` y su clase. El paso es la clave, así que repetirla devuelve la que hay.
+**2. Después de confirmar:** `trading.step_confirmations`, una fila por cada uno de esos pasos, con `confirmado_at` y su clase. El paso es la clave, así que repetirla devuelve la que hay.
 - **`medida`:** la hora que el mismo proceso leyó justo después de que el `COMMIT` volviera. Si falla al guardarla, repite con la misma hora;
 - **`acotada`:** el proceso murió, o no supo si el `COMMIT` llegó. La sesión siguiente busca los pasos sin confirmación y les pone la hora de esa consulta. Es solo una cota por arriba: no dice que tardara tanto.
 
@@ -6201,12 +6216,14 @@ Cada una de esas consultas es su propia transacción: así su vista no es anteri
 |---|---|
 | **cumplimiento demostrado** | la cota de arriba no pasa de $\tau_{ejec}$ |
 | **exceso demostrado** | la de abajo pasa de $\tau_{ejec}$ |
-| **indeterminado** | $\tau_{ejec}$ queda entre las dos, o aún no hay confirmación |
+| **indeterminado** | $\tau_{ejec}$ queda entre las dos, aún no hay confirmación, o las horas del paso retroceden |
+
+Si $\tau$ es un minuto y no un instante (un cruce visto en una vela), la cota de arriba se cuenta desde su principio y la de abajo desde su final.
 
 Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es indeterminado, no un exceso de 100 s.
 
 - **Los tramos** son recepción, liberación, publicación, espera entre pasos, espera de la cuenta, cálculo, escritura y confirmación. **Los percentiles solo usan tramos con los dos extremos medidos.** La publicación y la confirmación salen aparte, como cotas; las `acotada` se cuentan y no entran en ningún percentil.
-- **Las alertas:** la del exceso demostrado sale en la transacción del propio paso, así que no se pierde con el proceso. La del indeterminado la emite la función que guarda la confirmación, y lo llama así.
+- **Las alertas:** la del exceso demostrado (`recorrido_exceso`, crítica) sale en la transacción del propio paso, así que no se pierde con el proceso. La del indeterminado (`recorrido_indeterminado`, aviso) la emite la función que guarda la confirmación, y lo llama así.
 - **La protección** es otra cosa, y depende de cuándo se supo:
   - **un atraso conocido** (falta un lote, un canal calla, el paso no llega): mientras el suceso de $\tau$ no esté asentado y la marca no haya pasado de $\tau$, desde $\tau + \tau_{ejec}$ hay `stops_sin_supervisar`;
   - **un cruce descubierto tarde,** con la marca ya más allá: la parada `cruce_tardio` desde que se escribe, y el intervalo anterior, si lo hay, declarado sin protección (§7.7.5).
@@ -6298,7 +6315,17 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 
 - **Mutantes:** los grupos `comisiones` (17), `resumen` (15) y `resumen_db` (11), y cinco más en `tareas_watchdog`, de `tools/mutantes_capa.py`; y `comisiones` (2) de `tools/mutantes_riesgo_db.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 50, cada uno con su regla. En la primera medida, once se escapaban o caían por otra causa. Faltaban pruebas de los bordes del día, de la lista cortada, del fichero a medias, de la captura de otra fuente, de una página de error y del final de la tarea con el grabador, o el nombre de su regla.
 - **Medido con KuCoin el 25 dic 2026:** una captura son 1.696 pares y 3,39 MB, que en la base ocupan 466 KB, y tarda 2,3 s desde el PC. La página de la tabla VIP se lee desde el servidor.
-- **Falta, con F5-E6b, parte 3:** PR12.
+
+**Lo que añade el código de F5-E6b, parte 3:**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/test_medir_recorrido.py` | lo que prueban las cotas, contra un oráculo que recorre uno a uno todos los instantes posibles del cruce y del `COMMIT`, con miles de casos al azar alrededor del plazo; los tramos, los percentiles y la comprobación del modelo |
+| `tests/db/test_recorrido_db.py` | la misma regla en la base, contra el mismo oráculo; las dos alertas y cuándo sale cada una; la muerte después del `COMMIT`, la respuesta perdida, la medida que falla y la repetida; una vela; un retraso en cada tramo, con el recorrido del modelo igual en los cuatro; y una vida entera con el bucle, hasta lo que dice la herramienta |
+| `tests/unit/procesos/test_broker.py` | en cualquier mundo, cada paso se confirma antes de seguir, y una confirmación que falla no para nada (PR12) |
+| `tests/db/test_procesos_db.py` | cada clase de cruce queda anotada con su instante, y una salida propia no |
+
+- **Mutantes:** los grupos `recorrido` (14) y `recorrido_db` (12), y tres más en `bucles`, de `tools/mutantes_capa.py`; y `recorrido` (23) de `tools/mutantes_riesgo_db.py`. Medidos el 26 dic 2026 en el PC de desarrollo: las pruebas cazan los 52, cada uno con su regla. En la primera medida uno caía sin nombrar la suya.
 
 #### 7.7.12 Qué no hace F5-E6
 
@@ -10257,3 +10284,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Código de F5-E6a, parte 2: `svc-risk` y `svc-broker`** (§7.7). Sus vueltas, su arranque y la recuperación, en `kbot.procesos`; la configuración con versión y las unidades de systemd; los mundos que no caben esperan (§7.2.12); y `ops.raise_alert`, lo que un servicio avisa por su cuenta. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
 | 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva las comisiones y el resumen, y la parte 3, las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
 | 25 dic 2026 | **Código de F5-E6b, parte 2: las comisiones y el resumen** (§7.7.9). La captura diaria, como tarea aislada del grabador; sus dos funciones en `market`, para que siga sin nada en `trading`; la alerta a las 25 h y no a las 24 h; y `python -m kbot.watchdog resumen`, con su temporizador. Reglas nuevas PR13 y PR14. Lo que precisa del diseño está en §7.7.1. Pendiente de su revisión |
+| 26 dic 2026 | **Código de F5-E6b, parte 3: las medidas** (§7.7.10). La base anota cada cruce con su plazo, las horas de cada paso y cuándo se supo confirmado; las alertas `recorrido_exceso` y `recorrido_indeterminado`; y `tools/medir_recorrido.py`, que da los dos recorridos por separado. Cambia una cota del diseño, que con `statement_timestamp()` podía ser falsa. Lo que precisa está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |

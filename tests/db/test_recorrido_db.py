@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -17,6 +18,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from kbot.capa import broker as capa_broker
 from kbot.capa.alimento import corte
 from kbot.capa.cuenta import en_cuenta
 from kbot.procesos import tareas_broker
@@ -185,7 +187,7 @@ def test_an_excess_is_told_with_its_own_step(mano: Mano, late: bool) -> None:
 
 def test_what_cannot_be_told_is_told_with_its_confirmation(mano: Mano) -> None:
     """Written in time, and the first thing known of its COMMIT is of after the deadline."""
-    crossed = mano.now() - mano.plazo + 3 * SEC
+    crossed = mano.now() - mano.plazo + 8 * SEC
     with mano.step(crossed) as batch:
         check("PR12", mano.record(batch) == 0, "it is in time, and it is told")
     check("PR12", not alerts(mano.conn, mano.paper), "something of a path without its end")
@@ -315,7 +317,7 @@ def test_within_the_minute_of_its_candle_an_excess_is_not_proved(mano: Mano) -> 
     """Its deadline is over since the beginning of the minute, and not since its end."""
     now = mano.now()
     minute = now.replace(second=0, microsecond=0)
-    if now - minute < mano.plazo - 3 * SEC:
+    if now - minute < mano.plazo - 7 * SEC:
         minute -= timedelta(minutes=1)  # it ended less than a deadline ago
     else:  # the one that goes on
         after(minute + mano.plazo + SEC)
@@ -420,6 +422,64 @@ def test_a_life_leaves_its_two_paths(turno: Turno, how: str) -> None:
     check("PR12", not alerts(conn, paper), f"{alerts(conn, paper)}")
 
 
+@pytest.mark.parametrize("where", ["entre_pasos", "cuenta", "calculo", "confirmacion"])
+def test_a_delay_is_in_its_segment(
+    turno: Turno, connect: Connect, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Before the step, waiting for the account, with it taken and in the COMMIT: the measure says
+    which, and the path of the model is the same."""
+    life, tareas = turno.nace(), turno.tareas
+    until(turno, life, 1)
+    turno.ronda()
+    look, give, last = tareas.pendientes, capa_broker.dar, tareas._tiempos
+    held: list[threading.Thread] = []
+
+    def hold(taken: threading.Event) -> None:
+        with connect("kbot_broker") as conn, locked(conn, turno.desk.paper, "broker"):
+            taken.set()
+            time.sleep(1.2)
+
+    def before() -> Any:
+        if where == "entre_pasos":
+            time.sleep(1.1)
+        elif where == "cuenta":
+            for thread in held:
+                thread.join()
+            taken = threading.Event()
+            held.append(threading.Thread(target=hold, args=(taken,)))
+            held[-1].start()
+            taken.wait(5)
+        return look()
+
+    def slow(*args: Any) -> Any:
+        time.sleep(1.1)
+        return give(*args)
+
+    def ends(*args: Any) -> None:
+        last(*args)
+        time.sleep(1.1)
+
+    monkeypatch.setattr(tareas, "pendientes", before)
+    if where == "calculo":
+        monkeypatch.setattr(capa_broker, "dar", slow)
+    if where == "confirmacion":
+        monkeypatch.setattr(tareas, "_tiempos", ends)
+    until(turno, life, 2, price="94", mark="100", book=("94", "94.1"))
+    for thread in held:
+        thread.join()
+
+    paths, _, exits = medir.leer(turno.desk.conn, turno.desk.paper, *SIEMPRE)
+    check("PR12", [p.hito for p in paths] == ["orden", "asiento"], f"{paths}")
+    for path in paths:
+        step = path.paso
+        assert step is not None and step.confirmado is not None
+        spent = medir.tramos_del_paso(step) | {"confirmacion": step.confirmado - step.escrito}
+        slowest = [name for name, value in spent.items() if value >= SEC]
+        check("PR12", slowest == [where], f"the delay is in {slowest}: {spent}")
+    model = medir.modelo(exits)
+    check("PR12", model["conformes"] == model["salidas"] == 1, f"{model}")
+
+
 def test_a_step_that_nobody_confirmed_is_bounded_by_the_next_session(
     turno: Turno, connect: Connect, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -449,8 +509,7 @@ def test_a_step_that_nobody_confirmed_is_bounded_by_the_next_session(
         other = TareasBroker(sesion, turno.tareas.servicio, turno.tareas.latencia)
         was = turno.desk.now()
         accepted("PR12", "the look of the next one", other.confirmar)
-        found = confirmed(turno.desk.conn, life.reservation, batch)
-        assert found is not None
+        found = confirmed(turno.desk.conn, life.reservation, batch) or (None, None, was)
         check("PR12", found[:2] == ("acotada", sesion.run_id), f"{found}")
         check("PR12", was <= found[2], "with an hour that it did not read")
         accepted("PR12", "another look", other.confirmar)

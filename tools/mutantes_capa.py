@@ -4057,6 +4057,30 @@ BUCLES = (
       COMUN_PY, "            failed = failed or error\n", "            raise error\n"),
     M("PR-21", "una sesión que PostgreSQL cierra por su límite acaba con el servicio", "PR1",
       COMUN_PY, "    psycopg.errors.TransactionTimeout,\n", ""),
+    M(
+        "PR-22",
+        "un paso no se confirma hasta la ronda siguiente",
+        "PR12",
+        BUCLE_BROKER,
+        "lambda: self.tareas.paso(vida, lote))\n        self.confirmar()\n",
+        "lambda: self.tareas.paso(vida, lote))\n",
+    ),
+    M(
+        "PR-23",
+        "la ronda empieza sin lo que dejó la anterior",
+        "PR12",
+        BUCLE_BROKER,
+        "        self.confirmar()  # before anything else, those that another session left\n",
+        "",
+    ),
+    M(
+        "PR-24",
+        "una confirmación que falla se repite sin parar",
+        "PR12",
+        BUCLE_BROKER,
+        '        if not self.averias.espera("confirmar"):\n',
+        "        if True:\n",
+    ),
 )  # fmt: skip
 
 # what each thing of svc-risk does over the base (§7.7.4)
@@ -4398,30 +4422,6 @@ VIGILANTE = (
         PROCESO,
         "except ACABADA as error:\n            bucle.perdida(error)",
         "except psycopg.OperationalError as error:\n            bucle.perdida(error)",
-    ),
-    M(
-        "PR-22",
-        "un paso no se confirma hasta la ronda siguiente",
-        "PR12",
-        BUCLE_BROKER,
-        "lambda: self.tareas.paso(vida, lote))\n        self.confirmar()\n",
-        "lambda: self.tareas.paso(vida, lote))\n",
-    ),
-    M(
-        "PR-23",
-        "la ronda empieza sin lo que dejó la anterior",
-        "PR12",
-        BUCLE_BROKER,
-        "        self.confirmar()  # before anything else, those that another session left\n",
-        "",
-    ),
-    M(
-        "PR-24",
-        "una confirmación que falla se repite sin parar",
-        "PR12",
-        BUCLE_BROKER,
-        '        if not self.averias.espera("confirmar"):\n',
-        "        if True:\n",
     ),
 )
 REGISTRO_LOCAL = (

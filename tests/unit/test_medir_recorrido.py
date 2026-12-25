@@ -181,18 +181,21 @@ def test_the_percentiles_are_values_that_were_measured() -> None:
 
 
 def test_the_check_of_the_model_goes_apart_and_as_it_is() -> None:
-    """§7.2.4: a path that fails, one that does not, one still open and one of which nobody kept
-    the reception. The hours of the process are in none."""
+    """§7.2.4: one that does not fail, one that already fails when it acts, one that does only until
+    its confirmation, one still open and one of which nobody kept the reception. The hours of the
+    process are in none."""
     times = Tiempos(L=2 * S, V=20 * S, lam=S / 5, c=S / 2, delta=4 * S, ejecucion=10 * S)
     good = Recorrido(t(0), t(1), t(2), t(3), t(4), t(4.5))
     slow = Recorrido(t(0), t(3), t(4), t(5), t(13), t(13.5))
+    edge = Recorrido(t(0), t(1), t(2), t(3), t(11.75), t(12.25))
     still = Recorrido(t(0), t(1), t(2), t(3))
-    exits = [Salida(r, conformidad(r, times)) for r in (good, slow, still)]
+    exits = [Salida(r, conformidad(r, times)) for r in (good, slow, edge, still)]
     said = medir.modelo([*exits, Salida(None, None)])
     counts = ("salidas", "conformes", "no_conformes", "abiertas", "sin_recepcion")
-    check("PR12", [said[k] for k in counts] == [4, 1, 1, 1, 1], f"{said}")
-    fails = {str(Comprobacion.TOTAL): 1, str(Comprobacion.RECEPCION): 1}
+    check("PR12", [said[k] for k in counts] == [5, 1, 2, 1, 1], f"{said}")
+    fails = {str(Comprobacion.TOTAL): 2, str(Comprobacion.RECEPCION): 1}
     check("PR12", said["incumple"] == fails, f"{said['incumple']}")
-    check("PR12", said["tramo_excedido"] == {str(Tramo.ACTUACION): 1}, f"{said}")
+    where = {str(Tramo.ACTUACION): 1, str(Tramo.CONFIRMACION): 1}
+    check("PR12", said["tramo_excedido"] == where, f"{said}")
     spent = said["tramos_s"][str(Tramo.CONFIRMACION)]
-    check("PR12", (spent["n"], spent["max"]) == (2, 0.5), f"c, of the two that ended: {spent}")
+    check("PR12", (spent["n"], spent["max"]) == (3, 0.5), f"c, of the three that ended: {spent}")

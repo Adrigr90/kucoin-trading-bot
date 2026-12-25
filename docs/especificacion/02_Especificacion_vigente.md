@@ -5971,7 +5971,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/db/test_procesos_vivos.py` | los dos servicios como procesos del sistema: de la señal al ledger, muertos y vueltos a arrancar, dos copias, uno colgado con la cuenta tomada, un archivo de configuración que no vale y, en Linux, `SIGTERM` |
 
 - **El caso de −300 y +300 no se puede probar con stops.** Un stop descubierto tras una parada se ejecuta al precio de cuando se descubre ($t_d$ real más $\lambda$), no al del cruce. Con fecha pasada solo se asientan los fundings, los objetivos y las liquidaciones, así que los mundos llevan dos fundings opuestos o un funding y un objetivo.
-- **Mutantes:** los grupos `bucles` (20), `tareas` (18) y `tareas_broker` (7). @@MEDIDA@@
+- **Mutantes:** los grupos `bucles` (20), `tareas` (18) y `tareas_broker` (7). Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 45, cada uno con su regla. Al medirlos apareció un defecto del bucle, ya corregido: varias entradas que esperaban su cobertura no dejaban sitio a la evaluación ni al barrido.
 - **Falta, con F5-E6b:** PR5 a PR8, PR11 y PR12, el modelo de averías con los tres procesos y la caída de la base, y las pruebas de systemd de sus unidades.
 
 #### 7.7.12 Qué no hace F5-E6

@@ -74,6 +74,7 @@ CONSUMO_PY = "capa/consumo.py"
 EVENTOS_PY = "capa/eventos.py"
 REPETICION_PY = "capa/repeticion.py"
 ALTERNATIVAS_PY = "sim/alternativas.py"
+MOTOR_PY = "sim/motor.py"
 STORE_PY = "market/store.py"
 
 
@@ -3287,6 +3288,15 @@ BROKER = (
         ALTERNATIVAS_PY,
         "        _sin_testigo(caso, mundo)\n",
         "        pass\n",
+        "a_witness_of_the_target",
+    ),
+    M(
+        "T21",
+        "una versión, desde la última vez que se recibe",
+        "R16",
+        MOTOR_PY,
+        "v.disponible_en < before.disponible_en",
+        "v.disponible_en > before.disponible_en",
         "a_witness_of_the_target",
     ),
     M(

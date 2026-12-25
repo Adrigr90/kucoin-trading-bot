@@ -4,6 +4,7 @@ with a bound, the position does the same in both. ``test_mundos.py`` has the fix
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
@@ -35,11 +36,17 @@ def _op(n: int, tau: float, price: str, late: float) -> Operacion:
     st.booleans(),
     st.none() | TIMES,
     st.lists(st.integers(0, 30), min_size=9, max_size=9),
+    st.none() | st.tuples(st.booleans(), st.integers(0, 60)),
 )
-@example([(20, "101"), (90, "111")], 0, (21, "94"), False, None, ON_TIME)
-@example([(50, "97"), (200, "97")], 0, (50, "99"), True, None, ON_TIME)
-@example([(40, "97"), (50, "99"), (200, "97")], 1, (30, "99"), True, None, ON_TIME)
-@example([(10, "111"), (15, "100"), (60, "100")], 1, (5, "100"), False, 20, [20, *ON_TIME[1:]])
+@example([(20, "101"), (90, "111")], 0, (21, "94"), False, None, ON_TIME, None)
+@example([(50, "97"), (200, "97")], 0, (50, "99"), True, None, ON_TIME, None)
+@example([(40, "97"), (50, "99"), (200, "97")], 1, (30, "99"), True, None, ON_TIME, None)
+@example(
+    [(10, "111"), (15, "100"), (60, "100")], 1, (5, "100"), False, 20, [20, *ON_TIME[1:]], None
+)
+@example(
+    [(10, "111"), (15, "100"), (60, "100")], 1, (12, "100"), False, 20, [20, *ON_TIME], (True, 5)
+)
 def test_with_a_bound_either_version_gives_the_same(
     seen: list[tuple[int, str]],
     which: int,
@@ -47,10 +54,13 @@ def test_with_a_bound_either_version_gives_the_same(
     look: bool,
     leaves: int | None,
     late: list[int],
+    copied: tuple[bool, int] | None,
 ) -> None:
     """The two realities, each with one of the versions as if it were the only one: with a bound,
     the position does the same in both, whichever is true, and its range is the same. With
-    ``leaves``, an exit is decided then; and each operation is received ``late``."""
+    ``leaves``, an exit is decided then; and each operation is received ``late``.
+    With ``copied``, one of the two versions, the second or the first, comes again so much later:
+    nothing changes (F5E5B-11)."""
     seen = sorted(seen)
     which %= len(seen)
     pl = LEVEL if look else plan()
@@ -68,7 +78,17 @@ def test_with_a_bound_either_version_gives_the_same(
         for x in (first, second)
     ]
     both = tuple(Variante(o.tau, o.precio, o.secuencia, o.disponible_en) for o in (first, second))
-    found = worlds(replace(market(ops, books), variantes=both), series(), pl=pl)
+    m = replace(market(ops, books), variantes=both)
+    found = worlds(m, series(), pl=pl)
+    if copied is not None:
+        again = both[copied[0]]
+        again = replace(again, disponible_en=again.disponible_en + timedelta(seconds=copied[1]))
+        more = worlds(replace(m, variantes=(*both, again)), series(), pl=pl)
+        assert (more.acotados, more.rango, more.falta) == (
+            found.acotados,
+            found.rango,
+            found.falta,
+        ), f"S44 | a copy: {seen}, {which}, {other}, {look}, {leaves}, {late}, {copied}"
     if found.acotados:
         res = [(x.posicion.res, rango(x)) for x in real]
         assert res[0] == res[1], (

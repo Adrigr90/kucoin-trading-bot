@@ -869,16 +869,17 @@ def test_another_version_of_an_operation_is_in_no_extreme(
 
 @pytest.mark.parametrize(
     ("direction", "other"),
-    [(1, False), (-1, False), (1, True)],
-    ids=["long", "short", "two-say-it"],
+    [(1, None), (-1, None), (1, "another"), (1, "copy")],
+    ids=["long", "short", "two-say-it", "a-copy"],
 )
 def test_a_witness_of_the_target_with_two_versions(
-    desk: Mesa, connect: Callable[..., psycopg.Connection], direction: int, other: bool
+    desk: Mesa, connect: Callable[..., psycopg.Connection], direction: int, other: str | None
 ) -> None:
     """F5E5B-10: the crossing of the target comes late, after a close is decided, and an operation
     received before says that it had been crossed by then. That one comes again when its minute
     has been checked, from before the crossing: the close may have sold first. Unless there is
-    another one that says it (``other``)."""
+    another one that says it, or that what comes again is a copy of a version that came before the
+    close and says it too (F5E5B-11)."""
     stop, target, books = (
         ("95.1", "111", ("90", "90.1")) if direction == 1 else ("104.9", "89", ("109.9", "110"))
     )
@@ -891,11 +892,7 @@ def test_a_witness_of_the_target_with_two_versions(
         "SELECT sequence FROM market.feed_trades WHERE symbol = %s AND recibido = %s",
         *(life.symbol, t),
     )
-    life.feed("100" if other else None, "100", books)
-    for _ in range(3):  # until it is released
-        life.feed(mark="100", book=books)
-    check("R16", life.step().grupos == 0, "nothing has happened yet")
-    desk.closing(life.position, "3")
+    life.feed("100" if other == "another" else None, "100", books)
 
     def said_late(before: int, sequence: object, price: str) -> None:
         b = batch_after(desk.conn, desk.now())
@@ -906,18 +903,29 @@ def test_a_witness_of_the_target_with_two_versions(
         write(desk.conn, b)
         after(b.hasta)
 
+    def checked() -> None:
+        life.minutes(checked=False)
+        found = life.checks()
+        check("R16", found[0] == ("compatible", ()), f"the check of its minute: {found}")
+
+    if other == "copy":  # both versions before the close, and the second one after the check
+        checked()
+        said_late(50, witness, "100")
+    for _ in range(3):  # until it is released
+        life.feed(mark="100", book=books)
+    check("R16", life.step().grupos == 0, "nothing has happened yet")
+    desk.closing(life.position, "3")
     said_late(100, crossing, target)
     end = life.step()
     if not end.grupos:
         end = life.until("the target", mark="100", book=books)
     check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
     check("R16", life.lots()[-1][:2] == ("objetivo", "op"), f"the target came first: {life.lots()}")
-    life.minutes(checked=False)
+    if other != "copy":
+        checked()
     life.slots()
-    found = life.checks()
-    check("R16", found[0] == ("compatible", ()), f"the check of its minute: {found}")
     booked = said(life)[0]
-    said_late(200, witness, "100")
+    said_late(50 if other == "copy" else 200, witness, "100")
     done = life.step()
     told, known = life.judged(), said(life)
     check("R16", known[0] == booked, f"what is booked does not change: {known[0]}, {booked}")
@@ -925,6 +933,10 @@ def test_a_witness_of_the_target_with_two_versions(
         check("R16", [j[2] for j in told] == ["cumple"] and done.liberada, f"{told}, {done}")
         kept = known[1][1]["retenido"], known[1][1]["final"]["rango"]
         check("R16", kept == ("29.622", None), f"the target, without a range: {known[1]}")
+        with connect("kbot_broker") as desk.broker:
+            life.feed(mark="100", book=books)
+            life.step()
+        check("R16", (life.judged(), said(life)) == (told, known), "written again")
         return
     check("R16", [j[2] for j in told] == ["falla"], f"{told}")
     check("R16", known[1][1]["bloqueada"] and not done.liberada, f"a bound: {known[1]}")

@@ -3267,15 +3267,6 @@ BROKER = (
         "as_they_were",
     ),
     M(
-        "T18",
-        "otra operación con la misma secuencia y otra hora",
-        "R16",
-        REPETICION_PY,
-        "        number = int(sequence)\n",
-        "        number = int(sequence) + int(time) * 10**12\n",
-        "two_versions",
-    ),
-    M(
         "T16",
         "un estado terminal, antes de tiempo",
         "R16",
@@ -3682,6 +3673,14 @@ LECTURA = (
         REPETICION_PY,
         "ORDER BY a.recibido, a.orden\n",
         "ORDER BY a.recibido, a.orden DESC\n",
+    ),
+    M(
+        "W24",
+        "la lectura entera, otra operación con la misma secuencia y otra hora",
+        "R17",
+        REPETICION_PY,
+        "        number = int(sequence)\n",
+        "        number = int(sequence) + int(time) * 10**12\n",
     ),
 )
 # The states of the minutes of a life (F5E5B-05 and F5E5B-06): T01 to T10, without a base.

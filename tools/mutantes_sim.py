@@ -2495,7 +2495,15 @@ MUTANTS = (
     Mutant(
         "F5E5B-m18 una copia de una operación, como otra versión",
         "S44",
-        (Edit(MOTOR, "if len({(v.tau, v.precio) for v in group}) > 1", "if len(group) > 1"),),
+        (
+            Edit(
+                MOTOR,
+                "            said[v.tau, v.precio] = v\n",
+                "            said[v.tau, v.precio] = v\n"
+                "        else:\n"
+                "            said[v.tau, v.precio + len(said)] = v\n",
+            ),
+        ),
     ),
     Mutant(
         "F5E5B-m19 la otra versión de una operación de un hueco, sin cota",

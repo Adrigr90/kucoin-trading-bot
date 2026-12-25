@@ -4794,9 +4794,18 @@ TAREAS_DEL_WATCHDOG = (
         "las alertas no se dan por entregadas",
         "PR5",
         TAREAS_WATCHDOG,
-        '            self.conn.execute(ENTREGAR, (event["event_id"], event["attempt"]))\n',
-        "",
+        '                self.conn.execute(ENTREGAR, (event["event_id"], event["attempt"]))\n',
+        "                pass\n",
         "from_a_breach",
+    ),
+    M(
+        "TW-08",
+        "una alerta que no se puede entregar corta las demás",
+        "PR5",
+        TAREAS_WATCHDOG,
+        "                if self.sesion.perdida():\n                    raise\n",
+        "                raise\n",
+        "leaves_the_others",
     ),
 )
 GROUPS = {

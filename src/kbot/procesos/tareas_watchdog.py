@@ -98,10 +98,19 @@ class TareasWatchdog:
         self.sesion.alertar(key, {"gravedad": "critica", "motivo": "servicio_parado", **said})
 
     def alertas(self) -> Sequence[str]:
+        """Each one by itself: one that cannot be delivered does not take with it the others of
+        the same claim, that would spend their attempts without being looked at. It is tried again
+        by the queue, that says when it gives it up."""
         taken = []
         row = self.conn.execute(RECLAMAR, (self.sesion.run_id, ALERTAS)).fetchone()
         for event in row[0] if row else ():
-            self.conn.execute(ENTREGAR, (event["event_id"], event["attempt"]))
+            try:
+                self.conn.execute(ENTREGAR, (event["event_id"], event["attempt"]))
+            except psycopg.Error as error:
+                if self.sesion.perdida():
+                    raise
+                log.warning("alerta_sin_entregar", clave=event["dedupe_key"], error=str(error))
+                continue
             log.warning("alerta", clave=event["dedupe_key"], dicho=event["payload"])
             taken.append(event["dedupe_key"])
         return taken

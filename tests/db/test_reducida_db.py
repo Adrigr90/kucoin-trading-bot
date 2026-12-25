@@ -33,6 +33,7 @@ from kbot.sim.resultado import Series
 from kbot.sim.tiempos import Tiempos
 from tests.db.conftest import create_partitions
 from tests.db.test_alimento import Batch, insert_rows, second
+from tests.unit.capa.test_reducida import apretado, completa
 from tests.unit.sim.azar import MIN, T0, TRABAJO, Q, S, casos, con_salida, con_todo, estados_de
 
 pytestmark = pytest.mark.db
@@ -74,7 +75,7 @@ class Escrito:
         self.conn, self.rng = conn, rng
         self.market = "SPOT" if spot else "FUTURES"
         self.symbol = "TEST-USDT" if spot else "TESTUSDTM"
-        self.desde = T0 - rng.choice((0, 3, 10)) * S
+        self.desde = T0 - rng.choice((0, 3, 10, 420)) * S
         row = conn.execute(
             "INSERT INTO market.feed_interest (market, symbol, reason, owner, kind)"
             " VALUES (%s, %s, 'reserva', 'r', 'alta') RETURNING interest_id",
@@ -109,7 +110,7 @@ class Escrito:
             found.append((tau, D(rng.choice((99, 100, 101))), tau + rng.choice((0.1, 0.2, 3)) * S))
         rows = []
         for number, (tau, price, came) in enumerate(sorted(found), 1):
-            if rng.random() < 0.02:  # a clock that runs far ahead: ``adelantada``
+            if rng.random() < 0.05:  # a clock that runs far ahead: ``adelantada``
                 came = tau - rng.choice((299, 300, 301, 400)) * S
             time = nanos(tau) + rng.choice((0, 0, 1, 999))
             rows.append((came, time, number, price, 0))
@@ -118,7 +119,7 @@ class Escrito:
                 other = price if rng.random() < 0.5 else price + rng.choice((-12, 12))
                 rows.append((again, time, number, other, int(again == came)))
         for came, time, number, price, place in rows:
-            batch = 2 if rng.random() < 0.02 else 1  # a later one does not exist at the cut
+            batch = 2 if rng.random() < 0.04 else 1  # a later one does not exist at the cut
             self.conn.execute(
                 "INSERT INTO market.feed_trades (recibido, batch_id, market, symbol, kucoin_time,"
                 " sequence, price, size, side, orden)"
@@ -146,6 +147,7 @@ class Escrito:
     def books(self, books: tuple[LibroRecibido, ...]) -> list[tuple[Any, ...]]:
         """As the recorder writes them: the last valid one of each second and all the others."""
         rows: dict[Any, tuple[Any, ...]] = {}
+        self.niveles = {str(n): (b.libro.bids, b.libro.asks) for n, b in enumerate(books, 1)}
         for n, b in enumerate(books, 1):
             t = b.disponible_en
             head = (second(t), t, self.market, self.symbol, 50)
@@ -204,7 +206,7 @@ World = tuple[Posicion, Plan, Mercado, Tiempos, bool, dict[datetime, Any]]
 
 def world(rng: random.Random, dudas: float) -> World:
     spot = rng.random() < 0.2
-    p, plan, m, tiempos = con_todo(rng, spot)
+    p, plan, m, tiempos = apretado(rng, con_todo(rng, spot))
     doubts = estados_de(rng, plan, m, p.direccion)[0] if rng.random() < dudas else {}
     return p, plan, m, tiempos, spot, doubts
 
@@ -212,6 +214,32 @@ def world(rng: random.Random, dudas: float) -> World:
 def same(a: Any, b: Any, what: str) -> None:
     if repr(a) != repr(b):
         raise AssertionError(f"R17 | {what}: the reduced reading gives something else")
+
+
+def test_a_look_near_a_gap_brings_all_that_the_table_asks(
+    connect: Callable[..., psycopg.Connection],
+) -> None:
+    """The stop looks at the last operation of the minutes that a gap does not leave to their
+    candle: without the engine, over the worlds that have a look there."""
+    left, seed = casos(40), 500_000
+    with connect("postgres") as conn, alone(conn):
+        while left:
+            seed += 1
+            rng = random.Random(seed)
+            p, plan, m, tiempos, spot, _ = world(rng, 0)
+            gaps = [h for c in m.canales for h in getattr(c, "huecos", ())]
+            if not any(h.a < n.desde < h.r + MIN for h in gaps for n in plan.stops):
+                continue
+            left -= 1
+            hasta = T0 + round(rng.uniform(150, 345), 2) * S
+            caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
+            with conn.transaction(force_rollback=True):
+                escrito = Escrito(conn, rng, m, spot)
+                whole, less = escrito.leer(caso, hasta), escrito.leer(caso, hasta, {})
+                try:
+                    completa(whole.mercado, less.mercado, p, plan, tiempos, hasta)
+                except AssertionError as error:
+                    raise AssertionError(f"R17 | {seed}: {error}") from error
 
 
 @pytest.mark.parametrize("parte", range(4))
@@ -247,7 +275,17 @@ def one(
         series = Series(known, {}) if known else None
         feeds = whole, less = escrito.leer(caso, at), escrito.leer(caso, at, known)
         seen["fuera"] += len(whole.mercado.operaciones) - len(less.mercado.operaciones)
-        same({t: whole.marks[t] for t in less.marks}, less.marks, f"{seed} at {at}, the marks")
+        same(whole.marks, less.marks, f"{seed} at {at}, when its marks came")
+        try:
+            completa(whole.mercado, less.mercado, p, plan, tiempos, at, known)
+        except AssertionError as error:
+            raise AssertionError(f"R17 | {seed} at {at}: {error}") from error
+        read = {b.libro.book_id: b.libro for b in less.mercado.libros if b.comprobado}
+        same(
+            {n: (b.bids, b.asks) for n, b in read.items()},
+            {n: escrito.niveles[n] for n in read},
+            f"{seed} at {at}, the levels of its books",
+        )
         args = tiempos, Q, at, 24
         lines = [simular(p, plan, x.mercado, *args) for x in feeds]
         same(*lines, f"{seed} at {at}, the replay")

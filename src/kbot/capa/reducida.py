@@ -223,7 +223,7 @@ def reducir(
         base,
         operaciones=ops,
         marks=_marks(marks, base, plan, entrada.posicion, t_x, hasta),
-        libros=tuple(fuente.libros(t_x, min(out, default=hasta))),
+        libros=tuple(fuente.libros(t_x, min([hasta, *out]))),
     )
 
 

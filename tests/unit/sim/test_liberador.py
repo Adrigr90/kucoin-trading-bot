@@ -1,10 +1,10 @@
-"""The releases of the feed of a life, all at once, against ``marca.t_lib`` one by one."""
+"""The releases of many observations, looked up (``marca.Liberador``), against ``marca.t_lib`` one
+by one: rule S18."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -13,7 +13,6 @@ from kbot.sim.marca import Canal, CanalPeriodico, CanalSucesos, Hueco, Liberador
 T0 = datetime(2026, 12, 25, 10, tzinfo=UTC)
 S = timedelta(seconds=1)
 L = 2 * S
-pytestmark = pytest.mark.regla("R16")
 
 instants = st.integers(0, 600).map(lambda n: T0 + n * S / 2)
 
@@ -66,4 +65,20 @@ def test_the_releases_are_those_of_the_mark(
     for tau, n in seen:
         came = tau + n * S / 2
         want = t_lib(tau, came, canales, L, V)
-        assert liberar(tau, came) == want, f"{tau} received at {came}: {want}"
+        got = liberar(tau, came)
+        assert got == want, f"S18 | {tau} received at {came}: {got}, not {want}"
+
+
+def test_the_candle_of_a_gap_releases_before_the_proofs_do() -> None:
+    """The last minute of the gap ends in its candle: what happened just before is known with it,
+    and not ``L`` after it happened."""
+    minutes = tuple((T0 + 60 * k * S, T0 + 60 * (k + 1) * S) for k in (-1, 0, 1))
+    gap = Hueco(T0, T0 + 3 * S, T0 + 63 * S, minutes)
+    proofs = (T0, *(T0 + n * S for n in range(63, 200)))
+    channel = CanalSucesos("last", proofs, (gap,))
+    liberar = Liberador((channel,), L, 20 * S)
+    for tau, want in ((119, 120), (120, 120), (121, 123)):
+        got = liberar(T0 + tau * S, T0 + tau * S)
+        assert got == T0 + want * S, f"S18 | of {tau} s: {got}, and not at {want} s"
+        one = t_lib(T0 + tau * S, T0 + tau * S, (channel,), L, 20 * S)
+        assert got == one, f"S18 | of {tau} s: {got}, and one by one {one}"

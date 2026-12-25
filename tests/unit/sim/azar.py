@@ -242,10 +242,10 @@ def con_todo(rng: random.Random, spot: bool) -> Mundo:
         desconexiones=tuple(cuts),
         pruebas_libro=tuple(sorted(proofs)),
     )
-    return p, plan, _con_hueco(rng, plan, m, d) if rng.random() < 0.35 else m, tiempos
+    return p, plan, con_hueco(rng, plan, m, d) if rng.random() < 0.35 else m, tiempos
 
 
-def _con_hueco(rng: random.Random, plan: Plan, m: Mercado, d: int) -> Mercado:
+def con_hueco(rng: random.Random, plan: Plan, m: Mercado, d: int) -> Mercado:
     """A gap of the last at any instant, with the candles of its minutes."""
     a = round(rng.uniform(10, 200), 1)
     known = a + rng.choice((5, 20))

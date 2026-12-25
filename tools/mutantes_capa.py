@@ -11,7 +11,9 @@ the ones that must catch it, and only those run.
 * ``capa``, ``foto``, ``mercado`` and ``ciclo``: the tests over PostgreSQL;
 * ``averias``: the fault model;
 * ``referencia``: the reference price of the bridge (§7.5.17);
-* ``puente``: the bridge over the base.
+* ``puente``: the bridge over the base;
+* ``broker`` and ``consumidor``: the steps of a life and what is consumed (§7.5.18);
+* ``reducida``, without a database, and ``lectura``: what a step reads (§7.5.19).
 
 It edits the files of the checkout and restores them: never while something else runs on it. The
 groups that need a database run only against one said to be the one of the tests:
@@ -50,6 +52,8 @@ TESTS = {
     "puente": "tests/db/test_puente_db.py",
     "broker": "tests/db/test_broker_db.py",
     "consumidor": "tests/db/test_eventos_db.py",
+    "reducida": "tests/unit/capa/test_reducida.py",
+    "lectura": "tests/db/test_reducida_db.py",
 }
 CUENTA = "capa/cuenta.py"
 LIBRO = "capa/libro.py"
@@ -72,6 +76,8 @@ CASO_PY = "capa/caso.py"
 CIERRE_PY = "capa/cierre.py"
 CONSUMO_PY = "capa/consumo.py"
 EVENTOS_PY = "capa/eventos.py"
+REDUCIDA_PY = "capa/reducida.py"
+REPETICION_PY = "capa/repeticion.py"
 
 
 @dataclass(frozen=True)
@@ -3252,6 +3258,244 @@ CONSUMIDOR = (
         "lease",
     ),
 )
+# R17: the reading of a step (§7.5.19), over a market in memory
+REDUCIDA = (
+    M(
+        "E01",
+        "sin las operaciones de los minutos dudosos",
+        "R17",
+        REDUCIDA_PY,
+        "    kept = list(fuente.importan(cruces(plan, direccion, hasta), dudas))\n",
+        "    kept = list(fuente.importan(cruces(plan, direccion, hasta), ()))\n",
+    ),
+    M(
+        "E02",
+        "sin el testigo de lo que cruza",
+        "R17",
+        REDUCIDA_PY,
+        "    spans = [(o.tau, o.disponible_en) for o in kept if o.t_lib == o.disponible_en]\n",
+        "    spans = []\n",
+    ),
+    M(
+        "E03",
+        "sin el testigo de un minuto dudoso",
+        "R17",
+        REDUCIDA_PY,
+        "    ends = [minute + MINUTO for minute in dudas]\n",
+        "    ends = []\n",
+    ),
+    M(
+        "E04",
+        "sin el testigo de la vela que cruza el objetivo",
+        "R17",
+        REDUCIDA_PY,
+        "    ends += [v.minuto + MINUTO for v in base.velas if _cruza(v, plan, direccion)]\n",
+        "",
+    ),
+    M(
+        "E05",
+        "sin la última operación de cada mirada",
+        "R17",
+        REDUCIDA_PY,
+        "        spans.append((last, at))\n",
+        "",
+    ),
+    M(
+        "E06",
+        "la última, sin apartar los minutos de vela",
+        "R17",
+        REDUCIDA_PY,
+        "        if de_vela:\n",
+        "        if False:\n",
+    ),
+    M(
+        "E07",
+        "los niveles movidos no cruzan",
+        "R17",
+        REDUCIDA_PY,
+        "    levels = [plan.stop, *(n.nivel for n in plan.stops if n.desde <= hasta)]\n",
+        "    levels = [plan.stop]\n",
+    ),
+    M(
+        "E08",
+        "solo se mira al entrar",
+        "R17",
+        REDUCIDA_PY,
+        "(t_con, *(at for at, _ in niveles))",
+        "(t_con,)",
+    ),
+    M(
+        "E09",
+        "sin los marks de los T_k",
+        "R17",
+        REDUCIDA_PY,
+        "        if taus[i] in due or top is None or",
+        "        if top is None or",
+    ),
+    M(
+        "E10",
+        "sin los marks que pueden liquidar",
+        "R17",
+        REDUCIDA_PY,
+        "top is None or (value <= top if long else value >= top):",
+        "top is None:",
+    ),
+    M(
+        "E11",
+        "sin el testigo de los marks",
+        "R17",
+        REDUCIDA_PY,
+        "            kept.add(first)\n",
+        "",
+    ),
+    M(
+        "E12",
+        "sin el testigo de cada T_k",
+        "R17",
+        REDUCIDA_PY,
+        "        if i in kept or i in asked:\n",
+        "        if i in kept:\n",
+    ),
+    M(
+        "E13",
+        "los libros, sin contar los minutos dudosos",
+        "R17",
+        REDUCIDA_PY,
+        "    out += [s.t_d for s in plan.salidas] + list(dudas)\n",
+        "    out += [s.t_d for s in plan.salidas]\n",
+    ),
+    M(
+        "E14",
+        "los libros, sin contar los cierres",
+        "R17",
+        REDUCIDA_PY,
+        "    out += [s.t_d for s in plan.salidas] + list(dudas)\n",
+        "    out += list(dudas)\n",
+    ),
+    M(
+        "E15",
+        "los libros, sin contar el stop por la vela",
+        "R17",
+        REDUCIDA_PY,
+        "        disparo_stop_velas(base.velas, *supervised),\n",
+        "",
+    ),
+    M(
+        "E16",
+        "los libros, sin contar la entrada más allá de su stop",
+        "R17",
+        REDUCIDA_PY,
+        "    out += [t_con] if entrada.disparo is not None else []\n",
+        "",
+    ),
+    M(
+        "E17",
+        "el alcance, sin los fundings de la vida",
+        "R17",
+        REDUCIDA_PY,
+        '[FundingTk("", t, rates.get(t), values.get(t)) for t in tks]',
+        "[]",
+    ),
+)
+# R17: and over the base
+LECTURA = (
+    M(
+        "L01",
+        "una operación adelantada que no se encuentra",
+        "R17",
+        REPETICION_PY,
+        "OR t.price::numeric <= 0 OR t.adelantada\n",
+        "OR t.price::numeric <= 0\n",
+    ),
+    M(
+        "L02",
+        "otra copia con otro precio",
+        "R17",
+        REPETICION_PY,
+        "        AND a.recibido >= %(desde)s AND (a.recibido, a.orden) < (t.recibido, t.orden)\n",
+        "        AND false\n",
+    ),
+    M(
+        "L03",
+        "la primera copia, de un lote que aún no existe",
+        "R17",
+        REPETICION_PY,
+        "        AND a.kucoin_time = t.kucoin_time AND a.batch_id <= %(lote)s\n",
+        "        AND a.kucoin_time = t.kucoin_time\n",
+    ),
+    M(
+        "L04",
+        "sin las operaciones de los minutos dudosos",
+        "R17",
+        REPETICION_PY,
+        "       OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[]))\n",
+        "       OR %(minutos)s::numeric[] IS NULL)\n",
+    ),
+    M(
+        "L05",
+        "el testigo, el primero que llegó de cualquier hora",
+        "R17",
+        REPETICION_PY,
+        "%(hasta)s AND t.kucoin_time::numeric >= %(suelo)s\n",
+        "%(hasta)s AND %(suelo)s > 0\n",
+    ),
+    M(
+        "L06",
+        "la última de una mirada, sin liberar",
+        "R17",
+        REPETICION_PY,
+        "  AND t.recibido BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric <= %(techo)s\n",
+        "  AND t.recibido BETWEEN %(desde)s AND %(fin)s AND %(techo)s::numeric IS NOT NULL\n",
+    ),
+    M(
+        "L07",
+        "la última de una mirada, de un minuto de vela",
+        "R17",
+        REPETICION_PY,
+        "  AND div(t.kucoin_time::numeric, 60000000000) <> ALL(%(fuera)s::numeric[])\n",
+        "  AND %(fuera)s::numeric[] IS NOT NULL\n",
+    ),
+    M(
+        "L08",
+        "el testigo, a la hora en que llegó y no en que se liberó",
+        "R17",
+        REPETICION_PY,
+        "        return self.hasta if when is None else min(when, self.hasta)\n",
+        "        return found[1]\n",
+    ),
+    M(
+        "L09",
+        "el último libro, solo si vale",
+        "R17",
+        REPETICION_PY,
+        "  AND b.segundo <= %(fin)s\n",
+        "  AND b.segundo <= %(fin)s AND b.valid\n",
+    ),
+    M(
+        "L10",
+        "sin el libro de la entrada",
+        "R17",
+        REPETICION_PY,
+        "        rows = last if first and last and first[0][1] == last[0][1] else first + last\n",
+        "        rows = last\n",
+    ),
+    M(
+        "L11",
+        "sin el libro de antes de la primera salida",
+        "R17",
+        REPETICION_PY,
+        "        rows = last if first and last and first[0][1] == last[0][1] else first + last\n",
+        "        rows = first\n",
+    ),
+    M(
+        "L12",
+        "los niveles de otro libro",
+        "R17",
+        REPETICION_PY,
+        "        return self.leidos[recibido]\n",
+        "        return next(iter(self.leidos.values()))\n",
+    ),
+)
 GROUPS = {
     "unidad": (*UNIDAD, *NECESITA),
     "capa": CAPA,
@@ -3263,6 +3507,8 @@ GROUPS = {
     "puente": PUENTE,
     "broker": BROKER,
     "consumidor": CONSUMIDOR,
+    "reducida": REDUCIDA,
+    "lectura": LECTURA,
 }
 
 
@@ -3320,7 +3566,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--only", nargs="*", default=[], help="the numbers of the mutants")
     args = parser.parse_args(argv)
-    host = None if args.grupo == "unidad" else args.destino.strip()
+    host = None if args.grupo in ("unidad", "reducida") else args.destino.strip()
     if host is not None and os.environ.get("KBOT_TEST_DB") != "1":
         print("NO SE MIDE  falta KBOT_TEST_DB=1: no es la base de las pruebas")
         return 2

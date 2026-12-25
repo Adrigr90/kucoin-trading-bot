@@ -8,7 +8,9 @@ from __future__ import annotations
 import random
 from collections import Counter
 from collections.abc import Collection, Iterable
+from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -22,7 +24,21 @@ from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import Series
 from kbot.sim.tiempos import Tiempos
-from tests.unit.sim.azar import MIN, T0, TRABAJO, Q, S, casos, con_salida, con_todo, estados_de
+from tests.unit.sim import lectura
+from tests.unit.sim.azar import (
+    MIN,
+    T0,
+    TRABAJO,
+    Mundo,
+    Q,
+    S,
+    casos,
+    con_hueco,
+    con_salida,
+    con_todo,
+    estados_de,
+    libro,
+)
 
 pytestmark = pytest.mark.regla("R17")
 
@@ -81,14 +97,64 @@ def leida(
     return reducir(Memoria(m), *given)
 
 
+def completa(
+    m: Mercado,
+    red: Mercado,
+    p: Posicion,
+    plan: Plan,
+    tiempos: Tiempos,
+    hasta: datetime,
+    dudas: Collection[datetime] = (),
+) -> None:
+    """It brings at least what the reading of reference does (``tests.unit.sim.lectura``, the table
+    of §7.2.12, point 13): that a result does not change without a piece says nothing of others."""
+    least = lectura.reducir(m, p, plan, tiempos, hasta, dudas)
+    for what in ("operaciones", "marks"):
+        lost = set(getattr(least, what)) - set(getattr(red, what))
+        assert not lost, f"{len(lost)} {what} of the table are missing: {next(iter(lost))}"
+    books, got = ({(b.disponible_en, b.libro.book_id) for b in x.libros} for x in (least, red))
+    assert not books - got, f"books of the table are missing: {sorted(books - got)}"
+
+
 def igual(a: Any, b: Any, what: str) -> None:
     assert repr(a) == repr(b), f"{what}: the reduced reading gives something else"
 
 
+def apretado(rng: random.Random, world: Mundo) -> Mundo:
+    """With more of what is rare in the worlds of the engine: operations that cross a moved level
+    and not the first one, a T_k without its mark, an entry beyond its stop, and a gap with its
+    candles."""
+    p, plan, m, tiempos = world
+    d = p.direccion
+    ops = [
+        replace(o, precio=plan.stop + d / Decimal(2))
+        if plan.stops and o.precio in (99, 101) and rng.random() < 0.5
+        else o
+        for o in m.operaciones
+    ]
+    marks = [x for x in m.marks if x.tau not in m.tks or rng.random() < 0.7]
+    books = list(m.libros)
+    if rng.random() < 0.1:
+        books[0] = libro("C0", plan.stop - 2 * d - (d == 1), Decimal(50), 0)
+    m = replace(m, operaciones=tuple(ops), marks=tuple(marks), libros=tuple(books))
+    if not m.velas and rng.random() < 0.2:
+        m = con_hueco(rng, plan, m, d)
+    return p, plan, m, tiempos
+
+
 def _mundo(rng: random.Random, dudas: float = 0.6) -> tuple[Any, ...]:
-    p, plan, m, tiempos = con_todo(rng, rng.random() < 0.2)
+    p, plan, m, tiempos = apretado(rng, con_todo(rng, rng.random() < 0.2))
     doubts = estados_de(rng, plan, m, p.direccion)[0] if rng.random() < dudas else {}
     return p, plan, m, tiempos, doubts
+
+
+def test_it_brings_all_that_the_table_asks() -> None:
+    for n in range(casos(300)):
+        rng = random.Random(60_000 + n)
+        p, plan, m, tiempos, doubts = _mundo(rng)
+        hasta = T0 + round(rng.uniform(3, 340), 2) * S
+        known = {t: s for t, s in doubts.items() if t + 2 * MIN <= hasta}
+        completa(m, leida(m, p, plan, tiempos, hasta, known), p, plan, tiempos, hasta, known)
 
 
 @pytest.mark.parametrize("parte", range(4))
@@ -104,6 +170,7 @@ def test_the_replay_and_its_worlds_are_the_same(parte: int) -> None:
         known = {t: s for t, s in doubts.items() if t + 2 * MIN <= hasta}
         red = leida(m, p, plan, tiempos, hasta, known)
         seen["fuera"] += len(m.conocido(hasta).operaciones) - len(red.operaciones)
+        completa(m, red, p, plan, tiempos, hasta, known)
         args = tiempos, Q, hasta, 24
         igual(simular(p, plan, m, *args), simular(p, plan, red, *args), f"{seed}, the replay")
         if known:

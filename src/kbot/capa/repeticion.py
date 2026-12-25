@@ -259,6 +259,8 @@ class Pagina:
                 bids, asks = (tuple(_nivel(level, what) for level in side) for side in sides)
                 found[at] = bids, asks
             self.leidos = found
+        if recibido not in self.leidos:
+            raise DatoInvalido(f"the book received at {recibido} is not there any more")
         return self.leidos[recibido]
 
 
@@ -316,7 +318,8 @@ def _minutos(minutes: Collection[datetime]) -> list[int]:
 
 
 class Base:
-    """The operations and the books of an instrument, as ``reducida.Fuente`` asks for them."""
+    """The operations and the books of an instrument, as ``reducida.Fuente`` asks for them, and
+    never what was received after the cut."""
 
     def __init__(self, lectura: Lectura, desde: datetime, nivel: int, liberar: Liberador) -> None:
         self.lectura, self.liberar = lectura, liberar
@@ -347,7 +350,9 @@ class Base:
         return self.operaciones(self.lectura.rows(IMPORTAN, desde=self.desde, **given))
 
     def tramo(self, tau: datetime, recibida: datetime) -> list[Operacion]:
-        return self.operaciones(self.lectura.rows(TRAMO, fin=recibida, **self._suelo(tau)))
+        return self.operaciones(
+            self.lectura.rows(TRAMO, fin=min(recibida, self.hasta), **self._suelo(tau))
+        )
 
     def primera(self, tau: datetime) -> datetime | None:
         found = self.lectura.row(PRIMERA, **self._suelo(tau))
@@ -360,13 +365,17 @@ class Base:
         reached = self.liberar.progreso(at)
         if reached is None:
             return None
-        given = {"fin": at, "techo": _nanosegundos(reached) + 999, "fuera": _minutos(fuera)}
+        given = {
+            "fin": min(at, self.hasta),
+            "techo": _nanosegundos(reached) + 999,
+            "fuera": _minutos(fuera),
+        }
         found = self.lectura.row(ULTIMA, desde=self.desde, **given)
         return None if found is None else _instante(found[0], True)
 
     def _ultimo(self, at: datetime) -> list[tuple[Any, ...]]:
         given = {"desde": self.desde, "nivel": self.nivel}
-        found = self.lectura.row(ULTIMO_LIBRO, fin=at, **given)
+        found = self.lectura.row(ULTIMO_LIBRO, fin=min(at, self.hasta), **given)
         if found is None:
             return []
         return self.lectura.rows(LIBRO, segundo=found[0], recibido=found[1], nivel=self.nivel)
@@ -461,7 +470,6 @@ def leer(
             *(base, mercado, marks, caso.posicion, caso.plan, caso.tiempos, caso.q),
             *(caso.b_ramas, hasta, pedido.dudas),
         )
-        received = {m.tau: received[m.tau] for m in mercado.marks}
     else:
         mercado = replace(
             mercado,

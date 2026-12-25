@@ -26,7 +26,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -181,8 +181,27 @@ def leer(carpeta: Path) -> tuple[list[Cadena], list[Rotura]]:
     return cadenas, roturas
 
 
+def falta(ronda: Ronda, cadenas: Sequence[Cadena]) -> list[Rotura]:
+    """A break, if the line that the round names is not in the chain."""
+    lineas = next((c.lineas for c in cadenas if c.archivo.name == ronda.archivo), [])
+    if ronda.linea == 0 or any(x.huella == ronda.huella for x in lineas):
+        return []
+    return [Rotura(ronda.archivo, ronda.linea, "falta la línea que nombra la última ronda")]
+
+
 def _dicha(rotura: Rotura) -> dict[str, Any]:
     return {"archivo": rotura.archivo, "linea": rotura.linea, "motivo": rotura.motivo}
+
+
+def foto(carpeta: Path, huella: str) -> bytes:
+    """The photo with that fingerprint, checked."""
+    try:
+        data = gzip.decompress((carpeta / "fotos" / f"{huella}.json.gz").read_bytes())
+    except (OSError, EOFError) as error:
+        raise RegistroError(f"{huella}: {error}") from error
+    if _sha(data) != huella:
+        raise RegistroError(f"{huella}: the photo is not the one of its name")
+    return data
 
 
 class Registro:
@@ -226,10 +245,7 @@ class Registro:
         if ronda is None:
             return []
         self.ronda = ronda
-        lineas = next((c.lineas for c in self.cadenas if c.archivo.name == ronda.archivo), [])
-        if ronda.linea == 0 or any(x.huella == ronda.huella for x in lineas):
-            return []
-        return [Rotura(ronda.archivo, ronda.linea, "falta la línea que nombra la última ronda")]
+        return falta(ronda, self.cadenas)
 
     def _crear_ronda(self, ronda: Ronda) -> None:
         temporary = self.carpeta / ".ronda.tmp"
@@ -386,14 +402,17 @@ class Registro:
         return huella
 
     def foto(self, huella: str) -> bytes:
-        """The photo with that fingerprint, checked."""
-        try:
-            data = gzip.decompress((self.carpeta / "fotos" / f"{huella}.json.gz").read_bytes())
-        except (OSError, EOFError) as error:
-            raise RegistroError(f"{huella}: {error}") from error
-        if _sha(data) != huella:
-            raise RegistroError(f"{huella}: the photo is not the one of its name")
-        return data
+        return foto(self.carpeta, huella)
 
 
-__all__ = ["Cadena", "Linea", "Registro", "RegistroError", "Ronda", "Rotura", "leer"]
+__all__ = [
+    "Cadena",
+    "Linea",
+    "Registro",
+    "RegistroError",
+    "Ronda",
+    "Rotura",
+    "falta",
+    "foto",
+    "leer",
+]

@@ -38,7 +38,7 @@ and a minute is decided with them only once they are kept (``late_kept``, sixth 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -95,6 +95,8 @@ RETRY_INTERVAL = timedelta(minutes=1)
 # with a growing pause, and the minute stays pending for this long after it.
 RECOVERY_HORIZON = timedelta(hours=48)
 MAX_FAILURE_PAUSE = timedelta(minutes=15)
+# The messages of an instrument that has just left are no anomaly for this long (02 §7.6.2).
+FAREWELL = timedelta(seconds=60)
 
 
 @dataclass(frozen=True)
@@ -196,6 +198,33 @@ class _Instrument:
             d.next_slot >= slot_start(at) for d in self.depth.values()
         )
 
+    def cursors(self) -> dict[str, datetime]:
+        """Where each channel has closed up to: its next slot or minute."""
+        cursors = {f"obu{level}": d.next_slot for level, d in self.depth.items()}
+        cursors["trade"] = self.trade.next_minute
+        cursors["kline"] = self.kline.next_minute
+        if self.mark is not None:
+            cursors["mark-price"] = self.mark.next_minute
+        return cursors
+
+
+@dataclass
+class _RetiredBook:
+    """The book of 50 levels of an instrument that goes on without it (02 §7.6.2): what is left
+    of it to close."""
+
+    spec: InstrumentSpec
+    depth: DepthChannel
+    retired_at: datetime
+
+    def finished(self) -> bool:
+        return self.depth.next_slot >= slot_start(self.retired_at)
+
+    def cursors(self) -> dict[str, datetime]:
+        return {"obu50": self.depth.next_slot}
+
+
+_Retired = _Instrument | _RetiredBook
 
 ResumePoints = Mapping[tuple[str, str, str], datetime | None]
 
@@ -292,6 +321,10 @@ class RecorderCore:
         self.anomalies = 0
         self._instruments: dict[tuple[str, str], _Instrument] = {}
         self._retired: list[_Instrument] = []
+        self._retired_books: list[_RetiredBook] = []
+        # What left while its connection was open, and when: its last messages, already on
+        # their way, are expected for ``FAREWELL``. The level is None for all its channels.
+        self._left: dict[tuple[str, str, int | None], datetime] = {}
         self._closed_gaps: list[DataGap] = []
         # Gaps handed out by a tick and not yet known to be in the database (``written``):
         # if that write fails, the stop writes them (review GR-01).
@@ -300,7 +333,7 @@ class RecorderCore:
         # with where each of their channels had closed before it: if that write fails, the
         # stop covers their time from there, since nobody records them again (residual of
         # GR-01). Kept even when that tick finished them.
-        self._retired_unwritten: dict[int, tuple[_Instrument, dict[str, datetime]]] = {}
+        self._retired_unwritten: dict[int, tuple[_Retired, dict[str, datetime]]] = {}
         # Minutes waiting for their REST candle, per (market, symbol): kept apart from the
         # instruments, so they are decided even after their instrument left the universe.
         self._awaiting: dict[tuple[str, str], dict[datetime, _Awaiting]] = {}
@@ -345,17 +378,27 @@ class RecorderCore:
 
     def apply_universe(self, specs: Iterable[InstrumentSpec], at: datetime) -> bool:
         """Record exactly ``specs`` from ``at`` on: a UTC midnight, or the moment of a late
-        evaluation after a stop across midnight. An instrument whose spec changes (for
-        example it becomes a depth-50 candidate) is retired and added again. Returns
-        whether anything changed, so the caller renews its subscriptions."""
+        evaluation after a stop across midnight. Returns whether anything changed, so the
+        caller changes its subscriptions.
+
+        The ones that stay go on as they are (02 §7.6.2). One that only gains or loses the
+        book of 50 levels gains or loses that channel; one whose spec changes in anything
+        else is retired and added again. What is added begins without connection,
+        with its gap open from ``at``, until its own says ``subscribed`` or ``connected``."""
         at = as_utc(at, "at")
         wanted = {(s.market, s.symbol): s for s in specs}
+        self._left = {k: left for k, left in self._left.items() if at - left < FAREWELL}
         changed = False
         for key, instrument in list(self._instruments.items()):
-            if wanted.get(key) == instrument.spec:
+            spec = wanted.get(key)
+            if spec == instrument.spec:
                 continue
             changed = True
+            if spec is not None and replace(instrument.spec, l50=spec.l50) == spec:
+                self._change_book(instrument, spec, at)
+                continue
             instrument.retired_at = at
+            self._left[(*key, None)] = at
             for tracker in instrument.gaps.values():
                 gap = tracker.up(at)  # an open gap ends where recording ends
                 if gap is not None:
@@ -372,7 +415,36 @@ class RecorderCore:
                     resume_cause=GapCause.DESCONEXION,
                     max_backfill=self.max_backfill,
                 )
+                self._left.pop((*key, None), None)
+                self._left.pop((*key, 50), None)
         return changed
+
+    def _change_book(self, instrument: _Instrument, spec: InstrumentSpec, at: datetime) -> None:
+        """Give the instrument its book of 50 levels, or take it away, and nothing else."""
+        key = (spec.market, spec.symbol, 50)
+        instrument.spec = spec
+        if spec.l50:
+            instrument.depth[50] = DepthChannel(
+                spec.market, spec.symbol, 50, multiplier=spec.multiplier, started_at=at
+            )
+            instrument.gaps["obu50"] = GapTracker(
+                spec.market, "obu50", spec.symbol, started_at=at, resumed_from=None
+            )
+            self._left.pop(key, None)
+            return
+        gap = instrument.gaps.pop("obu50").up(at)
+        if gap is not None:
+            self._closed_gaps.append(gap)
+        self._retired_books.append(_RetiredBook(spec, instrument.depth.pop(50), at))
+        self._left[key] = at
+
+    def _leaving(self, market: str, symbol: Any, level: int | None, at: datetime) -> bool:
+        """Whether a message is one of the last of what has just left."""
+        for key in ((market, symbol, None), (market, symbol, level)):
+            left = self._left.get(key)
+            if left is not None and at - left < FAREWELL:
+                return True
+        return False
 
     # --- events ----------------------------------------------------------------------------
 
@@ -384,13 +456,15 @@ class RecorderCore:
         symbol = data.get("s") if isinstance(data, dict) else None
         instrument = self._instruments.get((market, symbol)) if isinstance(symbol, str) else None
         if instrument is None or not isinstance(data, dict):
-            self.anomalies += 1
+            if not self._leaving(market, symbol, None, received_at):
+                self.anomalies += 1
             return
         if topic == f"obu.{market}":
             level = {"5": 5, "50": 50}.get(str(message.get("dp")))
             depth = instrument.depth.get(level) if level is not None else None
             if depth is None:
-                self.anomalies += 1
+                if level is None or not self._leaving(market, symbol, level, received_at):
+                    self.anomalies += 1
                 return
             depth.on_message(message, received_at)
         elif topic == f"trade.{market}":
@@ -487,17 +561,16 @@ class RecorderCore:
     def on_state(self, market: str, state: str, at: datetime, detail: str) -> None:
         at = as_utc(at, "at")
         instruments = [i for i in self._instruments.values() if i.spec.market == market]
-        if state == "connected":
-            self._up[market] = True
-            self._alive[market] = at
+        if state in ("connected", "subscribed"):
+            if state == "connected":
+                self._up[market] = True
+                self._alive[market] = at
             for instrument in instruments:
-                for depth in instrument.depth.values():
-                    depth.connection_up(at)
-                instrument.trade.connection_up(at)
-                instrument.kline.connection_up(at)
-                if instrument.mark is not None:
-                    instrument.mark.connection_up(at)
-                for tracker in instrument.gaps.values():
+                for channel, tracker in instrument.gaps.items():
+                    # A change of the subscriptions says nothing of what was there before it.
+                    if state == "subscribed" and not tracker.is_open:
+                        continue
+                    _channel(instrument, channel).connection_up(at)
                     gap = tracker.up(at)
                     if gap is not None:
                         self._closed_gaps.append(gap)
@@ -505,13 +578,8 @@ class RecorderCore:
             self._up[market] = False
             cause = cause_from_state_detail(detail)
             for instrument in instruments:
-                for depth in instrument.depth.values():
-                    depth.connection_down(at)
-                instrument.trade.connection_down(at)
-                instrument.kline.connection_down(at)
-                if instrument.mark is not None:
-                    instrument.mark.connection_down(at)
-                for tracker in instrument.gaps.values():
+                for channel, tracker in instrument.gaps.items():
+                    _channel(instrument, channel).connection_down(at)
                     tracker.down(at, cause, detail[:200])
         else:
             self.anomalies += 1
@@ -531,10 +599,16 @@ class RecorderCore:
             if instrument.retired_at is not None:
                 until = min(until, instrument.retired_at + self.lateness)
                 self._retired_unwritten.setdefault(
-                    id(instrument), (instrument, _cursors(instrument))
+                    id(instrument), (instrument, instrument.cursors())
                 )
             self._close(instrument, until, out)
+        for book in self._retired_books:
+            out.late_books += book.depth.take_late_books()
+            until = min(self._proven(book.spec.market, now), book.retired_at + self.lateness)
+            self._retired_unwritten.setdefault(id(book), (book, book.cursors()))
+            _close_book(book.depth, until, self.lateness, out)
         self._retired = [i for i in self._retired if not i.finished()]
+        self._retired_books = [b for b in self._retired_books if not b.finished()]
         return out
 
     def written(self) -> None:
@@ -572,7 +646,9 @@ class RecorderCore:
                 gap = tracker.up(now)  # closes the open gap, if any
                 if gap is not None:
                     gaps.append(gap)
-        retired = {id(i): (i, _cursors(i)) for i in self._retired}
+        retired: dict[int, tuple[_Retired, dict[str, datetime]]] = {
+            id(r): (r, r.cursors()) for r in (*self._retired, *self._retired_books)
+        }
         retired.update(self._retired_unwritten)
         self._retired_unwritten = {}
         for instrument, cursors in retired.values():
@@ -625,9 +701,7 @@ class RecorderCore:
     def _close(self, instrument: _Instrument, now: datetime, out: TickOutput) -> None:
         spec = instrument.spec
         for depth in instrument.depth.values():
-            slots, minutes = depth.close_until(now, self.lateness)
-            out.slots += slots
-            out.minute_snapshots += minutes
+            _close_book(depth, now, self.lateness, out)
         out.flows += instrument.kline.close_until(now, self.lateness)
         for flow in instrument.trade.close_until(now, self.lateness):
             out.flows.append(flow)
@@ -780,17 +854,21 @@ def _valid_trade(data: dict[str, Any]) -> bool:
     )
 
 
-def _cursors(instrument: _Instrument) -> dict[str, datetime]:
-    """Where each channel of the instrument has closed up to: its next slot or minute."""
-    cursors = {f"obu{level}": d.next_slot for level, d in instrument.depth.items()}
-    cursors["trade"] = instrument.trade.next_minute
-    cursors["kline"] = instrument.kline.next_minute
-    if instrument.mark is not None:
-        cursors["mark-price"] = instrument.mark.next_minute
-    return cursors
+def _channel(instrument: _Instrument, channel: str) -> DepthChannel | EventFlow | MarkCandleBuilder:
+    if channel.startswith("obu"):
+        return instrument.depth[int(channel.removeprefix("obu"))]
+    if channel == "mark-price" and instrument.mark is not None:
+        return instrument.mark
+    return {"trade": instrument.trade, "kline": instrument.kline}[channel]
 
 
-def _never_closed(instrument: _Instrument, cursors: Mapping[str, datetime]) -> list[DataGap]:
+def _close_book(depth: DepthChannel, now: datetime, lateness: timedelta, out: TickOutput) -> None:
+    slots, minutes = depth.close_until(now, lateness)
+    out.slots += slots
+    out.minute_snapshots += minutes
+
+
+def _never_closed(instrument: _Retired, cursors: Mapping[str, datetime]) -> list[DataGap]:
     """The time a retired instrument will never have in the database, per channel, from
     ``cursors`` up to the slot or minute that holds the moment it left
     (``RecorderCore.stop``)."""

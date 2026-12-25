@@ -17,9 +17,10 @@ import asyncio
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import ANY
 
 import httpx
 import pytest
@@ -59,11 +60,16 @@ class FakeStream:
         self.on_state = on_state
         self.script = script
         self.stopped = False
+        self.changes: list[list[Any]] = []  # each list of subscriptions it was taken to
 
     def report(self, state: str, detail: str = "wss://...") -> datetime:
         moment = datetime.now(UTC)
         self.on_state(state, moment, detail)
         return moment
+
+    def change(self, subscriptions: Any) -> None:
+        self.changes.append(list(subscriptions))
+        self.report("subscribed", "")
 
     async def run(self, stop: asyncio.Event) -> None:
         try:
@@ -419,9 +425,9 @@ def test_closing_the_streams_never_fails_because_of_one_that_failed() -> None:
         stop = asyncio.Event()
         good = asyncio.create_task(stop.wait())
         streams = [
-            _Stream("SPOT", asyncio.Event(), bad),
-            _Stream("FUTURES", stop, good),
-            _Stream("OTHER", asyncio.Event(), cancelled),
+            _Stream("SPOT", asyncio.Event(), bad, ANY),
+            _Stream("FUTURES", stop, good, ANY),
+            _Stream("OTHER", asyncio.Event(), cancelled, ANY),
         ]
         with capture_logs() as logs:
             await _close_streams(streams)
@@ -439,7 +445,7 @@ def test_a_watchdog_that_ended_stops_the_recorder_too() -> None:
         watchdog = asyncio.create_task(returns())
         alive = asyncio.create_task(asyncio.sleep(10))
         await asyncio.sleep(0)
-        streams = [_Stream("SPOT", asyncio.Event(), alive)]
+        streams = [_Stream("SPOT", asyncio.Event(), alive, ANY)]
         with pytest.raises(TaskEnded, match="watchdog ended by itself: returned"):
             _supervise(streams, watchdog)
         alive.cancel()
@@ -570,3 +576,89 @@ def test_a_stop_asked_for_during_a_step_ends_normally(
     assert len(cancelled) == 1
     assert not [e for e in logs if e["event"] == "task_ended"]
     assert [e["event"] for e in logs if e["event"] == "recorder_stopped"] == ["recorder_stopped"]
+
+
+# -- the change of the universe in the connections already open (02 §7.6.2) --------------------
+
+
+async def _until(condition: Callable[[], bool], said: str) -> None:
+    """Wait for it. ``said`` is the rule that is broken if it does not come."""
+    try:
+        async with asyncio.timeout(10):
+            while not condition():
+                await asyncio.sleep(0.02)
+    except TimeoutError:
+        raise AssertionError(said) from None
+
+
+def _symbols(subscriptions: list[Any]) -> set[str]:
+    return {s.symbol for s in subscriptions}
+
+
+def test_a_change_of_universe_keeps_the_connections_open(
+    recorder: tuple[Recorder, TestSink], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subject, _sink = recorder
+    states: list[tuple[str, str]] = []
+    opened = scripted(monkeypatch, {"SPOT": stays_up, "FUTURES": stays_up})
+    told = subject._on_state
+
+    def on_state(market: str, state: str, at: datetime, detail: str) -> None:
+        states.append((market, state))
+        told(market, state, at, detail)
+
+    monkeypatch.setattr(subject, "_on_state", on_state)
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        running = asyncio.create_task(subject.run(stop))
+        await _until(lambda: len(states) == 2, "G1 | never connected")
+        first = dict(opened)
+        core = subject.core
+        assert core is not None
+        (btc,) = [s for s in core.specs if s.market == "SPOT"]
+        others = [s for s in core.specs if s.market != "SPOT"]
+        now = datetime.now(UTC)
+        assert core.apply_universe([replace(btc, symbol="ETH-USDT"), btc, *others], now)
+        subject.change_streams = True
+        await _until(lambda: not subject.change_streams, "G1 | the change is not made")
+        assert opened == first, "G1 | a connection was opened again"
+        assert not any(s.stopped for s in first.values()), "G1 | a connection was closed"
+        assert [_symbols(c) for c in opened["SPOT"].changes] == [{"BTC-USDT", "ETH-USDT"}], (
+            "G1 | the connection was not told of the change"
+        )
+        assert ("SPOT", "disconnected") not in states, "G1 | a gap for those that stay"
+
+        # Without contracts, its connection is closed, and that is no failure of the stream.
+        assert core.apply_universe([btc], datetime.now(UTC))
+        subject.change_streams = True
+        await _until(
+            lambda: ("FUTURES", "disconnected") in states,
+            "G1 | a market without instruments goes on",
+        )
+        await _until(lambda: not subject.change_streams, "G1 | the change is not made")
+        assert opened["FUTURES"].stopped, "G1 | a market without instruments goes on"
+        assert not opened["SPOT"].stopped, "G1 | the other one was closed"
+        await asyncio.sleep(1.2)  # another step, with its supervision
+        assert not running.done(), "G1 | the closed connection was taken for a failure"
+
+        # And with contracts again, another one is opened.
+        assert core.apply_universe([btc, *others], datetime.now(UTC))
+        subject.change_streams = True
+        await _until(
+            lambda: opened["FUTURES"] is not first["FUTURES"], "G1 | the market does not come back"
+        )
+        assert opened["SPOT"] is first["SPOT"], "G1 | the other one was opened again"
+        stop.set()
+        await running
+
+    asyncio.run(go())
+
+
+def test_each_connection_is_renewed_far_from_what_happens_on_the_hour() -> None:
+    assert set(service_module.RENEWALS) == {"SPOT", "FUTURES"}
+    minutes = [t.hour * 60 + t.minute for t in service_module.RENEWALS.values()]
+    assert abs(minutes[0] - minutes[1]) >= 10, "G3 | the two at the same time"
+    for minute in minutes:
+        # at least 5 minutes before the next candle of 15, and 5 after the last
+        assert 5 <= minute % 15 <= 10, "G3 | next to the close of a candle or a funding"

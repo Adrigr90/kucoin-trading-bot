@@ -39,6 +39,7 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from datetime import time as time_of_day
 from typing import Any
 
 import httpx
@@ -60,6 +61,7 @@ from kbot.ingest.core import (
     candles_by_minute,
 )
 from kbot.ingest.sinks import Sink
+from kbot.ingest.tasas import TasasEsperadas
 from kbot.kucoin.rest import KucoinApiError, KucoinRestClient
 from kbot.kucoin.ws import ConnectionPacer, PublicStream
 from kbot.market.last_candles import STABILIZATION, Ohlcv, rest_kline
@@ -78,11 +80,15 @@ from kbot.market.universe import UniverseEntry, evaluate
 log = structlog.get_logger("kbot.ingest")
 
 DAY = timedelta(days=1)
+# When each connection is renewed, every day (02 §7.6.2): KuCoin closes them after 24 h. Far
+# from every funding, always on the hour, and from the close of any candle of 15 minutes or more.
+RENEWALS = {"SPOT": time_of_day(2, 37), "FUTURES": time_of_day(2, 52)}
 EVALUATION_TIME = timedelta(hours=23, minutes=59)  # tomorrow's universe, from today's data
 EVALUATION_RETRY = timedelta(seconds=30)  # after incomplete listings
 CLOSE_LOOKBACK = timedelta(days=30)  # how far back start-up looks for days left unclosed
 FUNDING_EVERY = timedelta(minutes=10)
 SETTLED_EVERY = timedelta(hours=1)
+SETTLED_PER_STEP = 5  # rates asked for in one step, out of the sweep
 INDEX_DELAY = timedelta(minutes=2)  # Classic history of a minute, asked this long after it
 INDEX_MAX_MINUTES = 6  # one Classic page holds 400 values: six whole minutes
 INDEX_REQUESTS_PER_MINUTE = 30
@@ -125,12 +131,13 @@ class Recorder:
         self.sink = sink
         self._rest = rest
         self.core: RecorderCore | None = None
-        self.restart_streams = False
+        self.change_streams = False
         self._index: dict[tuple[str, datetime], _IndexTask] = {}
         self._index_symbols: dict[str, str] = {}  # contract -> its Classic index
         self._index_budget: tuple[datetime, int] | None = None
         self._next_funding: datetime | None = None
         self._next_settled: datetime | None = None
+        self._tasas = TasasEsperadas()  # the settled rates still to come
         self._next_evaluation: datetime | None = None
         self._evaluation_for: datetime | None = None  # the midnight it is for
         self._next_midnight: datetime | None = None
@@ -279,7 +286,7 @@ class Recorder:
                 self._universe_keys = {(s.market, s.symbol) for s in tomorrow[1]}
                 changed = core.apply_universe(self._with_needed(tomorrow[1]), midnight)
                 self._feed_universe()
-                self.restart_streams = self.restart_streams or changed
+                self.change_streams = self.change_streams or changed
                 log.info("universe_switched", at=midnight.isoformat(), changed=changed)
             self._tomorrow = None
         self._days_to_close.add(midnight - DAY)
@@ -459,6 +466,11 @@ class Recorder:
                 rows += predicted_funding(data, now) or []
             if rows:
                 await self._db(self.sink.write_funding, rows)
+            for row in rows:
+                self._tasas.anunciada(row.symbol, row.funding_time)
+                if row.granularity_ms is not None:  # the one before, if this run began after it
+                    before = row.funding_time - timedelta(milliseconds=row.granularity_ms)
+                    self._tasas.anunciada(row.symbol, before)
         if self._next_settled is not None and now >= self._next_settled:
             self._next_settled = now + SETTLED_EVERY
             rows = []
@@ -475,6 +487,21 @@ class Recorder:
                 rows += settled_funding(data) or []
             if rows:
                 await self._db(self.sink.write_funding, rows)
+            for row in rows:
+                self._tasas.llegada(row.symbol, row.funding_time)
+        # The rate of a T_k, as soon as KuCoin gives it (02 §7.6.3). A few at a time: a step
+        # does not wait for all of them.
+        known = {s.symbol for s in futures}
+        for symbol, moment in self._tasas.pedir(now, known, SETTLED_PER_STEP):
+            stamp = str(to_milliseconds(moment))
+            data = await self._get(
+                "uta.v2.funding_history",
+                params={"symbol": symbol, "startAt": stamp, "endAt": stamp},
+            )
+            rows = [r for r in settled_funding(data) or [] if r.funding_time == moment]
+            if rows:
+                await self._db(self.sink.write_funding, rows)
+                self._tasas.llegada(symbol, moment)
 
     # --- universe and reference data -------------------------------------------------------
 
@@ -618,7 +645,7 @@ class Recorder:
         # members that leave (F2): the day closes all the same, the rest of it in S3.
         changed = self._require_core().apply_universe(self._with_needed(specs), now)
         self._feed_universe()
-        self.restart_streams = self.restart_streams or changed
+        self.change_streams = self.change_streams or changed
         log.info("universe_switched", at=now.isoformat(), changed=changed)
 
     # --- helpers ---------------------------------------------------------------------------
@@ -752,7 +779,7 @@ class Recorder:
     def _feed_universe(self) -> None:
         if self.alimentador is not None:
             specs = self._require_core().specs
-            self.alimentador.feed.universo(
+            self.alimentador.universo(
                 ((s.market, s.symbol) for s in specs),
                 l50=((s.market, s.symbol) for s in specs if s.l50),
             )
@@ -868,15 +895,9 @@ class Recorder:
                 await self._supervised_step(clock, stop, streams, watchdog)
                 if stop.is_set():
                     break
-                if self.restart_streams:
-                    await _close_streams(streams)
-                    moment = clock.now()
-                    for market in MARKETS:
-                        self._on_state(
-                            market, "disconnected", moment, "SessionRotation: universe change"
-                        )
-                    streams = self._open_streams(pacer)
-                    self.restart_streams = False
+                if self.change_streams:
+                    streams = await self._change_streams(streams, pacer, clock)
+                    self.change_streams = False
                 pause = 1 - clock.now().microsecond / 1_000_000
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=pause)
@@ -968,24 +989,50 @@ class Recorder:
         log.info("stop_recorded", gaps=len(gaps))
 
     def _open_streams(self, pacer: ConnectionPacer) -> list[_Stream]:
+        opened = (self._open_market(market, pacer) for market in MARKETS)
+        return [stream for stream in opened if stream is not None]
+
+    def _open_market(self, market: str, pacer: ConnectionPacer) -> _Stream | None:
+        subscriptions = self._require_core().subscriptions(market)
+        if not subscriptions:
+            return None
+        stop = asyncio.Event()
+        stream = _open_stream(
+            market,
+            subscriptions,
+            on_message=lambda message, at: self._on_message(market, message, at),
+            on_state=lambda state, at, detail: self._on_state(market, state, at, detail),
+            # Pongs and acknowledgements are proofs of life too (RecorderCore._proven).
+            on_control=lambda _message, at: self._on_control(market, at),
+            pacer=pacer,
+            renewal=RENEWALS[market],
+        )
+        return _Stream(market, stop, asyncio.create_task(stream.run(stop)), stream)
+
+    async def _change_streams(
+        self, streams: list[_Stream], pacer: ConnectionPacer, clock: Clock
+    ) -> list[_Stream]:
+        """Take each connection to the subscriptions of now, without closing it (02 §7.6.2):
+        the instruments that stay lose nothing. Only a market left with none closes its
+        connection, and only one that had none opens it."""
         core = self._require_core()
-        streams = []
+        result = []
         for market in MARKETS:
+            stream = next((s for s in streams if s.market == market), None)
             subscriptions = core.subscriptions(market)
-            if not subscriptions:
+            if stream is not None and not subscriptions:
+                await _close_streams([stream])
+                self._on_state(
+                    market, "disconnected", clock.now(), "SessionRotation: universe change"
+                )
                 continue
-            stop = asyncio.Event()
-            stream = _open_stream(
-                market,
-                subscriptions,
-                on_message=lambda message, at, m=market: self._on_message(m, message, at),
-                on_state=lambda state, at, detail, m=market: self._on_state(m, state, at, detail),
-                # Pongs and acknowledgements are proofs of life too (RecorderCore._proven).
-                on_control=lambda _message, at, m=market: self._on_control(m, at),
-                pacer=pacer,
-            )
-            streams.append(_Stream(market, stop, asyncio.create_task(stream.run(stop))))
-        return streams
+            if stream is not None:
+                stream.stream.change(subscriptions)
+            else:
+                stream = self._open_market(market, pacer)
+            if stream is not None:
+                result.append(stream)
+        return result
 
 
 @dataclass(frozen=True)
@@ -993,6 +1040,7 @@ class _Stream:
     market: str
     stop: asyncio.Event
     task: asyncio.Task[None]
+    stream: PublicStream
 
 
 class TaskEnded(RuntimeError):

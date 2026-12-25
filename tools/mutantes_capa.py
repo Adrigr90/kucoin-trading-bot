@@ -3267,6 +3267,15 @@ BROKER = (
         "as_they_were",
     ),
     M(
+        "T19",
+        "las otras versiones de una operación, fuera también de la cota",
+        "R16",
+        REDUCIDA_PY,
+        "        variantes=tuple(fuente.variantes()),\n",
+        "",
+        "in_no_extreme",
+    ),
+    M(
         "T16",
         "un estado terminal, antes de tiempo",
         "R16",
@@ -3348,8 +3357,8 @@ REDUCIDA = (
         "sin las operaciones de los minutos dudosos",
         "R17",
         REDUCIDA_PY,
-        "    kept = list(fuente.importan(cruces(plan, direccion, hasta), dudas))\n",
-        "    kept = list(fuente.importan(cruces(plan, direccion, hasta), ()))\n",
+        "importan(cruces(plan, direccion, hasta), dudas, ",
+        "importan(cruces(plan, direccion, hasta), (), ",
     ),
     M(
         "U02",
@@ -3380,8 +3389,8 @@ REDUCIDA = (
         "sin la última operación de cada mirada",
         "R17",
         REDUCIDA_PY,
-        "        spans.append((last, at))\n",
-        "",
+        "dudas, _juntos(looks)))\n",
+        "dudas, ()))\n",
     ),
     M(
         "U06",
@@ -3511,8 +3520,8 @@ LECTURA = (
         "sin las operaciones de los minutos dudosos",
         "R17",
         REPETICION_PY,
-        "       OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[]))\n",
-        "       OR %(minutos)s::numeric[] IS NULL)\n",
+        "       OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[])\n",
+        "       OR %(minutos)s::numeric[] IS NULL\n",
     ),
     M(
         "W05",
@@ -3633,11 +3642,11 @@ LECTURA = (
         "una versión posterior, liberada antes que la primera",
         "R17",
         REPETICION_PY,
-        "            seen.add(number)\n            tau = _instante(time, True)\n"
+        "            seen[number] = row\n            tau = _instante(time, True)\n"
         "            when = self.liberar(tau, recibido)\n",
         "            tau = _instante(time, True)\n"
         "            when = self.liberar(tau, recibido)\n"
-        "            seen |= {number} if when is not None and when <= self.hasta else set()\n",
+        "            seen |= {number: row} if when is not None and when <= self.hasta else {}\n",
     ),
     M(
         "W20",
@@ -3653,8 +3662,8 @@ LECTURA = (
         "la primera versión, solo entre las halladas",
         "R17",
         REPETICION_PY,
-        "rows(VERSIONES, cobertura=self.desde, **given)",
-        "rows(VERSIONES, cobertura=rows[0][3], **given)",
+        '        asked = {"cobertura": self.desde, ',
+        '        asked = {"cobertura": rows[0][3], ',
     ),
     M(
         "W22",
@@ -3679,8 +3688,48 @@ LECTURA = (
         "la lectura entera, otra operación con la misma secuencia y otra hora",
         "R17",
         REPETICION_PY,
-        "        number = int(sequence)\n",
-        "        number = int(sequence) + int(time) * 10**12\n",
+        "            number, row = int(sequence), (time, price, recibido)\n",
+        "            number, row = int(sequence) + int(time) * 10**12, (time, price, recibido)\n",
+    ),
+    M(
+        "W25",
+        "las otras versiones, solo hasta que llegó la última hallada",
+        "R17",
+        REPETICION_PY,
+        "            if kept[2:] != tuple(said):\n",
+        "            if kept[2:] != tuple(said) and recibido <= rows[-1][3]:\n",
+    ),
+    M(
+        "W26",
+        "sin las otras versiones de una operación",
+        "R17",
+        REPETICION_PY,
+        "                self._otra(int(sequence), (*kept[2:], kept[0]), (*said, recibido))\n",
+        "                pass\n",
+    ),
+    M(
+        "W27",
+        "otra versión, solo si cambia el precio",
+        "R17",
+        REPETICION_PY,
+        "            if kept[2:] != tuple(said):\n",
+        "            if kept[3] != said[1]:\n",
+    ),
+    M(
+        "W28",
+        "la lectura entera, sin las otras versiones de una operación",
+        "R17",
+        REPETICION_PY,
+        "                    self._otra(number, seen[number], row)\n",
+        "                    pass\n",
+    ),
+    M(
+        "W29",
+        "lo que dice ser de una mirada, solo si llegó antes de ella",
+        "R17",
+        REPETICION_PY,
+        "       OR t.kucoin_time::numeric <@ %(tramos)s::nummultirange)\n",
+        "       OR %(tramos)s::nummultirange IS NULL)\n",
     ),
 )
 # The states of the minutes of a life (F5E5B-05 and F5E5B-06): T01 to T10, without a base.

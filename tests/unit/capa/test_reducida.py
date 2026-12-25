@@ -15,11 +15,11 @@ from typing import Any
 
 import pytest
 
-from kbot.capa.reducida import Cruces, reducir
+from kbot.capa.reducida import Cruces, Tramos, reducir
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
 from kbot.sim.libros import LibroRecibido, ultimo_libro
-from kbot.sim.motor import Mercado, Plan, simular
+from kbot.sim.motor import Mercado, Plan, Variante, contradichas, simular
 from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import Series
@@ -48,16 +48,24 @@ class Memoria:
 
     def __init__(self, m: Mercado) -> None:
         self.m = m
+        self.halladas: set[int] = set()
 
-    def importan(self, cruces: Cruces, minutos: Collection[datetime]) -> Iterable[Operacion]:
-        def crosses(o: Operacion) -> bool:
+    def importan(
+        self, cruces: Cruces, minutos: Collection[datetime], tramos: Tramos
+    ) -> Iterable[Operacion]:
+        def crosses(o: Operacion | Variante) -> bool:
             up = cruces.arriba is not None and o.precio >= cruces.arriba
             return up or (cruces.abajo is not None and o.precio <= cruces.abajo)
 
-        def asked(o: Operacion) -> bool:
-            return any(t <= o.tau < t + MIN for t in minutos)
+        def asked(o: Operacion | Variante) -> bool:
+            spans = any(a <= o.tau <= b for a, b in tramos)
+            return spans or any(t <= o.tau < t + MIN for t in minutos)
 
+        self.halladas |= {v.secuencia for v in self.m.variantes if crosses(v) or asked(v)}
         return [o for o in self.m.operaciones if crosses(o) or asked(o)]
+
+    def variantes(self) -> Iterable[Variante]:
+        return [v for v in self.m.variantes if v.secuencia in self.halladas]
 
     def tramo(self, tau: datetime, recibida: datetime) -> Iterable[Operacion]:
         return [o for o in self.m.operaciones if o.tau >= tau and o.disponible_en <= recibida]
@@ -115,7 +123,7 @@ def completa(
         assert not lost, f"{len(lost)} {what} of the table are missing: {next(iter(lost))}"
     books, got = ({(b.disponible_en, b.libro.book_id) for b in x.libros} for x in (least, red))
     assert not books - got, f"books of the table are missing: {sorted(books - got)}"
-    for what in ("operaciones", "marks", "libros"):
+    for what in ("operaciones", "marks", "libros", "variantes"):
         all_, read = ([_clave(x) for x in getattr(y, what)] for y in (m, red))
         chosen = set(read)
         assert read == [x for x in all_ if x in chosen], f"{what} that the whole market has not"
@@ -151,8 +159,28 @@ def apretado(rng: random.Random, world: Mundo) -> Mundo:
     return p, plan, m, tiempos
 
 
+def con_variantes(rng: random.Random, plan: Plan, m: Mercado, d: int) -> Mercado:
+    """With other versions of some operations: of another time, perhaps that of a look, or of
+    another price, received then or much later (F5E5B-09)."""
+    levels = [plan.stop, *(n.nivel for n in plan.stops)] + [plan.objetivo] * (
+        plan.objetivo is not None
+    )
+    looks = [n.desde for n in plan.stops] + [plan.t_d + 2 * S]
+    out: list[Variante] = []
+    for o in rng.sample(m.operaciones, min(len(m.operaciones), rng.choice((1, 1, 2)))):
+        near = rng.choice((o.tau, rng.choice(looks), T0 + rng.uniform(0, 300) * S))
+        tau = near + rng.choice((0, 0.000001, -0.000001, 1, -1, -5)) * S
+        price = rng.choice((o.precio, *levels)) + rng.choice((0, 0, d, -d))
+        known = o.disponible_en + rng.choice((0, 0.001, 3, 100)) * S
+        out += [Variante(o.tau, o.precio, o.secuencia, o.disponible_en)]
+        out += [Variante(tau, price, o.secuencia, known)]
+    return replace(m, variantes=contradichas(out))
+
+
 def _mundo(rng: random.Random, dudas: float = 0.6) -> tuple[Any, ...]:
     p, plan, m, tiempos = apretado(rng, con_todo(rng, rng.random() < 0.2))
+    if m.operaciones and rng.random() < 0.3:
+        m = con_variantes(rng, plan, m, p.direccion)
     doubts = estados_de(rng, plan, m, p.direccion)[0] if rng.random() < dudas else {}
     return p, plan, m, tiempos, doubts
 
@@ -189,6 +217,31 @@ def test_the_replay_and_its_worlds_are_the_same(parte: int) -> None:
             igual(whole, less, f"{seed}, the worlds")
             seen["mundos"] += len(whole.mundos) > 1
     assert seen["fuera"] > 20 and (seen["mundos"] or not parte), f"{seen}"
+
+
+def test_the_other_versions_take_the_same_bounds_away() -> None:
+    """F5E5B-09: those that cross an order, or that a look of the stop may have had for its last
+    one, whenever they came; without any doubtful minute to bring them."""
+    seen: Counter[str] = Counter()
+    for n in range(casos(150)):
+        rng = random.Random(75_000 + n)
+        p, plan, m, tiempos = apretado(rng, con_todo(rng, rng.random() < 0.5))
+        if not m.operaciones:
+            continue
+        m = con_variantes(rng, plan, m, p.direccion)
+        hasta = T0 + round(rng.uniform(30, 340), 2) * S
+        red = leida(m, p, plan, tiempos, hasta)
+        completa(m, red, p, plan, tiempos, hasta)
+        whole, less = (
+            mundos(p, plan, x, tiempos, Q, hasta, 24, b_trabajo=TRABAJO) for x in (m, red)
+        )
+        igual(whole, less, f"{75_000 + n}, the worlds")
+        why = whole.falta or ""
+        seen[
+            "cruza" if "two versions of" in why else "mira" if "a look has two" in why else ""
+        ] += 1
+        seen["fuera"] += len(m.conocido(hasta).variantes) - len(red.variantes)
+    assert seen["cruza"] > 5 and seen["mira"] > 5 and seen["fuera"] > 5, f"{seen}"
 
 
 @pytest.mark.parametrize("parte", range(4))

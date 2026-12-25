@@ -79,6 +79,7 @@ from kbot.sim.motor import (
     Mercado,
     Plan,
     Simulacion,
+    Variante,
     fuentes,
     minutos_vela,
     simular,
@@ -698,6 +699,7 @@ class _Caso:
     dudas: tuple[datetime, ...]
     vivas: tuple[datetime, ...]
     mudas: tuple[datetime, ...]
+    variantes: tuple[Variante, ...]  # those whose minute has its operations for source
     trabajo: Trabajo  # shared by all the worlds
 
     def linea(self, mercado: Mercado) -> Simulacion:
@@ -854,6 +856,37 @@ def _entera(caso: _Caso, mundo: Mundo) -> None:
                 f"stop, {minute:%H:%M}: the last one at a look may not be the last",
                 (minute, "stop"),
             )
+
+
+def _sin_variantes(caso: _Caso, mundo: Mundo) -> None:
+    """Whether another version of an operation can change what a world does (F5E5B-09). The first
+    one received is only the one that was seen first: none of them is known to be true. So there
+    is no bound if one of them, whichever, reaches a level of an order in one of its windows; nor
+    if one is of the time between the last one received at a look of the stop and that look,
+    itself included: the last one could be another. The rest change nothing."""
+    linea, direccion = mundo.linea, mundo.linea.posicion.direccion
+    vigilado = [v.hasta for v in mundo.tabla if v.motivo == "stop" and v.uso is Uso.DESCARTE]
+    for v in caso.variantes:
+        minute = _floor(v.tau)
+        for ventana in mundo.tabla:
+            if ventana.serie is not Serie.LAST or ventana.dimension is None:
+                continue
+            if ventana.uso is Uso.MIRADA or not _floor(ventana.desde) <= minute <= ventana.hasta:
+                continue
+            motivo = ventana.motivo
+            if _alcanzados(motivo, direccion, _niveles_de(caso, motivo, minute), v.precio):
+                raise _SinCota(
+                    f"{motivo}, {minute:%H:%M}: two versions of an operation", (minute, motivo)
+                )
+        for mirada in linea.miradas:
+            if not vigilado or mirada.instante > max(vigilado):
+                break
+            last = mirada.recibida
+            if v.tau <= mirada.instante and (last is None or last.tau <= v.tau):
+                raise _SinCota(
+                    f"stop, {minute:%H:%M}: the last one at a look has two versions",
+                    (minute, "stop"),
+                )
 
 
 def _confirmada(estado: MinutoLast, precio: Decimal) -> bool:
@@ -1086,7 +1119,13 @@ def mundos(
     pruebas = [mercado.pruebas_libro]
     pruebas += [c.pruebas for c in mercado.canales if isinstance(c, CanalSucesos)]
     mudas = tuple(m for m in vivas if any(_callada(p, m, tiempos, hasta) for p in pruebas))
-    caso = _Caso(posicion, plan, tiempos, q, hasta, b_ramas, series, dudas, vivas, mudas, trabajo)
+    variantes = tuple(
+        v for v in mercado.variantes if de_vela is not None and _floor(v.tau) not in de_vela
+    )
+    caso = _Caso(
+        *(posicion, plan, tiempos, q, hasta, b_ramas, series),
+        *(dudas, vivas, mudas, variantes, trabajo),
+    )
     raiz = caso.mundo((), mercado)  # without work for this one there is no result at all
     if raiz.linea.sin_cota:
         return Mundos((raiz,), False, falta="a component or a precautionary exit")
@@ -1116,6 +1155,7 @@ def mundos(
                     raise _SinCota(f"in suspense: {raiz.linea.suspenso}")
                 _con_cota(otro, residual, vigentes)
                 _entera(caso, otro)
+                _sin_variantes(caso, otro)
                 hechos.append(otro)
                 if len(hechos) > _MAX_MUNDOS:
                     raise _SinCota("too many worlds")
@@ -1124,6 +1164,7 @@ def mundos(
 
     try:
         _entera(caso, raiz)
+        _sin_variantes(caso, raiz)
         visitar(raiz, None, None)
     except _SinCota as error:
         if error.clave is not None:

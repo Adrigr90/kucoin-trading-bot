@@ -348,6 +348,7 @@ def compared(
         same(*(sorted((k, sorted(v)) for k, v in x.items()) for x in slots), f"{seed}, its books")
         states = steps[0].vivo, steps[1].vivo
         seen["salidas"] += steps[0].linea.posicion.cerrada
+        seen["versiones"] += "two versions" in (steps[0].mundos.falta or "")
         seen["libros"] += len(slots[0]) > 1
         if known:
             worlds = [mundos(p, plan, x.mercado, *args, series, b_trabajo=TRABAJO) for x in feeds]
@@ -515,3 +516,50 @@ def test_a_later_version_is_not_a_witness_nor_the_last_one(
         last = compared(escrito, caso, [T0 + 130 * S, T0 + 365 * S], doubts, "testigos", seen)
         if last.linea.posicion.cerrada:
             raise AssertionError("R17 | a version that does not count closed the life")
+
+
+@pytest.mark.parametrize(
+    ("versiones", "mira", "falta"),
+    [
+        # one that crosses the stop, received when its minute was closed and checked
+        ([(20, 0, 7, "100", 22, 0), (20, 1000, 7, "94", 135, 0)], None, "stop, 12:00: two"),
+        ([(20, 0, 7, "94", 22, 0), (20, 1000, 7, "100", 135, 0)], None, "stop, 12:00: two"),
+        # the last one of the look at 80 s is the one of 70 s; another one, of long before, came
+        # again after the look, and says to be of between them
+        ([(20, 0, 7, "100", 22, 0), (75, 0, 7, "100", 135, 0)], 80, "the last one at a look"),
+        ([(20, 0, 7, "100", 22, 0), (70, 0, 7, "100", 135, 0)], 80, "the last one at a look"),
+        ([(20, 0, 7, "100", 22, 0), (80, 0, 7, "100", 135, 0)], 80, "the last one at a look"),
+        # beyond the span of the look, or of a batch that is not there yet, it says nothing
+        ([(20, 0, 7, "100", 22, 0), (69, 999000, 7, "100", 135, 0)], 80, None),
+        ([(20, 0, 7, "100", 22, 0), (81, 0, 7, "100", 135, 0)], 80, None),
+        ([(20, 0, 7, "100", 22, 0), (75, 0, 7, "100", 135, 0, 2)], 80, None),
+        # the last one itself, received again with another price
+        ([(75, 0, 7, "100", 77, 0), (75, 0, 7, "99", 135, 0)], 80, "the last one at a look"),
+    ],
+)
+def test_the_other_versions_of_an_operation_come_whenever_they_were_received(
+    connect: Callable[..., psycopg.Connection],
+    versiones: list[tuple[Any, ...]],
+    mira: float | None,
+    falta: str | None,
+) -> None:
+    """F5E5B-09: they are not operations, and they take the bound away."""
+    caso = largo()
+    if mira is not None:
+        stops = (NivelStop(T0 + mira * S, D(96)),)
+        caso = replace(caso, plan=replace(caso.plan, stops=stops, frescura=30 * S))
+    calm = [
+        (0.5, 0, 1, "100", 2.5, 0),
+        (70.0, 0, 2, "100", 72.0, 0),
+        (155.0, 0, 3, "100", 157.0, 0),
+    ]
+    with connect("postgres") as conn, alone(conn):
+        escrito = Fijo(conn, calm + versiones, [(-1, True, 0), (1, True, 0), (24, True, 0)])
+        seen: Counter[str] = Counter()
+        before = compared(escrito, caso, [T0 + 130 * S], {}, "antes", seen)
+        if before.mundos.falta is not None and "two versions" in before.mundos.falta:
+            raise AssertionError(f"R17 | {versiones}, before it came: {before.mundos.falta}")
+        conn.execute("RESET ROLE")
+        found = compared(escrito, caso, [T0 + 130 * S, T0 + 160 * S], {}, "después", seen).mundos
+        if (falta is None) != (found.falta is None) or (falta or "") not in (found.falta or ""):
+            raise AssertionError(f"R17 | {versiones}: {found.falta}, not {falta}")

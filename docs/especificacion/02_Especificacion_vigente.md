@@ -5385,7 +5385,7 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 - `tests/db/test_referencia_db.py`, $P_{ref}$ contra un oráculo escrito aparte;
 - `tests/unit/puente/test_velas.py`, P9, y `tests/unit/capa/test_necesidades.py`, qué se guarda y en qué orden se carga.
 
-**Mutantes:** los grupos `puente` y `referencia` de `tools/mutantes_capa.py`, y los de la biblioteca en `tools/mutantes_puente.py`. [MEDIDA]
+**Mutantes:** los grupos `puente` y `referencia` de `tools/mutantes_capa.py`, y los de la biblioteca en `tools/mutantes_puente.py`. Medidos el 24 y el 25 dic 2026 en el PC de desarrollo: cazados los 54 del puente (y los 9 de su grupo `unidad`), los 45 de la referencia (30 con los mundos al azar; los otros 15, con los fijos escritos para ellos) y los 49 de la biblioteca, estos con sus pruebas fijas. Con las pruebas al azar solas, parte de los de la biblioteca pasa: son una comprobación añadida, no la que los tiene que cazar.
 
 **El coste,** en el PC, con PostgreSQL 18 en la misma máquina y datos inventados. El del servidor se mide al instalar (F5-E7).
 

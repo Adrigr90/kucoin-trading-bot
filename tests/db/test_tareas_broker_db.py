@@ -209,6 +209,11 @@ def test_an_order_that_is_not_settled_in_its_time_is_told_once(turno: Turno) -> 
 
 def test_one_in_its_time_is_not_told(turno: Turno) -> None:
     turno.nace()
+    slow = replace(MODELO, ejecucion=60 * SEC, L=60 * SEC)
+    turno.tareas.servicio = replace(turno.tareas.servicio, modelo=slow)
+    acts = "SELECT max(acts_at) FROM trading.sim_orders WHERE paper_account_id = %s"
+    while call(turno.desk.conn, acts, turno.desk.paper) >= turno.desk.now():  # it has to act first
+        time.sleep(0.05)
     accepted("PR12", "the look", turno.tareas.sin_asentar)
     check("PR12", not turno.alertas("orden_sin_asentar:"), "an order that has just acted")
 

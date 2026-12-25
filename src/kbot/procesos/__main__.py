@@ -32,9 +32,9 @@ from kbot.db.roles import DATABASE, SOCKET_DIR
 from kbot.kucoin.ratelimit import RestBudgetInUse, acquire_machine_lock
 from kbot.procesos import broker, riesgo, watchdog
 from kbot.procesos.comun import (
+    ACABADA,
     LISTO,
     Averias,
-    ConexionPerdida,
     RelojReal,
     Sesion,
     Systemd,
@@ -109,7 +109,7 @@ def con_registro(sesiones: Sesiones, bucle: watchdog.Bucle) -> Sesiones:
         try:
             with sesiones() as sesion:
                 yield sesion
-        except (ConexionPerdida, psycopg.OperationalError) as error:
+        except ACABADA as error:
             bucle.perdida(error)
             raise
 

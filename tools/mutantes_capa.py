@@ -4040,6 +4040,8 @@ BUCLES = (
       COMUN_PY, "wait = min(2 * wait, ESPERA_TOPE_S)", "wait = ESPERA_S"),
     M("PR-20", "la primera que falla deja sin hacer las demás", "PR10",
       COMUN_PY, "            failed = failed or error\n", "            raise error\n"),
+    M("PR-21", "una sesión que PostgreSQL cierra por su límite acaba con el servicio", "PR1",
+      COMUN_PY, "    psycopg.errors.TransactionTimeout,\n", ""),
 )  # fmt: skip
 
 # what each thing of svc-risk does over the base (§7.7.4)
@@ -4373,6 +4375,14 @@ VIGILANTE = (
         '**({"infraccion": case.linea} if case.linea is not None else {}),',
         "",
         "nothing_that",
+    ),
+    M(
+        "VG-29",
+        "una base que no contesta a tiempo no se anota como caída",
+        "PR6",
+        PROCESO,
+        "except ACABADA as error:\n            bucle.perdida(error)",
+        "except psycopg.OperationalError as error:\n            bucle.perdida(error)",
     ),
 )
 REGISTRO_LOCAL = (

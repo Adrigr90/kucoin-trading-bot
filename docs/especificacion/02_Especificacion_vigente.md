@@ -5953,7 +5953,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 - **Un proceso, un hilo y una conexión,** con el usuario del sistema de su rol y el socket de Unix, sin contraseña (§9). El bucle hace una vuelta detrás de otra; nada se hace en paralelo dentro de un proceso.
 - **Una sola copia de cada uno.** Al conectar toma un bloqueo consultivo de sesión propio de su servicio. Si no lo consigue, termina con error y systemd lo reintenta. No es lo que garantiza que nada se haga dos veces (eso es de la base): evita dos bucles compitiendo.
 - **La sesión:** al conectar llama a `ops.begin_session(cuenta, run_id)`, que guarda el servicio, el número de la conexión y la hora (`ops.sessions`, de solo inserción) y deja su identidad en la conexión. `run_id` es nuevo en cada arranque.
-- **Si pierde la conexión,** deja lo que hacía, espera (1, 2, 4... hasta 30 s) y vuelve a conectar. **Una conexión nueva es una sesión nueva y un arranque nuevo** a todos los efectos: memoria vacía y reconciliación de §7.7.4.
+- **Si pierde la conexión,** deja lo que hacía, espera (1, 2, 4... hasta 30 s) y vuelve a conectar. Lo mismo si es PostgreSQL quien cierra la sesión por uno de sus límites de tiempo, aunque dé un error de otra clase. **Una conexión nueva es una sesión nueva y un arranque nuevo** a todos los efectos: memoria vacía y reconciliación de §7.7.4.
 - **Un límite para cada transacción:** `transaction_timeout` por rol, 20 s en `kbot_risk` y `kbot_watchdog` y 90 s en `kbot_broker` [R]. Al pasarlo, PostgreSQL cierra la sesión y suelta la cuenta. Los 90 s salen del peor paso calculado en §7.5.19, unos 24 s, con margen para el servidor.
 - **systemd** reinicia el proceso que muere, con la espera creciente de `svc-ingest`, y mata al que no avisa en 180 s (`WatchdogSec`, con el aviso `sd_notify` al acabar cada vuelta y cada paso). Es más que el límite de la transacción más larga.
 - **`OnFailure=`** de los tres lanza `kbot-alerta@.service`, que escribe en el diario y en el registro local (§7.7.8), sin base. Llega con F5-E6b, parte 1.
@@ -6271,7 +6271,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/db/test_procesos_vivos.py` | los dos servicios como procesos del sistema: de la señal al ledger, muertos y vueltos a arrancar, dos copias, uno colgado con la cuenta tomada, un archivo de configuración que no vale y, en Linux, `SIGTERM` |
 
 - **El caso de −300 y +300 no se puede probar con stops.** Un stop descubierto tras una parada se ejecuta al precio de cuando se descubre ($t_d$ real más $\lambda$), no al del cruce. Con fecha pasada solo se asientan los fundings, los objetivos y las liquidaciones, así que los mundos llevan dos fundings opuestos o un funding y un objetivo.
-- **Mutantes:** los grupos `bucles` (20), `tareas` (18) y `tareas_broker` (7). Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 45, cada uno con su regla. Al medirlos apareció un defecto del bucle, ya corregido: varias entradas que esperaban su cobertura no dejaban sitio a la evaluación ni al barrido.
+- **Mutantes:** los grupos `bucles` (21), `tareas` (18) y `tareas_broker` (7). Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 46, cada uno con su regla. Al medirlos apareció un defecto del bucle, ya corregido: varias entradas que esperaban su cobertura no dejaban sitio a la evaluación ni al barrido.
 
 **Lo que añade el código de F5-E6b, parte 1:**
 
@@ -6284,7 +6284,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/db/test_tareas_watchdog_db.py` | cada consulta y cada llamada del servicio |
 | `tests/db/test_procesos_vivos.py` | los tres servicios como procesos del sistema: una pérdida que solo vio el watchdog acaba en el estado de la F4 |
 
-- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (28), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 131, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
+- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (29), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 132, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
 
 **Lo que añade el código de F5-E6b, parte 2:**
 

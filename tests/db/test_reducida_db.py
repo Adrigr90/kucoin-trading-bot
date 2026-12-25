@@ -536,6 +536,9 @@ UNO = [(-5.0, 0, 7, "100", -3.0, 0), (30.0, 0, 2, "100", 32.0, 0)]
         ([*UNO, (61, 0, 7, "100", 63, 0), (62, 0, 9, "100", 64, 0)], None, 0),
         # nor if the first one came more than five minutes before
         ([*UNO, (301, 0, 7, "100", 303, 0), (302, 0, 9, "100", 304, 0)], None, 4),
+        # one that was received more than five minutes before its time is it too, alone or not
+        ([*UNO, (302, 0, 8, "100", -1, 0)], None, 4),
+        ([*UNO, (302, 0, 8, "100", -1, 0), (303, 0, 9, "100", 306, 0)], None, 4),
         # with two versions it may not be one, so the next one is read too (F5E5B-10)
         (
             [

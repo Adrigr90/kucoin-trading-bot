@@ -4088,6 +4088,7 @@ Un lote con la frontera parada (el núcleo retrasado) repite `hasta` sin filas o
   - **desde $d$, el progreso es** $\max(P_d,\ f)$: $P_d = \min(d,\ a + V) - L$ es el que había alcanzado en $d$, que se congela (nunca $a + V - L$ si $d$ es anterior: con $a = 10$, $V = 20$, $L = 2$ y $d = 12$ se queda en 10, F5E3-03), y $f$ es el final del último minuto del hueco **resuelto sin saltos** desde el primero. Un minuto se resuelve cuando se libera su vela de last terminal (§3.8): su `disponible_en` es la de la fila de la vela, y **esa liberación no espera a $W$**, porque la vela terminal es completa por sí misma (si esperase a $W$, el hueco no se resolvería nunca);
   - **cada minuto del hueco se procesa con su vela** (intervalo, no instante; §7.2.5), y el motor no toma sus operaciones. En el minuto de $a - L$, lo que ya se procesó con operaciones antes de $d$ se conserva y la vela llega como **revisión**: si es compatible con lo asentado, solo deja el hueco en F2-V (el resultado es `no_verificable`); si muestra un cruce que las operaciones no tenían, es una observación tardía (§7.2.3), con el peor caso, su corrección (§7.2.8) y su incidente. Que los extremos coincidan no demuestra el orden intraminuto, así que nunca mejora lo asentado;
   - **resuelto el minuto de $r$**, el canal vuelve a avanzar con sus pruebas (que tras $r$ son nuevas) y con las operaciones desde el minuto siguiente;
+  - **con varios huecos, el progreso no baja de lo que dio ninguno de los conocidos** (precisión de F5-E5b, §7.5.18). Si el segundo empieza en el minuto de $r$ del primero, la vela de ese minuto ya lo dijo entero: el progreso se queda en su final aunque el segundo hueco todavía no la tenga;
   - **sin vela** (REST tarda o falla): el minuto sigue sin resolver y el progreso no pasa de él; `procesado_hasta` se para, la posición queda en suspenso (§7.2.8) y la F4 bloquea (`stops_sin_supervisar`). **Para el simulador rige §7.2.8, no los reintentos del grabador** (F5E3-06): un minuto cuya vela no se ha liberado a las 24 h del final del minuto pasa al propietario (§7.2.11), y ya no se resuelve solo. El grabador sigue pidiéndola hasta las 48 h (§3.8) y la guarda en `candles`; una vela que llega, por ejemplo, a las 36 h es evidencia para la decisión del propietario, nunca una resolución automática.
 
   **El motor pasa a admitir las dos fuentes en una misma posición, cada minuto con una sola**: hoy rechaza las dos a la vez (`MotorError`). Recibe los huecos de cada canal (su $a$, su $d$ y su $r$) y aplica lo anterior. Es el cambio de F5-E3 en el motor de F5-E2, con sus pruebas y sus mutantes. El mark no se recupera (§3.7): un hueco del mark con una posición de Futures abierta deja la marca congelada y la posición en suspenso (§7.2.8).
@@ -5435,6 +5436,8 @@ Lo que hace `svc-broker` con una cuenta: consume lo autorizado, da los pasos de 
 
 **El consumo.** Cada decisión consumible, una vez y en su propia transacción: primero las salidas y los stops, después las entradas; dentro de una vida, en el orden de sus efectos. Una que espera a un efecto anterior sin decidir no se intenta.
 
+**Un cambio en el motor aprobado: el progreso de un canal ya no puede retroceder** (S17, `marca.progreso`). Retrocedía cuando un segundo hueco empezaba en el último minuto del primero y todavía no llevaba la vela de ese minuto. Con datos de la base puede pasar: un hueco sin cerrar llega al motor sin velas. Entonces una observación ya liberada dejaba de estarlo mientras el segundo hueco seguía abierto. Lo encontró la comparación al azar de `Liberador` con la función aprobada, al probar otros valores de $L$ y $V$. Lo cubren una prueba con ese caso (`tests/unit/sim/test_marca.py`) y un mutante de `tools/mutantes_sim.py`.
+
 **Los eventos.** Reclamar es una transacción; el efecto y el final del evento, otra. Un intento puede repetirse y nunca hace nada dos veces: si perdió su plazo, su final se rechaza y el efecto se deshace con él. Hoy la base solo emite alertas, que consume F5-E6.
 
 **Los permisos** (§7.5.11): `kbot_broker` ejecuta además `add_evidence`, `classify_result` y `apply_correction`, y lee las señales, los parámetros y el estado de los minutos y de los intervalos de libros. Las pruebas del paso, de la suelta y de los eventos usan ese rol, no el de administrador. Los tres permisos de ejecución están en `0007`, porque después del cambio de dueño de las funciones solo los podría conceder el administrador. Ni `0007` ni `0009` están instaladas en el servidor.
@@ -5443,15 +5446,64 @@ Lo que hace `svc-broker` con una cuenta: consume lo autorizado, da los pasos de 
 - una vida usa los metadatos del instrumento que había en la decisión de su entrada, y una sola latencia para todas sus órdenes;
 - el estado de los minutos cerrados se lee sin el corte del lote: solo decide cuándo se clasifica, no lo que se asienta;
 - un minuto sin operaciones dentro de un hueco se queda sin resolver, y su resultado, sin clasificar, mientras ninguna fuente independiente diga si las hubo. Es la enmienda que §7.2.12 deja para antes de F5-E7;
-- **cada paso lee el alimento entero de la vida.** La lectura reducida de §7.2.12, punto 13, y la medida que fija `B_TRABAJO` son la parte 4.
+- **la medida que fija `B_TRABAJO`** en el servidor está pendiente. La lectura reducida de §7.2.12, punto 13, es la parte 4 (§7.5.19).
 
 **Pruebas** (regla **R16**):
 - `tests/db/test_broker_db.py`: vidas enteras en PostgreSQL, con el alimento escrito lote a lote y un paso en cada uno. Largos y cortos de Futures y un largo de Spot hasta su objetivo o su stop; un funding; un funding que compite con el objetivo, en una componente; una liquidación; un mark tardío que corrige lo que dejó el stop; una entrada más allá de su stop, otra sin libro y una reserva caducada; la clasificación y la suelta, y el arranque con una ficha real;
 - `tests/db/test_eventos_db.py`: un evento terminado, uno que falla y vuelve, uno definitivo y uno que perdió su plazo;
-- `tests/unit/capa/test_liberador.py`: la hora de liberación de todas las observaciones a la vez, contra la función aprobada, una a una;
+- `tests/unit/sim/test_liberador.py` (desde la parte 4): la hora de liberación de todas las observaciones a la vez, contra la función aprobada, una a una;
 - `tests/unit/capa/test_permisos.py`: las tablas que nombran los módulos de cada servicio son las que su rol puede leer.
 
 **Mutantes:** los grupos `broker` y `consumidor` de `tools/mutantes_capa.py`, 31 y 7. Medidos el 25 dic 2026 en el PC de desarrollo, sobre PostgreSQL: las pruebas cazan los 38, cada uno con su regla. En la primera medida vivían nueve y dos fallaban sin nombrar su regla. De ahí salieron pruebas nuevas: una vida ya soltada no se repite; el cruce de un stop se guarda con la hora en que se supo; un funding que no cobra nada dentro de una componente; una corrección en el mismo paso que asienta el stop; la entrada responde por el intervalo en que tomó su libro y por ningún otro; una entrada sin nada no pide el arranque de una posición ni cuenta como caducada; y un plazo perdido no deja apuntado ningún fallo. También se quitaron dos comprobaciones del bróker que no podían cambiar nada, porque el motor ya las hace.
+
+#### 7.5.19 El código de F5-E5b, parte 4: lo que lee un paso [25 dic 2026, rama `fase-5-e5b-p4`, pendiente de su primera revisión]
+
+Un paso ya no lee el alimento entero de la vida. Lee lo que pide la tabla de §7.2.12, punto 13, y da lo mismo, byte a byte.
+
+| Módulo | Qué hace |
+|---|---|
+| `kbot.capa.reducida` | Qué hay que pedir para una vida, en función de su plan, su entrada y sus minutos dudosos. No conoce la base |
+| `kbot.capa.repeticion` | Las consultas que responden (`Base`) y lo que se lee siempre entero |
+| `kbot.sim.marca` | `Liberador` y `Canales`: la hora de liberación de muchas observaciones, buscada en un índice |
+
+**Lo que se pide a la base:**
+- **operaciones:** las que cruzan el objetivo o algún nivel; las de cada minuto dudoso; la última liberada en cada mirada del stop, contando y sin contar los minutos de vela; y el primer testigo de cada una, de cada minuto dudoso y de cada vela que cruza el objetivo. Los testigos y las miradas se leen por tramos enteros, porque leer de más no cambia nada;
+- **libros:** el último antes de la entrada, el último antes de la primera salida posible y todos los posteriores, valgan o no. **De cada uno se lee cuándo llegó y si vale; sus niveles, cuando el motor los mira,** de 20 en 20. Un día de libros de 50 niveles son 86.400, y el motor compra y vende con muy pocos. Los niveles se leen en la misma transacción y con el mismo lote, así que son los mismos que si se hubieran leído al principio;
+- **marks:** se leen todos, porque el progreso del canal depende de ellos, y al motor llegan los del punto 13;
+- **lo demás, entero:** pruebas de vida, desconexiones, huecos y sus velas, tasas, calendario y estado de los minutos.
+
+**Ninguna consulta pasa del corte,** aunque el plan lleve un cierre posterior.
+
+**Las operaciones adelantadas** (§7.3.13), las que dicen haber ocurrido más de 5 minutos después de recibirse, se piden siempre: ningún tramo de recepciones las encontraría. De las copias de una operación cuenta la primera que llegó, dentro del lote, también para saber si cruza.
+
+**Un cambio en el motor aprobado, que no cambia ningún resultado: la hora de liberación se busca, no se recorre.** Los mundos calculaban $t_{lib}$ de cada versión recorriendo todas las observaciones de la vida, así que el coste de un minuto dudoso crecía con la duración. Ahora un canal de sucesos llega a $\tau$ en $\tau+L$, o con la primera prueba de vida desde $\tau+L-V$ si llega después. Solo cerca de un hueco se busca entre sus llegadas. `marca.t_lib` sigue igual y es la referencia de la prueba.
+
+**La clasificación** (§7.5.18) usa la misma lectura. El único libro que puede quedarse sin su sucesor es el de la entrada, y ese ya responde solo por el instante en que se tomó.
+
+**Lo que tarda** (25 dic 2026, PC de desarrollo, PostgreSQL 18 local, una medida de cada caso). El alimento es sintético: 3 operaciones, un mark, una prueba de vida y un libro de 50 niveles por segundo.
+
+| Vida | Minutos dudosos | Leer | Repetir lo asentado | Mundos |
+|---|---|---|---|---|
+| 1 h | 0 | 0,10 s | 0,01 s | 0,01 s |
+| 1 h | 1 | 0,11 s | 0,01 s | 0,08 s |
+| 4 h | 1 | 0,32 s | 0,01 s | 0,10 s |
+| 8 h | 0 | 0,53 s | 0,01 s | 0,02 s |
+| 8 h | 1 | 0,64 s | 0,01 s | 0,15 s |
+
+Con el código de la parte 3, la vida de 1 h con un minuto dudoso tardaba 1,61 s en leer y 2,49 s en los mundos. No está medido lo que tarda en escribir el paso, ni nada de esto en el servidor.
+
+**Limitaciones:**
+- un paso todavía lee todos los marks y todas las pruebas de vida desde la entrada, así que su coste crece con la duración de la vida;
+- las operaciones de un minuto dudoso que no cruzan nada se leen porque la tabla las pide. Ninguna prueba encuentra un resultado que cambie sin ellas;
+- `B_TRABAJO` sigue siendo provisional hasta su medida en el servidor.
+
+**Pruebas** (regla **R17**):
+- `tests/unit/capa/test_reducida.py`: mundos al azar en memoria. La repetición, los mundos conjuntos y cada paso en vivo, con la lectura entera y con la que se pide. Además, lo que se pide contiene siempre la lectura de referencia de F5-E2c (`tests/unit/sim/lectura.py`): que un resultado no cambie sin una pieza no dice nada del siguiente;
+- `tests/db/test_reducida_db.py`: lo mismo sobre PostgreSQL, con el rol `kbot_broker`. Las filas son las que escribiría el grabador, con copias que cambian de precio, operaciones adelantadas y tardías, filas de un lote posterior, libros inválidos, desconexiones y huecos con sus velas. Compara también los niveles de cada libro con los que se escribieron y los intervalos de los que responde cada uno;
+- `tests/unit/sim/test_liberador.py` (S18) y `tests/unit/sim/test_marca.py` (S17): la hora de liberación y el progreso;
+- `tests/db/test_broker_db.py`: las vidas de la parte 3, con la lectura nueva.
+
+**Mutantes:** los grupos `reducida` y `lectura` de `tools/mutantes_capa.py`, 17 y 12, y cinco de `tools/mutantes_sim.py` (F5E5B-m1 a m5; el primero es de la parte 3). Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 34, cada uno con su regla. Para tres hicieron falta pruebas nuevas: la vela de un hueco que acaba después del dato, una mirada del stop junto a un hueco y la pieza que falta sin que cambie el resultado. Un recorte de la lectura que no podía cambiar nada se quitó.
 
 ## 8. Concurrencia
 
@@ -9366,3 +9418,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Segunda revisión del código de F5-E2c (commit `6e85748`): APROBABLE CON CORRECCIONES.** Cierra F5E2C-09 y F5E2C-10. **F5E2C-08** conserva un residual (MEDIO): en los cortos, el signo del paso del objetivo se calculaba fuera del contexto propio, y con límites de exponentes estrechos se perdía. **F5E2C-11** (BAJO): faltaban las pruebas fijas que distinguen dos mutantes, de S24 y S30 |
 | 25 dic 2026 | **F5E2C-08 (residual) y F5E2C-11, corregidos** (S24, S30 y S47). El signo se calcula dentro del contexto propio; las pruebas de contextos añaden el caso corto y los límites de exponentes. Los dos mutantes que escapaban tienen su prueba fija, y los que fallaban sin nombrar su regla ya la nombran |
 | 25 dic 2026 | **Código de F5-E5b, parte 3: el bróker (§7.5.18).** Consume lo autorizado, da los pasos de cada vida con el motor de §7.2.12, clasifica su resultado y la suelta, con el rol `kbot_broker`. Las pruebas cazan los 38 mutantes de sus dos grupos. Queda para la parte 4 la lectura reducida y la medida que fija `B_TRABAJO` |
+| 25 dic 2026 | **El progreso de un canal con dos huecos seguidos ya no retrocede** (§7.3.6 y §7.5.18; S17). Es un cambio pequeño en el motor aprobado de F5-E3, encontrado al preparar el bróker. No cambia ningún resultado con un solo hueco |
+| 25 dic 2026 | **Código de F5-E5b, parte 4: lo que lee un paso (§7.5.19).** Un paso lee solo lo que pide la tabla de §7.2.12, punto 13, y da lo mismo. Las pruebas cazan los 29 mutantes de sus dos grupos. `B_TRABAJO` sigue siendo provisional hasta su medida en el servidor |

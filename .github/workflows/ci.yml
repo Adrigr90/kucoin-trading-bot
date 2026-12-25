@@ -193,6 +193,16 @@ jobs:
               uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo broker
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo consumidor
+          # 02 §7.5.19
+          - nombre: capa, lo que lee un paso 1/2
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo reducida
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo lectura --parte 1/2
+          - nombre: capa, lo que lee un paso 2/2
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo lectura --parte 2/2
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

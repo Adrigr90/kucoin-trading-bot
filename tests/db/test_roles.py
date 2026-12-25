@@ -84,7 +84,10 @@ def test_a_transaction_that_hangs_lets_the_account_go(
     """02 §7.7.2: the server ends its session, though each of its statements was short."""
     with connect("kbot_risk") as conn:
         conn.execute("SET transaction_timeout = '300ms'")  # as its role, but sooner
-        with pytest.raises(psycopg.OperationalError), conn.transaction():
+        with (
+            pytest.raises((errors.TransactionTimeout, psycopg.OperationalError)),
+            conn.transaction(),
+        ):
             conn.execute("SELECT pg_advisory_xact_lock(77001)")
             for _ in range(50):
                 conn.execute("SELECT pg_sleep(0.05)")

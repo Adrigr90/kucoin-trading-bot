@@ -21,7 +21,7 @@ from decimal import Decimal
 from typing import Final, Protocol
 
 from kbot.sim.libros import LibroRecibido
-from kbot.sim.motor import Mercado, Plan, ValorMark, minutos_vela, simular
+from kbot.sim.motor import Mercado, Plan, ValorMark, Variante, minutos_vela, simular
 from kbot.sim.ordenes import (
     Operacion,
     VelaLast,
@@ -46,18 +46,27 @@ class Cruces:
     abajo: Decimal | None
 
 
+type Tramos = Sequence[tuple[datetime, datetime]]
+
+
 class Fuente(Protocol):
     """The operations and the books of an instrument, released by the cut."""
 
-    def importan(self, cruces: Cruces, minutos: Collection[datetime]) -> Iterable[Operacion]:
-        """Those that cross an order, and all of those minutes."""
+    def importan(
+        self, cruces: Cruces, minutos: Collection[datetime], tramos: Tramos
+    ) -> Iterable[Operacion]:
+        """Those that cross an order, all of those minutes, and all of those spans of time,
+        whenever they came."""
+
+    def variantes(self) -> Iterable[Variante]:
+        """All the versions of those found until now that came with more than one."""
 
     def tramo(self, tau: datetime, recibida: datetime) -> Iterable[Operacion]:
-        """Those of ``tau`` or later received by that instant."""
+        """Those of ``tau`` or later received by that instant, by any of their versions."""
 
     def primera(self, tau: datetime) -> datetime | None:
-        """An instant by which one of ``tau`` or later was released, if any was; None if none
-        came."""
+        """An instant by which one of ``tau`` or later that came with one version only was
+        released, if any was; None if none came."""
 
     def ultima(self, at: datetime, fuera: Collection[datetime]) -> datetime | None:
         """The time of one released by ``at``, the later the better, and of none of the minutes
@@ -91,8 +100,8 @@ def cruces(plan: Plan, direccion: int, hasta: datetime) -> Cruces:
     return Cruces(min(levels), plan.objetivo)
 
 
-def _juntos(spans: Iterable[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
-    """The spans (a time, a reception) that overlap, as one."""
+def _juntos(spans: Iterable[tuple[datetime, datetime]]) -> Tramos:
+    """The spans that overlap, as one."""
     done: list[tuple[datetime, datetime]] = []
     for tau, until in sorted(spans):
         if done and tau <= done[-1][1]:
@@ -114,27 +123,26 @@ def _operaciones(
 ) -> tuple[Operacion, ...]:
     """Those that cross an order and those of each doubtful minute; the witness of each of them,
     of each doubtful minute and of each candle that crosses the target; and the last one released
-    at each look of the stop."""
-    kept = list(fuente.importan(cruces(plan, direccion, hasta), dudas))
+    at each look of the stop. And whatever came later that says to be of between that last one and
+    its look: it may be another version of one of before, and then the last one is in doubt
+    (F5E5B-09). A witness with two versions may say two things (F5E5B-10): all of them are read up
+    to one with a single version, that says the same whatever the others say."""
+    # The stop does not look at one of a minute that a gap leaves to its candle, unless it was
+    # released before the gap was known.
+    de_vela = minutos_vela(base, hasta, tiempos.L) or {}
+    looks = []
+    for at in miradas:
+        looks.append((fuente.ultima(at, ()) or SIEMPRE, at))
+        if de_vela:
+            looks.append((fuente.ultima(at, de_vela) or SIEMPRE, at))
+    kept = list(fuente.importan(cruces(plan, direccion, hasta), dudas, _juntos(looks)))
     # One that waited for its channel is its own witness: no later one is released before it.
     # One that came late may have it in another, that came before it.
     spans = [(o.tau, o.disponible_en) for o in kept if o.t_lib == o.disponible_en]
     ends = [minute + MINUTO for minute in dudas]
     ends += [v.minuto + MINUTO for v in base.velas if _cruza(v, plan, direccion)]
     for end in ends:
-        released = fuente.primera(end)
-        if released is not None:
-            spans.append((end, released))
-    # The stop does not look at one of a minute that a gap leaves to its candle, unless it was
-    # released before the gap was known.
-    de_vela = minutos_vela(base, hasta, tiempos.L) or {}
-    for at in miradas:
-        last = fuente.ultima(at, ())
-        if last is None:
-            continue
-        spans.append((last, at))
-        if de_vela:
-            spans.append((fuente.ultima(at, de_vela) or SIEMPRE, at))
+        spans.append((end, fuente.primera(end) or hasta))
     found = {(o.tau, o.secuencia): o for o in kept}
     for tau, until in _juntos(spans):
         for o in fuente.tramo(tau, until):
@@ -225,6 +233,7 @@ def reducir(
         operaciones=ops,
         marks=_marks(marks, base, plan, entrada.posicion, t_x, hasta),
         libros=tuple(fuente.libros(t_x, min([hasta, *out]))),
+        variantes=tuple(fuente.variantes()),
     )
 
 

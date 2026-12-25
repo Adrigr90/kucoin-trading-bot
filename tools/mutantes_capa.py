@@ -78,6 +78,7 @@ CONSUMO_PY = "capa/consumo.py"
 EVENTOS_PY = "capa/eventos.py"
 REDUCIDA_PY = "capa/reducida.py"
 REPETICION_PY = "capa/repeticion.py"
+ALTERNATIVAS_PY = "sim/alternativas.py"
 STORE_PY = "market/store.py"
 
 
@@ -3267,6 +3268,24 @@ BROKER = (
         "as_they_were",
     ),
     M(
+        "T19",
+        "las otras versiones de una operación, fuera también de la cota",
+        "R16",
+        REDUCIDA_PY,
+        "        variantes=tuple(fuente.variantes()),\n",
+        "",
+        "in_no_extreme",
+    ),
+    M(
+        "T20",
+        "un testigo con dos versiones, por cierto",
+        "R16",
+        ALTERNATIVAS_PY,
+        "        _sin_testigo(caso, mundo)\n",
+        "        pass\n",
+        "a_witness_of_the_target",
+    ),
+    M(
         "T16",
         "un estado terminal, antes de tiempo",
         "R16",
@@ -3348,8 +3367,8 @@ REDUCIDA = (
         "sin las operaciones de los minutos dudosos",
         "R17",
         REDUCIDA_PY,
-        "    kept = list(fuente.importan(cruces(plan, direccion, hasta), dudas))\n",
-        "    kept = list(fuente.importan(cruces(plan, direccion, hasta), ()))\n",
+        "importan(cruces(plan, direccion, hasta), dudas, ",
+        "importan(cruces(plan, direccion, hasta), (), ",
     ),
     M(
         "U02",
@@ -3380,8 +3399,8 @@ REDUCIDA = (
         "sin la última operación de cada mirada",
         "R17",
         REDUCIDA_PY,
-        "        spans.append((last, at))\n",
-        "",
+        "dudas, _juntos(looks)))\n",
+        "dudas, ()))\n",
     ),
     M(
         "U06",
@@ -3479,6 +3498,14 @@ REDUCIDA = (
         '[FundingTk("", t, rates.get(t), values.get(t)) for t in tks]',
         "[]",
     ),
+    M(
+        "U18",
+        "los testigos con dos versiones, si no hay ninguno con una",
+        "R17",
+        REDUCIDA_PY,
+        "        spans.append((end, fuente.primera(end) or hasta))\n",
+        "        spans.append((end, fuente.primera(end) or end))\n",
+    ),
 )
 # R17: and over the base
 LECTURA = (
@@ -3499,20 +3526,12 @@ LECTURA = (
         "        AND false\n",
     ),
     M(
-        "W03",
-        "la última, por una versión de un lote que aún no existe",
-        "R17",
-        REPETICION_PY,
-        "        AND a.batch_id <= %(lote)s AND a.recibido >= %(cobertura)s\n",
-        "        AND a.recibido >= %(cobertura)s\n",
-    ),
-    M(
         "W04",
         "sin las operaciones de los minutos dudosos",
         "R17",
         REPETICION_PY,
-        "       OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[]))\n",
-        "       OR %(minutos)s::numeric[] IS NULL)\n",
+        "       OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[])\n",
+        "       OR %(minutos)s::numeric[] IS NULL\n",
     ),
     M(
         "W05",
@@ -3588,11 +3607,11 @@ LECTURA = (
     ),
     M(
         "W14",
-        "la última o el testigo, una versión de otro nanosegundo",
+        "la última de una mirada, una versión de otro nanosegundo",
         "R17",
         REPETICION_PY,
-        "a.symbol = t.symbol AND a.sequence = t.sequence\n",
-        "a.symbol = t.symbol AND a.sequence = t.sequence\n"
+        "        AND (a.recibido, a.orden) < (t.recibido, t.orden)\n",
+        "        AND (a.recibido, a.orden) < (t.recibido, t.orden)\n"
         "        AND a.kucoin_time = t.kucoin_time\n",
     ),
     M(
@@ -3600,8 +3619,8 @@ LECTURA = (
         "el testigo, sin las versiones de más de cinco minutos antes",
         "R17",
         REPETICION_PY,
-        "AND a.recibido >= %(cobertura)s\n",
-        "AND a.recibido >= %(desde)s\n",
+        "AND a.recibido >= %(cobertura)s\n        AND (a.kucoin_time, a.price)",
+        "AND a.recibido >= %(desde)s\n        AND (a.kucoin_time, a.price)",
     ),
     M(
         "W16",
@@ -3617,7 +3636,7 @@ LECTURA = (
         "el testigo, una versión posterior",
         "R17",
         REPETICION_PY,
-        "BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s\n{UNICA}\n",
+        "BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s\n{SOLA}\n",
         "BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s\n",
     ),
     M(
@@ -3633,11 +3652,11 @@ LECTURA = (
         "una versión posterior, liberada antes que la primera",
         "R17",
         REPETICION_PY,
-        "            seen.add(number)\n            tau = _instante(time, True)\n"
+        "            seen[number] = row\n            tau = _instante(time, True)\n"
         "            when = self.liberar(tau, recibido)\n",
         "            tau = _instante(time, True)\n"
         "            when = self.liberar(tau, recibido)\n"
-        "            seen |= {number} if when is not None and when <= self.hasta else set()\n",
+        "            seen |= {number: row} if when is not None and when <= self.hasta else {}\n",
     ),
     M(
         "W20",
@@ -3653,8 +3672,8 @@ LECTURA = (
         "la primera versión, solo entre las halladas",
         "R17",
         REPETICION_PY,
-        "rows(VERSIONES, cobertura=self.desde, **given)",
-        "rows(VERSIONES, cobertura=rows[0][3], **given)",
+        '        asked = {"cobertura": self.desde, ',
+        '        asked = {"cobertura": rows[0][3], ',
     ),
     M(
         "W22",
@@ -3679,8 +3698,67 @@ LECTURA = (
         "la lectura entera, otra operación con la misma secuencia y otra hora",
         "R17",
         REPETICION_PY,
-        "        number = int(sequence)\n",
-        "        number = int(sequence) + int(time) * 10**12\n",
+        "            number, row = int(sequence), (time, price, recibido)\n",
+        "            number, row = int(sequence) + int(time) * 10**12, (time, price, recibido)\n",
+    ),
+    M(
+        "W25",
+        "las otras versiones, solo hasta que llegó la última hallada",
+        "R17",
+        REPETICION_PY,
+        "            if kept[2:] != tuple(said):\n",
+        "            if kept[2:] != tuple(said) and recibido <= rows[-1][3]:\n",
+    ),
+    M(
+        "W26",
+        "sin las otras versiones de una operación",
+        "R17",
+        REPETICION_PY,
+        "                self._otra(int(sequence), (*kept[2:], kept[0]), (*said, recibido))\n",
+        "                pass\n",
+    ),
+    M(
+        "W27",
+        "otra versión, solo si cambia el precio",
+        "R17",
+        REPETICION_PY,
+        "            if kept[2:] != tuple(said):\n",
+        "            if kept[3] != said[1]:\n",
+    ),
+    M(
+        "W28",
+        "la lectura entera, sin las otras versiones de una operación",
+        "R17",
+        REPETICION_PY,
+        "                    self._otra(number, seen[number], row)\n",
+        "                    pass\n",
+    ),
+    M(
+        "W29",
+        "lo que dice ser de una mirada, solo si llegó antes de ella",
+        "R17",
+        REPETICION_PY,
+        "       OR t.kucoin_time::numeric <@ %(tramos)s::nummultirange)\n",
+        "       OR %(tramos)s::nummultirange IS NULL)\n",
+    ),
+    M(
+        "W30",
+        "los testigos, hasta el primero aunque tenga dos versiones",
+        "R17",
+        REPETICION_PY,
+        "{SOLA}\n",
+        "{UNICA}\n",
+    ),
+    M(
+        "W31",
+        "los testigos, sin sus otras versiones",
+        "R17",
+        REPETICION_PY,
+        "        return self.primeras(self.lectura.rows(TRAMO, fin=fin, **self._suelo(tau)))\n",
+        "        known = dict(self._variantes)\n"
+        "        found = self.primeras(self.lectura.rows(TRAMO, fin=fin, **self._suelo(tau)))\n"
+        "        self._variantes = known\n"
+        "        return found\n",
     ),
 )
 # The states of the minutes of a life (F5E5B-05 and F5E5B-06): T01 to T10, without a base.

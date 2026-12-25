@@ -61,6 +61,7 @@ FIXED = [
     "tests/unit/sim/test_clasificador.py",
     "tests/unit/sim/test_ventanas.py",
     "tests/unit/sim/test_marca.py",
+    "tests/unit/sim/test_liberador.py",
     "tests/unit/sim/test_libros.py",
     "tests/unit/sim/test_orden.py",
     "tests/unit/sim/test_ramas.py",
@@ -95,6 +96,7 @@ SEARCH = [
     "tests/unit/sim/test_modelo_base.py",
     "tests/unit/sim/test_lectura_reducida.py",
     "tests/unit/sim/test_realidades.py",
+    "tests/unit/sim/test_variantes.py",
     CONTEXTO + "test_no_live_step_depends_on_it",
 ]
 
@@ -1888,8 +1890,9 @@ MUTANTS = (
         (
             Edit(
                 ALTERNATIVAS,
+                "    for k, mirada in enumerate(linea.miradas):\n"
                 "        if not vigilado or mirada.instante > max(vigilado):\n",
-                "        if True:\n",
+                "    for k, mirada in enumerate(linea.miradas):\n        if True:\n",
             ),
         ),
     ),
@@ -2418,6 +2421,122 @@ MUTANTS = (
         "F5E5B-m10 el valor que no avanza un canal periódico",
         "S18",
         (Edit(MARCA, "            if not taus or tau > taus[-1]:\n", "            if True:\n"),),
+    ),
+    Mutant(
+        "F5E5B-m11 la otra versión de una operación, fuera de la cota",
+        "S44",
+        (Edit(ALTERNATIVAS, "    for v in caso.variantes:\n", "    for v in ():\n"),),
+    ),
+    Mutant(
+        "F5E5B-m12 solo cuenta la primera versión de una operación",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS, "    for v in caso.variantes:\n", "    for v in caso.variantes[:1]:\n"
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m13 una versión que no alcanza nada, sin cota",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            if _alcanzados(motivo, direccion, _niveles_de(caso, motivo, minute),"
+                " v.precio):\n",
+                "            if _niveles_de(caso, motivo, minute):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m14 una versión de después del cierre, sin cota",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "not _floor(ventana.desde) <= minute <= ventana.hasta:",
+                "not _floor(ventana.desde) <= minute:",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m15 la última de una mirada, con otra versión y con cota",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "if v.tau <= mirada.instante and (last is None or last.tau <= v.tau):",
+                "if v.tau is None:",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m16 una versión anterior a la última de una mirada, sin cota",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "if v.tau <= mirada.instante and (last is None or last.tau <= v.tau):",
+                "if v.tau <= mirada.instante:",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m17 la otra versión de una operación, antes de recibirla",
+        "S44",
+        (
+            Edit(
+                MOTOR,
+                "for v in self.variantes if v.disponible_en <= hasta",
+                "for v in self.variantes",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m18 una copia de una operación, como otra versión",
+        "S44",
+        (Edit(MOTOR, "if len({(v.tau, v.precio) for v in group}) > 1", "if len(group) > 1"),),
+    ),
+    Mutant(
+        "F5E5B-m19 la otra versión de una operación de un hueco, sin cota",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "if de_vela is not None and _floor(v.tau) not in de_vela\n",
+                "if v is not None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m20 la otra versión de una operación, solo en lo observado",
+        "S44",
+        (Edit(ALTERNATIVAS, "                _sin_variantes(caso, otro)\n", ""),),
+    ),
+    Mutant(
+        "F5E5B-m21 un testigo con dos versiones, por cierto",
+        "S44",
+        (Edit(ALTERNATIVAS, "        _sin_testigo(caso, mundo)\n", "        pass\n"),),
+    ),
+    Mutant(
+        "F5E5B-m22 un testigo que solo dice de más",
+        "S44",
+        (Edit(ALTERNATIVAS, "for ops in (minimo, todas)", "for ops in (minimo,)"),),
+    ),
+    Mutant(
+        "F5E5B-m23 un testigo que solo dice de menos",
+        "S44",
+        (Edit(ALTERNATIVAS, "for ops in (minimo, todas)", "for ops in (todas,)"),),
+    ),
+    Mutant(
+        "F5E5B-m24 un testigo desde la primera de sus versiones",
+        "S44",
+        (Edit(ALTERNATIVAS, "t_lib=max(o.t_lib for o in ops)", "t_lib=min(o.t_lib for o in ops)"),),
+    ),
+    Mutant(
+        "F5E5B-m25 un testigo de un cruce que no compite, sin cota",
+        "S44",
+        (Edit(ALTERNATIVAS, "                and _floor(v.desde) <= minute <= v.hasta\n", ""),),
     ),
 )
 

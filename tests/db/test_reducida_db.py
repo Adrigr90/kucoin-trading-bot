@@ -28,13 +28,13 @@ from kbot.capa.repeticion import Alimento, Pedido, leer
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
 from kbot.sim.libros import LibroRecibido, LibrosError
-from kbot.sim.motor import Mercado, NivelStop, Plan, simular
+from kbot.sim.motor import Mercado, NivelStop, Plan, SalidaPlan, simular
 from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import Series
 from kbot.sim.tiempos import Tiempos
 from tests.db.conftest import create_partitions
 from tests.db.test_alimento import Batch, insert_rows, second
-from tests.unit.capa.test_reducida import apretado, completa
+from tests.unit.capa.test_reducida import apretado, completa, con_testigos
 from tests.unit.sim.azar import (
     MIN,
     PROBABLE,
@@ -84,6 +84,10 @@ def alone(conn: psycopg.Connection) -> Iterator[None]:
 class Escrito:
     """A random world, as the rows of an instrument and of its interest."""
 
+    repetidas = 0.15  # of its operations, those said again
+    adelantadas = 0.05
+    ajenas = 60  # as many more, that cross nothing
+
     def __init__(self, conn: psycopg.Connection, rng: random.Random, m: Mercado, spot: bool):
         self.conn, self.rng = conn, rng
         self.market = "SPOT" if spot else "FUTURES"
@@ -118,21 +122,29 @@ class Escrito:
     def trades(self, m: Mercado) -> None:
         rng = self.rng
         found = [(o.tau, o.precio, o.disponible_en) for o in m.operaciones]
-        for _ in range(rng.randrange(0, 60)):
+        for _ in range(rng.randrange(0, self.ajenas)):
             tau = T0 + round(rng.uniform(-12, 330), 6) * S
             found.append((tau, D(rng.choice((99, 100, 101))), tau + rng.choice((0.1, 0.2, 3)) * S))
-        rows = []
+        rows: list[tuple[Any, ...]] = []
+        known = {o.secuencia: o for o in m.operaciones}
+        numbers = {tau: number for number, (tau, *_) in enumerate(sorted(found), 1)}
         for number, (tau, price, came) in enumerate(sorted(found), 1):
-            if rng.random() < 0.05:  # a clock that runs far ahead: ``adelantada``
+            if rng.random() < self.adelantadas:  # a clock that runs far ahead: ``adelantada``
                 came = tau - rng.choice((299, 300, 301, 400)) * S
             time = nanos(tau) + rng.choice((0, 0, 1, 999))
             rows.append((came, time, number, price, 0))
-            if rng.random() < 0.15:  # said again, perhaps with another price or nanosecond
+            if (
+                rng.random() < self.repetidas
+            ):  # said again, perhaps with another price or nanosecond
                 again = came + rng.choice((0, 1, 40)) * S
                 other = price if rng.random() < 0.5 else price + rng.choice((-12, 12))
                 later = rng.choice((0, 0, 0, 0, 1, 40, -40)) * S
                 time = nanos(tau + later) + rng.choice((time - nanos(tau), 0, 1, 999, 1000))
                 rows.append((again, time, number, other, int(again == came)))
+        for v in m.variantes:  # the other versions of those of the world, as they came
+            first = known[v.secuencia]
+            if (v.tau, v.precio) != (first.tau, first.precio):
+                rows.append((v.disponible_en, nanos(v.tau), numbers[first.tau], v.precio, 1))
         for came, time, number, price, place in rows:
             batch = 2 if rng.random() < 0.04 else 1  # a later one does not exist at the cut
             self.conn.execute(
@@ -262,10 +274,11 @@ def test_a_look_near_a_gap_brings_all_that_the_table_asks(
             caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
             with conn.transaction(force_rollback=True):
                 escrito = Escrito(conn, rng, m, spot)
-                whole, less = escrito.leer(caso, hasta), escrito.leer(caso, hasta, {})
+                whole = escrito.leer(caso, hasta)
                 try:
+                    less = escrito.leer(caso, hasta, {})
                     completa(whole.mercado, less.mercado, p, plan, tiempos, hasta)
-                except AssertionError as error:
+                except (AssertionError, psycopg.DataError) as error:
                     raise AssertionError(f"R17 | {seed}: {error}") from error
 
 
@@ -283,6 +296,39 @@ def test_a_step_reads_what_gives_the_same(
     enough = seen["fuera"] > 10 * worlds and seen["salidas"] >= worlds and seen["libros"] > 0
     assert enough and (seen["mundos"] or not parte % 2), f"the worlds say little: {seen}"
     print(f"{seen}")
+
+
+@pytest.mark.parametrize("parte", range(2))
+def test_a_step_reads_all_that_says_that_the_target_was_crossed(
+    connect: Callable[..., psycopg.Connection], parte: int
+) -> None:
+    """F5E5B-10: an exit is decided near the crossing of the target, that comes late or is of the
+    candle of a gap; and what says that it happened came with two versions."""
+    seen: Counter[str] = Counter()
+    with connect("postgres") as conn, alone(conn):
+        left, seed = casos(18), 118_000 + 10_000 * parte
+        while left:
+            seed += 1
+            rng = random.Random(seed)
+            p, plan, m, tiempos, spot, _ = world(rng, 0)
+            plan, m = con_testigos(rng, plan, m, p.direccion)
+            out = plan.salidas[0].t_d
+            ats = [at for at in (out + 1 * S, out + 70 * S) if at < T0 + 345 * S]
+            memory = mundos(p, plan, m, tiempos, Q, ats[-1], 24, b_trabajo=TRABAJO)
+            if left % 3 and "what a decision knew" not in (memory.falta or ""):
+                continue  # they are few: most of those that are compared have one in memory
+            left -= 1
+            caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
+            with conn.transaction(force_rollback=True):
+                compared(ConTestigos(conn, rng, m, spot), caso, ats, {}, str(seed), seen)
+    assert seen["testigos"] > 1 and seen["fuera"] > 100, f"the worlds say little: {seen}"
+    print(f"{seen}")
+
+
+class ConTestigos(Escrito):
+    """Only the world has operations with two versions, and few others say what they do."""
+
+    repetidas, adelantadas, ajenas = 0.0, 0.0, 10
 
 
 def one(
@@ -319,7 +365,7 @@ def compared(
         whole = escrito.leer(caso, at)
         try:
             less = escrito.leer(caso, at, known)
-        except LibrosError as error:
+        except (LibrosError, psycopg.DataError) as error:
             raise AssertionError(f"R17 | {seed} at {at}: {error}") from error
         feeds = whole, less
         seen["fuera"] += len(whole.mercado.operaciones) - len(less.mercado.operaciones)
@@ -348,6 +394,8 @@ def compared(
         same(*(sorted((k, sorted(v)) for k, v in x.items()) for x in slots), f"{seed}, its books")
         states = steps[0].vivo, steps[1].vivo
         seen["salidas"] += steps[0].linea.posicion.cerrada
+        seen["versiones"] += "two versions" in (steps[0].mundos.falta or "")
+        seen["testigos"] += "what a decision knew" in (steps[0].mundos.falta or "")
         seen["libros"] += len(slots[0]) > 1
         if known:
             worlds = [mundos(p, plan, x.mercado, *args, series, b_trabajo=TRABAJO) for x in feeds]
@@ -488,6 +536,17 @@ UNO = [(-5.0, 0, 7, "100", -3.0, 0), (30.0, 0, 2, "100", 32.0, 0)]
         ([*UNO, (61, 0, 7, "100", 63, 0), (62, 0, 9, "100", 64, 0)], None, 0),
         # nor if the first one came more than five minutes before
         ([*UNO, (301, 0, 7, "100", 303, 0), (302, 0, 9, "100", 304, 0)], None, 4),
+        # with two versions it may not be one, so the next one is read too (F5E5B-10)
+        (
+            [
+                *UNO,
+                (61, 0, 8, "100", 63, 0),
+                (50, 0, 8, "100", 64, 0),
+                (62, 0, 9, "100", 65, 0),
+            ],
+            None,
+            0,
+        ),
         # nor the last operation that the stop looks at: the one before it is
         ([*UNO, (70, 0, 9, "100", 72, 0), (75, 0, 7, "94", 76, 0)], 80, None),
         # one that was received more than five minutes before its time is the last one too
@@ -515,3 +574,102 @@ def test_a_later_version_is_not_a_witness_nor_the_last_one(
         last = compared(escrito, caso, [T0 + 130 * S, T0 + 365 * S], doubts, "testigos", seen)
         if last.linea.posicion.cerrada:
             raise AssertionError("R17 | a version that does not count closed the life")
+
+
+@pytest.mark.parametrize(
+    ("versiones", "mira", "falta"),
+    [
+        # one that crosses the stop, received when its minute was closed and checked
+        ([(20, 0, 7, "100", 22, 0), (20, 1000, 7, "94", 135, 0)], None, "stop, 12:00: two"),
+        ([(20, 0, 7, "94", 22, 0), (20, 1000, 7, "100", 135, 0)], None, "stop, 12:00: two"),
+        # the last one of the look at 80 s is the one of 70 s; another one, of long before, came
+        # again after the look, and says to be of between them
+        ([(20, 0, 7, "100", 22, 0), (75, 0, 7, "100", 135, 0)], 80, "the last one at a look"),
+        ([(20, 0, 7, "100", 22, 0), (70, 0, 7, "100", 135, 0)], 80, "the last one at a look"),
+        ([(20, 0, 7, "100", 22, 0), (80, 0, 7, "100", 135, 0)], 80, "the last one at a look"),
+        # beyond the span of the look, or of a batch that is not there yet, it says nothing
+        ([(20, 0, 7, "100", 22, 0), (69, 999000, 7, "100", 135, 0)], 80, None),
+        ([(20, 0, 7, "100", 22, 0), (81, 0, 7, "100", 135, 0)], 80, None),
+        ([(20, 0, 7, "100", 22, 0), (75, 0, 7, "100", 135, 0, 2)], 80, None),
+        # the last one itself, received again with another price
+        ([(75, 0, 7, "100", 77, 0), (75, 0, 7, "99", 135, 0)], 80, "the last one at a look"),
+    ],
+)
+def test_the_other_versions_of_an_operation_come_whenever_they_were_received(
+    connect: Callable[..., psycopg.Connection],
+    versiones: list[tuple[Any, ...]],
+    mira: float | None,
+    falta: str | None,
+) -> None:
+    """F5E5B-09: they are not operations, and they take the bound away."""
+    caso = largo()
+    if mira is not None:
+        stops = (NivelStop(T0 + mira * S, D(96)),)
+        caso = replace(caso, plan=replace(caso.plan, stops=stops, frescura=30 * S))
+    calm = [
+        (0.5, 0, 1, "100", 2.5, 0),
+        (70.0, 0, 2, "100", 72.0, 0),
+        (155.0, 0, 3, "100", 157.0, 0),
+    ]
+    with connect("postgres") as conn, alone(conn):
+        escrito = Fijo(conn, calm + versiones, [(-1, True, 0), (1, True, 0), (24, True, 0)])
+        seen: Counter[str] = Counter()
+        before = compared(escrito, caso, [T0 + 130 * S], {}, "antes", seen)
+        if before.mundos.falta is not None and "two versions" in before.mundos.falta:
+            raise AssertionError(f"R17 | {versiones}, before it came: {before.mundos.falta}")
+        conn.execute("RESET ROLE")
+        found = compared(escrito, caso, [T0 + 130 * S, T0 + 160 * S], {}, "después", seen).mundos
+        if (falta is None) != (found.falta is None) or (falta or "") not in (found.falta or ""):
+            raise AssertionError(f"R17 | {versiones}: {found.falta}, not {falta}")
+
+
+# The target is crossed at 10 s and it is known at 30; the exit is decided at 20.
+LATE = [(0.5, 0, 1, "100", 2.5, 0), (10, 0, 5, "111", 30, 0), (155, 0, 9, "100", 157, 0)]
+
+
+@pytest.mark.parametrize(
+    ("testigos", "antes", "despues"),
+    [
+        # the reviewer's of F5E5B-10: from before the crossing, when its minute was checked
+        ([(15, 0, 6, "100", 17, 0), (5, 0, 6, "100", 135, 0)], True, False),
+        # received again after the decision, though it is of after the crossing
+        ([(15, 0, 6, "100", 17, 0), (16, 0, 6, "100", 135, 0)], True, False),
+        # only the second one says it; or none does
+        ([(5, 0, 6, "100", 7, 0), (15, 0, 6, "100", 17, 0)], False, False),
+        ([(5, 0, 6, "100", 7, 0), (6, 0, 6, "100", 17, 0)], True, True),
+        # another one that says it, received by the decision, or after it
+        (
+            [(15, 0, 6, "100", 17, 0), (5, 0, 6, "100", 135, 0), (12, 0, 7, "100", 18, 0)],
+            *[True] * 2,
+        ),
+        (
+            [(15, 0, 6, "100", 17, 0), (5, 0, 6, "100", 135, 0), (12, 0, 7, "100", 21, 0)],
+            True,
+            False,
+        ),
+        # with another price that crosses nothing, and of a batch that is not there yet
+        ([(15, 0, 6, "100", 17, 0), (15, 0, 6, "101", 135, 0)], True, False),
+        ([(15, 0, 6, "100", 17, 0), (5, 0, 6, "100", 135, 0, 2)], True, True),
+    ],
+)
+def test_what_says_that_the_target_was_crossed_comes_with_its_versions(
+    connect: Callable[..., psycopg.Connection],
+    testigos: list[tuple[Any, ...]],
+    antes: bool,
+    despues: bool,
+) -> None:
+    """F5E5B-10: a witness crosses nothing, and it is of no look and of no doubtful minute."""
+    caso = largo()
+    exit_ = SalidaPlan("x", T0 + 20 * S, "tiempo", D(1000))
+    caso = replace(caso, plan=replace(caso.plan, salidas=(exit_,)))
+    books = [(-1, True, 0), (1, True, 0), (24, True, 0)]
+    with connect("postgres") as conn, alone(conn):
+        escrito = Fijo(conn, LATE + testigos, books)
+        seen: Counter[str] = Counter()
+        found = compared(escrito, caso, [T0 + 130 * S], {}, "antes", seen).mundos
+        conn.execute("RESET ROLE")
+        then = compared(escrito, caso, [T0 + 130 * S, T0 + 160 * S], {}, "después", seen).mundos
+        for said, bound in ((found, antes), (then, despues)):
+            known = "what a decision knew" in (said.falta or "")
+            if said.acotados != bound or known == bound:
+                raise AssertionError(f"R17 | {testigos}: {said.falta}, {said.rango}")

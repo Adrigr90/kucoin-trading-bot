@@ -12,7 +12,9 @@ import pytest
 
 from kbot.capa import repeticion
 from kbot.capa.alimento import DESCONEXIONES, Corte, Lectura
-from kbot.capa.repeticion import CONTRASTES, ULTIMOS, series
+from kbot.capa.repeticion import COBERTURA, CONTRASTES, OPERACIONES, ULTIMOS, leer, series
+from kbot.sim.marca import Canales
+from kbot.sim.motor import Variante
 from kbot.sim.ventanas import MinutoLast
 
 pytestmark = pytest.mark.regla("R16")
@@ -159,3 +161,33 @@ def test_a_discrepancy_of_the_candles_stands_with_a_compatible_check(
 ) -> None:
     found = states(monkeypatch, check=MATCHES, state=state, effective=effective, ws=(D(94), D(111)))
     assert found.estado == "discrepante" and found.minimos == (94, 95), f"{found}"
+
+
+def test_all_the_versions_of_an_operation_go_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F5E5B-09: the first one received is the operation, and the others keep it in doubt."""
+
+    def nanos(at: datetime) -> str:
+        return f"{int(at.timestamp())}000000000"
+
+    rows = [
+        (nanos(M + 5 * S), "100", "1", M + 6 * S),
+        (nanos(M + 20 * S), "101", "2", M + 21 * S),
+        (nanos(M + 5 * S), "100", "1", M + 22 * S),  # a copy
+        (nanos(M + 70 * S), "101", "2", M + 71 * S),  # in another minute
+        (nanos(M + 20 * S), "94", "2", M + 72 * S),
+        (nanos(M + 30 * S), "100", "3", M + 73 * S),
+        (nanos(M + 30 * S), "100.0", "3", M + 74 * S),  # the same price
+    ]
+    given = {COBERTURA: [(M, True)], OPERACIONES: rows}
+    monkeypatch.setattr(repeticion, "Lectura", lambda conn, corte, par: Rows(corte.hasta, given))
+    monkeypatch.setattr(Canales, "liberador", lambda self, L, V: lambda tau, known: known)
+    found = leer(None, Corte(7, NOW), ("SPOT", "BTC-USDT"), 1, 2 * S, 20 * S).mercado  # type: ignore[arg-type]
+    seen = [(o.secuencia, o.tau, o.precio) for o in found.operaciones]
+    assert seen == [(1, M + 5 * S, D(100)), (2, M + 20 * S, D(101)), (3, M + 30 * S, D(100))], (
+        f"one operation of each: {seen}"
+    )
+    assert found.variantes == (
+        Variante(M + 20 * S, D(101), 2, M + 21 * S),
+        Variante(M + 20 * S, D(94), 2, M + 72 * S),
+        Variante(M + 70 * S, D(101), 2, M + 71 * S),
+    ), f"{found.variantes}"

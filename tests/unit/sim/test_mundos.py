@@ -488,13 +488,12 @@ def test_a_witness_may_matter_only_in_one_of_the_worlds() -> None:
             f"S44 | {tau}, {known}: {found.falta}"
         )
         assert of_both(1, two, 200).acotados, "S44 | in the observed one nothing is decided"
-    # Only what is decided from 11.5 on knows it by the second version, and that is not the same
-    # alternative as what is decided before.
+    # What only a second version says takes no order away from the range: those of both are in it.
     early = replace(m, operaciones=(_known(op(2, 9.9, "100"), 10.1), first, last))
-    for known, bound in ((11.5, False), (12.2, True)):
-        two = seen_twice(early, 10.1, "100", known)
-        found = mundos(position(), plan(), two, TIEMPOS, Q, at(200), 24, s)
-        assert found.acotados is bound, f"S44 | known at {known}: {found.falta}"
+    two = mundos(
+        position(), plan(), seen_twice(early, 10.1, "100", 11.5), TIEMPOS, Q, at(200), 24, s
+    )
+    assert two.acotados and two.rango == (D(20), D(-20)), f"S44 | {two.falta}"
 
 
 def test_in_a_minute_of_a_gap_the_candle_is_the_source() -> None:

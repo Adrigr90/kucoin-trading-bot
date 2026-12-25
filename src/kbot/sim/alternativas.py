@@ -314,8 +314,6 @@ def _instantes(
     cola |= {s.instante - lam for s in partes if isinstance(s, SalidaMercado)}
     cola |= {t + n for t in _disparos(linea) for n in (ZERO_TIME, q)}
     cola |= set(_consumos(plan, mercado, tiempos, hasta))
-    for v in mercado.variantes:  # since when each one says it
-        cola |= {v.tau, _liberacion(v.tau, v.disponible_en, mercado, tiempos) or v.tau}
     return sucesos, cola
 
 
@@ -933,7 +931,12 @@ def _sin_testigo(caso: _Caso, mundo: Mundo) -> None:
     the other (§7.2.6), depends on which version of an operation is true (F5E5B-10). An operation
     says that the last had reached its instant, whatever its price: it needs to cross nothing nor
     to be the last one of a look. Only for a crossing in a window of the target: out of them it
-    competes with nothing."""
+    competes with nothing.
+
+    The world of an operation that was not received stands for all those of its signature, that
+    knew the same with the market as it is. It is the earliest of them, so what it decides comes
+    first: what it knew with the least that the versions say, the others knew too. If another one
+    knew more by some version, the target goes first, and that order is among those of its own."""
     plan, m, tiempos, hasta = caso.plan, mundo.mercado, caso.tiempos, caso.hasta
     direccion = mundo.linea.posicion.direccion
     t_act = plan.t_d + tiempos.lam + tiempos.c + tiempos.lam

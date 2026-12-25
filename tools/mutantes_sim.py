@@ -2504,17 +2504,6 @@ MUTANTS = (
         "S44",
         (Edit(ALTERNATIVAS, "                and _floor(v.desde) <= minute <= v.hasta\n", ""),),
     ),
-    Mutant(
-        "F5E5B-m26 las versiones de un testigo, fuera de las alternativas",
-        "S44",
-        (
-            Edit(
-                ALTERNATIVAS,
-                "    for v in mercado.variantes:  # since when each one says it\n",
-                "    for v in ():\n",
-            ),
-        ),
-    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

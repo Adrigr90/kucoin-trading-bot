@@ -107,12 +107,24 @@ MUTANTS = [
         "        leave = [s for s in confirmed if s not in wanted]\n",
         "        leave = [s for s in confirmed if s not in wanted or not self._settled]\n",
     ),
-    _m(
-        CORE,
+    Mutant(
         "G1 los que siguen se dan de baja y de alta",
         "G1",
-        "            if spec == instrument.spec:\n",
-        "            if spec == instrument.spec and at.minute:\n",
+        (
+            Edit(
+                CORE,
+                "            if spec == instrument.spec:\n",
+                "            if spec == instrument.spec and at.minute:\n",
+            ),
+            Edit(
+                CORE,
+                "            if spec is not None"
+                " and replace(instrument.spec, l50=spec.l50) == spec:\n",
+                "            same = spec == instrument.spec\n"
+                "            if spec and not same"
+                " and replace(instrument.spec, l50=spec.l50) == spec:\n",
+            ),
+        ),
     ),
     _m(
         CORE,

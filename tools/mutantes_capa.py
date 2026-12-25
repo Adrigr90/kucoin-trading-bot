@@ -3335,9 +3335,12 @@ def main(argv: list[str] | None = None) -> int:
     if not mutants:
         print("NO SE MIDE  no hay ningún mutante en esta parte")
         return 2
-    plain = classify(_run(args.grupo, "", host), "R0")  # no failure is expected, so no rule
+    run = _run(args.grupo, "", host)
+    plain = classify(run, "R0")  # no failure is expected, so no rule
     if plain.outcome != "ESCAPA":
-        print(f"ERROR      sin mutante: {plain.outcome}: {plain.detail or ', '.join(plain.rules)}")
+        failed = ", ".join(str(f["test"]) for f in run[2] if "test" in f)
+        said = plain.detail or ", ".join(plain.rules)
+        print(f"ERROR      sin mutante: {plain.outcome}: {said} ({failed})")
         return 2
     print("BIEN       sin mutante: las pruebas pasan, enteras y sin omisiones", flush=True)
     by_verdict: dict[str, list[str]] = {}

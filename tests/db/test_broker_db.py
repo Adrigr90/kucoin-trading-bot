@@ -235,8 +235,13 @@ class Operativa:
         return self.until("the entry", **self.quiet)
 
     def minutes(self) -> None:
-        """The recorder closes all the minutes of the life."""
+        """The recorder closes all the minutes of the life. What follows is in the last of them:
+        the window of a closing goes 10 s beyond it, and a cut in the next minute would need
+        that one too."""
         now = self.desk.now()
+        if now.second >= 35:
+            after(now.replace(second=0, microsecond=0) + MINUTE)
+            now = self.desk.now()
         minute = self.born.replace(second=0, microsecond=0)
         create_partitions(self.desk.conn, minute.date(), now.date())
         while minute <= now:

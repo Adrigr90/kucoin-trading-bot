@@ -64,6 +64,39 @@ def begin(conn: psycopg.Connection, paper: int, service: str = "svc-broker") -> 
     return run
 
 
+def begin_after(conn: psycopg.Connection, paper: int, service: str = "svc-broker") -> str:
+    """A session, once the server knows that the connection of the one before has ended."""
+    for wait in itertools.count():
+        run = run_id(service)
+        try:
+            call(conn, BEGIN, paper, run)
+        except psycopg.errors.RaiseException:
+            check("PR2", wait < 100, "the copy outlives its connection")
+            time.sleep(0.05)
+        else:
+            break
+    return run
+
+
+def name(conn: psycopg.Connection, service: str, run: str) -> None:
+    """What any connection can write: the run that it says that it is."""
+    conn.execute(f"SELECT set_config('kbot.session.{service[4:]}', %s, false)", (run,))
+
+
+def reused(admin: psycopg.Connection, conn: psycopg.Connection, service: str, run: str) -> None:
+    """F5E6A-01: ``conn`` says that it is the session ``run``, of a connection that ended, and has
+    the number of process that that one had. PostgreSQL uses them again, but not when a test wants
+    it: the row of that session is copied with the number of this process."""
+    copy = run_id(service)
+    done = admin.execute(
+        "INSERT INTO ops.sessions SELECT %s, service, paper_account_id, connection, %s,"
+        " after_evaluation, after_beat, started_at FROM ops.sessions WHERE run_id = %s",
+        (copy, conn.info.backend_pid, run),
+    )
+    check("PR2", done.rowcount == 1, "there was no such session")
+    name(conn, service, copy)
+
+
 def half(desk: Desk) -> bool:
     return bool(call(desk.conn, HALF, desk.paper))
 
@@ -146,12 +179,20 @@ def test_a_session_is_of_a_service_an_account_and_a_connection(
     check("PR2", call(admin, several, paper), "an account with more than one evaluation")
     other = opened(admin)
     for role, service in SERVICES.items():
+        with connect(role) as ended:
+            gone = begin(ended, paper, service)
         with connect(role) as first, connect(role) as second:
-            run = begin(first, paper, service)
+            reused(admin, first, service, gone)
+            refused(
+                "PR2",
+                "the session of an ended connection, with its number of process",
+                lambda c=first: call(c, BEAT, paper, "sana"),
+                because="sin_sesion",
+            )
+            run = begin_after(first, paper, service)
             row = one(
                 admin,
-                "SELECT service, paper_account_id, backend_pid,"
-                " server_started_at = pg_postmaster_start_time(), after_evaluation"
+                "SELECT service, paper_account_id, backend_pid, after_evaluation"
                 " FROM ops.sessions WHERE run_id = %s",
                 run,
             )
@@ -160,13 +201,12 @@ def test_a_session_is_of_a_service_an_account_and_a_connection(
                 "SELECT max(seq) FROM trading.risk_evaluations WHERE paper_account_id = %s",
                 paper,
             )
-            check("PR2", row == (service, paper, first.info.backend_pid, True, last), f"{row}")
+            check("PR2", row == (service, paper, first.info.backend_pid, last), f"{row}")
             refused("PR2", "a second copy", lambda c=second: call(c, BEGIN, paper, run_id("x")),
                     because="otra_copia")  # fmt: skip
             refused("PR2", "the same run again", lambda c=first, r=run: call(c, BEGIN, paper, r))
             accepted("PR2", "its beat", lambda c=first: call(c, BEAT, paper, "sana"))
-            # the name that a connection carries can be written by anyone
-            second.execute(f"SELECT set_config('kbot.session.{service[4:]}', %s, false)", (run,))
+            name(second, service, run)
             refused(
                 "PR2",
                 "the session of another connection",
@@ -175,30 +215,12 @@ def test_a_session_is_of_a_service_an_account_and_a_connection(
             )
             refused("PR2", "its session for another account",
                     lambda c=first: call(c, BEAT, other, "sana"), because="sin_sesion")  # fmt: skip
-            begin(second, other, service)  # another account has its own copy
-            # one of before the server was started again, whose backend had this very number
-            old = run_id(service)
-            admin.execute(
-                "INSERT INTO ops.sessions SELECT %s, service, paper_account_id, backend_pid,"
-                " server_started_at - interval '1 second', after_evaluation, after_beat,"
-                " started_at FROM ops.sessions WHERE run_id = %s",
-                (old, run),
-            )
-            first.execute(f"SELECT set_config('kbot.session.{service[4:]}', %s, false)", (old,))
-            refused(
-                "PR2",
-                "a session of another start of the server",
-                lambda c=first: call(c, BEAT, paper, "sana"),
-                because="sin_sesion",
-            )
+            its = begin(second, other, service)  # another account has its own copy
+            numbers = "SELECT count(DISTINCT connection) FROM ops.sessions WHERE run_id = ANY(%s)"
+            check("PR2", call(admin, numbers, [gone, run, its]) == 3, "a number of two connections")
+            accepted("PR2", "its beat again", lambda c=first: call(c, BEAT, paper, "sana"))
         with connect(role) as after_it:
-            for wait in itertools.count():  # the server ends the connection when it knows of it
-                try:
-                    call(after_it, BEGIN, paper, run_id(service))
-                    break
-                except psycopg.errors.RaiseException:
-                    check("PR2", wait < 100, "the copy outlives its connection")
-                    time.sleep(0.05)
+            begin_after(after_it, paper, service)
     refused("PR2", "a session of no service", lambda: call(admin, BEGIN, paper, run_id("x")),
             because="servicio_ajeno")  # fmt: skip
 
@@ -623,21 +645,21 @@ def test_no_entry_of_before_the_session_is_consumed(desk: Broker, connect: Conne
     with connect("kbot_broker") as conn:
         refused("PR2", "an entry without a session", lambda: take_raw(desk, conn, kept),
                 because="sin_sesion")  # fmt: skip
-        begin(conn, desk.paper)
+        first = begin(conn, desk.paper)
         check("PR2", take(desk, conn, kept) == ("vencida", "sesion_anterior"), "before it")
         after_it = authorized(desk)
         check("PR2", take(desk, conn, after_it) == ("consumida", None), "after it")
     ended = "SELECT outcome FROM trading.reservation_ends WHERE reservation_id = %s"
     held = desk.reservation(kept)[0]
     check("PR2", call(desk.conn, ended, held) == "liberada", "the cash of an entry that is late")
+    late = authorized(desk)  # after the first session and before the next one
     with connect("kbot_broker") as conn:
-        for wait in itertools.count():
-            try:
-                call(conn, BEGIN, desk.paper, run_id("svc-broker"))
-                break
-            except psycopg.errors.RaiseException:
-                check("PR2", wait < 100, "the copy outlives its connection")
-                time.sleep(0.05)
+        # with the first one, that this entry came after, it would be bought (F5E6A-01)
+        reused(desk.conn, conn, "svc-broker", first)
+        refused("PR2", "an entry with the session of an ended connection",
+                lambda: take_raw(desk, conn, late), because="sin_sesion")  # fmt: skip
+        begin_after(conn, desk.paper)
+        check("PR2", take(desk, conn, late) == ("vencida", "sesion_anterior"), "between the two")
         check("PR2", take(desk, conn, after_it) == ("consumida", None), "what was confirmed")
         check("PR2", take(desk, conn, close) == ("consumida", None), "an exit of before it")
         check("PR2", take(desk, conn, before) == ("vencida", "sesion_anterior"), "another one")

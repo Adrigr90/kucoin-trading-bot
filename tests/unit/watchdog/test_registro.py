@@ -432,8 +432,11 @@ def test_a_full_disk_does_not_stop_the_round_and_a_broken_one_does(
         raise OSError(errno.ENOSPC, "disk full")
 
     monkeypatch.setattr(FileOps, "write", lleno)
-    reg.abrir_ronda()
-    reg.cerrar_ronda()
+    try:
+        reg.abrir_ronda()
+        reg.cerrar_ronda()
+    except RegistroError as error:
+        check("PR11", False, f"it needs room: {error}")
     check("PR11", (tmp_path / "ronda").stat().st_ino == antes, "it is another file")
     monkeypatch.setattr(FileOps, "fsync_file", lleno)
     with pytest.raises(RegistroError, match="ronda"):

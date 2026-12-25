@@ -5582,7 +5582,8 @@ Tres servicios de systemd que llaman a la biblioteca de §7.5: `svc-risk`, `svc-
 |---|---|
 | **F5-E6a, parte 1** | la base: la migración `0010`, lo que cambia de la `0009`, y lo que la foto lee de los procesos |
 | **F5-E6a, parte 2** | `svc-risk`, `svc-broker`, el arranque y la recuperación |
-| **F5-E6b** | `svc-watchdog` y su registro local, las alertas, el resumen diario, la captura de comisiones y las medidas |
+| **F5-E6b, parte 1** | `svc-watchdog` y su registro local, sus actuaciones y las alertas |
+| **F5-E6b, parte 2** | el resumen diario, la captura de comisiones y las medidas |
 
 Cada parte lleva su revisión de código. La instalación es F5-E7. La migración es la `0010`; `0007` y `0009` no están instaladas, así que lo que cambia de ellas se cambia en su sitio.
 
@@ -5650,6 +5651,22 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 12. **La captura del conjunto no está en el repositorio.** Se instala en `/etc/kbot/captura_v2` (F5-E7). Sin ella no se puede adoptar el conjunto; con él ya adoptado, la base la tiene y basta un aviso.
 13. **La versión de una señal** (§6.11.12) sale de su commit, con `git` sobre el código instalado. Una de un commit que esa copia no tiene se queda sin leer hasta que lo tenga.
 
+**Y lo que precisa el código de F5-E6b, parte 1:**
+1. **Una infracción también está vista si la tiene el estado en vigor,** aunque su evaluación sea de un instante anterior a $t_w$: pudo tomar la cuenta antes y confirmarse después. Un `limite_diario` que en $t_w$ ya había terminado no cuenta: es el de otro día. Lo dice una sola función, `ops.unseen_breaches`, para el watchdog y para `watchdog_act`.
+2. **«Pudiendo verla»** es una evaluación con foto válida. Para una parada financiera necesita además su medida (la pérdida del día o la caída) y ninguna de las dos condiciones de G18.
+3. **Un `desacuerdo` puede quedar `aplicada`.** Si `svc-risk` evaluó después de $t_w$ sin que cambiara el estado, el último sigue siendo el del que partió el watchdog, y su evaluación se repite.
+4. **De varias actuaciones desde el mismo estado solo se integra la primera que llegó.** Cambia el estado, así que las demás ya no parten del último: pasan a conflicto, con su parada.
+5. **Una infracción no lleva las paradas que ya tiene** otro caso abierto u otra actuación sin acabar. Si no le queda ninguna, no hay infracción.
+6. **La parada `watchdog` solo la mueven las actuaciones.** `ops.set_halt` se queda en `parametros`. La quita la última que acaba, sea `integrada` o `resuelta`.
+7. **`svc-risk` integra al encontrarse una actuación,** antes de evaluar y antes de decidir: con una esperando, ninguna de las dos cosas hace nada. Las acciones del propietario pasan a la evaluación siguiente, y lo que llevara visto su auditoría, también.
+8. **No late si no ha podido mirar la cuenta,** aunque no quede nada pendiente: por ejemplo, si el conjunto en vigor no se puede leer. Una cuenta que nadie ha evaluado todavía no tiene nada que mirar, y ahí sí late: es el latido que espera la primera evaluación de `svc-risk`.
+9. **Entre dos rondas mira cada 2 s** los casos abiertos y las alertas. Una infracción de antes de la sesión no espera los 30 s.
+10. **Un servicio está parado a los 60 s sin latir** [R], contados como pronto desde que empezó la sesión del watchdog: con la base caída nadie podía latir. Igual con el grabador y sus lotes. La alerta lleva el número del último latido, o del último lote, así que cada parada da una.
+11. **El orden de un caso en el registro** es siempre `infraccion`, `actuacion` y `resultado`, o `infraccion` y `atendida`. La caída y la vuelta de la base se escriben una vez, también si el proceso se reinicia en medio. De esas dos líneas, de las alertas y de los fallos no depende nada.
+12. **Un registro es de una cuenta y de un proceso.** Con infracciones de otra cuenta, o con otra copia en marcha, el watchdog no arranca.
+13. **Una infracción anotada sin su foto** no la puede repetir nadie: pasa a `sin_evidencia`, con esa línea como origen.
+14. **`python -m kbot.watchdog alerta UNIDAD`** es lo que lanza `kbot-alerta@.service`. No toca la ronda: un fallo de otro servicio no deja nada por perdido.
+
 #### 7.7.2 Lo común
 
 - **Un proceso, un hilo y una conexión,** con el usuario del sistema de su rol y el socket de Unix, sin contraseña (§9). El bucle hace una vuelta detrás de otra; nada se hace en paralelo dentro de un proceso.
@@ -5658,7 +5675,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 - **Si pierde la conexión,** deja lo que hacía, espera (1, 2, 4... hasta 30 s) y vuelve a conectar. **Una conexión nueva es una sesión nueva y un arranque nuevo** a todos los efectos: memoria vacía y reconciliación de §7.7.4.
 - **Un límite para cada transacción:** `transaction_timeout` por rol, 20 s en `kbot_risk` y `kbot_watchdog` y 90 s en `kbot_broker` [R]. Al pasarlo, PostgreSQL cierra la sesión y suelta la cuenta. Los 90 s salen del peor paso calculado en §7.5.19, unos 24 s, con margen para el servidor.
 - **systemd** reinicia el proceso que muere, con la espera creciente de `svc-ingest`, y mata al que no avisa en 180 s (`WatchdogSec`, con el aviso `sd_notify` al acabar cada vuelta y cada paso). Es más que el límite de la transacción más larga.
-- **`OnFailure=`** de los tres lanza `kbot-alerta@.service`, que escribe en el diario y en el registro local (§7.7.8), sin base. Llega con F5-E6b: las unidades de la parte 2 todavía no lo llevan.
+- **`OnFailure=`** de los tres lanza `kbot-alerta@.service`, que escribe en el diario y en el registro local (§7.7.8), sin base. Llega con F5-E6b, parte 1.
 - **Lo que necesita la instalación** (F5-E7): los usuarios del sistema `kbot_risk` y `kbot_broker`, `/etc/kbot/procesos.env` con la cuenta (`KBOT_CUENTA`) y `/etc/kbot/captura_v2`.
 - **Aislamiento:** el de `svc-ingest`, y además **sin red**: `PrivateNetwork=yes` y solo `AF_UNIX`. También `svc-watchdog` mientras no haya Telegram (F7).
 
@@ -5972,7 +5989,20 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 
 - **El caso de −300 y +300 no se puede probar con stops.** Un stop descubierto tras una parada se ejecuta al precio de cuando se descubre ($t_d$ real más $\lambda$), no al del cruce. Con fecha pasada solo se asientan los fundings, los objetivos y las liquidaciones, así que los mundos llevan dos fundings opuestos o un funding y un objetivo.
 - **Mutantes:** los grupos `bucles` (20), `tareas` (18) y `tareas_broker` (7). Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 45, cada uno con su regla. Al medirlos apareció un defecto del bucle, ya corregido: varias entradas que esperaban su cobertura no dejaban sitio a la evaluación ni al barrido.
-- **Falta, con F5-E6b:** PR5 a PR8, PR11 y PR12, el modelo de averías con los tres procesos y la caída de la base, y las pruebas de systemd de sus unidades.
+
+**Lo que añade el código de F5-E6b, parte 1:**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/watchdog` | el registro: cada línea, cada corte y cada ronda (PR8 y PR11); el comprobador; y las dos unidades de systemd |
+| `tests/unit/procesos/test_watchdog.py` | 80 mundos al azar con el bucle y el registro de verdad y una base simulada: el disco falla, la base se va y el proceso muere en cualquier paso (PR5, PR6 y PR11). Lo juzga un oráculo que sabe lo que vio cada mirada |
+| `tests/db/test_actuaciones_db.py` | lo que ve el watchdog, los estados de una actuación, su integración y lo que la base no admite, con el rol de cada servicio y con dos cuentas |
+| `tests/db/test_averias_db.py` | el modelo de averías: doce mundos al azar sobre PostgreSQL con el watchdog, `svc-risk` y las entradas del bróker (PR5, PR6, PR7 y PR11). El oráculo no llama a la F4 |
+| `tests/db/test_tareas_watchdog_db.py` | cada consulta y cada llamada del servicio |
+| `tests/db/test_procesos_vivos.py` | los tres servicios como procesos del sistema: una pérdida que solo vio el watchdog acaba en el estado de la F4 |
+
+- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (28), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (7) de `tools/mutantes_capa.py`. [MUTANTES]
+- **Falta, con F5-E6b, parte 2:** PR12 y el resumen.
 
 #### 7.7.12 Qué no hace F5-E6
 
@@ -9916,3 +9946,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Cuarta revisión del código de F5-E5b, parte 3 (`d35ce0f`): APROBABLE CON CORRECCIONES.** Cierra F5E5B-10 y, con él, F5E5B-05. Nuevo **F5E5B-11** (BAJO): una copia tardía de una versión ya recibida contaba como si esa versión se hubiera conocido entonces, y podía quitar una cota sin ninguna versión nueva. Es prudente, pero bloqueaba la cuenta sin motivo. Ahora cada versión cuenta una vez, desde su primera recepción. Corregido en §7.5.18, pendiente de la quinta revisión |
 | 25 dic 2026 | **Código de F5-E6a, parte 1: la base de los procesos** (§7.7). La migración `0010` y lo que cambia de la `0009`: las sesiones, los latidos y los arranques, la cuenta a medias, el último paso de cada vida, la marca de supervisión y el cruce tardío; y la foto y las acciones del propietario, con la cuenta a medias. Lo que precisa del diseño está en §7.7.1. `transaction_timeout` por rol (§9). Pendiente de su revisión |
 | 25 dic 2026 | **Código de F5-E6a, parte 2: `svc-risk` y `svc-broker`** (§7.7). Sus vueltas, su arranque y la recuperación, en `kbot.procesos`; la configuración con versión y las unidades de systemd; los mundos que no caben esperan (§7.2.12); y `ops.raise_alert`, lo que un servicio avisa por su cuenta. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
+| 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva el resumen, las comisiones y las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |

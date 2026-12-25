@@ -1443,7 +1443,7 @@ def test_the_services_work_with_their_own_roles(
             "R10",
             "a halt of the watchdog without an action",
             lambda: halt(conn, paper, "watchdog", "watchdog", True),
-            "permission denied",
+            because="permission denied",
         )
     who = call(
         admin,

@@ -1397,7 +1397,6 @@ BEGIN
     ORDER BY e.seq DESC
     LIMIT 1;
     v_keep := p_kind = 'decidir' OR v_changed OR v_applied OR v_set IS NOT NULL
-        OR v_watchdog IS NOT NULL
         OR jsonb_array_length(v_fresh) > 0
         OR v_previous.run_id IS DISTINCT FROM p_request ->> 'run_id'
         OR date_trunc('hour', v_previous.evaluated_at) IS DISTINCT FROM date_trunc('hour', v_at);

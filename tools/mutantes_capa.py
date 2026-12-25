@@ -4237,7 +4237,7 @@ VIGILANTE = (
         BUCLE_WATCHDOG,
         "CASOS_S: Final = 2.0",
         "CASOS_S: Final = 20.0",
-        "without_the_disk",
+        "as_soon_as",
     ),
     M(
         "VG-15",
@@ -4329,7 +4329,7 @@ VIGILANTE = (
         CUADERNO,
         'case.causa, case.anotada = x.datos["causa"], True',
         "case.causa = None",
-        "nothing_that",
+        "middle_of_an_action",
     ),
     M(
         "VG-25",

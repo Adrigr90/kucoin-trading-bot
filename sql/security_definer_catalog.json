@@ -1107,7 +1107,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "61aa85f9bc08ddb86a7b097cffa08b84eef71db48e0dc52efd095ae96adf26b6"
+    "body_sha256": "5ba81bef3de9c8b75a7c159495f28845cf3d4ecdded623196895440b06df44eb"
   },
   {
     "signature": "trading.write_funding(bigint,timestamp with time zone,uuid,jsonb)",

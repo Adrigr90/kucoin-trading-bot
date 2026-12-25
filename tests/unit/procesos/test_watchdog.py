@@ -416,24 +416,33 @@ def test_without_a_round_on_the_disk_it_does_not_look(tmp_path: Path) -> None:
     check("PR11", any(k.startswith("registro:") for k in m.dichas), f"{m.dichas}")
 
 
+class Toca(Tareas):
+    """A breach at the first look, and none after it."""
+
+    def observar(self) -> Infraccion | None:
+        m = self.mundo
+        m.p_toque = 0.0 if m.vistas else 1.0
+        while (found := super().observar()) is None and m.p_toque:
+            pass
+        return found
+
+
 def test_what_is_seen_goes_to_the_base_without_the_disk(tmp_path: Path) -> None:
     """``svc-risk`` is stopped, and the disk fails right after the round was opened: the action
     does not wait for it, and it is in the base within the 30 s and one look at the cases."""
     m = mundo(tmp_path, 1, fin=400.0)
     m.parado = 400.0
 
-    class Toca(Tareas):
+    class Falla(Toca):
         def observar(self) -> Infraccion | None:
-            m.p_toque = 0.0 if m.vistas else 1.0
-            while (found := super().observar()) is None and m.p_toque:
-                pass
+            found = super().observar()
             if found is not None:
                 m.roto = m.reloj.t + 100
             return found
 
     reg = Registro(tmp_path, m.reloj.ahora, Disco(m))
     m.bucle, m.reloj.fin = Bucle(Cuaderno(reg, 1), m.reloj, nada), 200.0
-    tasks = Toca(m, Sesion(1, "run", 0.0))
+    tasks = Falla(m, Sesion(1, "run", 0.0))
     m.bucle.servir(tasks, Averias(m.reloj, tasks.alertar, lambda: tasks.cortada))
     m.mira()
     ((seen, _),) = m.vistas
@@ -441,6 +450,27 @@ def test_what_is_seen_goes_to_the_base_without_the_disk(tmp_path: Path) -> None:
     waited = m.pedidas[0][0] - seen
     check("PR6", 30 <= waited < 33, f"its action, after {waited:.1f} s")
     check("PR11", min(m.latidos) > seen + 100, "a beat before it is on the disk")
+
+
+def test_a_case_ends_as_soon_as_svc_risk_has_evaluated(tmp_path: Path) -> None:
+    """Between two rounds the cases are looked at each 2 s."""
+    m = mundo(tmp_path, 1, fin=400.0)
+    m.reloj.t = 5.0  # its rounds are 5 s after the evaluations
+    when: list[float] = []
+
+    class Mira(Toca):
+        def desenlace(self, infraccion: Infraccion) -> Any:
+            found = super().desenlace(infraccion)
+            if found is not None:
+                when.append(m.reloj.t)
+            return found
+
+    reg = Registro(tmp_path, m.reloj.ahora)
+    m.bucle, m.reloj.fin = Bucle(Cuaderno(reg, 1), m.reloj, nada), 60.0
+    tasks = Mira(m, Sesion(1, "run", 5.0))
+    m.bucle.servir(tasks, Averias(m.reloj, tasks.alertar, lambda: False))
+    m.mira()
+    check("PR6", len(when) == 1 and 15 <= when[0] < 17.5, f"it knows at {when}")
 
 
 def test_a_look_that_fails_is_not_a_look(tmp_path: Path) -> None:
@@ -482,6 +512,7 @@ def test_a_death_in_the_middle_of_an_action(tmp_path: Path, confirmada: bool) ->
     with pytest.raises(Muerte):
         m.bucle.servir(tasks, Averias(m.reloj, tasks.alertar, lambda: False))
     check("PR5", len(m.pedidas) == confirmada, f"{m.pedidas}")
+    m.reloj.t = 20.0  # svc-risk has evaluated since then: now its cause would be another one
     m.corre()
     check("PR5", len(m.pedidas) == 1, f"another action, or none: {m.pedidas}")
     lines = [x for x in Registro(tmp_path, m.reloj.ahora).lineas() if x.clase != "alerta"]

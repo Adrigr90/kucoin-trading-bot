@@ -242,8 +242,12 @@ def test_the_first_line_assures_the_folder_also_after_a_failure(
 ) -> None:
     reg = Registro(tmp_path, reloj())
     reg.ops = Fallo(2)  # the second step is the folder
-    with pytest.raises(RegistroError):
+    failed = False
+    try:
         reg.anotar("alerta", {})
+    except RegistroError:
+        failed = True
+    check("PR8", failed, "its second step is not the folder")
     carpetas: list[Path] = []
     monkeypatch.setattr(reg.ops, "fsync_directory", carpetas.append)
     reg.anotar("alerta", {})

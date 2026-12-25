@@ -133,11 +133,17 @@ FEED_INDEXES: Indexes = {
 }
 # F5-E5a (02 §7.5.15): the last trade and the last mark of a contract by their reception, which
 # the snapshot reads at every evaluation. F5-E5b (02 §7.5.17): the coverages of an instrument
-# and the batches with a lost interval, for the reference price of the bridge.
+# and the batches with a lost interval, for the reference price of the bridge; and the marks by
+# their time, which is a text, as the number that it says: the one index on an expression.
 RISK_MIGRATION = "migrations/versions/0009_riesgo.sql"
 RISK_INDEXES: Indexes = {
     ("feed_trades", "feed_trades_recibido"): (("market", "symbol", "recibido"), False, None),
     ("feed_marks", "feed_marks_recibido"): (("symbol", "recibido"), False, None),
+    ("feed_marks", "feed_marks_progreso"): (
+        ("symbol", "CAST(kucoin_time AS numeric)", "recibido"),
+        False,
+        None,
+    ),
     ("feed_coverage", "feed_coverage_par"): (("market", "symbol"), False, None),
     ("feed_batches", "feed_batches_perdidos"): (("lost_to",), False, "lost_from IS NOT NULL"),
 }
@@ -741,20 +747,19 @@ def _column(column: pg.ColumnDef, table: tuple[str, str] = ("", "")) -> list[str
 
 
 def _create_index(stmt: pg.IndexStmt, indexes: Indexes) -> list[str]:
-    """One of the ``indexes`` of its migration, exactly: its table, name, plain columns,
-    uniqueness and WHERE (one boolean column, or the condition written there); a B-tree with no
-    other option."""
+    """One of the ``indexes`` of its migration, exactly: its table, name, columns (each a plain
+    one, or the expression written there), uniqueness and WHERE (one boolean column, or the
+    condition written there); a B-tree with no other option."""
     relation = stmt.relation
     expected = indexes.get((relation.relname, stmt.idxname or ""))
     if relation.schemaname != "market" or expected is None:
         return [f"index not allowed: {relation.relname}.{stmt.idxname}"]
     columns, unique, where = expected
     names = tuple(
-        element.name
+        element.name or RawStream()(element.expr)
         for element in stmt.indexParams or ()
         if isinstance(element, pg.IndexElem)
-        and element.name
-        and not (element.expr or element.collation or element.opclass or element.opclassopts)
+        and not (element.collation or element.opclass or element.opclassopts)
         and element.ordering == 0
         and element.nulls_ordering == 0
     )

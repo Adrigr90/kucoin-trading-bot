@@ -5945,7 +5945,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 
 #### 7.7.12 Qué no hace F5-E6
 
-- La instalación, las medidas en el servidor y los valores definitivos: F5-E7.
+- La instalación, las medidas en el servidor y los valores definitivos: F5-E7. **Los límites nuevos de los roles y las migraciones `0009` y `0010` se aplican juntos, sin ninguna copia entre medias:** la restauración espera los atributos de los roles de la cabeza de cada copia, y una hecha a mitad no coincidiría con ninguna.
 - La entrega de las alertas y el panel: F7. La resolución del propietario de un resultado sin cota: §7.6.6.
 - Varias cuentas: cada servicio lleva una, la de su configuración.
 - `svc-strategy`, que ya existe, y su instalación (F5-E7).

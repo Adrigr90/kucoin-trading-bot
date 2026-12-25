@@ -1279,7 +1279,10 @@ class GateStates(RuleBasedStateMachine):
         got = [(a.audit_id, a.kind, a.applied, a.reason) for a in evaluation.actions]
         for mine, theirs in zip(got, outlook.actions, strict=False):
             if mine != theirs:
-                fail("G9" if theirs[1] == "reiniciar_pico" else "G7", f"acción {mine}, no {theirs}")
+                rule = "G9" if theirs[1] == "reiniciar_pico" else "G7"
+                if theirs[3] in ("cuenta_a_medias", "stops_sin_supervisar"):
+                    rule = "G18"
+                fail(rule, f"acción {mine}, no {theirs}")
         if len(got) != len(outlook.actions):
             fail("G7", f"{len(got)} resultados de acciones para {len(outlook.actions)}")
 
@@ -2212,3 +2215,15 @@ def test_trace_g18_the_owner_waits_too() -> None:
     state = machine.world.saved
     assert isinstance(state, RiskState)
     assert state.halt_dd_since is not None and state.peak_exact == CAPITAL
+
+
+def test_trace_g18_with_the_price_back_the_owner_waits_all_the_same() -> None:
+    machine = trace(
+        ("enter", XBT, LONG, NEAR),
+        ("execute_entry", 0, Fraction(1)),
+        ("price_moves", XBT, D("-0.15")),
+        ("price_moves", XBT, D("0.18")),
+        ("fault", "cuenta:a_medias"),
+        ("owner", ["reanudar_tras_dd"], True),
+    )
+    assert machine.world.saved.halt_dd_since is not None, "G18 | resumed"  # type: ignore[union-attr]

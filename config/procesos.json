@@ -1,0 +1,25 @@
+{
+  "version": "v1",
+  "riesgo": {
+    "conjunto": "config/riesgo/parametros_v2.json",
+    "aprobados": "config/riesgo/aprobados.json",
+    "registro": "docs/informes/calibracion/registro_v2.json",
+    "captura": "/etc/kbot/captura_v2"
+  },
+  "puente": {
+    "cadencia_ms": 15000,
+    "margen_ms": 15000,
+    "tolerancia_ms": 5000,
+    "admision_ms": 5000
+  },
+  "simulador": {
+    "L_ms": 2000,
+    "V_ms": 20000,
+    "lambda_ms": 200,
+    "c_ms": 500,
+    "delta_ms": 4000,
+    "ejecucion_ms": 10000,
+    "b_ramas": 24,
+    "b_trabajo": 5000
+  }
+}

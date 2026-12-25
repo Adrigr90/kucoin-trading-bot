@@ -28,7 +28,7 @@ import structlog
 from psycopg.pq import TransactionStatus
 
 from kbot.capa.captura import Par
-from kbot.capa.cuenta import CuentaOcupada, SinAcuerdo
+from kbot.capa.cuenta import CuentaOcupada, SinAcuerdo, en_cuenta
 from kbot.capa.riesgo import canonico
 
 log = structlog.get_logger("kbot.procesos")
@@ -36,6 +36,16 @@ log = structlog.get_logger("kbot.procesos")
 SESION: Final = "SELECT ops.begin_session(%s, %s)"
 ALERTA: Final = "SELECT ops.raise_alert(%s, %s, %s, %s, %s)"
 LATIDO: Final = "SELECT ops.beat(%s, %s)"
+CADUCADAS: Final = """
+SELECT r.reservation_id::text FROM trading.risk_reservations r
+WHERE r.paper_account_id = %s AND r.expires_at <= clock_timestamp()
+  AND NOT EXISTS (SELECT 1 FROM trading.consumptions c WHERE c.intent_id = r.intent_id)
+  AND NOT EXISTS (
+      SELECT 1 FROM trading.reservation_ends e WHERE e.reservation_id = r.reservation_id
+  )
+ORDER BY r.expires_at, r.reservation_id
+"""
+CADUCAR: Final = "SELECT trading.expire_reservation(%s, %s)"
 
 # Between a session that ends without being told to and the next one: it doubles up to the most.
 ESPERA_S: Final = 1.0
@@ -177,6 +187,16 @@ def todas[T](cosas: Iterable[T], hacer: Callable[[T], object]) -> None:
         raise failed
 
 
+def caducar(conn: psycopg.Connection, cuenta: int) -> None:
+    """The end of the reservations that expired without being consumed, each in its transaction.
+    Another service may have been first: then it does nothing."""
+
+    def una(reserva: str) -> None:
+        en_cuenta(conn, cuenta, "barrido", lambda conn, _: conn.execute(CADUCAR, (cuenta, reserva)))
+
+    todas([r for (r,) in conn.execute(CADUCADAS, (cuenta,)).fetchall()], una)
+
+
 @dataclass
 class Averias:
     """What failed, until when it is not tried again, and what was already told."""
@@ -237,6 +257,7 @@ __all__ = [
     "Sesion",
     "Systemd",
     "abrir",
+    "caducar",
     "mantener",
     "nombre",
     "todas",

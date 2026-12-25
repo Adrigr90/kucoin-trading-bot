@@ -17,7 +17,7 @@ from kbot.capa.cuenta import en_cuenta
 from kbot.capa.foto import UNSETTLED
 from kbot.capa.libro import Seguidor
 from kbot.procesos.broker import Agotada, Plan
-from kbot.procesos.comun import Sesion, todas
+from kbot.procesos.comun import Sesion, caducar, todas
 
 AHORA: Final = "SELECT clock_timestamp()"
 MEDIAS: Final = """
@@ -46,26 +46,6 @@ WHERE r.paper_account_id = %s AND NOT EXISTS (
 ORDER BY s.recorded_at NULLS FIRST, c.consumed_at, r.reservation_id
 """
 SUPERVISAR: Final = "SELECT trading.supervise(%s, %s, %s)"
-CADUCADAS: Final = """
-SELECT r.reservation_id::text FROM trading.risk_reservations r
-WHERE r.paper_account_id = %s AND r.expires_at <= clock_timestamp()
-  AND NOT EXISTS (SELECT 1 FROM trading.consumptions c WHERE c.intent_id = r.intent_id)
-  AND NOT EXISTS (
-      SELECT 1 FROM trading.reservation_ends e WHERE e.reservation_id = r.reservation_id
-  )
-ORDER BY r.expires_at, r.reservation_id
-"""
-CADUCAR: Final = "SELECT trading.expire_reservation(%s, %s)"
-
-
-def caducar(conn: psycopg.Connection, cuenta: int) -> None:
-    """The end of the reservations that expired without being consumed, each in its transaction.
-    Another service may have been first: then it does nothing."""
-
-    def una(reserva: str) -> None:
-        en_cuenta(conn, cuenta, "barrido", lambda conn, _: conn.execute(CADUCAR, (cuenta, reserva)))
-
-    todas([r for (r,) in conn.execute(CADUCADAS, (cuenta,)).fetchall()], una)
 
 
 @dataclass
@@ -165,4 +145,4 @@ class TareasBroker:
         self.sesion.latir(estado)
 
 
-__all__ = ["TareasBroker", "caducar"]
+__all__ = ["TareasBroker"]

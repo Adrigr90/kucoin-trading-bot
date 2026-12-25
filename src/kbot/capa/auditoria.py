@@ -185,17 +185,27 @@ def _comparar(guardada: Guardada, layer: Any, limites: RiskLimits) -> tuple[str,
 
 
 def auditar(
-    conn: psycopg.Connection, cuenta: int, limites: RiskLimits, tope: int = TOPE
+    conn: psycopg.Connection,
+    cuenta: int,
+    limites: RiskLimits,
+    tope: int = TOPE,
+    previa: Auditoria | None = None,
 ) -> Auditoria:
-    """The audit of the evaluations after the last one it covers, at most ``tope`` of them."""
+    """The audit of the evaluations after the last one it covers, at most ``tope`` of them.
+
+    ``previa`` is the audit of an earlier call, and this one goes on from it. Once an evaluation
+    has recorded one, what came before is covered, and the next begins without it."""
     start, last = conn.execute(PUNTO, {"cuenta": cuenta}).fetchone() or (0, 0)
-    seq, reviewed, skipped = start, 0, 0
-    found: list[Diferencia] = []
+    if previa is None or previa.desde != start:
+        previa = Auditoria(start, start, False)
+    seq, reviewed, skipped = previa.hasta, previa.revisadas, previa.sin_comparar
+    found = list(previa.diferencias)
     for _ in range(tope):
         given = {"cuenta": cuenta, "desde": seq, "hasta": last}
         row = conn.execute(SIGUIENTE, given).fetchone()
         if row is None:
-            return Auditoria(start, last, True, reviewed, skipped, tuple(found))
+            seq = last
+            break
         seq, stored = row[0], Guardada.de(row)
         differs = revisar(stored, limites)
         if differs is None:

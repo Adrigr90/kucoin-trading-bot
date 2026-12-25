@@ -257,7 +257,8 @@ def test_a_breach_that_svc_risk_could_see_and_did_not(guardia: Guardia) -> None:
     action = ident(found, "desacuerdo")
     check("PR5", accepted("PR5", "the owner", lambda: guardia.resuelve(action)), "resolved")
     check("PR5", not guardia.parada(), "the halt stays once resolved")
-    check("PR5", not guardia.resuelve(action), "resolved twice")
+    again = accepted("PR5", "the owner again", lambda: guardia.resuelve(action))
+    check("PR5", not again, "resolved twice")
     check("PR5", guardia.estados() == [["en_conflicto", "resuelta"]], f"{guardia.estados()}")
 
 

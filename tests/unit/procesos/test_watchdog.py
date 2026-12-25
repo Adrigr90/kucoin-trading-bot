@@ -397,9 +397,8 @@ def test_a_round_that_nobody_closed_is_a_halt_before_the_first_beat(tmp_path: Pa
     m = mundo(tmp_path, 1, fin=200.0)
     Registro(tmp_path, m.reloj.ahora).abrir_ronda()
     m.corre()
-    ((at, said),) = m.pedidas
-    check("PR11", said["causa"] == "sin_evidencia", f"{said}")
-    check("PR11", at < m.latidos[0], "a beat before its halt")
+    check("PR11", [p["causa"] for _, p in m.pedidas] == ["sin_evidencia"], f"{m.pedidas}")
+    check("PR11", m.pedidas[0][0] < m.latidos[0], "a beat before its halt")
     m.fin = 400.0
     m.corre()
     check("PR5", len(m.pedidas) == 1 and m.latidos[-1] > 380, f"{m.pedidas}")
@@ -463,6 +462,53 @@ def test_a_look_that_fails_is_not_a_look(tmp_path: Path) -> None:
     check("PR10", any(k.startswith("observar:") for k in m.dichas), f"nobody is told: {m.dichas}")
 
 
+@pytest.mark.parametrize("confirmada", [False, True])
+def test_a_death_in_the_middle_of_an_action(tmp_path: Path, confirmada: bool) -> None:
+    """Before or after its COMMIT, the next process finishes the same one (PR5)."""
+    m = mundo(tmp_path, 1, fin=400.0)
+    reg = Registro(tmp_path, m.reloj.ahora)
+    line = reg.anotar("infraccion", {"cuenta": 1, "foto_sha256": reg.guardar_foto(b"x"),
+                                     "paradas": ["halt_dd"], "visto": to_rfc3339(T0)})  # fmt: skip
+
+    class Muere(Tareas):
+        def actuar(self, peticion: str, photo: str | None) -> str:
+            if confirmada:
+                super().actuar(peticion, photo)
+            raise Muerte
+
+    m.bucle, m.reloj.fin = Bucle(Cuaderno(reg, 1), m.reloj, nada), 200.0
+    m.reloj.t = 1.0
+    tasks = Muere(m, Sesion(1, "run", 1.0))
+    with pytest.raises(Muerte):
+        m.bucle.servir(tasks, Averias(m.reloj, tasks.alertar, lambda: False))
+    check("PR5", len(m.pedidas) == confirmada, f"{m.pedidas}")
+    m.corre()
+    check("PR5", len(m.pedidas) == 1, f"another action, or none: {m.pedidas}")
+    lines = [x for x in Registro(tmp_path, m.reloj.ahora).lineas() if x.clase != "alerta"]
+    kinds = [x.clase for x in lines]
+    check("PR5", kinds == ["infraccion", "actuacion", "resultado"], f"{kinds}")
+    check("PR6", lines[1].datos["infraccion"] == line.huella, "of another breach")
+
+
+def test_a_round_that_cannot_be_closed_has_no_beat(tmp_path: Path) -> None:
+    """The disk fails once it was opened, and nothing was seen."""
+    m = mundo(tmp_path, 1, fin=200.0)
+
+    class Falla(Tareas):
+        def observar(self) -> Infraccion | None:
+            if not m.latidos and not m.roto:
+                m.roto = m.reloj.t + 50
+            return super().observar()
+
+    reg = Registro(tmp_path, m.reloj.ahora, Disco(m))
+    m.bucle, m.reloj.fin = Bucle(Cuaderno(reg, 1), m.reloj, nada), 200.0
+    tasks = Falla(m, Sesion(1, "run", 0.0))
+    m.bucle.servir(tasks, Averias(m.reloj, tasks.alertar, lambda: False))
+    m.mira()
+    check("PR11", 50 < min(m.latidos) < 66, f"the first beat at {min(m.latidos)}")
+    check("PR6", m.pedidas == [], f"the same process closes it: {m.pedidas}")
+
+
 def test_the_register_of_another_account(tmp_path: Path) -> None:
     clock = RelojFalso().ahora
     reg = Registro(tmp_path, clock)
@@ -487,7 +533,9 @@ def test_a_breach_without_its_snapshot_is_something_lost(tmp_path: Path) -> None
     check("PR6", [said for _, said in m.pedidas] == [lost], f"{m.pedidas}")
     m.fin = 400.0
     m.corre()
-    check("PR5", len(m.pedidas) == 1, f"the next process does it again: {m.pedidas}")
+    kinds = [x.clase for x in Registro(tmp_path, m.reloj.ahora).lineas() if x.clase != "alerta"]
+    once = ["infraccion", "actuacion", "resultado"]
+    check("PR5", kinds == once, f"the next process does it again: {kinds}")
 
 
 def test_the_connection_lost_after_it_saw_something(tmp_path: Path) -> None:

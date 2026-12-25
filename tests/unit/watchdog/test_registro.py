@@ -319,6 +319,14 @@ def test_the_register_waits_for_the_other_and_then_says_it_is_taken(
 # --- the round (F5E6-05) ---
 
 
+def abre(reg: Registro) -> bool:
+    try:
+        reg.abrir_ronda()
+    except RegistroError as error:
+        return "no action says so" not in str(error)
+    return True
+
+
 def quitar(path: Path, cuantas: int) -> None:
     """Take whole lines from the end of the chain."""
     archivo = path / "registro-1.jsonl"
@@ -345,8 +353,7 @@ def test_a_process_knows_whether_the_one_before_left_its_round_open(pasos: list[
                 perdido = reg.sin_evidencia()
                 check("PR11", len(perdido) == abierta, f"open: {abierta}, and it says {perdido}")
                 if abierta:
-                    with pytest.raises(RegistroError, match="no action says so"):
-                        reg.abrir_ronda()
+                    check("PR11", not abre(reg), "it opens another before its action")
                     otra = Registro(path, reloj())
                     check("PR11", otra.sin_evidencia() == perdido, "another name for the same")
                     reg.anotar("actuacion", {"actuacion": f"a{n}", "origen": perdido[0]})
@@ -386,7 +393,9 @@ def test_whole_lines_taken_from_the_end_are_missed_up_to_the_last_round(tmp_path
     reg = Registro(tmp_path, reloj())
     motivos = [r.motivo for r in reg.roturas]
     check("PR8", motivos == ["falta la línea que nombra la última ronda"], str(motivos))
-    (perdido,) = reg.sin_evidencia()
+    found = reg.sin_evidencia()
+    check("PR11", len(found) == 1, f"it is not something lost: {found}")
+    perdido = found[0]
     reg = Registro(tmp_path, reloj())
     check("PR11", reg.sin_evidencia() == (perdido,), "it is forgotten before its action")
     reg.anotar("actuacion", {"actuacion": "a", "origen": perdido})
@@ -400,7 +409,9 @@ def test_a_round_that_is_not_there_was_taken_away(tmp_path: Path) -> None:
     reg.anotar("alerta", {})
     (tmp_path / "ronda").unlink()
     reg = Registro(tmp_path, reloj())
-    (perdido,) = reg.sin_evidencia()
+    found = reg.sin_evidencia()
+    check("PR11", len(found) == 1, f"it is not something lost: {found}")
+    perdido = found[0]
     reg.anotar("actuacion", {"actuacion": "a", "origen": perdido})
     reg.abrir_ronda()
     reg.cerrar_ronda()

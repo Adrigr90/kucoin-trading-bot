@@ -4155,7 +4155,7 @@ VIGILANTE = (
         BUCLE_WATCHDOG,
         "if self.bucle.cerrar() and looked",
         "if (self.bucle.cerrar() or True) and looked",
-        "without_a_round or nothing_that",
+        "cannot_be_closed",
     ),
     M(
         "VG-06",
@@ -4293,7 +4293,7 @@ VIGILANTE = (
         CUADERNO,
         "for x in registro.pendientes():",
         "for x in registro.pendientes()[:0]:",
-        "nothing_that",
+        "middle_of_an_action",
     ),
     M(
         "VG-21",

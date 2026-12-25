@@ -17,10 +17,15 @@ from kbot.sim.motor import Mercado, MotorError, TasaFunding, ValorMark, simular
 from kbot.sim.resultado import evaluar
 from kbot.sim.trabajo import B_TRABAJO, SinTrabajo, Trabajo
 from kbot.sim.vivo import Caso, Paso, Vivo, avanzar, clasificar, iniciar, retomar
+from tests.unit.sim.reglas import admite
 from tests.unit.sim.test_alternativas import discrepant
 from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received
 from tests.unit.sim.test_resultado import minute, series
 from tests.unit.sim.test_testigos import CIERRE, LATE
+
+simular, mundos, iniciar, avanzar, retomar = (
+    admite("S46")(f) for f in (simular, mundos, iniciar, avanzar, retomar)
+)
 
 # The stop crossed in the minute of a T_k (a component of two events), with the target in doubt
 # in the first minute: worlds with branches inside.

@@ -306,7 +306,7 @@ def live(p, pl, m, steps):
         paso = first(p, pl, m, steps[0])
         for until in steps[1:]:
             paso = step(paso, p, pl, m, until)
-    except MotorError as error:
+    except (MotorError, ValueError) as error:
         raise AssertionError(f"S30 | the live engine through a gap: {error}") from error
     return paso
 

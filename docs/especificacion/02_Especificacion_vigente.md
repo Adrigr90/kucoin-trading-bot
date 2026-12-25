@@ -5404,7 +5404,7 @@ Las tres de $P_{ref}$ son del 25 dic, con la consulta corregida (F5E5B-03).
 
 En esas dos medidas del puente, $P_{ref}$ no se lee: va aparte. El registro de una evaluación ocupa 1 kB de mediana y 5 kB como mucho.
 
-### 7.6 Los datos que faltan en una vida: enmiendas antes de instalar la Fase 5 (F5-E3d, F5-E3e, F5-E2d y F5-E5c) [diseño del 25 dic 2026, rama `fase-5-enmiendas`. **DISEÑO APROBADO en `38e411b`**, cuarta revisión, sin hallazgos nuevos (F5DAT-01 a 06, cerrados). Código de F5-E3d (§7.6.2 y §7.6.3): primera revisión en `043c520`, APROBABLE CON CORRECCIONES, con F5E3D-01, corregido y pendiente de la segunda]
+### 7.6 Los datos que faltan en una vida: enmiendas antes de instalar la Fase 5 (F5-E3d, F5-E3e, F5-E2d y F5-E5c) [diseño del 25 dic 2026, rama `fase-5-enmiendas`. **DISEÑO APROBADO en `38e411b`**, cuarta revisión, sin hallazgos nuevos (F5DAT-01 a 06, cerrados). Código de F5-E3d (§7.6.2 y §7.6.3): primera revisión en `043c520`, APROBABLE CON CORRECCIONES, con F5E3D-01. Segunda en `3dffdf8`: **APROBADO**, integrado en `main` y sin instalar]
 
 #### 7.6.1 Por qué
 

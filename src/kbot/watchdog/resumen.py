@@ -79,7 +79,7 @@ SELECT (
 )
 """
 ALERTAS: Final = """
-SELECT e.recorded_at, e.payload FROM ops.events e
+SELECT e.recorded_at, e.dedupe_key, e.payload FROM ops.events e
 WHERE e.paper_account_id = %(cuenta)s AND e.kind = 'alerta'
 ORDER BY e.seq DESC LIMIT %(filas)s
 """
@@ -278,7 +278,9 @@ class Resumen:
 
     def alertas(self) -> list[str]:
         kinds = Counter(
-            _tipo(json.loads(said)) for at, said in self._del_dia(ALERTAS) if at >= self.desde
+            _tipo(key, json.loads(said))
+            for at, key, said in self._del_dia(ALERTAS)
+            if at >= self.desde
         )
         by_kind = sorted(kinds.items(), key=lambda item: (-item[1], item[0]))
         return [f"{kinds.total()}", *(f"  {kind}: {n}" for kind, n in by_kind)]
@@ -297,13 +299,26 @@ class Resumen:
         return [", ".join(f"{name} {found.get(name, 0)}" for name in SERVICIOS)]
 
 
-def _tipo(said: dict[str, Any]) -> str:
-    """The kind of an alert: its reason, or the block, without the instrument in front of it."""
+def _tipo(key: str, said: dict[str, Any]) -> str:
+    """The kind of an alert, without what it is about: by what whoever gives it says in it, and
+    that of a liquidation, which carries nothing, by its key."""
+    if "actuacion" in said:  # its reason is the detail of a conflict
+        return f"actuación del watchdog, {said['estado']}"
     if reason := said.get("motivo"):
         return str(reason)
     if block := said.get("bloqueo"):
         return f"bloqueo {str(block).rpartition(':')[2]}"
-    return "motivos de la evaluación" if "motivos" in said else "otra"
+    if halt := said.get("parada"):
+        return f"parada {halt}"
+    if what := said.get("que"):
+        return f"avería en {str(what).partition(':')[0]}"
+    if "evento" in said:
+        return "evento fallido"
+    if "motivos" in said:
+        return "motivos de la evaluación"
+    if ":alerta_liquidacion:" in key:
+        return "liquidación que " + ("incumple" if ":incumple:" in key else "vuelve a cumplir")
+    return "otra"
 
 
 DATOS: Final[tuple[tuple[str, Callable[[Resumen], list[str]]], ...]] = (

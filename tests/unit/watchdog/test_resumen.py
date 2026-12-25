@@ -43,11 +43,11 @@ ROWS: dict[str, list[tuple[Any, ...]]] = {
     module.EVALUACIONES: [(END + MIN,), (END - MIN,), (T0 + 2 * HORA,), (T0 - 3 * HORA,)],
     module.PUENTE: [(T0 - 5 * HORA, 5700)],
     module.ALERTAS: [
-        (END + SEC, '{"motivo":"despues"}'),
-        (T0 + 3 * HORA, '{"motivo":"servicio_parado"}'),
-        (T0 + 2 * HORA, '{"bloqueo":"XBTUSDTM:ocupado"}'),
-        (T0 + HORA, '{"bloqueo":"ETHUSDTM:ocupado"}'),
-        (T0 - HORA, '{"motivo":"antes"}'),
+        (END + SEC, "e", '{"motivo":"despues"}'),
+        (T0 + 3 * HORA, "d", '{"motivo":"servicio_parado"}'),
+        (T0 + 2 * HORA, "c", '{"bloqueo":"XBTUSDTM:ocupado"}'),
+        (T0 + HORA, "b", '{"bloqueo":"ETHUSDTM:ocupado"}'),
+        (T0 - HORA, "a", '{"motivo":"antes"}'),
     ],
     module.FALLIDOS: [("alerta:7",)],
     module.UNBOUNDED: [],
@@ -148,6 +148,32 @@ def test_what_it_says_of_a_day(registro: Path) -> None:
         check(found[title] == first, f"{title}: {found[title]}")
     check(set(found) == set(expected), f"its titles: {set(found) ^ set(expected)}")
     check(text.startswith("kbot, resumen del 2027-01-11 (UTC), cuenta 1"), text[:80])
+
+
+@pytest.mark.parametrize(
+    ("key", "payload", "kind"),
+    [
+        ("watchdog:ab", {"actuacion": "ab", "estado": "aplicada", "causa": "riesgo_parado"},
+         "actuación del watchdog, aplicada"),
+        ("watchdog:ab:conflicto", {"actuacion": "ab", "estado": "en_conflicto", "motivo": "x"},
+         "actuación del watchdog, en_conflicto"),
+        ("parada:7", {"parada": "parametros", "causa": "otro conjunto"}, "parada parametros"),
+        ("proceso:svc-broker:1:vida:f0:LockNotAvailable", {"que": "vida:f0", "error": "x"},
+         "avería en vida"),
+        ("fallido:c1", {"evento": "c1"}, "evento fallido"),
+        ("efecto:1:alerta:capa:motivos:e", {"motivos": {}}, "motivos de la evaluación"),
+        ("efecto:1:alerta_liquidacion:liquidacion:f0:incumple:9#e", {},
+         "liquidación que incumple"),
+        ("efecto:1:alerta_liquidacion:liquidacion:f0:cumple:9#e", {},
+         "liquidación que vuelve a cumplir"),
+        ("de:otro", {}, "otra"),
+    ],
+)  # fmt: skip
+def test_each_alert_by_its_kind(
+    registro: Path, key: str, payload: dict[str, Any], kind: str
+) -> None:
+    found = said(summary(registro, ALERTAS=[(T0 + HORA, key, json.dumps(payload))]))
+    check(found["Alertas del día"] == f"1\n  {kind}: 1", found["Alertas del día"])
 
 
 @given(broken=st.sets(st.sampled_from(sorted(ROWS))))

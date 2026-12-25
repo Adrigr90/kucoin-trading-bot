@@ -217,3 +217,10 @@ def test_the_loop_from_a_breach_to_its_beat(guardia: Guardia, tmp_path: Path) ->
     check("PR5", signs == [], "its turn says that it is alive, and it is of its loop")
     keys = [x.datos["clave"] for x in loop.cuaderno.registro.lineas() if x.clase == "alerta"]
     check("PR5", bool(keys), "the alerts that it takes are not in the register")
+    queued = {
+        row[0]
+        for row in guardia.mesa.conn.execute(
+            "SELECT e.dedupe_key FROM ops.telegram_outbox o JOIN ops.events e USING (event_id)"
+        ).fetchall()
+    }
+    check("PR5", set(keys) <= queued, f"told and not delivered: {set(keys) - queued}")

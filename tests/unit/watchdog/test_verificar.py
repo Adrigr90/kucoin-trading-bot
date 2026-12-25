@@ -46,6 +46,11 @@ def reg(tmp_path: Path) -> Registro:
     return found
 
 
+def la_unica(found: list[str]) -> str:
+    check("PR8", len(found) == 1, f"{found}")
+    return found[0]
+
+
 def test_a_register_that_holds(reg: Registro) -> None:
     check("PR8", verificar(reg.carpeta) == [], f"{verificar(reg.carpeta)}")
     found = verificar(reg.carpeta, (Base("a"), 1))  # type: ignore[arg-type]
@@ -54,9 +59,9 @@ def test_a_register_that_holds(reg: Registro) -> None:
 
 def test_what_only_one_of_the_two_has(reg: Registro) -> None:
     reg.anotar("actuacion", {"actuacion": "b", "origen": "x"})  # it may not have got there yet
-    (only,) = verificar(reg.carpeta, (Base(), 1))  # type: ignore[arg-type]
+    only = la_unica(verificar(reg.carpeta, (Base(), 1)))  # type: ignore[arg-type]
     check("PR8", only == "actuación a: con resultado y sin estar en la base", only)
-    (only,) = verificar(reg.carpeta, (Base("a", "c"), 1))  # type: ignore[arg-type]
+    only = la_unica(verificar(reg.carpeta, (Base("a", "c"), 1)))  # type: ignore[arg-type]
     check("PR8", only == "actuación c: en la base y no en el registro", only)
 
 
@@ -73,13 +78,13 @@ def test_what_is_missing_or_changed(reg: Registro) -> None:
     chain = reg.carpeta / "registro-1.jsonl"
     whole = chain.read_bytes()
     chain.write_bytes(b"".join(whole.splitlines(keepends=True)[:2]))
-    (one,) = verificar(reg.carpeta)
+    one = la_unica(verificar(reg.carpeta))
     check("PR8", "falta la línea que nombra la última ronda" in one, one)
     chain.write_bytes(whole.replace(b"aplicada", b"superada"))
     check("PR8", any("su huella no es la suya" in x for x in verificar(reg.carpeta)), "changed")
     chain.write_bytes(whole)
     next((reg.carpeta / "fotos").iterdir()).write_bytes(b"x")
-    (one,) = verificar(reg.carpeta)
+    one = la_unica(verificar(reg.carpeta))
     check("PR8", "su foto no está" in one, one)
     (reg.carpeta / "ronda").unlink()
     check("PR8", "ronda: falta el archivo" in verificar(reg.carpeta), "without its round")

@@ -3189,7 +3189,7 @@ BROKER = (
 )
 CONSUMIDOR = (
     M(
-        "K01",
+        "J01",
         "las entradas antes que las salidas",
         "R16",
         CONSUMO_PY,
@@ -3198,7 +3198,7 @@ CONSUMIDOR = (
         "in_order",
     ),
     M(
-        "K02",
+        "J02",
         "lo consumido, otra vez",
         "R16",
         CONSUMO_PY,
@@ -3207,7 +3207,7 @@ CONSUMIDOR = (
         "in_order",
     ),
     M(
-        "K03",
+        "J03",
         "un efecto que no espera al anterior",
         "R16",
         CONSUMO_PY,
@@ -3216,7 +3216,7 @@ CONSUMIDOR = (
         "in_order",
     ),
     M(
-        "K04",
+        "J04",
         "un fallo definitivo que se repite",
         "R16",
         EVENTOS_PY,
@@ -3225,7 +3225,7 @@ CONSUMIDOR = (
         "fails",
     ),
     M(
-        "K05",
+        "J05",
         "un fallo que se da por definitivo",
         "R16",
         EVENTOS_PY,
@@ -3234,7 +3234,7 @@ CONSUMIDOR = (
         "fails",
     ),
     M(
-        "K06",
+        "J06",
         "un fallo que no se apunta",
         "R16",
         EVENTOS_PY,
@@ -3243,7 +3243,7 @@ CONSUMIDOR = (
         "fails",
     ),
     M(
-        "K07",
+        "J07",
         "un plazo perdido que se apunta como fallo",
         "R16",
         EVENTOS_PY,

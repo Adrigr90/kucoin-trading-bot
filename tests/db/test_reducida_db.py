@@ -357,27 +357,28 @@ def compared(
 class Fijo(Escrito):
     """The rows of an instrument, as they are given: of its operations, the second of their time
     and its nanoseconds of more, their sequence, their price, and the second of their reception
-    with its place; and of its books, the second of their reception, whether they are valid and
-    their place. The entry acts at 1.2 s."""
+    with its place and, if it is not the first one, its batch; and of its books, the second of
+    their reception, whether they are valid and their place. The entry acts at 1.2 s."""
 
     def __init__(
         self,
         conn: psycopg.Connection,
-        operaciones: list[tuple[float, int, int, str, float, int]],
+        operaciones: list[tuple[Any, ...]],
         libros: list[tuple[float, bool, int]],
     ) -> None:
         self.operaciones, self.recibidos = operaciones, libros
         super().__init__(conn, random.Random(0), Mercado(), False)
 
     def trades(self, m: Mercado) -> None:
-        for t, ns, number, price, came, place in self.operaciones:
+        for t, ns, number, price, came, place, *batch in self.operaciones:
             time = str(nanos(T0 + t * S) + ns)
             self.conn.execute(
                 "INSERT INTO market.feed_trades (recibido, batch_id, market, symbol, kucoin_time,"
                 " sequence, price, size, side, orden)"
-                " VALUES (%s, 1, 'FUTURES', %s, %s, %s, %s, '1', 'buy', %s)",
+                " VALUES (%s, %s, 'FUTURES', %s, %s, %s, %s, '1', 'buy', %s)",
                 (
                     T0 + came * S,
+                    *(batch or [1]),
                     self.symbol,
                     time,
                     str(number),
@@ -470,34 +471,29 @@ def test_the_first_version_of_an_operation_is_the_one_that_counts(
             raise AssertionError(f"R17 | {versiones}: closed is not {cierra}")
 
 
+UNO = [(-5.0, 0, 7, "100", -3.0, 0), (30.0, 0, 2, "100", 32.0, 0)]
+
+
 @pytest.mark.parametrize(
     ("operaciones", "mira", "duda"),
     [
         # the later version, of a span that begins when the first one was already received
-        (
-            [
-                (30, 0, 7, "100", 32, 0),
-                (335, 0, 8, "100", 337, 0),
-                (336, 0, 7, "94", 338, 0),
-            ],
-            340,
-            False,
-        ),
+        ([*UNO, (335, 0, 8, "100", 337, 0), (336, 0, 7, "94", 338, 0)], 340, None),
         # it is not the witness of a doubtful minute: the one that comes after it is
-        (
-            [(30, 1, 7, "100", 32, 1), (61, 0, 7, "100", 63, 0), (62, 0, 9, "100", 64, 0)],
-            None,
-            True,
-        ),
+        ([*UNO, (61, 0, 7, "100", 63, 0), (62, 0, 9, "100", 64, 0)], None, 0),
+        # nor if the first one came more than five minutes before
+        ([*UNO, (301, 0, 7, "100", 303, 0), (302, 0, 9, "100", 304, 0)], None, 4),
         # nor the last operation that the stop looks at: the one before it is
-        ([(30, 1, 7, "100", 32, 1), (70, 0, 9, "100", 72, 0), (75, 0, 7, "94", 76, 0)], 80, False),
+        ([*UNO, (70, 0, 9, "100", 72, 0), (75, 0, 7, "94", 76, 0)], 80, None),
+        # and one of a later batch does not exist: the other is the first, and the last
+        ([(70, 0, 9, "94", 71, 0, 2), (70, 0, 9, "100", 72, 0)], 80, None),
     ],
 )
 def test_a_later_version_is_not_a_witness_nor_the_last_one(
     connect: Callable[..., psycopg.Connection],
-    operaciones: list[tuple[float, int, int, str, float, int]],
+    operaciones: list[tuple[Any, ...]],
     mira: float | None,
-    duda: bool,
+    duda: int | None,
 ) -> None:
     """F5E5B-08, in the other questions of a step."""
     caso = largo()
@@ -505,9 +501,10 @@ def test_a_later_version_is_not_a_witness_nor_the_last_one(
         stops = (NivelStop(T0 + mira * S, D(96)),)
         caso = replace(caso, plan=replace(caso.plan, stops=stops, frescura=30 * S))
     with connect("postgres") as conn, alone(conn):
-        escrito = Fijo(conn, CALM[:2] + operaciones, [(-1, True, 0), (1, True, 0), (24, True, 0)])
+        escrito = Fijo(conn, operaciones, [(-1, True, 0), (1, True, 0), (24, True, 0)])
+        assert escrito.desde <= T0 - 3 * S
         seen: Counter[str] = Counter()
-        doubts = {T0: PROBABLE} if duda else {}
-        last = compared(escrito, caso, [T0 + 130 * S, T0 + 344 * S], doubts, "testigos", seen)
+        doubts = {} if duda is None else {T0 + duda * MIN: PROBABLE}
+        last = compared(escrito, caso, [T0 + 130 * S, T0 + 365 * S], doubts, "testigos", seen)
         if last.linea.posicion.cerrada:
             raise AssertionError("R17 | a version that does not count closed the life")

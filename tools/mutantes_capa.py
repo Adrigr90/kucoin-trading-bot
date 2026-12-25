@@ -3501,7 +3501,7 @@ LECTURA = (
     ),
     M(
         "W02",
-        "otra copia con otro precio",
+        "la última o el testigo, otra versión que la primera",
         "R17",
         REPETICION_PY,
         "        AND (a.recibido, a.orden) < (t.recibido, t.orden)\n",
@@ -3509,7 +3509,7 @@ LECTURA = (
     ),
     M(
         "W03",
-        "la primera copia, de un lote que aún no existe",
+        "la última, por una versión de un lote que aún no existe",
         "R17",
         REPETICION_PY,
         "        AND a.batch_id <= %(lote)s AND a.recibido >= %(cobertura)s\n",
@@ -3597,7 +3597,7 @@ LECTURA = (
     ),
     M(
         "W14",
-        "la primera versión de una operación, por su nanosegundo",
+        "la última o el testigo, una versión de otro nanosegundo",
         "R17",
         REPETICION_PY,
         "a.symbol = t.symbol AND a.sequence = t.sequence\n",
@@ -3606,19 +3606,20 @@ LECTURA = (
     ),
     M(
         "W15",
-        "la primera versión de una operación, de las que pide el tramo",
+        "el testigo, sin las versiones de más de cinco minutos antes",
         "R17",
         REPETICION_PY,
-        "a.recibido >= %(cobertura)s\n",
-        "a.recibido >= %(desde)s\n",
+        "AND a.recibido >= %(cobertura)s\n",
+        "AND a.recibido >= %(desde)s\n",
     ),
     M(
         "W16",
         "el tramo, con las versiones posteriores",
         "R17",
         REPETICION_PY,
-        "BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric >= %(suelo)s\n{UNICA}\n",
-        "BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric >= %(suelo)s\n",
+        "        return self.primeras(self.lectura.rows(TRAMO, fin=fin, **self._suelo(tau)))\n",
+        "        found = self.lectura.rows(TRAMO, fin=fin, **self._suelo(tau))\n"
+        "        return self.operaciones(row[:4] for row in found)\n",
     ),
     M(
         "W17",
@@ -3646,6 +3647,41 @@ LECTURA = (
         "            tau = _instante(time, True)\n"
         "            when = self.liberar(tau, recibido)\n"
         "            seen |= {number} if when is not None and when <= self.hasta else set()\n",
+    ),
+    M(
+        "W20",
+        "las que cruzan, con las versiones posteriores",
+        "R17",
+        REPETICION_PY,
+        "        return self.primeras(self.lectura.rows(IMPORTAN, desde=self.desde, **given))\n",
+        "        found = self.lectura.rows(IMPORTAN, desde=self.desde, **given)\n"
+        "        return self.operaciones(row[:4] for row in found)\n",
+    ),
+    M(
+        "W21",
+        "la primera versión, solo entre las halladas",
+        "R17",
+        REPETICION_PY,
+        "rows(VERSIONES, cobertura=self.desde, **given)",
+        "rows(VERSIONES, cobertura=rows[0][3], **given)",
+    ),
+    M(
+        "W22",
+        "la primera versión, de un lote que aún no existe",
+        "R17",
+        REPETICION_PY,
+        "WHERE a.market = %(market)s AND a.symbol = %(symbol)s AND a.batch_id <= %(lote)s\n"
+        "  AND a.recibido BETWEEN %(cobertura)s",
+        "WHERE a.market = %(market)s AND a.symbol = %(symbol)s\n"
+        "  AND a.recibido BETWEEN %(cobertura)s",
+    ),
+    M(
+        "W23",
+        "dos versiones de la misma recepción, en cualquier orden",
+        "R17",
+        REPETICION_PY,
+        "ORDER BY a.recibido, a.orden\n",
+        "ORDER BY a.recibido, a.orden DESC\n",
     ),
 )
 # The states of the minutes of a life (F5E5B-05 and F5E5B-06): T01 to T10, without a base.

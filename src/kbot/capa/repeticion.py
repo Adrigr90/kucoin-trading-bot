@@ -83,7 +83,15 @@ ORDER BY b.segundo, b.recibido, b.orden
 """
 # One sequence is one operation, as for the recorder (F5E3C2-15), and the engine names it by it: of
 # its versions, with another time or another price, the first one received since the coverage began,
-# before anything else is asked of it (F5E5B-08).
+# before anything else is asked of it (F5E5B-08). Those of a list are looked up all at once: asked
+# one by one, as when the table has no statistics yet, each one reads the whole life.
+VERSIONES: Final = """
+SELECT a.sequence, a.recibido, a.orden
+FROM market.feed_trades a
+WHERE a.market = %(market)s AND a.symbol = %(symbol)s AND a.batch_id <= %(lote)s
+  AND a.recibido BETWEEN %(cobertura)s AND %(fin)s AND a.sequence = ANY(%(secuencias)s)
+ORDER BY a.recibido, a.orden
+"""
 UNICA: Final = """
   AND NOT EXISTS (
       SELECT 1 FROM market.feed_trades a
@@ -95,25 +103,23 @@ UNICA: Final = """
 # Of the operations, those that cross an order, those of some minutes, and those said to happen
 # more than five minutes after their reception, that no span of receptions would find. One that
 # is not a positive number comes too, to fail the reading.
-IMPORTAN: Final = f"""
-SELECT t.kucoin_time, t.price, t.sequence, t.recibido
+IMPORTAN: Final = """
+SELECT t.kucoin_time, t.price, t.sequence, t.recibido, t.orden
 FROM market.feed_trades t
 WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
   AND t.recibido BETWEEN %(desde)s AND %(hasta)s
   AND (t.price::numeric >= %(arriba)s::numeric OR t.price::numeric <= %(abajo)s::numeric
        OR t.price::numeric <= 0 OR t.adelantada
        OR div(t.kucoin_time::numeric, 60000000000) = ANY(%(minutos)s::numeric[]))
-{UNICA}
 ORDER BY t.recibido, t.orden
-"""  # noqa: S608 - only the constant above
-TRAMO: Final = f"""
-SELECT t.kucoin_time, t.price, t.sequence, t.recibido
+"""
+TRAMO: Final = """
+SELECT t.kucoin_time, t.price, t.sequence, t.recibido, t.orden
 FROM market.feed_trades t
 WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
   AND t.recibido BETWEEN %(desde)s AND %(fin)s AND t.kucoin_time::numeric >= %(suelo)s
-{UNICA}
 ORDER BY t.recibido, t.orden
-"""  # noqa: S608 - only the constant above
+"""
 PRIMERA: Final = f"""
 SELECT t.kucoin_time, t.recibido
 FROM market.feed_trades t
@@ -370,15 +376,23 @@ class Base:
                 out.append(Operacion(tau, amount, number, recibido, when))
         return sorted(out, key=lambda o: (o.tau, o.secuencia))
 
+    def primeras(self, rows: Sequence[tuple[Any, ...]]) -> list[Operacion]:
+        """Of those found, with their place, the ones that are the first version of theirs."""
+        if not rows:
+            return []
+        given = {"fin": rows[-1][3], "secuencias": sorted({row[2] for row in rows})}
+        first: dict[str, tuple[Any, ...]] = {}
+        for sequence, *place in self.lectura.rows(VERSIONES, cobertura=self.desde, **given):
+            first.setdefault(sequence, tuple(place))
+        return self.operaciones(row[:4] for row in rows if row[3:] == first[row[2]])
+
     def importan(self, cruces: Cruces, minutos: Collection[datetime]) -> list[Operacion]:
         given = {"arriba": cruces.arriba, "abajo": cruces.abajo, "minutos": _minutos(minutos)}
-        given["cobertura"] = self.desde
-        return self.operaciones(self.lectura.rows(IMPORTAN, desde=self.desde, **given))
+        return self.primeras(self.lectura.rows(IMPORTAN, desde=self.desde, **given))
 
     def tramo(self, tau: datetime, recibida: datetime) -> list[Operacion]:
-        return self.operaciones(
-            self.lectura.rows(TRAMO, fin=min(recibida, self.hasta), **self._suelo(tau))
-        )
+        fin = min(recibida, self.hasta)
+        return self.primeras(self.lectura.rows(TRAMO, fin=fin, **self._suelo(tau)))
 
     def primera(self, tau: datetime) -> datetime | None:
         found = self.lectura.row(PRIMERA, **self._suelo(tau))

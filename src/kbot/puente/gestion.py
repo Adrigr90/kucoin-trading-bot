@@ -8,6 +8,8 @@
   visible terminal state: the invalidation (a ``cierre``), the time (a ``cierre``, in the
   first valid evaluation at or after its limit) and the trailing (an ``acercar_stop``, only
   closer, D13). Each candle is looked at once: the cursors are the set of candles processed.
+  Its frames are those of its signal's window (``velas.ventana``), made only if there is a
+  candle to look at.
 * **The causes of an evaluation are reduced together:** one ``cierre`` if there is any cause
   of one and none was asked for, with the key of the first in canonical order; else one
   ``acercar_stop`` with the closest level of all its trailing causes. The others are
@@ -28,13 +30,13 @@ from fractions import Fraction
 from kbot.core.decimal import RoundingEvent, accounting, quantize_to_step
 from kbot.core.jcs import canonicalize
 from kbot.market.timeutil import MINUTE, floor_to
-from kbot.puente.recorrido import EstadoMinuto, Manifiesto, minutos_resueltos
+from kbot.puente.recorrido import Manifiesto
 from kbot.puente.senales import PuenteError, Registro, SenalLeida
+from kbot.puente.velas import Velas, ventana
 from kbot.risk.gate import Intent
 from kbot.risk.quantize import exact_text, to_record
-from kbot.strategies.ficha import Ficha
+from kbot.strategies.ficha import Ficha, Frames
 from kbot.strategies.frames import step_of
-from kbot.strategies.recorded import CandleRow, Observation
 from kbot.strategies.rules import Check, Interval, Trail
 
 # The canonical order of the causes of a cierre (§7.4.7).
@@ -201,26 +203,22 @@ def gestionar(
     ficha: Ficha,
     abierta: Decimal,
     stop: Decimal,
-    filas: Sequence[CandleRow],
-    estados: Sequence[EstadoMinuto],
-    observaciones: Sequence[Observation],
+    velas: Velas,
     e: datetime,
     rho: datetime,
     corte: datetime,
 ) -> Gestion:
-    """One evaluation of a position open with ``abierta`` and the stop in force ``stop``."""
-    if any(f.recorded_at > corte for f in filas) or any(s.recorded_at > corte for s in estados):
-        raise PuenteError("a row or a state beyond the cut is not visible in it")
+    """One evaluation of a position open with ``abierta`` and the stop in force ``stop``, with
+    what ``velas`` read up to its cut."""
+    if velas.corte != corte:
+        raise PuenteError(f"the candles were read up to {velas.corte}, not {corte}")
     if abierta <= 0:
         return Gestion(vida, (), ())
     senal = vida.leida.senal
-    d = senal.direction
-    minutes, terminal_at, rows = minutos_resueltos(
-        senal.market, senal.symbol, filas, estados, observaciones
-    )
+    d, desde = senal.direction, ventana(senal)
     # Without any row the frames cannot be built (F5E4B-03): the candles that need prices wait,
     # recorded as such, and the time still gives its cierre.
-    frames = ficha.frames(minutes, downloaded_until=corte) if minutes else None
+    frames: Frames | None = None
     causas: list[Causa] = []
     procesadas = set(vida.procesadas)
     comprobadas: list[tuple[str, datetime]] = []
@@ -238,15 +236,14 @@ def gestionar(
         if opened < first:
             opened += step
         while opened + step <= corte:
-            minutes_of = [opened + i * MINUTE for i in range(step // MINUTE)]
-            missing = [m for m in minutes_of if m not in terminal_at]
             if (tipo, opened) in procesadas:
                 pass
-            elif missing:
+            elif missing := velas.sin_estado(opened, opened + step):
                 faltan.update(missing)  # pending: looked at again in a later evaluation
-            elif frames is None:
+            elif frames is None and not velas.con_filas(desde):
                 sin_precio.append((tipo, opened))
             else:
+                frames = frames or velas.marcos(ficha, desde)
                 procesadas.add((tipo, opened))
                 comprobadas.append((tipo, opened))
                 if tipo == "invalidacion":
@@ -297,18 +294,17 @@ def gestionar(
         efectos=(*vida.efectos, *nuevos),
     )
     lectura = Manifiesto(
-        tuple(sorted((r.open_time, r.recorded_at) for r in rows)),
-        tuple(sorted(terminal_at.items())),
         tuple(sorted(faltan)),
         tuple(comprobadas),
         tuple(sin_precio),
+        velas.vistas(desde) if comprobadas or sin_precio else None,
     )
     return Gestion(nueva, tuple(nuevos), tuple(causas), lectura)
 
 
 def registrar(registro: Registro, gestiones: Mapping[str, Gestion]) -> Registro:
     """The record of an evaluation with the reading of each position managed in it (F5E4B-04):
-    a replay of a position takes its rows and states with ``recorrido.segun``."""
+    a replay of a position takes its rows and states with ``velas.segun``."""
     return replace(registro, posiciones=tuple(sorted((p, g.lectura) for p, g in gestiones.items())))
 
 

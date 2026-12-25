@@ -5,13 +5,18 @@ from __future__ import annotations
 import errno
 import json
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
+from kbot.archive.canonical import json_text
 from kbot.backup import local
+from kbot.core.jcs import MAX_SAFE_INTEGER
 from tests.unit.upload.support import START, FakeDeletions, hot_name, publish
 
 PRINCIPAL = "age1qtkaygfztawje3lye07w82gd0m2vqc6z5ymfpqnszpj04x4d296qsp2vfv"
@@ -298,3 +303,70 @@ def test_a_manifest_changed_in_one_fingerprint_is_no_longer_vouched_for(tmp_path
     # Made again, it is vouched for and its fingerprints can be reused normally.
     again = finished(tmp_path, "dia-2026-11-20", particiones=partitions)
     assert [c.path for c in local.published(tmp_path, local.DAY_PREFIX)] == [again.path]
+
+
+# What a jsonb can hold: its numbers as their digits, of any size.
+ENTEROS = st.integers(-(10**30), 10**30)
+EXACTOS = st.decimals(
+    allow_nan=False, allow_infinity=False, places=25, min_value=-1000, max_value=1000
+)
+
+
+def _valores(numeros: st.SearchStrategy[Any]) -> st.SearchStrategy[Any]:
+    return st.recursive(
+        st.none() | st.booleans() | st.text(max_size=5) | numeros,
+        lambda x: st.lists(x, max_size=4) | st.dictionaries(st.text(max_size=4), x, max_size=4),
+        max_leaves=12,
+    )
+
+
+def _escrito(value: Any) -> str:
+    """The JSON of a value, with every number as its digits."""
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(k)}: {_escrito(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_escrito, value)) + "]"
+    return json.dumps(value)
+
+
+def _con_tipo(value: Any) -> Any:
+    """The value with the type of each part, so that 1, true and "1" are not the same."""
+    if isinstance(value, dict):
+        return {k: _con_tipo(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_con_tipo(v) for v in value]
+    if isinstance(value, int | Decimal) and not isinstance(value, bool):
+        return ("número", Decimal(value))
+    return (type(value).__name__, value)
+
+
+@given(_valores(ENTEROS | EXACTOS))
+def test_the_text_of_a_jsonb_says_its_value_and_its_types(value: Any) -> None:
+    """F5E5B-04: reading it back gives the same numbers, exact, and never a string for one. So
+    two values that differ, also only in a type, never have the same text."""
+    text = local._json_text(_escrito(value))
+    back = json.loads(text, parse_float=Decimal, parse_int=Decimal)
+    assert _con_tipo(back) == _con_tipo(value)
+
+
+@given(_valores(st.integers(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER)))
+def test_the_text_of_a_jsonb_that_had_one_does_not_change(value: Any) -> None:
+    assert local._json_text(json.dumps(value)) == json_text(value)
+
+
+@pytest.mark.parametrize("digits", [16, 17, 18, 4300, 4301, 5000, 131_072])
+@pytest.mark.parametrize("sign", ["", "-"])
+def test_an_integer_of_any_length_is_a_number(digits: int, sign: str) -> None:
+    """The residual of F5E5B-04: a numeric has up to 131,072 digits, and Python refuses to make
+    an int of a text of more than 4,300."""
+    n = sign + "1" + "0" * (digits - 2) + "7"
+    assert local._json_text(n) == local._json_text(n + ".0") == n
+    nested = '{"a": [%s, {"b": %s}]}'
+    assert local._json_text(nested % (n, n + ".00")) == f'{{"a":[{n},{{"b":{n}}}]}}'
+    assert local._json_text(f'"{n}"') == f'"{n}"'
+
+
+def test_a_number_that_ends_in_zeros_is_the_same_number() -> None:
+    assert local._json_text('{"b": [1.50, 2.0], "a": "1.50"}') == '{"a":"1.50","b":[1.5,2]}'

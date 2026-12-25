@@ -22,8 +22,8 @@ from decimal import Decimal as D
 from fractions import Fraction
 
 from kbot.puente.gestion import Vida, canonica, gestionar, inicio, registrar
-from kbot.puente.recorrido import segun
 from kbot.puente.senales import PuenteError, Registro, SenalLeida, Version
+from kbot.puente.velas import Velas, VelasError, segun, ventana
 from kbot.risk.closes import close_quantity
 from kbot.risk.gate import Intent
 from kbot.risk.quantize import Trace, exact_text
@@ -31,7 +31,17 @@ from kbot.sim.libros import LibroRecibido
 from kbot.sim.lote import Libro, Nivel
 from kbot.sim.motor import MotorError
 from kbot.strategies.rules import Check, Trail
-from tests.unit.puente.datos import OBS, Prueba, at, estado, estados, fila, senal
+from tests.unit.puente.datos import (
+    MARKET,
+    SYMBOL,
+    Prueba,
+    at,
+    estado,
+    estados,
+    fila,
+    senal,
+    velas,
+)
 from tests.unit.risk.support import AT, snapshot, spot_instrument
 from tests.unit.risk.support import spot_position as gate_position
 from tests.unit.risk.test_gate_and_states import decide
@@ -76,19 +86,9 @@ def vida(d: int = 1) -> Vida:
 
 def manage(ficha, v=None, minutes=15, e=None, stop="90", open_="1"):
     e = e or at(minutes + 1, 30)
-    rows = [fila(m, "100") for m in range(minutes)]
-    return gestionar(
-        v or vida(),
-        ficha,
-        D(open_),
-        D(stop),
-        rows,
-        estados(minutes),
-        OBS,
-        e,
-        e,
-        e - timedelta(seconds=15),
-    )
+    cut = e - timedelta(seconds=15)
+    held = velas([fila(m, "100") for m in range(minutes)], estados(minutes), cut)
+    return gestionar(v or vida(), ficha, D(open_), D(stop), held, e, e, cut)
 
 
 # The target at the entry (F5E4-08).
@@ -187,24 +187,19 @@ def test_a_closed_position_is_not_managed() -> None:
 
 
 def test_a_candle_or_a_state_beyond_the_cut_is_refused() -> None:
-    e = at(16, 30)
     for rows, states in ((range(17), 16), (range(16), 17)):
         try:
-            gestionar(
-                vida(),
-                Gestora(),
-                D("1"),
-                D("90"),
-                [fila(m, "100") for m in rows],
-                estados(states),
-                OBS,
-                e,
-                e,
-                e - timedelta(seconds=15),
-            )
-        except PuenteError:
+            _manage(Gestora(), [fila(m, "100") for m in rows], estados(states))
+        except VelasError:
             continue
         raise AssertionError(f"P6 | {len(rows)} rows, {states} states: beyond the cut, refused")
+    e = at(16, 30)
+    later = velas([fila(m, "100") for m in range(17)], estados(17), at(17, 15))
+    try:
+        gestionar(vida(), Gestora(), D("1"), D("90"), later, e, e, e - timedelta(seconds=15))
+    except PuenteError:
+        return
+    raise AssertionError("P6 | candles read up to another cut: refused")
 
 
 class Vista(Gestora):
@@ -269,7 +264,7 @@ def test_a_trailing_level_of_any_scale_keeps_its_exact_value() -> None:
 def _manage(card, rows, states, e=None, stop="90", abierta="1"):
     e = e or at(16, 30)
     cut = e - timedelta(seconds=15)
-    return gestionar(vida(), card, D(abierta), D(stop), rows, states, OBS, e, e, cut)
+    return gestionar(vida(), card, D(abierta), D(stop), velas(rows, states, cut), e, e, cut)
 
 
 def _tagged(rule: str, compute):
@@ -287,7 +282,7 @@ def test_a_time_exit_needs_no_candle() -> None:
     g = _tagged("P6", lambda: _manage(Gestora(limit=at(8)), [], []))
     (efecto,) = g.efectos
     assert efecto.clave == "cierre:p1:tiempo", "P6 | the cierre of the time, without candles"
-    assert g.lectura.usadas == () and at(5) in g.lectura.faltan, "P8 | what it lacked"
+    assert g.lectura.vistas is None and at(5) in g.lectura.faltan, "P8 | what it lacked"
 
 
 def test_resolved_candles_without_any_row_wait_for_their_prices() -> None:
@@ -298,6 +293,7 @@ def test_resolved_candles_without_any_row_wait_for_their_prices() -> None:
     assert g.efectos == () and g.vida.procesadas == frozenset(), "P6 | nothing yet: they wait"
     assert ("invalidacion", at(5)) in g.lectura.sin_precio, "P8 | recorded as without prices"
     assert ("arrastre", at(10)) in g.lectura.sin_precio, "P8 | the trailing one too"
+    assert g.lectura.vistas is not None, "P8 | what it saw: states without any row"
 
 
 def test_the_management_replays_from_its_manifest() -> None:
@@ -313,8 +309,12 @@ def test_the_management_replays_from_its_manifest() -> None:
     later = estados(15)
     naive = _manage(Gestora(trail={at(10): 95.0}), rows, later)
     assert naive.efectos != (), "P8 | all that now meets the cut would resolve 12:10"
-    replayed_rows, replayed_states = segun(first.lectura, rows, later)
-    again = _manage(Gestora(trail={at(10): 95.0}), replayed_rows, replayed_states)
+    read = first.lectura
+    assert read.vistas is not None, "P8 | what its frames were made of"
+    e, cut = at(16, 30), at(16, 15)
+    empty = Velas(MARKET, SYMBOL, ventana(senal()), ())
+    held = _tagged("P8", lambda: segun(empty, [read.vistas], read.faltan, rows, later, cut))
+    again = gestionar(vida(), card, D("1"), D("90"), held, e, e, cut)
     assert again == first, "P8 | the manifest is enough to replay"
     record = registrar(Registro(at(16, 30), at(16, 30), at(16, 15), True), {"p1": first})
     assert record.posiciones == (("p1", first.lectura),), "P8 | in the record of the evaluation"

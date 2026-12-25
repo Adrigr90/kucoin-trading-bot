@@ -4046,6 +4046,8 @@ Y las de control, pequeñas y sin poda: `feed_batches` (§7.3.4), `feed_interest
 
 #### 7.3.3 Qué instrumentos se alimentan: el interés y la cobertura
 
+**Precisado en §7.5.17** (F5-E5b): la señal pendiente da de alta y de baja el interés de su instrumento.
+
 El universo vigente son 40 instrumentos (20 por mercado, §3.8): con un libro por segundo, 3.456.000 libros al día por nivel, de un tamaño aún sin medir (§7.3.8). Por eso se graba **solo lo que alguien necesita**:
 
 - **El interés** (`market.feed_interest`, solo inserción): altas y bajas por instrumento, con su hora y su motivo (`senal`, `intencion`, `posicion`, `orden`, `reserva`). Las escribe la función `market.feed_interest_set` (SECURITY DEFINER, de `kbot_fn_owner`), que nadie puede ejecutar en F5-E3: F5-E4 la llamará al leer una señal y F5-E5 mientras haya una vida abierta. Un instrumento interesa mientras tenga un alta sin su baja.
@@ -4247,6 +4249,8 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 
 #### 7.4.2 Las evaluaciones, lo visible y su registro (F5E4-02 y F5E4-03)
 
+**Precisado en §7.5.17** (F5-E5b): el registro guarda ventanas y huellas, no filas, y una señal nueva espera a que sus velas estén cargadas.
+
 - **Las evaluaciones nominales** $E_n$ son cada 15 s, en los segundos 00, 15, 30 y 45 [R]. Cada una tiene su **corte** $c_n = E_n - M$, con $M$ = 15 s [R].
 - **La evaluación realizada.** El proceso hace cada evaluación en un instante real, $\rho_n \ge E_n$, que mide su reloj y queda registrado. **Una evaluación vale solo si** $\rho_n \le E_n + \Delta_{ev}$, con $\Delta_{ev}$ = 5 s [R]. Si no, está **perdida**: un proceso parado, uno que empieza tarde o una pausa larga dan lo mismo.
 - **Lo que lee una evaluación:** en $\rho_n$, las filas con `recorded_at` ≤ $c_n$: las señales, las velas de 1 minuto y los estados terminales de los minutos (`minute_status`, §3). Del simulador y de la puerta, lo que se conoce en $\rho_n$.
@@ -4261,6 +4265,8 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 
 #### 7.4.3 El recorrido del disparo en vivo: pendiente o terminal (F5E4-01)
 
+**Precisado en §7.5.17** (F5-E5b): el plazo de 73 h y el final `sin_resolver`.
+
 - **La disponibilidad en vivo.** Un minuto está disponible en el `recorded_at` de su `minute_status` terminal, el último paso del cierre de un minuto (§3, «Orden de cierre»). El adaptador pasa a la ficha cada minuto con esa disponibilidad. Así, $D$ incluye el retraso real de los datos, y la regla del histórico (el final más el margen, §12.3.1) no se usa.
   - **También para un minuto ausente o no válido:** su disponibilidad es la de su estado terminal. El adaptador nunca deja que la ficha la tome del final más el margen (`known_unusable`).
   - **La señal no se rehace.** Conserva su $D_s$ y sus niveles, los que escribió `svc-strategy` con su conversión aprobada de las velas (§12.6). El puente solo recorre su disparo; no la vuelve a generar con otra disponibilidad.
@@ -4273,6 +4279,8 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 - **Una señal pendiente no ocupa el instrumento.** La ocupación empieza en la decisión (§7.4.5).
 
 #### 7.4.4 De la decisión a la intención, sin ejecuciones retrospectivas (F5E4-02)
+
+**Precisado en §7.5.17** (F5-E5b): de dónde sale $P_{ref}$ y cuándo no lo hay.
 
 - **Cada instante de decisión $X$ se juzga una sola vez,** en su evaluación $E^*(X)$: la primera $E_n$ con $c_n \ge X$.
   - Si $E^*(X)$ está perdida, todas las decisiones de $X$ quedan **`no_evaluada`**.
@@ -4302,6 +4310,8 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 - **La caducidad de la reserva** (`reservation_ttl`, §6.11.6) es otra cosa: dice cuánto vive una reserva ya aprobada hasta que la orden se envía.
 
 #### 7.4.5 Los conflictos entre familias y la ocupación
+
+**Precisado en §7.5.17** (F5-E5b): la hora de cada liberación y la ocupación tras un reinicio.
 
 - **El combinador de la F3, tal cual** (§12.4.3), sobre el **conjunto elegible** de cada $X$: las decisiones con $D = X$ conocidas en $E^*(X)$ que pasan el filtro de §7.4.4. Primero, las resoluciones de $X$, que liberan el instrumento. Después, todas las decisiones de $X$ juntas, con los motivos `ocupado`, `opuestas` y `posicion_tomada`.
 - **Varios instantes en una evaluación** se juzgan en orden de $X$, con las liberaciones entre uno y otro.
@@ -4377,6 +4387,8 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 
 #### 7.4.8 El estado y la reproducción
 
+**Precisado en §7.5.17** (F5-E5b): las evaluaciones que contaron las dice la base.
+
 - **El estado del puente es un dato:**
   - las señales pendientes;
   - los resultados terminales, por `signal_id`;
@@ -4424,13 +4436,14 @@ Todo lo demás de las fichas no cambia: la señal, el disparo, los niveles, la i
   - los conflictos entre familias con todas las permutaciones de un mismo conjunto elegible; las salidas por objetivo, invalidación y tiempo, y el arrastre; una publicación tardía y la recuperación de señales antiguas, sin ninguna ejecución.
 - **El modelo de averías** (Hypothesis): llegadas de señales, velas y estados con retraso, confirmaciones tardías, evaluaciones tarde o perdidas, reinicios, respuestas perdidas y bloqueos de la puerta. Comprueba estas reglas:
   1. ninguna ejecución precede a $\tau_c + \lambda$, y ninguna decisión `tarde`, `no_evaluada` o con la admisión vencida se ejecuta;
-  2. cada señal tiene un solo resultado terminal, y nunca por un futuro no recibido;
+  2. cada señal tiene como mucho un resultado terminal, toda señal leída termina, y nunca por un futuro no recibido (§7.5.17);
   3. el resultado es el mismo con cualquier permutación de un conjunto elegible;
   4. como mucho, una posición por instrumento;
   5. el stop solo se acerca y nunca vale antes de su consumo;
   6. cada causa da un solo efecto, con la misma clave tras cualquier reinicio;
   7. las salidas siguen con las entradas suspendidas;
-  8. reproducir desde los registros da lo mismo.
+  8. reproducir desde los registros da lo mismo;
+  9. la memoria de velas da los marcos de la ficha, llegue lo que llegue en cualquier orden (§7.5.17).
 - **Mutantes** de cada regla, con la herramienta habitual. Los casos fijos cazan cada uno con su regla.
 
 #### 7.4.11 Decisiones propuestas al revisor
@@ -4471,6 +4484,8 @@ F5-E4 se programa en dos entregas: **F5-E4a**, el simulador (`kbot.sim`), y **F5
 - **Mutantes** (`tools/mutantes_sim.py --only E4a-`): dieciséis. Seis de S31: el nivel que vale antes de su consumo, el último last que vale sin ser fresco, el nivel que no mira el último last, el stop anterior que no ve lo liberado justo en el consumo, el nivel que deshace un stop disparado y el nivel que juzga las velas desde el inicio. Cinco de S32: el cierre en su $\tau_c$ sin $\lambda$, el empate para el cierre, el cierre que no termina el stop, el que no cancela el objetivo y el que sigue con la posición ya cerrada. Tres de S33: la entrada en el stop sin disparo, $P_e$ con el primer nivel y la entrada pasada sin disparo. Dos de S34: el nivel que no se acerca y la causa desconocida. Tres mutantes anteriores tienen el ancla nueva: la supervisión sin el último last al empezar, el stop con el mark y el stop que se dispara aunque se sepa la posición cerrada. **Medida** (`--repeat 2`): las pruebas fijas cazan los diecinueve, cada uno con su regla. Para dos de S32 (el cierre que no termina el stop y el que no cancela el objetivo), la prueba de la salida parcial comprueba con su regla que solo queda la orden de la salida antes de leerla; antes fallaba con un error genérico. La búsqueda al azar de §7.2.10 no genera niveles ni salidas: de estos solo caza el stop con el mark, en las dos repeticiones. **Tras la primera revisión**, nueve más: el cierre de menos de lo abierto aceptado (S34), el nivel posterior al horizonte que actúa (S31), el cierre posterior al horizonte que compite, el stop que compite con su decisión y no con su instante conocido, y la ventana del stop que sigue tras el cierre (S32), la firma sin los niveles, los cortes sin los consumos del puente y las versiones solo con el stop inicial (S28), y el consumo en el $t_{con}$ de la entrada rechazado (S34). E4a-1 y E4a-8 tienen el ancla nueva. Medida (`--repeat 2`): las pruebas fijas cazan los once con su regla; la búsqueda al azar, ninguno. Para los cortes hace falta una prueba de los cortes mismos: con pruebas de vida cada pocos segundos, otros cortes caen dentro del intervalo fresco y la reducción no pierde ninguna firma. **Tras la segunda revisión**, cuatro más: el cruce juzgado con el nivel vigente y no con el que disparó (S28), la cola sin el orden de emisión, la memoria del disparo después de los niveles de su lectura y la memoria del disparo antes de su propio nivel (S31). E4a-6 tiene el ancla nueva. Medida de estos cinco: las pruebas fijas cazan los cinco con su regla; la búsqueda al azar, ninguno. **Medida completa** (los 149, una repetición): las pruebas fijas cazan 147 con su regla. Dos anteriores a F5-E4a, la salida parcial que pasa el resto a polvo (S7) y la salida de Futures que ejecuta más de lo abierto (S2), los cazan otras reglas (S4, y el rechazo del ledger), igual que en `main`. Tres fallaban sin regla y ahora la tienen: el funding con el signo cambiado y las diferencias con el signo de $\Delta$ (dos comprobaciones de `test_huecos.py` sin etiqueta, también en `main`), y el libro de la entrada (F5E2A-19), que ahora rechaza el motor al calcular `entrada_media` y la prueba lo traduce a S11. La búsqueda al azar caza 14 y otros 4 con otra regla. **Con F5-E4b** (F5E4B-05), dos más de S34: el cierre de Spot que debe autorizar también el polvo y el que acepta un paso de menos; E4a-17 tiene el ancla nueva. Medida: las pruebas fijas cazan los tres con su regla; la búsqueda al azar, ninguno. Tras la segunda revisión, dos más de S34: el cierre de polvo rechazado y lo vendible con el contexto del llamador; E4a-17, 30 y 31 tienen el ancla nueva. Medida de estos cinco: las pruebas fijas los cazan con su regla.
 
 #### 7.4.14 F5-E4b: la biblioteca del puente [código APROBADO en `66f97a4`, 18 dic 2026]
+
+**F5-E5b la cambia después de su aprobación** (§7.5.17): la memoria de velas (`kbot.puente.velas`) da los marcos, también sin ninguna fila, así que `recorrido` pierde ese caso aparte; el registro guarda ventanas y huellas, y no filas; y las señales tienen el plazo de 73 h, con el final `sin_resolver`.
 
 La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ninguna tabla; las tablas y la transacción son de F5-E5). Cuatro módulos:
 
@@ -4886,7 +4901,7 @@ Hasta entonces la vida retiene su alimento, aunque su cantidad sea 0.
 | Tabla | Qué guarda | Clave |
 |---|---|---|
 | `trading.bridge_evaluations` | El registro de cada evaluación del puente (§7.4.2): $E_n$, $\rho_n$, $c_n$, lo leído con sus claves y su `recorded_at`, las resoluciones negativas y los conjuntos elegibles, en JCS con su huella | (cuenta, $E_n$); `seq` |
-| `trading.bridge_signal_states` | El paso de cada señal a `pendiente` y a su resultado terminal (§7.4.3 y §7.4.4), con su evaluación | (`signal_id`, estado): **un terminal por señal** |
+| `trading.bridge_signal_states` | El paso de cada señal a `pendiente` y a su resultado terminal (§7.4.3 y §7.4.4), con su evaluación. Su primer paso da de alta el interés de su instrumento, y el último lo da de baja (§7.5.17) | (`signal_id`, estado): **un terminal por señal** |
 | `trading.bridge_cursors` | Las velas de invalidación y de arrastre ya procesadas de cada posición, por apertura (§7.4.7) | (posición, tipo, apertura) |
 | `trading.bridge_readings` | El manifiesto de lo leído por la gestión de cada posición (`Gestion.lectura`, §7.4.14), por evaluación | (posición, evaluación) |
 | `trading.bridge_effects` | **Cada efecto emitido, con su orden:** la posición (o la señal, en una entrada); su origen, que es una evaluación del puente con su lugar en el orden canónico (§7.4.7) o **la inicialización** en el lote de la entrada (§7.4.6 y §7.5.7); el tipo (`entrada`, `objetivo`, `cierre` o `acercar_stop`), su clave y **la solicitud original en JCS**, con su huella | (cuenta, tipo, clave); `seq` (identidad): el orden de la vida (§7.5.8) |
@@ -5011,7 +5026,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
   - `EXECUTE` en `ledger.post_event`, en las funciones de `0007` y en las del interés y la retención de `0008`.
 - **`kbot_risk` (`svc-risk`):**
   - `EXECUTE` en `lock_account`, `find_intent`, `register_intent`, `refuse_intent`, `authorize`, `record_evaluation`, `record_bridge`, `expire_reservation` y `account_is_new`;
-  - `SELECT` en lo que lee la foto: el ledger, las tablas de `0009`, el alimento, `market.instruments`, `market.risk_tiers`, `market.candles`, `market.funding_rates`, `config.risk_limits` y `ops.heartbeats`.
+  - `SELECT` en lo que lee el puente (§7.5.17), `trading.signals` y `market.minute_status`, y en lo que lee la foto: el ledger, las tablas de `0009`, el alimento, `market.instruments`, `market.risk_tiers`, `market.candles`, `market.funding_rates`, `config.risk_limits` y `ops.heartbeats`.
 - **`kbot_broker` (`svc-broker`):** `EXECUTE` en `lock_account`, `register_intent` (solo las dos causas de la inicialización, §7.5.7), `consume`, `settle_lot`, `record_crossing`, `book_funding`, `settle_component`, `release_life` y `expire_reservation`, y `SELECT` en lo que lee el simulador.
 - **El temporizador del barrido:** su rol, con `EXECUTE` en `lock_account` y `expire_reservation`.
 - **El consumidor de eventos de cada servicio:** `EXECUTE` en `claim_events`, `finish_event` y en su latido.
@@ -5321,6 +5336,73 @@ De una evaluación, 53 ms son las sentencias en la base. **Son tiempos de un PC,
 **Los mutantes** (`tools/mutantes_capa.py`): 209: 80 de lo que no necesita la base, 4 de la transacción y el conjunto, 55 de la foto, 33 del mercado, 30 del ciclo y 7 que mide el modelo de averías. **Medida:** las pruebas cazan los 209, cada uno con su regla. En la CI van en tres trabajos. El modelo de averías no veía uno al principio (la alerta que se pierde cuando una intención se decide entre dos evaluaciones, que sí cazaba una prueba fija): contaba las alertas en vez de mirar qué evaluación deja cada una. Ahora lo ve.
 
 **Lo que no hace la parte 1:** el puente (parte 2), lo que pide el bróker y los eventos (parte 3), y los procesos con su cadencia (F5-E6).
+
+#### 7.5.17 El código de F5-E5b, parte 2: el puente [24 dic 2026, rama `fase-5-e5b-p2`. **APROBADO en `4b7a83c`, 25 dic 2026**, tercera revisión, sin hallazgos nuevos (F5E5B-03 y 04, cerrados)]
+
+El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot.puente` y deja cada evaluación con `trading.record_bridge`. No consume ni asienta nada: eso es de la parte 3.
+
+| Módulo | Qué hace |
+|---|---|
+| `kbot.capa.puente` | `preparar`, `evaluar_puente` y `recuperar`; `resolver`, puro, da la solicitud de una evaluación con lo que leyó |
+| `kbot.puente.velas` | La memoria de velas de un instrumento, pura |
+| `kbot.capa.velas` | Lo que le falta a esa memoria, leído de la base |
+| `kbot.capa.alimento` | $P_{ref}$, el último last liberado, desde las tablas del alimento |
+
+**Por qué hay una memoria.** Una ficha mira 30 días de minutos. Rehacer sus marcos en cada evaluación tarda unos 2 s por instrumento, con la cuenta tomada, y una entrada se admite hasta 5 s después de su evaluación. La memoria lee cada minuto una vez y hace cada vela una vez.
+- **Un minuto es definitivo** cuando su estado terminal es visible en el corte, con su fila si ese estado la tiene. Las dos tablas son de solo inserción y tienen una fila por minuto, así que lo leído no cambia. Cualquier otro minuto falta, y la lectura siguiente lo vuelve a pedir: de una fila confirmada tarde no se supone nada.
+- **Da los marcos de la ficha** con los minutos resueltos en el corte, sea cual sea el orden en que llegaron. Es la regla **P9**, nueva, y la comprueba la biblioteca aprobada en `66f97a4`, que se conserva en las pruebas como oráculo.
+- **El multiplicador** es el de §12.6.4. Una observación que cambia minutos ya leídos vacía la memoria, y se vuelve a leer todo.
+- **Desde cuándo:** 30 días antes del día de $c_n$ − 73 h, o antes si una vida o una señal pendiente lo necesita. Por minutos solo guarda desde ayer, o desde el día de la vela de una señal que todavía se puede decidir; de lo anterior guarda las velas ya hechas.
+
+**La evaluación, en dos pasos:**
+1. **`preparar`,** antes de $E_n$, sin la cuenta y en una transacción de solo lectura. Toma de la base el estado del puente si no es el que guarda el proceso, y pone al día las velas. Carga un instrumento nuevo en cada llamada, en este orden: las vidas, las señales que esperan, las entradas en curso, las señales nuevas y los demás. Y ensaya la decisión, para que sus marcos ya estén hechos.
+2. **`evaluar_puente`,** con la cuenta tomada: ese instante es $\rho_n$. Lee lo que falta, decide y registra, todo en una transacción de clase `riesgo`.
+
+**Cuándo se pierde una evaluación.** No escribe nada, y dice por qué: `pronto`, `fuera_de_plazo`, `ya_evaluada`, `sin_estado` (el que guarda el proceso no es el de la base) o `sin_cargar` (una vida o una señal que espera no tiene sus velas, o las tiene con más de una hora de atraso). Así, una carga larga nunca ocurre con la cuenta tomada. Qué evaluaciones contaron lo dice la base: una decisión de una que falta es `no_evaluada`, también tras un reinicio.
+
+**Una señal nueva espera a sus velas.** Mientras no estén cargadas, es como una que todavía no es visible (§7.4.2): no se lee, el registro la nombra en `sin_cargar`, y su decisión puede acabar en `tarde`. Lo mismo pasa si no se conoce la versión para el riesgo de su código. Pero una que ya espera no se olvida por eso: es un error.
+
+**Qué señales se leen:** las de las fichas instaladas, por familia y huella de sus parámetros, escritas hasta el corte, con $D_s$ en las últimas **73 h**, y una sola vez por cuenta. Las 73 h son lo más antiguo que `svc-strategy` puede volver a escribir: 48 h en días enteros, y su ciclo.
+
+**Precisiones y cambios a lo aprobado:**
+- **`sin_resolver`, un final nuevo.** Una señal que sigue pendiente cuando su $D_s$ sale de las 73 h termina así. Sin él, un minuto que nunca se cierra dejaría su señal esperando para siempre, con su instrumento grabándose. **P2** queda así: toda señal leída termina, una sola vez, y nunca por un futuro no recibido. Una que ninguna evaluación válida llegó a ver dentro de su plazo no tiene resultado.
+- **$P_{ref}$ es más estricto que el último precio del supervisor** (§7.4.4). Sale del último lote conocido en $\rho_n$, y solo de una cobertura abierta. Un hueco del canal cuenta desde que se conoce hasta que todos sus minutos tienen su vela; después, solo valen las operaciones desde el final del minuto de la reconexión, porque una anterior pudo no ser la última. El supervisor sí conserva el precio de antes del hueco: vigila una posición que ya existe. Una entrada nueva no lo usa. Sin precio, el registro guarda el motivo: `sin_lote`, `sin_cobertura`, `hueco`, `sin_progreso`, `sin_operaciones` o `precio_invalido`.
+- **El progreso del mark en $P_{ref}$ sale de toda la cobertura (F5E5B-03).** Es la mayor hora de mercado recibida hasta entonces, no la del último mark recibido, y nada limita lo que un mark puede llegar tarde. La primera versión leía solo los de los cinco minutos anteriores al último: con uno muy atrasado podía dar un precio anterior al último liberado, o fechar mal su liberación. Ahora se lee, por un índice, el de mayor hora entre todos los recibidos hasta el primer instante que se mira, y todos los posteriores. Da lo mismo que el canal entero en cualquier instante desde ese.
+- **La señal pendiente mantiene el interés de su instrumento (§7.3.3).** El diseño ya preveía el motivo `senal`, pero nadie lo daba de alta: el alimento no se grababa hasta que existía la intención, y $P_{ref}$ no habría existido nunca para un instrumento sin posición. Ahora lo hace `record_bridge`, en su misma transacción: alta con `pendiente` y baja con el final. `bridge_signal_states.signal_id` es ahora una clave ajena de `trading.signals`, y un `pendiente` después del final se rechaza.
+- **El registro (§7.4.2) no repite las filas.** Guarda, por instrumento, la ventana, los minutos que faltaban, las observaciones que fijan el multiplicador y la huella de los `recorded_at` de los demás minutos. Como un minuto nombra su fila, reproducir toma exactamente esas; y si la huella no coincide, es un error. Con 30 días de minutos, nombrarlas una a una serían 43.200 por instrumento y evaluación.
+- **La ocupación tras un reinicio:** se toman todas las entradas de la cuenta que no se habían liberado en el corte de la última evaluación. $X$ sale del registro de la suya. La liberación es la hora del rechazo de la capa, de la decisión no consumible, del consumo `vencida`, del final de la reserva sin ejecución o, para una posición cerrada, el $t_{con}$ de su último lote.
+- **Una vida conserva la versión para el riesgo con la que entró,** aunque el código de hoy dé otra. Si su ficha no está instalada, no se evalúa nada.
+- **Una vida sin stop, o abierta sin cantidad,** es un error (`VidaRota`), no una vida que se salta.
+- **El contexto decimal es fijo:** la decisión corre siempre en el que tiene `svc-strategy`, sea cual sea el del llamante. Las fichas comparan sus números en coma flotante con sus parámetros decimales, y eso el contexto contable lo rechaza.
+- **Tras instalar una versión nueva,** `svc-strategy` vuelve a escribir las señales de los últimos días con su `code_commit`, en otra fila. Una que ya se decidió vuelve como `tarde`. Si las dos esperan, deciden en el mismo $X$: el combinador toma una y la otra queda `posicion_tomada`. Nunca hay dos entradas.
+
+**Un fallo encontrado en la copia caliente (§10.1), corregido aquí.** La huella de una tabla no admitía un número con decimales dentro de un `jsonb`, y los niveles de una señal lo son. La copia de la base habría fallado desde la primera señal de `svc-strategy`. En el servidor no ha pasado, porque ese servicio se instala en F5-E7 y `trading.signals` está vacía (comprobado el 24 dic). Ahora un número así entra en la huella con sus dígitos exactos, sin límite de decimales, y **como número: nunca es igual a la cadena que lo escribe (F5E5B-04)**. Lo mismo un entero de más de $2^{53}-1$, que también fallaba, tenga las cifras que tenga: Python no convierte un texto de más de 4.300 a entero, y un `numeric` admite 131.072. `1.50` y `1.5` son el mismo número. Las huellas que ya existen no cambian: un JSON sin esos números tiene el mismo texto que antes, y con ellos no había ninguna huella.
+
+**Los permisos que cambian (§7.5.11):** `kbot_risk` lee además `trading.signals` y `market.minute_status`. Sigue sin leer `config.strategy_versions`: las fichas y sus versiones se las da el proceso. **Tres índices nuevos** en `0009`, los tres para $P_{ref}$: `feed_coverage_par`, `feed_batches_perdidos` y `feed_marks_progreso`. El tercero es el único índice sobre una expresión (la hora de KuCoin es un texto y se ordena como número); `tools/sql_guard.py` solo admite esa.
+
+**Pruebas:**
+- `tests/db/test_puente_db.py`, los casos fijos; cada uno acaba reproduciendo todas sus evaluaciones desde su registro, y la solicitud sale igual (P8). Incluye señales de fichas reales escritas por el escritor de `svc-strategy` con su propio rol, y una cadena entera con la puerta y el bróker;
+- `tests/db/test_puente_averias.py`, mundos al azar contra la biblioteca: filas tardías, evaluaciones perdidas, transacciones que fallan, reinicios, dos procesos y contextos decimales hostiles;
+- `tests/db/test_referencia_db.py`, $P_{ref}$ contra un oráculo escrito aparte;
+- `tests/unit/puente/test_velas.py`, P9, y `tests/unit/capa/test_necesidades.py`, qué se guarda y en qué orden se carga.
+
+**Mutantes:** los grupos `puente` y `referencia` de `tools/mutantes_capa.py`, y los de la biblioteca en `tools/mutantes_puente.py`. Medidos el 24 y el 25 dic 2026 en el PC de desarrollo: cazados los 54 del puente (y los 9 de su grupo `unidad`), los 47 de la referencia (con los mundos al azar o con los fijos escritos para ellos; los dos últimos, y tres que cambian de sitio, tras la primera revisión) y los 49 de la biblioteca, estos con sus pruebas fijas. Con las pruebas al azar solas, parte de los de la biblioteca pasa: son una comprobación añadida, no la que los tiene que cazar.
+
+**El coste,** en el PC, con PostgreSQL 18 en la misma máquina y datos inventados. El del servidor se mide al instalar (F5-E7).
+
+| Qué | Con qué | Mediana | p95 | Máximo |
+|---|---|---|---|---|
+| cargar un instrumento nuevo, sin la cuenta | 33 días de minutos, 8 veces | 4,3 s | – | 5,1 s |
+| `preparar` | 8 instrumentos y 854 evaluaciones con algo que mirar: hasta 2 señales en espera y 5 vidas | 9,7 ms | 760 ms | 1,0 s |
+| `evaluar_puente`, con la cuenta tomada | las mismas | 11 ms | 323 ms | 444 ms |
+| `evaluar_puente`, la primera | 8 señales nuevas a la vez | – | – | 619 ms |
+| $P_{ref}$ de un instrumento activo | 2 h de alimento de 20 instrumentos (749.600 operaciones), y él con 100 operaciones por segundo en los últimos 5 min; 200 lecturas | 56 ms | 79 ms | 135 ms |
+| $P_{ref}$ de los demás | lo mismo, con 5 operaciones por segundo | 7,8 ms | 10 ms | 21 ms |
+| $P_{ref}$ de uno callado | su última operación, al principio, y después 86.376 marks, los de un día; 200 lecturas | 11 ms | 15 ms | 25 ms |
+
+Las tres de $P_{ref}$ son del 25 dic, con la consulta corregida (F5E5B-03).
+
+En esas dos medidas del puente, $P_{ref}$ no se lee: va aparte. El registro de una evaluación ocupa 1 kB de mediana y 5 kB como mucho.
 
 ## 8. Concurrencia
 
@@ -9222,6 +9304,7 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 24 dic 2026 | **F5-E5b, en tres partes** (§7.5.16): la foto y el ciclo del riesgo, el puente, y lo que pide el bróker. El bróker va aparte porque necesita la enmienda del simulador (F5-E2c). La parte 1, sobre `main` con la `0009` completa, va a su revisión. |
 | 24 dic 2026 | **Primera revisión del código de F5-E5b, parte 1 (`ede8e0c`): APROBABLE CON CORRECCIONES** (§7.5.16). F5E5B-01: las sumas de lo pendiente, el déficit y la exposición de un cierre dependían del contexto decimal del llamante; toda la foto se lee ahora en el contexto contable, y un importe que no cabe en él la deja sin forma. F5E5B-02: el texto declara los tres casos del libro de la foto, también el de un instrumento sin ninguna cobertura abierta. Cuatro mutantes nuevos (209). |
 | 24 dic 2026 | **Segunda revisión del código de F5-E5b, parte 1 (`38956e7`): APROBADO.** F5E5B-01 y F5E5B-02 quedan cerrados, sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7. |
+| 24 dic 2026 | **Código de F5-E5b, parte 2: el puente sobre la base (§7.5.17).** Lee las señales y las velas, decide y registra cada evaluación. Cambia después de su aprobación la biblioteca de F5-E4 (la memoria de velas, P9) y precisa §7.3.3 y §7.4.2 a §7.4.8: el final `sin_resolver` a las 73 h, un $P_{ref}$ más estricto que el último precio del supervisor y el interés que da de alta la señal pendiente |
 | 24 dic 2026 | **F5-E2c, la enmienda del simulador** (§7.2.12; rama `fase-5-e2c`, diseño pendiente de revisión, a fondo). Ocho defectos del motor y del modo en vivo aprobados, encontrados al contrastarlos con las reglas de la base. El orden causal incluye lo que cada decisión ya había visto; quién compite se decide por lo que es cada suceso; la componente no tiene ventana fija y sus ramas se cuentan una vez; y el modo en vivo compara la línea asentada con una línea libre, sin datos tardíos. Cambian tres comprobaciones de `0009` (§7.5.7). Medido con un prototipo. |
 | 24 dic 2026 | **Primera revisión del diseño de F5-E2c (`9e17fcf`): APROBABLE CON CORRECCIONES DE DISEÑO**, dos de gravedad media y una baja. Corregidas en §7.2.12: un suceso se sabe ocurrido desde que se libera cualquier observación de su canal que no es anterior a él (F5E2C-01); la lectura reducida no deja fuera ningún libro por no ser admisible (F5E2C-02); y las reglas nuevas son S35 a S42 (F5E2C-03). |
 | 24 dic 2026 | **Segunda revisión del diseño de F5-E2c (`d6d12f3`): APROBABLE CON CORRECCIONES DE DISEÑO.** Cierra F5E2C-01, 02 y 03 y deja uno nuevo, de gravedad media: la holgura fija de $10^{-12}$ por contrato no cubría cualquier número de redondeos (F5E2C-04). Corregido en §7.2.12, punto 2: una envolvente demostrada, que crece con los $T_k$ por venir y con los contratos que se pueden cerrar por partes. Al repetir la comparación salieron además tres defectos del motor aprobado: el rango contaba dos veces el mejor final (9), las alternativas veían datos posteriores a su instante (10) y la línea sin salida precautoria no vigilaba su stop (11). También uno del prototipo: un mark que una componente larga deja atrás se volvía a juzgar después. Corregidos en los puntos 4, 5, 12 y 14. |
@@ -9234,5 +9317,8 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Segunda revisión del código de F5-E2c (commit `6e85748`): APROBABLE CON CORRECCIONES.** Cierra F5E2C-09 y F5E2C-10. **F5E2C-08** conserva un residual (MEDIO): en los cortos, el signo del paso del objetivo se calculaba fuera del contexto propio, y con límites de exponentes estrechos se perdía. **F5E2C-11** (BAJO): faltaban las pruebas fijas que distinguen dos mutantes, de S24 y S30 |
 | 25 dic 2026 | **F5E2C-08 (residual) y F5E2C-11, corregidos** (S24, S30 y S47). El signo se calcula dentro del contexto propio; las pruebas de contextos añaden el caso corto y los límites de exponentes. Los dos mutantes que escapaban tienen su prueba fija, y los que fallaban sin nombrar su regla ya la nombran |
 | 25 dic 2026 | **Tercera revisión del código de F5-E2c (`84a24d8`): APROBADO.** F5E2C-08 y F5E2C-11 quedan cerrados, sin hallazgos nuevos. Con el diseño, cierra la enmienda del simulador. Integrada en `main`; no se instala antes de F5-E7. |
+| 25 dic 2026 | **Primera revisión del código de F5-E5b, parte 2 (`db2f37b`): APROBABLE CON CORRECCIONES,** con dos hallazgos medios. **F5E5B-03:** $P_{ref}$ leía los marks de una ventana de recepción, y uno muy atrasado podía darle un precio anterior al último liberado; ahora su progreso sale de toda la cobertura. **F5E5B-04:** la huella de un `jsonb` no distinguía un número con decimales de la cadena que lo escribe; ahora sí. Corregidos en §7.5.17, pendientes de la segunda revisión |
+| 25 dic 2026 | **Segunda revisión del código de F5-E5b, parte 2 (`bbe81b0`): APROBABLE CON CORRECCIONES.** F5E5B-03, cerrado. Queda un resto BAJO de F5E5B-04: la huella de un `jsonb` fallaba con un entero de más de 4.300 cifras, que Python no convierte. Ahora la longitud del texto decide antes de convertirlo. Corregido en §7.5.17, pendiente de la tercera revisión |
+| 25 dic 2026 | **Tercera revisión del código de F5-E5b, parte 2 (`4b7a83c`): APROBADO.** F5E5B-04 queda cerrado, también su resto, sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7. |
 | 25 dic 2026 | **El informe de cierre de la Fase 4** (`docs/informes/Informe_Fase4.md`): **APROBADO** en `38f937b`, segunda revisión. F4INF-01 (BAJO), cerrado: lo que se rechaza sin un dato son las entradas; los cierres que solo reducen conservan sus excepciones. **La Fase 4 queda cerrada.** $T_{max}$ se vuelve a medir antes de F5-E7. |
 | 25 dic 2026 | **Código de F5-E3d: el grabador sin cortes a medianoche (§7.6.2 y §7.6.3).** El universo cambia en la misma conexión, cada conexión se renueva a una hora fija, y la tasa liquidada de cada $T_k$ se pide en segundos en vez de esperar al barrido de cada hora. Sin migración. No se instala antes de su aprobación |

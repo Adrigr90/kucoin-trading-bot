@@ -10,11 +10,12 @@ terminal state at ``m + 1 min + 3 s``, unless a test says otherwise."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
-from kbot.puente.recorrido import EstadoMinuto
+from kbot.puente.velas import EstadoMinuto, Velas, ventana
 from kbot.strategies.ficha import Ficha
 from kbot.strategies.recorded import CandleRow, Observation
 from kbot.strategies.regime import RegimeParams
@@ -108,6 +109,14 @@ def fila(minute: int, close: str, recorded: float = 2) -> CandleRow:
 def estado(minute: int, state: str = "cerrada_rest", recorded: float = 3) -> EstadoMinuto:
     start = T0 + minute * MIN
     return EstadoMinuto(start, state, start + MIN + recorded * SEC)
+
+
+def velas(filas: Iterable[CandleRow], estados: Iterable[EstadoMinuto], corte: datetime) -> Velas:
+    """The candles of the instrument with one reading, of everything, up to ``corte``."""
+    held = Velas(MARKET, SYMBOL, ventana(senal()), ())
+    held.observar(OBS)
+    held.leer(filas, estados, corte)
+    return held
 
 
 def closes(*values: str) -> list[CandleRow]:

@@ -5106,7 +5106,6 @@ GRANT EXECUTE ON FUNCTION trading.lock_account(int8, text)
     TO kbot_risk, kbot_watchdog, kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.account_is_new(int8) TO kbot_risk, kbot_watchdog;
 GRANT EXECUTE ON FUNCTION ops.claim_events(text, text, int4) TO kbot_watchdog;
-GRANT EXECUTE ON FUNCTION ops.finish_event(uuid, int4, text, text) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION trading.record_evaluation(int8, jsonb) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION ops.set_halt(int8, text, bool, text) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION trading.register_intent(int8, jsonb) TO kbot_risk, kbot_broker;

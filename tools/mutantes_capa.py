@@ -4686,7 +4686,7 @@ ACTUACIONES = (
     M(
         "AC-18",
         "con otros límites, sin conflicto",
-        "PR5",
+        "PR6",
         ACTUACIONES_PY,
         "    if other:\n",
         "    if False:\n",

@@ -468,7 +468,6 @@ RECORD_STEP = "trading.record_step(bigint,uuid,bigint,timestamp with time zone,b
 SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
 AFTER_BOOKING = "trading.after_booking()"
 CLAIM_EVENTS = "ops.claim_events(text,text,integer)"
-FINISH_EVENT = "ops.finish_event(uuid,integer,text,text)"
 DELIVER_ALERT = "ops.deliver_alert(uuid,integer)"
 WATCHDOG_ACT = "ops.watchdog_act(bigint,text,text)"
 UNSEEN_BREACHES = "ops.unseen_breaches(bigint,text[],timestamp with time zone)"
@@ -566,7 +565,6 @@ WATCHDOG_EXECUTABLE = frozenset(
         UNSEEN_BREACHES,
         WATCHDOG_ACT,
         CLAIM_EVENTS,
-        FINISH_EVENT,
         DELIVER_ALERT,
     }
 )

@@ -775,6 +775,27 @@ def test_the_class_is_of_the_role_that_calls(admin: psycopg.Connection, connect:
                 because = "not of svc-risk" if role == "kbot_risk" else "permission denied"
                 refused("R13", f"{what} writing {kind}", writing, because=because)
                 check("R13", flags(admin, paper) == before, f"{what}: something is recorded")
+    # and with a function that both services may call, only the class of the lock tells who does
+    register = "SELECT trading.register_intent(%s, '{}')"
+    for role, mine, kind in (
+        ("kbot_risk", "riesgo", "broker"),
+        ("kbot_broker", "broker", "riesgo"),
+    ):
+        with connect(role) as conn:
+            paper = opened(admin)
+
+            def written(
+                c: psycopg.Connection = conn, p: int = paper, m: str = mine, k: str = kind
+            ) -> None:
+                with locked(c, p, m):
+                    c.execute(
+                        "SELECT set_config('kbot.lock', replace(current_setting('kbot.lock'),"
+                        " %s, %s), true)",
+                        (f"|{m}|", f"|{k}|"),
+                    )
+                    call(c, register, p)
+
+            refused("R13", f"{role} writing {kind}", written, because="clase_ajena")
 
 
 def test_a_halt_already_raised_is_not_raised_again(admin: psycopg.Connection) -> None:

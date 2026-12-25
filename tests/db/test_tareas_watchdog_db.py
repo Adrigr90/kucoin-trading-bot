@@ -7,6 +7,7 @@ The rules, as "PRn | what failed", are those of 02 §7.7.11."""
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import timedelta
@@ -136,6 +137,25 @@ def test_a_minute_without_a_beat_is_a_stop(guardia: Guardia, seconds: int) -> No
     replace(tasks, sesion=long_ago).vigilar()
     said = "servicio_parado:svc-risk:1" in told(guardia)
     check("PR6", said == (seconds == 60), f"{seconds} s after its last beat: {told(guardia)}")
+
+
+def test_an_alert_that_cannot_be_delivered_leaves_the_others(guardia: Guardia) -> None:
+    """The base refuses the first one of the claim. The others are delivered all the same."""
+    tasks, conn = tareas(guardia), guardia.mesa.conn
+    while tasks.alertas():  # those of other tests
+        pass
+    keys = [f"{name}-{uuid.uuid4().hex}" for name in "abc"]
+    for name in keys:
+        tasks.sesion.alertar(name, {"motivo": "prueba"})
+    conn.execute(  # it is already there, so it cannot be put in the queue again
+        "INSERT INTO ops.telegram_outbox (event_id, payload)"
+        " SELECT e.event_id, e.payload FROM ops.events e WHERE e.dedupe_key LIKE %s",
+        (f"%{keys[0]}",),
+    )
+    taken = accepted("PR5", "the others", tasks.alertas)
+    found = [name for name in keys if any(key.endswith(name) for key in taken)]
+    check("PR5", found == keys[1:], f"taken: {taken}")
+    check("PR5", len(taken) == 2, f"taken: {taken}")
 
 
 def test_the_loop_from_a_breach_to_its_beat(guardia: Guardia, tmp_path: Path) -> None:

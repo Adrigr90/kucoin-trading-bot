@@ -1438,14 +1438,20 @@ def test_the_services_work_with_their_own_roles(
         )
         accepted("R10", "a halt", lambda: halt(conn, paper, "riesgo", "parametros", True))
     with connect("kbot_watchdog") as conn:
-        accepted("R10", "its halt", lambda: halt(conn, paper, "watchdog", "watchdog", True))
+        accepted("R10", "is it new", lambda: call(conn, "SELECT trading.account_is_new(%s)", paper))
+        refused(  # its halt goes with its actions (§7.7.7)
+            "R10",
+            "a halt of the watchdog without an action",
+            lambda: halt(conn, paper, "watchdog", "watchdog", True),
+            "permission denied",
+        )
     who = call(
         admin,
         "SELECT array_agg(recorded_by ORDER BY seq) FROM ops.halt_flags"
         " WHERE paper_account_id = %s",
         paper,
     )
-    check("R10", who == ["kbot_risk", "kbot_watchdog"], f"who raised them: {who}")
+    check("R10", who == ["kbot_risk"], f"who raised them: {who}")
 
 
 def test_the_owner_works_with_its_own_role(risk: Risk) -> None:
@@ -1503,7 +1509,11 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.EXPIRE_RESERVATION,
             grant_policy.RECORD_BRIDGE,
         },
-        "kbot_watchdog": {grant_policy.LOCK_ACCOUNT, grant_policy.SET_HALT},
+        "kbot_watchdog": {
+            grant_policy.LOCK_ACCOUNT,
+            grant_policy.ACCOUNT_IS_NEW,
+            grant_policy.CLAIM_EVENTS,
+        },
         "kbot_broker": {
             grant_policy.LOCK_ACCOUNT,
             grant_policy.REGISTER_INTENT,

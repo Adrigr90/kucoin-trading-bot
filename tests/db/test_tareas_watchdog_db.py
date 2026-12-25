@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -74,13 +75,20 @@ def test_the_set_is_read_once_and_its_loss_is_an_error(
     guardia: Guardia, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tasks = tareas(guardia)
+
+    def again() -> None:
+        try:
+            tasks.observar()
+        except Irrecuperable as error:
+            raise AssertionError(f"PR6 | the set is read again: {error}") from error
+
     tasks.observar()
     guardia.mesa.approve([])
-    accepted("PR6", "with the set in memory", tasks.observar)
+    again()
     with pytest.raises(Irrecuperable):
         tareas(guardia).observar()  # another session has nothing in memory
     monkeypatch.setattr("kbot.capa.actuaciones.vigente", broken)
-    accepted("PR6", "with the set in memory", tasks.observar)
+    again()
 
 
 def test_what_is_stopped_is_told_once(guardia: Guardia, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,6 +122,20 @@ def test_nobody_beat_while_the_base_was_down(guardia: Guardia) -> None:
     )
     tareas(guardia).vigilar()
     check("PR6", told(guardia) == {}, f"{told(guardia)}")
+
+
+@pytest.mark.parametrize("seconds", [40, 60])
+def test_a_minute_without_a_beat_is_a_stop(guardia: Guardia, seconds: int) -> None:
+    guardia.tareas.latir("sana")
+    guardia.mesa.conn.execute(
+        "UPDATE ops.heartbeats SET beat_at = beat_at - %s WHERE paper_account_id = %s",
+        (timedelta(seconds=seconds), guardia.paper),
+    )
+    tasks = tareas(guardia)
+    long_ago = replace(tasks.sesion, inicio=tasks.sesion.inicio - timedelta(hours=1))
+    replace(tasks, sesion=long_ago).vigilar()
+    said = "servicio_parado:svc-risk:1" in told(guardia)
+    check("PR6", said == (seconds == 60), f"{seconds} s after its last beat: {told(guardia)}")
 
 
 def test_the_loop_from_a_breach_to_its_beat(guardia: Guardia, tmp_path: Path) -> None:

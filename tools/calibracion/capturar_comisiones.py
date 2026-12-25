@@ -23,16 +23,13 @@ import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from kbot.ingest.comisiones import tabla_vip
 from kbot.kucoin.rest import KucoinRestClient
-from tools.calibracion.comisiones import FEE_PAGE, INDEX
+from tools.calibracion.comisiones import INDEX
 from tools.calibracion.lector import CORTE
-
-PAGE_HOST = urlsplit(FEE_PAGE).hostname
-MAX_REDIRECTS = 3
 
 
 def spot_pairs(universe_csv_gz: Path) -> list[str]:
@@ -66,22 +63,6 @@ class _Captura:
             file.write(content + "\n")
 
 
-async def _page(client: httpx.AsyncClient) -> tuple[str, bytes]:
-    url = FEE_PAGE
-    for _ in range(MAX_REDIRECTS + 1):
-        response = await client.get(url)
-        if response.status_code in (301, 302, 303, 307, 308):
-            target = urljoin(url, response.headers["location"])
-            parts = urlsplit(target)
-            if parts.scheme != "https" or parts.hostname != PAGE_HOST:
-                raise RuntimeError(f"the VIP page redirects out of {PAGE_HOST}: {target}")
-            url = target
-            continue
-        response.raise_for_status()
-        return url, response.content
-    raise RuntimeError("too many redirects for the VIP page")
-
-
 async def capture(
     folder: Path, spot: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC)
 ) -> None:
@@ -106,7 +87,7 @@ async def capture(
     async with httpx.AsyncClient(
         timeout=30.0, follow_redirects=False, trust_env=False, headers={"User-Agent": "kbot"}
     ) as web:
-        url, content = await _page(web)
+        url, content = await tabla_vip(web)
         captura.keep("tabla_vip.html", url, now(), content)
     captura.close()
 

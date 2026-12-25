@@ -170,6 +170,16 @@
     "body_sha256": "9ccfcdb14defff7caec314022cbff638d8a72690ae093712005b31a9667e7833"
   },
   {
+    "signature": "market.last_fees()",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "d64981b494b9a871d5b3d767cdc00cde36d50f6d6b0c09ff541d2482c1b2ee53"
+  },
+  {
     "signature": "market.make_eligible(uuid,text,text)",
     "owner": "kbot_owner",
     "config": [
@@ -208,6 +218,16 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "bd0b01c364847275fac4cd87fb9e39be0fbedaa716abeaf6a581ad21d0c167e2"
+  },
+  {
+    "signature": "market.record_fees(jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "12a8ba3c389b57baf24416ac338010ba7f8e1a8956a58ee22b1215a9ef928995"
   },
   {
     "signature": "market.require_proof()",

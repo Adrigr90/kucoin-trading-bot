@@ -473,6 +473,7 @@ WATCHDOG_ACT = "ops.watchdog_act(bigint,text,text)"
 UNSEEN_BREACHES = "ops.unseen_breaches(bigint,text[],timestamp with time zone)"
 WATCHDOG_CONFLICT = "ops.watchdog_conflict(bigint,text,text)"
 RESOLVE_WATCHDOG = "ops.resolve_watchdog(bigint,text,text)"
+INGEST_EXECUTABLE = ("market.record_fees(jsonb)", "market.last_fees()")
 PROCESS_OWNED = (
     "ops.calling_service()",
     "ops.assert_session(bigint,text)",
@@ -494,6 +495,7 @@ PROCESS_OWNED = (
     WATCHDOG_CONFLICT,
     RESOLVE_WATCHDOG,
     DELIVER_ALERT,
+    *INGEST_EXECUTABLE,
 )
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED)
 FUNCTION_OWNED |= {name: "migrations/versions/0010_procesos.sql" for name in PROCESS_OWNED}
@@ -693,6 +695,7 @@ EXECUTABLE = {
     "kbot_risk": RISK_EXECUTABLE,
     "kbot_watchdog": WATCHDOG_EXECUTABLE,
     "kbot_broker": BROKER_EXECUTABLE,
+    "kbot_ingest": frozenset(INGEST_EXECUTABLE),
 }
 # Phase 3, stage F3-E5b (02 §12.6.3; F3-A10): svc-strategy reads the recorded candles, the
 # instruments, the universe and the approved versions, and inserts signals. Nothing else.
@@ -741,6 +744,8 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_ingest", "select", TABLE, table) for table in FEED_WRITTEN),
         *(Grant("kbot_ingest", "insert", TABLE, table) for table in FEED_WRITTEN),
         Grant("kbot_ingest", "select", TABLE, FEED_INTEREST),
+        # The daily capture of the fees (02 §7.7.9), without any right on trading (§9).
+        *(Grant("kbot_ingest", "execute", FUNCTION, name) for name in INGEST_EXECUTABLE),
         # svc-archive (02 §3.9): reads what it archives, publishes its generations, and
         # prepares and seals partitions only through its two functions.
         Grant("kbot_archive", "usage", SCHEMA, "market"),

@@ -9,15 +9,18 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from kbot.capa.actuaciones import Vigia
+from kbot.capa.mercado import VIGENCIA_COMISION
 from kbot.capa.parametros import Irrecuperable
+from kbot.ingest.comisiones import REINTENTO
 from kbot.procesos import tareas_watchdog
 from kbot.procesos.comun import Averias, RelojReal
 from kbot.procesos.tareas_watchdog import TareasWatchdog
@@ -27,12 +30,15 @@ from kbot.watchdog.registro import Registro
 from tests.db.test_actuaciones_db import Guardia
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_ciclo_db import broken
+from tests.db.test_comisiones_db import FEES, una_captura
 from tests.db.test_intenciones_db import Connect
 from tests.db.test_resultados import accepted, call, check
 from tests.db.test_tareas_db import Sala
 from tests.unit.risk.support import LIMITS
 
 pytestmark = pytest.mark.db
+
+HORA, DAY = timedelta(hours=1), timedelta(days=1)
 
 
 def tareas(sala: Sala) -> TareasWatchdog:
@@ -110,6 +116,42 @@ def test_what_is_stopped_is_told_once(guardia: Guardia, monkeypatch: pytest.Monk
     guardia.tareas.latir("sana")  # and if it stops again, it is another one
     tasks.vigilar()
     check("PR6", set(told(guardia)) - expected == {"servicio_parado:svc-risk:2"}, "the next time")
+
+
+def test_the_owner_knows_before_the_fees_run_out(
+    guardia: Guardia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not every day at the hour of the capture, and with time to put it right (§7.7.9)."""
+    limit = tareas_watchdog.SIN_CAPTURA
+    check("PR13", limit >= DAY + 2 * REINTENTO, f"a day without trouble gives an alert: {limit}")
+    check("PR13", limit <= VIGENCIA_COMISION - 10 * HORA, f"too late to put it right: {limit}")
+    conn = guardia.mesa.conn
+    last = call(conn, "SELECT clock_timestamp()")  # after those of any other test
+    accepted("PR13", "a capture", lambda: call(conn, FEES, Jsonb(una_captura(last))))
+    tasks = tareas(guardia)
+    monkeypatch.setattr(tareas_watchdog, "SIN_CAPTURA", HORA)
+    tasks.vigilar()
+    check("PR13", told(guardia) == {}, f"before its time: {told(guardia)}")
+    monkeypatch.setattr(tareas_watchdog, "SIN_CAPTURA", timedelta(0))
+    tasks.vigilar()
+    tasks.vigilar()
+    found = told(guardia)
+    key = f"sin_comisiones:{last.astimezone(UTC).isoformat()}"
+    check("PR13", set(found) == {key}, f"{found}")
+    check("PR13", found[key]["motivo"] == "sin_comisiones", f"{found}")
+
+
+def test_without_any_capture_it_waits_an_hour(
+    guardia: Guardia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    none = tareas_watchdog.CAPTURA.replace("captura_diaria", "ninguna")
+    monkeypatch.setattr(tareas_watchdog, "CAPTURA", none)
+    tasks = tareas(guardia)
+    tasks.vigilar()
+    check("PR13", told(guardia) == {}, f"at once: {told(guardia)}")
+    monkeypatch.setattr(tareas_watchdog, "PRIMERA_CAPTURA", timedelta(0))
+    tasks.vigilar()
+    check("PR13", set(told(guardia)) == {"sin_comisiones:nunca"}, f"{told(guardia)}")
 
 
 def test_nobody_beat_while_the_base_was_down(guardia: Guardia) -> None:

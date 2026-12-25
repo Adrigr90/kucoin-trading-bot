@@ -49,6 +49,7 @@ from kbot.core.clock import Clock, SystemClock
 from kbot.ingest.alimentador import Alimentador
 from kbot.ingest.alimento import ANILLO, Alimento
 from kbot.ingest.alimento_db import LoteAjeno
+from kbot.ingest.comisiones import Comisiones, Registro
 from kbot.ingest.core import (
     MARKETS,
     RECOVERY_HORIZON,
@@ -129,9 +130,16 @@ class _IndexTask:
 
 
 class Recorder:
-    def __init__(self, sink: Sink, *, rest: KucoinRestClient | None = None) -> None:
+    def __init__(
+        self,
+        sink: Sink,
+        *,
+        rest: KucoinRestClient | None = None,
+        comisiones: Registro | None = None,
+    ) -> None:
         self.sink = sink
         self._rest = rest
+        self._comisiones = comisiones  # where the daily capture of the fees goes; None: none
         self.core: RecorderCore | None = None
         self._streams: list[_Stream] = []
         self.change_streams = False
@@ -919,6 +927,7 @@ class Recorder:
         pacer = ConnectionPacer()
         self._streams = self._open_streams(pacer)
         watchdog = asyncio.create_task(self._watch_stalls(stop, clock))
+        fees = self._start_fees(stop, clock)
         try:
             while not stop.is_set():
                 await self._supervised_step(clock, stop, self._streams, watchdog)
@@ -934,11 +943,21 @@ class Recorder:
             # A stop that cancelled a running step began before waiting for it (GR2-01).
             stopped_at = self._stop_began or clock.now()
             watchdog.cancel()
+            if fees is not None:
+                fees.cancel()
             await _close_streams(self._streams)
             await self._record_stop(stopped_at, clock.now())
             if self._rest is not None:
                 await self._rest.aclose()
             log.info("recorder_stopped")
+
+    def _start_fees(self, stop: asyncio.Event, clock: Clock) -> asyncio.Task[None] | None:
+        """The daily capture of the fees (02 §7.7.9). It is not supervised as the streams are:
+        whatever happens to it, the recorder goes on, and svc-watchdog tells the owner."""
+        if self._comisiones is None:
+            return None
+        task = Comisiones(self._require_rest(), self._comisiones, clock, CANDLES_WEIGHT)
+        return asyncio.create_task(task.run(stop))
 
     async def _supervised_step(
         self,

@@ -28,6 +28,7 @@ VIP_TABLE: Final = "tabla_vip.html"
 TICKERS: Final = "todos_los_tickers.json"
 CONTRACTS: Final = "contratos_futures.json"
 SPOT_PREFIX: Final = "instrumento_spot_"
+FEE_PAGE: Final = "https://www.kucoin.com/support/48142946141635"  # the VIP table
 HEADER: Final = "Level Spot Class A Maker/Taker Spot Class B Maker/Taker Spot Class C Maker/Taker"
 _PCT = r"(\d+(?:\.\d+)?)%"
 _ROW = re.compile(rf"VIP 0 {_PCT}/{_PCT} {_PCT}/{_PCT} {_PCT}/{_PCT} ")

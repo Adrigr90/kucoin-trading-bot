@@ -127,7 +127,7 @@ def test_five_simulated_minutes_around_midnight(
 
         # Midnight: the day switches; 00:00:16 the last minute is decided and the day closed.
         await beat(recorder, MIDNIGHT)
-        assert recorder.restart_streams is False, "same universe: no new subscriptions"
+        assert recorder.change_streams is False, "same universe: no new subscriptions"
         await beat(recorder, MIDNIGHT + timedelta(seconds=16))
         last = MIDNIGHT - timedelta(minutes=1)
         decided = {(d.symbol, d.minute): d.state for d in sink.last_candles}
@@ -166,7 +166,7 @@ def test_a_new_universe_renews_the_subscriptions(
         fake.spot = ["BTC-USDT", "ETH-USDT"]  # ETH appears in tomorrow's listings
         await beat(recorder, MIDNIGHT - timedelta(minutes=1))
         await beat(recorder, MIDNIGHT)
-        assert recorder.restart_streams is True
+        assert recorder.change_streams is True
         core = recorder.core
         assert core is not None
         assert [s.symbol for s in core.specs] == ["BTC-USDT", "XBTUSDTM", "ETH-USDT"]
@@ -395,7 +395,7 @@ def test_a_stall_across_midnight_evaluates_the_day_that_started(
         core = recorder.core
         assert core is not None
         assert {e.evaluated_at for e in sink.universe} == {START, late}
-        assert recorder.restart_streams is True
+        assert recorder.change_streams is True
         assert [s.symbol for s in core.specs] == ["BTC-USDT", "XBTUSDTM", "ETH-USDT"]
         assert recorder._next_evaluation == MIDNIGHT + EVALUATION_TIME
         assert recorder._tomorrow is None
@@ -452,7 +452,7 @@ def test_a_restart_before_midnight_reuses_tomorrows_evaluation(
     assert [e for e in sink.universe if e.evaluated_at == MIDNIGHT] == stored
     assert restarted.core is not None
     assert [s.symbol for s in restarted.core.specs] == ["BTC-USDT", "XBTUSDTM"]
-    assert restarted.restart_streams is False
+    assert restarted.change_streams is False
 
 
 def test_a_candle_that_can_still_be_recovered_keeps_its_day_open(
@@ -730,7 +730,7 @@ def test_listings_missing_until_after_midnight_give_a_late_evaluation(
 
     run(scenario())
     assert {e.evaluated_at for e in sink.universe} == {START, late}
-    assert recorder.restart_streams is True
+    assert recorder.change_streams is True
     assert recorder.core is not None
     assert [s.symbol for s in recorder.core.specs] == ["BTC-USDT", "XBTUSDTM", "ETH-USDT"]
     assert recorder._next_evaluation == MIDNIGHT + EVALUATION_TIME
@@ -1040,7 +1040,7 @@ def test_r10_a_covered_instrument_out_of_the_universe_is_kept_to_the_midnight_af
         )
         recorder._switch_day(t + timedelta(seconds=1.5))
         assert _subscribed(recorder, "BTC-USDT"), "R10 | a covered instrument lost its streams"
-        recorder.restart_streams = False
+        recorder.change_streams = False
         await beat(recorder, t + timedelta(seconds=2))
         assert _subscribed(recorder, "BTC-USDT"), "R10 | released with its alta open"
         sink.feed_bajas.append(1)  # its last baja
@@ -1049,12 +1049,12 @@ def test_r10_a_covered_instrument_out_of_the_universe_is_kept_to_the_midnight_af
         assert (1, "cerrada") in closed, f"R10 | {closed}"
         # its day is whole (F5E3C2-09): recorded until the midnight after its last baja
         assert _subscribed(recorder, "BTC-USDT"), "R10 | let go before midnight"
-        recorder.restart_streams = False
+        recorder.change_streams = False
         midnight = t + timedelta(seconds=4)
         recorder._tomorrow = (midnight, [s for s in core.specs if s.symbol != "BTC-USDT"])
         recorder._switch_day(midnight)
         assert not _subscribed(recorder, "BTC-USDT"), "R10 | recorded after that midnight"
-        assert recorder.restart_streams, "R10 | the subscriptions were not renewed"
+        assert recorder.change_streams, "R10 | the subscriptions were not renewed"
 
     run(scenario())
 

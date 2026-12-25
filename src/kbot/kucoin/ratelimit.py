@@ -92,6 +92,14 @@ class RestRateLimiter:
                     await self._sleep(spent_at + self._window - now)
                     break
 
+    def room(self) -> float:
+        """The weight that would not wait now. For a request that can be left for later."""
+        now = self._clock()
+        if now < self._blocked_until:
+            return 0.0
+        spent = sum(w for at, w in self._spent if now - at < self._window)
+        return self.capacity - spent
+
     def observe(self, headers: RateLimitHeaders) -> None:
         """Pause until the reset when the server shows that the share is already used."""
         used = headers.limit - headers.remaining

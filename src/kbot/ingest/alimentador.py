@@ -27,6 +27,7 @@ next run writes the interval lost.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -77,12 +78,33 @@ class Alimentador:
         self._alive: dict[str, datetime | None] = dict.fromkeys(MARKETS)  # its last proof
         # the greatest C and P of the consistent books of each subscription, and its last C
         self._books: dict[tuple[str, str, int], tuple[int | None, datetime | None, Any]] = {}
+        self._universo: set[tuple[str, str, int]] = set()  # with the depth of each book
         self._frontera: datetime | None = None
         self._lectura: datetime | None = None  # the last reading of the streams' clock
         # How many rows of each key the last reading gave: the next one goes after them (R7).
         self._ordenes: dict[tuple[object, ...], int] = {}
 
     # -- the streams -------------------------------------------------------------------------
+
+    def universo(
+        self, instrumentos: Iterable[tuple[str, str]], l50: Iterable[tuple[str, str]] = ()
+    ) -> None:
+        """The instruments the recorder records from now on, and those with depth 50. In a
+        connection that goes on (02 §7.6.2), what it did not record before waits for its
+        subscription, and what leaves forgets its books: they would come with a new one."""
+        now = {(*key, 5) for key in instrumentos} | {(*key, 50) for key in l50}
+        nuevos = {
+            (market, symbol)
+            for market, symbol, _ in now - self._universo
+            if self._up[market] is not None
+        }
+        for book in [k for k in self._books if k not in now]:
+            del self._books[book]
+        self._universo = now
+        self.feed.universo(
+            {(m, s) for m, s, _ in now}, l50={(m, s) for m, s, depth in now if depth == 50}
+        )
+        self.feed.espera(nuevos)
 
     def mensaje(self, market: str, message: dict[str, Any], received_at: datetime) -> None:
         """A message of ``market``'s stream (``on_message``)."""
@@ -103,11 +125,14 @@ class Alimentador:
     def estado(self, market: str, state: str, at: datetime, detail: str, now: datetime) -> None:
         """A state of ``market``'s stream (``on_state``), told at ``now``. ``connected`` at
         ``at`` opens it: an alta never opens its coverage before (§7.3.3), and its books are
-        a new subscription. ``disconnected`` from ``at`` (its last proof, as the stream says)
-        is written once, if it was up."""
+        a new subscription. ``subscribed`` does the same only for the instruments that a
+        change of the universe brings (02 §7.6.2). ``disconnected`` from ``at`` (its last
+        proof, as the stream says) is written once, if it was up."""
         at, now = as_utc(at, "at"), self._leer(as_utc(now, "now"))
         if state == "connected":
             self._open(market, at)
+        elif state == "subscribed":
+            self.feed.suscrito(market, at)
         elif state == "disconnected":
             self._down(market, at, now, cause_from_state_detail(detail).value)
 

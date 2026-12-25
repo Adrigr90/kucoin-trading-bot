@@ -413,6 +413,8 @@ class Alimento:
         self._markets = markets
         self._frontera: dict[str, datetime] = {}
         self._reconexion: dict[str, datetime] = dict.fromkeys(markets, arranque)
+        self._esperan: set[tuple[str, str]] = set()  # without their subscription yet
+        self._suscrito: dict[tuple[str, str], datetime] = {}
         self._sin_sellar: list[Fila] = []
         self._claves: dict[tuple[object, ...], Fila] = {}  # those of the rows not sealed
         self._desconexion: dict[str, Desconexion] = {}  # the last one of each market
@@ -533,6 +535,20 @@ class Alimento:
         """The connection of ``market`` is up again at ``at``: an alta never opens its
         coverage before it (§7.3.3)."""
         self._reconexion[market] = max(as_utc(at, "reconexion"), self._reconexion[market])
+        self._esperan = {key for key in self._esperan if key[0] != market}
+
+    def espera(self, instrumentos: Iterable[tuple[str, str]]) -> None:
+        """These have just been asked for in a connection that goes on (02 §7.6.2): until
+        ``suscrito`` some of their channels may not be there, and no coverage opens."""
+        self._esperan |= set(instrumentos)
+
+    def suscrito(self, market: str, at: datetime) -> None:
+        """The connection of ``market`` has all it was asked for at ``at``: the coverage of
+        those that waited never opens before it. The others notice nothing."""
+        at = as_utc(at, "suscrito")
+        for key in [k for k in self._esperan if k[0] == market]:
+            self._esperan.discard(key)
+            self._suscrito[key] = at
 
     def interes(self, altas: Iterable[Alta], bajas: Iterable[int]) -> None:
         """What the recorder reads of ``feed_interest`` (each second): the altas without an
@@ -590,8 +606,9 @@ class Alimento:
             if covered is None:
                 floor = max(self.arranque, self._reconexion[alta.market])
                 floor = max(floor, self._escrito.get(key, floor))  # written before: never again
+                floor = max(floor, self._suscrito.get(key, floor))
                 ring = [r for r in self._anillo.get(key, ()) if r.recibido >= floor]
-                if not ring:
+                if not ring or key in self._esperan:
                     answers.append(
                         Respuesta(alta.interest_id, *key, "imposible", cause="sin_datos_validos")
                     )

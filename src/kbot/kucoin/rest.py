@@ -141,7 +141,10 @@ class KucoinRestClient:
         *,
         path: Mapping[str, str] | None = None,
         params: Mapping[str, str | int] | None = None,
+        attempts: int | None = None,
     ) -> RestResponse:
+        """The answer of a route, once there is budget for it. Refused for the budget, it is asked
+        again after the wait of everyone, up to ``attempts`` (those of the client by default)."""
         route = ROUTES.get(route_name)
         if route is None:
             raise ForbiddenRequest(f"unknown route: {route_name}")
@@ -149,7 +152,8 @@ class KucoinRestClient:
         url = f"https://{route.host}{route.build_path(path or {})}"
 
         code: str | None = None
-        for _attempt in range(self._max_attempts):
+        most = self._max_attempts if attempts is None else attempts
+        for _attempt in range(most):
             await self.limiter.acquire(route.weight)
             response = await self._http.get(url, params=query)
             headers = _ratelimit_headers(response.headers)
@@ -178,7 +182,7 @@ class KucoinRestClient:
                 received_at=self._clock.now(),
                 text=response.text,
             )
-        raise KucoinApiError(route.name, 429, code, f"limited {self._max_attempts} times in a row")
+        raise KucoinApiError(route.name, 429, code, f"limited {most} times in a row")
 
 
 def _json_or_none(content: bytes) -> Any:

@@ -17,8 +17,8 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.capa.arranque import arranque
-from kbot.capa.broker import Hecho, Servicio, dar
-from kbot.capa.caso import Modelo, Vida, vivas
+from kbot.capa.broker import Hecho, Servicio, dar, soltar
+from kbot.capa.caso import Modelo, Vida, muertas, vivas
 from kbot.capa.cuenta import en_cuenta
 from kbot.capa.libro import Seguidor
 from kbot.market.depth import slot_start
@@ -31,6 +31,7 @@ from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import SECOND, Desk, future_metadata, future_symbol
 from tests.db.test_asiento_reglas_db import MINUTE
 from tests.db.test_componentes_db import Due
+from tests.db.test_intenciones_db import LONG, spot_metadata, spot_symbol
 from tests.db.test_puente_db import Puente
 from tests.db.test_resultados import call, check
 from tests.unit.puente.test_velas import BREAK, MEAN, TREND
@@ -43,11 +44,15 @@ D = Decimal
 class Mesa(Desk):
     """The desk of the others, that write as the administrator, and the broker with its role."""
 
-    def __init__(self, conn: psycopg.Connection, broker: psycopg.Connection) -> None:
-        super().__init__(conn)
+    def __init__(
+        self, conn: psycopg.Connection, broker: psycopg.Connection, ttl: int = LONG
+    ) -> None:
+        super().__init__(conn, ttl)
         self.broker = broker
 
 
+# what a cycle without an operation is worth: no window to look at
+NOTHING = ("cumple", "no_aplica", "no_aplica", "cumple", "final_modelo")
 MODELO = Modelo(
     L=2 * SECOND,
     V=20 * SECOND,
@@ -64,6 +69,13 @@ def desk(admin: psycopg.Connection, connect: Callable[..., psycopg.Connection]) 
         yield Mesa(admin, broker)
 
 
+@pytest.fixture
+def brief(admin: psycopg.Connection, connect: Callable[..., psycopg.Connection]) -> Iterator[Mesa]:
+    """With reservations of one second."""
+    with connect("kbot_broker") as broker:
+        yield Mesa(admin, broker, ttl=1)
+
+
 class Operativa:
     """An entry of 3 contracts, consumed, and the broker that follows its life."""
 
@@ -73,19 +85,18 @@ class Operativa:
         direction: int = 1,
         stop: str = "95.1",
         senal: Callable[[str], tuple[Puente, SenalLeida]] | None = None,
+        spot: bool = False,
+        first: Mapping[str, Any] | None = None,
     ) -> None:
-        self.desk, self.direction, self.symbol = desk, direction, future_symbol()
+        self.desk, self.direction = desk, direction
+        self.market = "SPOT" if spot else "FUTURES"
+        self.symbol = spot_symbol() if spot else future_symbol()
         self.born = desk.now()
         past = self.born - 10 * MINUTE
-        future_metadata(desk, self.symbol, past)
-        desk.conn.execute(
-            "INSERT INTO market.risk_tiers (market, symbol, level, observed_at, max_risk_limit,"
-            " min_risk_limit, max_leverage, initial_margin, maintain_margin) VALUES ('FUTURES',"
-            " %s, 1, %s, 1000000, 0, 100, 0.01, 0.005)",
-            (self.symbol, past),
-        )
-        t = second(desk.now())
-        desk.announce(self.symbol, t + timedelta(hours=7), past)
+        if spot:
+            spot_metadata(desk, self.symbol, "0.01", "0.01", "1")
+        else:
+            self.contract(past)
         start, said = self.start, {}
         if senal is not None:  # the start of the bridge, with the signal of the entry
             puente, leida = senal(self.symbol)
@@ -108,16 +119,30 @@ class Operativa:
                     "fee": "0.0006",
                     "entry_slippage": {"value": "0.0004"},
                     "r_plan": "15.3",
-                    "liquidation": {"r_model": "0.0062"},
-                    "risk_tiers_id": f"{self.symbol}@{past.astimezone(UTC).isoformat()}",
+                    "liquidation": {"r_model": None if spot else "0.0062"},
+                    "risk_tiers_id": None
+                    if spot
+                    else f"{self.symbol}@{past.astimezone(UTC).isoformat()}",
                 },
             },
         )
-        self.feed("100", "100", ("99.9", "100"))  # the entry takes the book in force when it acts
+        # the entry takes the book in force when it acts
+        self.feed(**(self.quiet if first is None else first))
         desk.consume(entry)
         self.reservation, self.position = desk.reservation(entry)
         self.limit = "110" if direction == 1 else "90"
         self.service = Servicio(desk.paper, MODELO, start)
+
+    def contract(self, past: datetime) -> None:
+        """A contract with its tiers and its next funding, hours away."""
+        future_metadata(self.desk, self.symbol, past)
+        self.desk.conn.execute(
+            "INSERT INTO market.risk_tiers (market, symbol, level, observed_at, max_risk_limit,"
+            " min_risk_limit, max_leverage, initial_margin, maintain_margin) VALUES ('FUTURES',"
+            " %s, 1, %s, 1000000, 0, 100, 0.01, 0.005)",
+            (self.symbol, past),
+        )
+        self.desk.announce(self.symbol, second(self.desk.now()) + timedelta(hours=7), past)
 
     def start(
         self, conn: psycopg.Connection, vida: Vida, mean: tuple[Decimal, Decimal], at: datetime
@@ -126,24 +151,35 @@ class Operativa:
 
     # what the recorder writes
 
+    @property
+    def quiet(self) -> dict[str, Any]:
+        mark = None if self.market == "SPOT" else "100"
+        return {"price": "100", "mark": mark, "book": ("99.9", "100")}
+
     def feed(
-        self, price: str | None = None, mark: str | None = None, book: tuple[str, str] | None = None
+        self,
+        price: str | None = None,
+        mark: str | None = None,
+        book: tuple[str, str] | None = None,
+        tau: datetime | None = None,
     ) -> datetime:
-        """A batch with an operation, a mark and a book, all received together."""
+        """A batch with an operation, a mark (perhaps a late one, of ``tau``) and a book, all
+        received together."""
         b = batch_after(self.desk.conn, self.desk.now())
         t = just_before(b)
         after(t)
         ms = int(t.timestamp() * 1000)
         if price:
             number = str(next(self.desk.sequence))
-            b.trades = [(t, "FUTURES", self.symbol, f"{ms}000000", number, price, "1", "buy")]
+            b.trades = [(t, self.market, self.symbol, f"{ms}000000", number, price, "1", "buy")]
         if mark:
-            b.marks = [(t, self.symbol, str(ms), mark)]
+            said = ms if tau is None else int(tau.timestamp() * 1000)
+            b.marks = [(t, self.symbol, str(said), mark)]
         if book:
             sides = Jsonb([[book[0], "9"]]), Jsonb([[book[1], "9"]])
             number = next(self.desk.sequence)
-            b.books = [(second(t), t, "FUTURES", self.symbol, 50, True, number, t, *sides, None)]
-        b.proofs = [proof(t)]
+            b.books = [(second(t), t, self.market, self.symbol, 50, True, number, t, *sides, None)]
+        b.proofs = [proof(t, self.market)]
         write(self.desk.conn, b)
         after(b.hasta)
         return t
@@ -154,7 +190,10 @@ class Operativa:
             check("R16", follower.resultado.consistente, f"{follower.resultado}")
             return dar(conn, at, self.service, follower, self.reservation)
 
-        return en_cuenta(self.desk.broker, self.desk.paper, "broker", work)
+        try:
+            return en_cuenta(self.desk.broker, self.desk.paper, "broker", work)
+        except (psycopg.Error, ValueError) as error:
+            raise AssertionError(f"R16 | the step is refused: {error}") from error
 
     def until(self, what: str, groups: int = 1, tries: int = 12, **feed: Any) -> Hecho:
         """Steps, each with a new batch, until one books something."""
@@ -167,11 +206,11 @@ class Operativa:
         raise AssertionError(f"R16 | {what}: nothing booked in {tries} steps")
 
     def enter(self) -> Hecho:
-        self.feed("100", "100", ("99.9", "100"))
-        return self.until("the entry", price="100", mark="100", book=("99.9", "100"))
+        self.feed(**self.quiet)
+        return self.until("the entry", **self.quiet)
 
-    def minutes(self, slots: str = "valida") -> None:
-        """The recorder closes all the minutes of the life, and the 10 s intervals of its books."""
+    def minutes(self) -> None:
+        """The recorder closes all the minutes of the life."""
         now = self.desk.now()
         minute = self.born.replace(second=0, microsecond=0)
         while minute <= now:
@@ -197,12 +236,15 @@ class Operativa:
                 (self.symbol, minute),
             )
             minute += MINUTE
-        start = slot_start(self.born)
+
+    def slots(self, state: str = "valida") -> None:
+        """And the 10 s intervals of its books."""
+        now, start = self.desk.now(), slot_start(self.born)
         while start <= now:
             self.desk.conn.execute(
                 "INSERT INTO market.depth_slot_status (market, symbol, depth, slot_start, state,"
                 " sequence, snapshot_age_ms) VALUES ('FUTURES', %s, 50, %s, %s, 7, 100)",
-                (self.symbol, start, slots),
+                (self.symbol, start, state),
             )
             start += 10 * SECOND
 
@@ -272,6 +314,173 @@ def test_a_funding_between_the_entry_and_the_target(desk: Mesa) -> None:
     life.until("the target", price="111", mark="110")
 
 
+def test_a_close_of_the_bridge_ends_the_life(desk: Mesa) -> None:
+    life = Operativa(desk)
+    life.enter()
+    order = desk.closing(life.position, "3")
+    life.feed(**life.quiet)
+    end = life.until("the close", **life.quiet)
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    check("R16", life.lots()[-1] == ("salida", "libro", 3), f"{order}: {life.lots()}")
+
+
+def test_a_stop_moved_nearer_is_the_one_crossed(desk: Mesa) -> None:
+    life = Operativa(desk)
+    life.enter()
+    nearer = desk.tighten(life.position, "98")
+    desk.register(nearer)
+    desk.allowed(nearer)
+    desk.consume(nearer)
+    life.feed("100", "100")
+    check("R16", life.step().grupos == 0, "the new stop is not crossed yet")
+    low = {"price": "97", "mark": "97", "book": ("97", "97.1")}
+    life.feed(**low)
+    end = life.until("the second stop", **low)
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    crossed = desk.conn.execute(
+        "SELECT stop_seq FROM trading.stop_crossings WHERE position_id = %s", (life.position,)
+    ).fetchall()
+    check("R16", crossed == [(2,)], f"the stop crossed: {crossed}")
+
+
+def test_a_funding_that_competes_with_the_target_is_one_component(desk: Mesa) -> None:
+    """The operation of the target and the T_k are so near that their order is not known."""
+    life = Operativa(desk)
+    life.enter()
+    due = second(desk.now()) + 2 * SECOND
+    desk.announce(life.symbol, due, due - MINUTE)
+    after(due)
+    life.feed("111", "110")  # known before what the funding costs
+    Due(desk, life.symbol, due)
+    end = life.until("the component", price="111", mark="110")
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    names = desk.conn.execute(
+        "SELECT name FROM trading.components WHERE position_id = %s", (life.position,)
+    ).fetchall()
+    check("R16", len(names) == 1 and names[0][0].count("+") == 1, f"its component: {names}")
+    life.minutes()
+    life.slots()
+    life.feed("111", "110")
+    done = life.step()
+    check("R16", done.liberada, f"a result with its component is not released: {done}")
+
+
+def test_a_short_until_its_target(desk: Mesa) -> None:
+    life = Operativa(desk, direction=-1, stop="104.9")
+    life.enter()
+    life.feed("89", "90")
+    end = life.until("the target of a short", price="89", mark="90")
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    check("R16", life.lots()[-1] == ("objetivo", "op", 3), f"{life.lots()}")
+
+
+def test_a_liquidation_by_the_mark(desk: Mesa) -> None:
+    life = Operativa(desk, direction=-1, stop="104.9")
+    life.enter()
+    life.feed(mark="200")
+    end = life.until("the liquidation", mark="200")
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    check("R16", life.lots()[-1] == ("liquidacion", "mark", 0), f"{life.lots()}")
+
+
+def test_a_late_liquidation_corrects_what_the_stop_left(desk: Mesa) -> None:
+    life = Operativa(desk, direction=-1, stop="104.9")
+    life.enter()
+    before = life.feed(price="100", book=("99.9", "100"))
+    life.feed("106", "106", ("105.9", "106"))
+    life.until("the stop of a short", price="106", mark="106", book=("105.9", "106"))
+    check("R16", life.lots()[-1] == ("stop", "libro", 3), f"{life.lots()}")
+    life.feed(mark="200", tau=before)
+    late = life.step()
+    check("R16", (late.grupos, late.revision) == (0, 3), f"the late mark: {late}")
+    kinds = desk.conn.execute(
+        "SELECT e.kind FROM ledger.events e JOIN trading.sim_result_events s USING (event_id)"
+        " JOIN trading.sim_results r USING (result_id) WHERE r.position_id = %s",
+        (life.position,),
+    ).fetchall()
+    check("R16", ("correccion",) in kinds, f"no correction in {kinds}")
+    life.feed(**life.quiet)
+    again = life.step()
+    check("R16", again.revision == late.revision, f"corrected again: {again}")
+
+
+def test_a_life_of_spot_until_its_target(desk: Mesa) -> None:
+    life = Operativa(desk, spot=True)
+    life.enter()
+    life.feed("111")
+    end = life.until("the target of Spot", price="111")
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    check("R16", life.lots()[-1] == ("objetivo", "op", 3), f"{life.lots()}")
+
+
+def test_a_life_of_spot_until_its_stop(desk: Mesa) -> None:
+    life = Operativa(desk, spot=True)
+    life.enter()
+    life.feed("94", None, ("94", "94.1"))
+    end = life.until("the stop of Spot", price="94", book=("94", "94.1"))
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    check("R16", life.lots()[-1] == ("stop", "libro", 3), f"{life.lots()}")
+
+
+def test_an_entry_beyond_its_stop_begins_with_its_crossing(desk: Mesa) -> None:
+    low = {"price": "95", "mark": "95", "book": ("94.9", "95")}
+    life = Operativa(desk, first=low)
+    life.feed(**low)
+    life.until("the entry", **low)
+    crossed = desk.conn.execute(
+        "SELECT stop_seq, observation FROM trading.stop_crossings WHERE position_id = %s",
+        (life.position,),
+    ).fetchall()
+    check("R16", crossed == [(1, "entrada")], f"the crossing of the entry: {crossed}")
+    life.feed(**low)
+    end = life.until("the stop", **low)
+    check("R16", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")
+    check("R16", life.lots()[-1] == ("stop", "libro", 3), f"{life.lots()}")
+
+
+def test_an_entry_without_a_book_gives_its_cash_back(desk: Mesa) -> None:
+    nothing = {"price": "100", "mark": "100"}
+    life = Operativa(desk, first=nothing)
+    life.feed(**nothing)
+    end = life.until("the entry that takes nothing", **nothing)
+    check("R16", end.paso is not None and end.paso.linea.entrada_media is None, f"{end}")
+    held = call(
+        desk.conn,
+        "SELECT count(*) FROM trading.paper_positions WHERE position_id = %s",
+        life.position,
+    )
+    check("R16", held == 0, "a position of nothing")
+    check("R16", vivas(desk.conn, desk.paper) == (life.reservation,), "released by itself")
+    life.feed(**nothing)
+    life.minutes()
+    life.slots()
+    end = life.step()
+    check("R16", end.liberada and not vivas(desk.conn, desk.paper), f"it keeps its feed: {end}")
+    check("R16", [j[1:] for j in life.judged()] == [NOTHING], f"{life.judged()}")
+    life.feed(**nothing)
+    check("R16", life.step().revision == end.revision, "something is written after its release")
+
+
+def test_a_reservation_that_expires_gives_its_feed_back(brief: Mesa) -> None:
+    desk, symbol = brief, future_symbol()
+    entry = desk.entry(symbol)
+    desk.ready(entry)
+    desk.allowed(entry)
+    reservation, position = desk.reservation(entry)
+    check("R16", not muertas(desk.conn, desk.paper), "it has not ended")
+    after(desk.now() + 2 * SECOND)
+    desk.send("SELECT trading.expire_reservation(%s, %s)", reservation, kind="barrido")
+    check("R16", not vivas(desk.conn, desk.paper), "what never acted has no step")
+    check("R16", [m[0] for m in muertas(desk.conn, desk.paper)] == [reservation], "not found")
+
+    def release(conn: psycopg.Connection, at: datetime) -> bool:
+        return soltar(conn, at, desk.paper, reservation)
+
+    done = [en_cuenta(desk.broker, desk.paper, "broker", release) for _ in range(2)]
+    check("R16", done == [True, False], f"released once: {done}")
+    check("R16", not muertas(desk.conn, desk.paper), f"{position} keeps its feed")
+
+
 @pytest.mark.parametrize("slots", ["valida", "libro_inconsistente"])
 def test_a_closed_life_is_classified_with_its_minutes_and_released(desk: Mesa, slots: str) -> None:
     today = desk.now().date()
@@ -283,7 +492,10 @@ def test_a_closed_life_is_classified_with_its_minutes_and_released(desk: Mesa, s
     life.feed("112", "110")
     waiting = life.step()
     check("R16", not waiting.liberada and not life.judged(), f"without its minutes: {waiting}")
-    life.minutes(slots)
+    life.minutes()
+    life.feed("112", "110")
+    check("R16", not life.step().liberada and not life.judged(), "without its intervals")
+    life.slots(slots)
     life.feed("112", "110")
     end = life.step()
     told = life.judged()

@@ -39,7 +39,7 @@ from kbot.ledger import accounts
 from kbot.ledger.book import aplicar
 from kbot.ledger.db import payload
 from kbot.ledger.events import Event
-from kbot.sim.clasificador import Criterio
+from kbot.sim.clasificador import Criterio, Criterios, Rama, clasificar
 from kbot.sim.libros import LibroRecibido, ultimo_libro
 from kbot.sim.lote import Futuros, Spot
 from kbot.sim.motor import Asentado, Parte
@@ -418,7 +418,7 @@ def dar(
     vida = casos.leer(conn, servicio.cuenta, reserva, servicio.modelo)
     until = corte(conn, at)
     done = Hecho(reserva, revision=vida.revision)
-    if until is None or vida.terminada or until.hasta > at:
+    if until is None or vida.liberada or until.hasta > at:
         return done  # a mark ahead of the clock of the base says what is not known yet
     if vida.hasta is not None and until.hasta <= vida.hasta:
         return done
@@ -460,4 +460,24 @@ def dar(
     )
 
 
-__all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar"]
+def soltar(conn: psycopg.Connection, at: datetime, cuenta: int, reserva: str) -> bool:
+    """The release of a reservation that ended before anything acted (§7.5.6): a result of 0, of
+    which nothing is in doubt, so that its feed is given back. Whether it is released."""
+    found = next((r for r in casos.muertas(conn, cuenta) if r[0] == reserva), None)
+    if found is None:
+        return False
+    _, result, how = found
+    criteria = Criterios(Criterio.CUMPLE, Criterio.NO_APLICA, Criterio.NO_APLICA, Criterio.CUMPLE)
+    nothing = Rama(huella(canonico({"grupos": [], "correcciones": []})), Decimal(0))
+    text = canonico({"revision": 1, "sin_cota": False, "componentes": [], "sin_actuar": how})
+    _pedir(
+        conn,
+        "SELECT trading.add_evidence(%s, %s, 1, %s, %s, %s)",
+        *(cuenta, result, text, huella(text), at),
+    )
+    asked = cierre.escrita(clasificar(1, criteria, None, nothing, None), huella(text))
+    _pedir(conn, "SELECT trading.classify_result(%s, %s, 1, %s)", *(cuenta, result, Jsonb(asked)))
+    return bool(_pedir(conn, "SELECT trading.release_life(%s, %s)", cuenta, reserva))
+
+
+__all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar", "soltar"]

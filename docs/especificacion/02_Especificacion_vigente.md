@@ -5400,6 +5400,57 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 
 En esas dos medidas del puente, $P_{ref}$ no se lee: va aparte. El registro de una evaluación ocupa 1 kB de mediana y 5 kB como mucho.
 
+#### 7.5.18 El código de F5-E5b, parte 3: el bróker [25 dic 2026, rama `fase-5-e5b-p3`, pendiente de su primera revisión]
+
+Lo que hace `svc-broker` con una cuenta: consume lo autorizado, da los pasos de cada vida con el motor de §7.2.12, clasifica su resultado y la suelta. **Es una biblioteca:** el proceso, cada cuánto se llama, el arranque, los latidos y la recuperación en orden cronológico son de F5-E6.
+
+| Módulo | Qué hace |
+|---|---|
+| `kbot.capa.repeticion` | El alimento de una vida hasta un lote, como lo lee el motor, y el estado de sus minutos |
+| `kbot.capa.caso` | Una vida desde la base: su plan, lo asentado y el estado del último paso |
+| `kbot.capa.broker` | Un paso de una vida (`dar`) y la suelta de una reserva que no llegó a actuar (`soltar`) |
+| `kbot.capa.arranque` | Con qué empieza una posición: su objetivo o su cierre |
+| `kbot.capa.cierre` | La clasificación del resultado |
+| `kbot.capa.consumo` | Qué se consume y en qué orden |
+| `kbot.capa.eventos` | El consumidor de los eventos persistentes de §7.5.10 |
+
+**Un paso no guarda nada.** Es una transacción de clase `broker`. Lee la vida y su alimento, repite lo asentado, da el paso del motor y escribe lo que este dice. Un proceso que muere a la mitad no deja nada escrito, y el siguiente empieza desde el mismo sitio.
+- **El corte es un lote** (§7.3.3): el motor ve el alimento hasta la marca del último, y nunca hasta la hora de la transacción. Sin un lote nuevo desde la última evidencia, el paso no hace nada. Con una marca posterior al reloj de la base, tampoco.
+- **Lo asentado sale de dos sitios:** los eventos, del ledger; y cómo los agrupó y los nombró el motor, del campo `grupo` de la evidencia que se escribió con ellos. Un intento que no tomó nada gasta un número y no deja lote, así que los lotes solos no lo dirían. El motor tiene que volver a dar lo mismo, evento a evento; si no, la vida se detiene con un error.
+- **La entrada se asienta sola.** Su objetivo nace con ella, y la línea lo necesita desde entonces: lo que venga detrás lo asienta el paso siguiente.
+- **El cruce del stop va primero.** La orden del stop se decide cuando se escribe su cruce, así que el primer paso que lo ve lo escribe y repite la línea con la espera de cola $q$ que resulta: la hora de la transacción menos la del disparo. Después $q$ se lee de la base y no cambia.
+- **La evidencia** lleva, además de lo que pide §7.2.12, el modelo con el que empezó la vida ($L$, $V$, $c$, $\delta$, el plazo, $B$ y el límite de trabajo). Una vida conserva el suyo aunque cambie el del servicio.
+- **Los nombres:** las claves de los eventos, las órdenes y las componentes son las del motor. Solo se traducen los eventos de la entrada, que en la base nombran su reserva. La orden de una liquidación se calcula de la posición, y las correcciones se numeran con la revisión de la base.
+
+**El arranque de una posición.** Lo da la ficha de la señal de la entrada, con la versión para el riesgo que tiene su solicitud, desde el precio medio exacto de la entrada entera. El tick es el del instrumento en la decisión. Sin objetivo por encima del precio medio (o por debajo, en un corto), empieza con su `cierre`. **La ficha calcula en coma flotante,** así que su objetivo puede ser 109,80000000000001; el redondeo aprobado, que se aleja de la entrada, lo lleva entonces a 109,9 y no a 109,8. La solicitud guarda los dos, el de la ficha y el redondeado.
+
+**La clasificación.** Cuando un paso no asienta nada y las ventanas del resultado tienen su estado, se escribe una revisión de la evidencia con el campo `final` (los criterios, el rango, la huella de lo asentado y cuántas ventanas se miraron) y se clasifica. No se repite mientras `final` no cambie.
+- **La rama clasificada es la asentada,** con sus correcciones: su resultado es lo retenido. En el rango, el peor extremo también es lo retenido. Si lo asentado fuera mejor que el peor final, no se clasifica.
+- **F3 de cada libro es el estado de los intervalos de 10 s en los que se usa.** Si el motor solo da su nombre, responde por todos los intervalos en los que estuvo vigente.
+- **La vida se suelta** en la misma transacción si la cuenta no está bloqueada por ella y F1 no falla.
+
+**Lo que no llegó a actuar también se suelta** (§7.5.6 y §7.5.7):
+- **una entrada que no tomó nada** devuelve su dinero, sigue leyendo su alimento hasta que se puede clasificar, y se suelta: es un ciclo sin operación, con F2 `no_aplica`;
+- **una reserva que caducó o se consumió tarde** no tiene orden ni paso. `soltar` escribe su resultado de 0, sin nada en duda, y la suelta. Sin esto, su instrumento se seguiría grabando para siempre.
+
+**El consumo.** Cada decisión consumible, una vez y en su propia transacción: primero las salidas y los stops, después las entradas; dentro de una vida, en el orden de sus efectos. Una que espera a un efecto anterior sin decidir no se intenta.
+
+**Los eventos.** Reclamar es una transacción; el efecto y el final del evento, otra. Un intento puede repetirse y nunca hace nada dos veces: si perdió su plazo, su final se rechaza y el efecto se deshace con él. Hoy la base solo emite alertas, que consume F5-E6.
+
+**Los permisos** (§7.5.11): `kbot_broker` ejecuta además `add_evidence`, `classify_result` y `apply_correction`, y lee las señales, los parámetros y el estado de los minutos y de los intervalos de libros. Las pruebas del paso, de la suelta y de los eventos usan ese rol, no el de administrador. Los tres permisos de ejecución están en `0007`, porque después del cambio de dueño de las funciones solo los podría conceder el administrador. Ni `0007` ni `0009` están instaladas en el servidor.
+
+**Limitaciones:**
+- una vida usa los metadatos del instrumento que había en la decisión de su entrada, y una sola latencia para todas sus órdenes;
+- el estado de los minutos cerrados se lee sin el corte del lote: solo decide cuándo se clasifica, no lo que se asienta;
+- un minuto sin operaciones dentro de un hueco se queda sin resolver, y su resultado, sin clasificar, mientras ninguna fuente independiente diga si las hubo. Es la enmienda que §7.2.12 deja para antes de F5-E7;
+- **cada paso lee el alimento entero de la vida.** La lectura reducida de §7.2.12, punto 13, y la medida que fija `B_TRABAJO` son la parte 4.
+
+**Pruebas** (regla **R16**):
+- `tests/db/test_broker_db.py`: vidas enteras en PostgreSQL, con el alimento escrito lote a lote y un paso en cada uno. Largos y cortos de Futures y un largo de Spot hasta su objetivo o su stop; un funding; un funding que compite con el objetivo, en una componente; una liquidación; un mark tardío que corrige lo que dejó el stop; una entrada más allá de su stop, otra sin libro y una reserva caducada; la clasificación y la suelta, y el arranque con una ficha real;
+- `tests/db/test_eventos_db.py`: un evento terminado, uno que falla y vuelve, uno definitivo y uno que perdió su plazo;
+- `tests/unit/capa/test_liberador.py`: la hora de liberación de todas las observaciones a la vez, contra la función aprobada, una a una;
+- `tests/unit/capa/test_permisos.py`: las tablas que nombran los módulos de cada servicio son las que su rol puede leer.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.

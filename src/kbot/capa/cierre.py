@@ -110,7 +110,9 @@ def _leida(revision: int, said: Mapping[str, Any]) -> Clasificacion:
     )
 
 
-def _escrita(c: Clasificacion, sha256: str) -> dict[str, Any]:
+def escrita(c: Clasificacion, sha256: str) -> dict[str, Any]:
+    """The request of a classification, for the evidence of that hash."""
+
     def branch(rama: Rama) -> dict[str, str]:
         return {"id": rama.rama_id, "res": str(rama.res)}
 
@@ -170,7 +172,7 @@ def clasificacion(
         said = json.loads(row[1]) if isinstance(row[1], str) else row[1]
         before = _leida(row[0], said)
     ends = None if juicio.rango is None else (juicio.rango[0], kept)
-    return _escrita(clasificar(revision, juicio.criterios, ends, rama(paso), before), sha)
+    return escrita(clasificar(revision, juicio.criterios, ends, rama(paso), before), sha)
 
 
-__all__ = ["clasificacion", "intervalos", "juzgar", "rama", "resumen"]
+__all__ = ["clasificacion", "escrita", "intervalos", "juzgar", "rama", "resumen"]

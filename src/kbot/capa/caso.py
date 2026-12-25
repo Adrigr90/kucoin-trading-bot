@@ -15,7 +15,7 @@ its events are already those of the ledger. Two have another one: the reservatio
 it as their order and not that of the entry (``kbot.capa.broker`` translates them); and the stop,
 which has no order until its crossing is written.
 
-**``q`` is what the base says** (§7.5.17): the order of a stop is decided in the transaction that
+**``q`` is what the base says** (§7.5.18): the order of a stop is decided in the transaction that
 writes its crossing, so the wait of its queue is known then and never changes. Until then there is
 no crossing, and ``q`` decides nothing that can be booked.
 
@@ -57,10 +57,25 @@ WHERE r.paper_account_id = %s AND NOT EXISTS (
 )
 ORDER BY c.consumed_at, r.reservation_id
 """
+# The reservations that ended before anything acted: they expired, or were consumed too late.
+MUERTAS: Final = """
+SELECT r.reservation_id::text, s.result_id::text, e.outcome
+FROM trading.risk_reservations r
+JOIN trading.reservation_ends e ON e.reservation_id = r.reservation_id
+JOIN trading.sim_results s ON s.paper_account_id = r.paper_account_id
+  AND s.position_id = r.position_id
+WHERE r.paper_account_id = %s AND NOT EXISTS (
+    SELECT 1 FROM trading.consumptions c
+    WHERE c.intent_id = r.intent_id AND c.outcome = 'consumida'
+) AND NOT EXISTS (
+    SELECT 1 FROM trading.life_releases l WHERE l.reservation_id = r.reservation_id
+)
+ORDER BY e.ended_at, r.reservation_id
+"""
 VIDA: Final = """
 SELECT r.position_id, r.market, r.symbol, r.direction, r.quantity, r.stop, r.cash_reserved,
        r.parameter_seq, d.record, i.interest_id, i.correlation_id, i.request, o.order_id::text,
-       o.decided_at, o.latency_us, s.result_id::text, p.opened_at, e.outcome, k.body
+       o.decided_at, o.latency_us, s.result_id::text, p.opened_at, l.released_at, k.body
 FROM trading.risk_reservations r
 JOIN trading.risk_decisions d ON d.intent_id = r.intent_id
 JOIN trading.intents i ON i.intent_id = r.intent_id
@@ -71,7 +86,7 @@ JOIN trading.parameter_sets k ON k.paper_account_id = r.paper_account_id
   AND k.seq = r.parameter_seq
 LEFT JOIN trading.paper_positions p ON p.paper_account_id = r.paper_account_id
   AND p.position_id = r.position_id
-LEFT JOIN trading.reservation_ends e ON e.reservation_id = r.reservation_id
+LEFT JOIN trading.life_releases l ON l.reservation_id = r.reservation_id
 WHERE r.paper_account_id = %s AND r.reservation_id = %s
 """
 # The metadata in force when the entry acts: the engine has one instrument for the whole life.
@@ -159,7 +174,7 @@ class Vida:
     caso: Caso
     tramos: str  # the table of tiers that sized it; none in Spot
     abierta: datetime | None  # when its entry was known, if it is booked with a position
-    terminada: bool  # its reservation ended without one
+    liberada: bool  # nothing of it is alive, and its feed was given back
     cruces: Mapping[int, str]  # the order of each stop already crossed, by its number
     fijado: tuple[Fijado, ...] = ()
     correcciones: tuple[Correccion, ...] = ()
@@ -220,6 +235,12 @@ def vivas(conn: psycopg.Connection, cuenta: int) -> tuple[str, ...]:
     return tuple(r for (r,) in conn.execute(VIVAS, (cuenta,)).fetchall())
 
 
+def muertas(conn: psycopg.Connection, cuenta: int) -> tuple[tuple[str, str, str], ...]:
+    """The reservations of the account that ended before anything acted and still keep their
+    feed: each with its result and how it ended."""
+    return tuple(conn.execute(MUERTAS, (cuenta,)).fetchall())
+
+
 def causa(intent_id: str) -> str:
     """The cause of a close, from its key (§7.4.7). The engine knows those of the bridge: a close
     of the owner acts like any other, and here it is one of time."""
@@ -255,7 +276,7 @@ def leer(conn: psycopg.Connection, cuenta: int, reserva: str, modelo: Modelo) ->
     if row is None:
         raise CasoInvalido(f"{reserva}: no life of the account {cuenta}")
     (vida, market, symbol, direction, quantity, stop, reserved, seq, record, interest) = row[:10]
-    (correlation, request, entry, decided, latency, result, opened, ended, body) = row[10:]
+    (correlation, request, entry, decided, latency, result, opened, released, body) = row[10:]
     said = [
         (revision, json.loads(text), until)
         for revision, text, until in conn.execute(EVIDENCIAS, (result,)).fetchall()
@@ -310,7 +331,7 @@ def leer(conn: psycopg.Connection, cuenta: int, reserva: str, modelo: Modelo) ->
         caso=caso,
         tramos=sized["risk_tiers_id"] or "",
         abierta=opened,
-        terminada=ended is not None and opened is None,
+        liberada=released is not None,
         cruces={n: o[0] for n, o in crossed.items()},
     )
     return _asentada(found, said, conn.execute(EVENTOS, (result,)).fetchall())
@@ -342,4 +363,4 @@ def _asentada(
     )
 
 
-__all__ = ["STOP", "CasoInvalido", "Modelo", "Vida", "causa", "grupo", "leer", "vivas"]
+__all__ = ["STOP", "CasoInvalido", "Modelo", "Vida", "causa", "grupo", "leer", "muertas", "vivas"]

@@ -13,7 +13,7 @@ with 1 if a mutant escapes, and with 0 otherwise.
 Usage, from the repository root (it restores every file it touches; never while another test
 runs on the same checkout)::
 
-    python -m tools.mutantes_puente [--repeat N] [--only TEXT ...]
+    python -m tools.mutantes_puente [--repeat N] [--only TEXT ...] [--parte i/n]
 """
 
 from __future__ import annotations
@@ -586,13 +586,24 @@ def _run(selection: list[str]) -> tuple[int, str, list[Failure]]:
         written.unlink(missing_ok=True)
 
 
+def _part(text: str) -> tuple[int, int]:
+    """``i/n``, with 1 <= i <= n."""
+    i, sep, n = text.partition("/")
+    if not sep or not i.isdigit() or not n.isdigit() or not 1 <= int(i) <= int(n):
+        raise argparse.ArgumentTypeError(f"{text!r}: i/n, con 1 <= i <= n")
+    return int(i), int(n)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--only", nargs="*", default=[])
+    parser.add_argument("--parte", type=_part, default=(1, 1), help="i/n: the i-th of n parts")
     args = parser.parse_args(argv)
     unmatched = [o for o in args.only if not o or not any(o in m.label for m in MUTANTS)]
     selected = [m for m in MUTANTS if not args.only or any(o in m.label for o in args.only)]
+    i, n_parts = args.parte
+    selected = selected[i - 1 :: n_parts]
     problems = [
         *([f"--repeat {args.repeat}: al menos 1"] if args.repeat < 1 else []),
         *([f"--only: términos vacíos o sin mutante {unmatched}"] if unmatched else []),

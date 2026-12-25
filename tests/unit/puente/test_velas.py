@@ -205,6 +205,8 @@ def mundos(draw) -> Mundo:
 
 
 @settings(max_examples=int(os.environ.get("KBOT_VELAS_CASES", "30")), deadline=None)
+# Of a failing world, Hypothesis writes every draw, and warns of the long ones, as an error.
+@pytest.mark.filterwarnings("ignore:Generating overly large repr")
 @given(mundos())
 @rule("P9")
 def test_whatever_the_order_the_bridge_is_the_approved_one(w: Mundo) -> None:

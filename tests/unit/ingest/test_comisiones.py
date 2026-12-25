@@ -184,6 +184,7 @@ def test_it_is_due_from_its_hour_until_it_is_taken() -> None:
 def test_one_a_day_at_its_hour(test_client: Factory) -> None:
     world = World(test_client, start=DUE - DAY + timedelta(minutes=1))
     world.run(DUE + 2 * DAY + timedelta(hours=1))
+    check(world.kept_at != [], "none at all")
     first, *rest = world.kept_at
     check(first - world.start <= MIRA, f"the one that is due waits: {first}")
     due = [DUE + k * DAY for k in range(3)]
@@ -432,7 +433,10 @@ def test_the_recorder_goes_on_whatever_happens_to_it(
         stop = asyncio.Event()
         asyncio.get_running_loop().call_later(2.5, stop.set)
         await asyncio.wait_for(recorder.run(stop), timeout=20)
+        await asyncio.sleep(0)
+        ran.append("over")  # before the loop ends what is left
 
     asyncio.run(go())
     check(len(steps) >= 2, f"the recorder did not go on: {steps}")
-    check(ran == (["start"] if ends else ["start", "cancelled"]), f"the task: {ran}")
+    expected = ["start", "over"] if ends else ["start", "cancelled", "over"]
+    check(ran == expected, f"the task: {ran}")

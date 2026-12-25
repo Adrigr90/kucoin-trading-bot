@@ -6296,7 +6296,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/unit/watchdog/test_resumen.py` | cada dato, los bordes del día y cada combinación al azar de lecturas que fallan (PR14) |
 | `tests/db/test_resumen_db.py` | el programa entero, como lo lanza systemd y con el rol del watchdog, contra una cuenta con posiciones, paradas, conflictos y eventos fallidos; compara cada dato con lo que hay en la base |
 
-- **Mutantes:** los grupos `comisiones` (17), `resumen` (15) y `resumen_db` (11), y cinco más en `tareas_watchdog`, de `tools/mutantes_capa.py`; y `comisiones` (2) de `tools/mutantes_riesgo_db.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 50, cada uno con su regla. En la primera medida, ocho se escapaban o caían por otra causa, y faltaban pruebas de los bordes del día, de la lista cortada, del fichero a medias y de la captura de otra fuente.
+- **Mutantes:** los grupos `comisiones` (17), `resumen` (15) y `resumen_db` (11), y cinco más en `tareas_watchdog`, de `tools/mutantes_capa.py`; y `comisiones` (2) de `tools/mutantes_riesgo_db.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 50, cada uno con su regla. En la primera medida, once se escapaban o caían por otra causa. Faltaban pruebas de los bordes del día, de la lista cortada, del fichero a medias, de la captura de otra fuente, de una página de error y del final de la tarea con el grabador, o el nombre de su regla.
 - **Medido con KuCoin el 25 dic 2026:** una captura son 1.696 pares y 3,39 MB, que en la base ocupan 466 KB, y tarda 2,3 s desde el PC. La página de la tabla VIP se lee desde el servidor.
 - **Falta, con F5-E6b, parte 3:** PR12.
 

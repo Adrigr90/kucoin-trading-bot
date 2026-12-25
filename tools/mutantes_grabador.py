@@ -30,6 +30,7 @@ SERVICE = SRC / "ingest" / "service.py"
 FEED = SRC / "ingest" / "alimento.py"
 ADAPTER = SRC / "ingest" / "alimentador.py"
 RATES = SRC / "ingest" / "tasas.py"
+BUDGET = SRC / "kucoin" / "ratelimit.py"
 CHANGE = "tests/unit/kucoin/test_ws_change.py"
 UNIVERSE = "tests/unit/ingest/test_universo_sin_corte.py"
 SETTLED = "tests/unit/ingest/test_tasas.py"
@@ -45,6 +46,7 @@ FIXED = [
     UNIVERSE,
     SETTLED,
     f"{RUN}::test_a_change_of_universe_keeps_the_connections_open",
+    f"{RUN}::test_a_connection_that_comes_back_during_the_step_of_a_change_has_the_new_list",
     f"{RUN}::test_each_connection_is_renewed_far_from_what_happens_on_the_hour",
     *(f"--deselect={test}" for test in SEARCH),
 ]
@@ -61,9 +63,35 @@ MUTANTS = [
         SERVICE,
         "G1 el cambio de universo cierra las conexiones",
         "G1",
-        "                stream.stream.change(subscriptions)\n",
+        "            if stream is None:\n",
+        "            if stream is not None:\n"
         "                await _close_streams([stream])\n"
-        "                stream = self._open_market(market, pacer)\n",
+        "            if True:\n",
+    ),
+    Mutant(
+        "G1 la conexión recibe la lista nueva al acabar el paso",
+        "G1",
+        (
+            Edit(
+                SERVICE,
+                "                    stream.stream.change(subscriptions)\n",
+                "                    pass\n",
+            ),
+            Edit(
+                SERVICE,
+                "            if stream is None:\n",
+                "            if stream is not None:\n"
+                "                stream.stream.change(subscriptions)\n"
+                "            else:\n",
+            ),
+        ),
+    ),
+    _m(
+        SERVICE,
+        "G1 un cambio tardío se cuenta desde medianoche",
+        "G1",
+        "        changed = self._apply_universe(specs, now)\n",
+        "        changed = self._apply_universe(specs, floor_to(now, DAY))\n",
     ),
     _m(
         SERVICE,
@@ -361,6 +389,49 @@ MUTANTS = [
         "G4",
         "if when <= now)[:most]\n",
         "if when <= now)\n",
+    ),
+    _m(
+        SERVICE,
+        "G4 una tasa hace esperar al paso por el presupuesto",
+        "G4",
+        "self._tasas.pedir(now, known, most):\n",
+        "self._tasas.pedir(now, known, SETTLED_PER_STEP):\n",
+    ),
+    _m(
+        SERVICE,
+        "G4 las tasas gastan lo que es de las velas",
+        "G4",
+        "limiter.room() - CANDLES_WEIGHT\n",
+        "limiter.room()\n",
+    ),
+    _m(
+        BUDGET,
+        "G4 un presupuesto bloqueado cuenta como libre",
+        "G4",
+        "            return 0.0\n",
+        "            return self.capacity\n",
+    ),
+    _m(
+        SERVICE,
+        "G4 solo se piden las del universo",
+        "G4",
+        "        known = {s.symbol for s in futures}\n",
+        "        known = {symbol for _, symbol in self._universe_keys}\n",
+    ),
+    _m(
+        RATES,
+        "G4 un anuncio nuevo olvida el de antes",
+        "G4",
+        "            self._next.setdefault(",
+        "            self._next = {k: w for k, w in self._next.items() if k[0] != symbol}\n"
+        "            self._next.setdefault(",
+    ),
+    _m(
+        RATES,
+        "G4 la que llega olvida también las siguientes",
+        "G4",
+        "if k[0] == symbol and k[1] <= funding_time]",
+        "if k[0] == symbol]",
     ),
     _m(
         SERVICE,

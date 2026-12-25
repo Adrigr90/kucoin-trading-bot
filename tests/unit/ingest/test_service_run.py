@@ -619,8 +619,7 @@ def test_a_change_of_universe_keeps_the_connections_open(
         (btc,) = [s for s in core.specs if s.market == "SPOT"]
         others = [s for s in core.specs if s.market != "SPOT"]
         now = datetime.now(UTC)
-        assert core.apply_universe([replace(btc, symbol="ETH-USDT"), btc, *others], now)
-        subject.change_streams = True
+        assert subject._apply_universe([replace(btc, symbol="ETH-USDT"), btc, *others], now)
         await _until(lambda: not subject.change_streams, "G1 | the change is not made")
         assert opened == first, "G1 | a connection was opened again"
         assert not any(s.stopped for s in first.values()), "G1 | a connection was closed"
@@ -630,8 +629,7 @@ def test_a_change_of_universe_keeps_the_connections_open(
         assert ("SPOT", "disconnected") not in states, "G1 | a gap for those that stay"
 
         # Without contracts, its connection is closed, and that is no failure of the stream.
-        assert core.apply_universe([btc], datetime.now(UTC))
-        subject.change_streams = True
+        assert subject._apply_universe([btc], datetime.now(UTC))
         await _until(
             lambda: ("FUTURES", "disconnected") in states,
             "G1 | a market without instruments goes on",
@@ -643,8 +641,7 @@ def test_a_change_of_universe_keeps_the_connections_open(
         assert not running.done(), "G1 | the closed connection was taken for a failure"
 
         # And with contracts again, another one is opened.
-        assert core.apply_universe([btc, *others], datetime.now(UTC))
-        subject.change_streams = True
+        assert subject._apply_universe([btc, *others], datetime.now(UTC))
         await _until(
             lambda: opened["FUTURES"] is not first["FUTURES"], "G1 | the market does not come back"
         )
@@ -653,6 +650,57 @@ def test_a_change_of_universe_keeps_the_connections_open(
         await running
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_connection_that_comes_back_during_the_step_of_a_change_has_the_new_list(
+    recorder: tuple[Recorder, TestSink], monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    """The step goes on after the change, with requests that take seconds. A connection that
+    comes back meanwhile says ``connected`` when it has the list it was given: if that were
+    still the old one, the gap of what enters would end without its data."""
+    subject, sink = recorder
+    opened = scripted(monkeypatch, {"SPOT": stays_up, "FUTURES": stays_up})
+    midnight = datetime(2026, 12, 25, tzinfo=UTC)
+    began = midnight + timedelta(minutes=5) if late else midnight
+    had: list[set[str]] = []
+
+    async def go() -> None:
+        await subject.startup(midnight - timedelta(seconds=30))
+        pacer = service_module.ConnectionPacer()
+        subject._streams = subject._open_streams(pacer)
+        core = subject.core
+        assert core is not None
+        for market in ("SPOT", "FUTURES"):
+            core.on_state(market, "connected", midnight - timedelta(seconds=30), "wss://...")
+        specs = core.specs
+        (btc,) = [s for s in specs if s.market == "SPOT"]
+        wanted = [*specs, replace(btc, symbol="ETH-USDT")]
+        moment = "_close_days" if late else "_feed_step"  # what the step does after the change
+
+        async def reconnects(now: datetime) -> None:
+            stream = opened["SPOT"]
+            had.append(_symbols(stream.changes[-1]) if stream.changes else {"BTC-USDT"})
+
+        monkeypatch.setattr(subject, moment, reconnects)
+        if late:
+
+            async def reference(*_args: Any) -> list[Any]:
+                return wanted
+
+            monkeypatch.setattr(subject, "_reference", reference)
+            subject._next_midnight = None
+            subject._evaluation_for, subject._next_evaluation = midnight, began
+        else:
+            subject._tomorrow = (midnight, wanted)
+        await subject.step(began)
+        await service_module._close_streams(subject._streams)
+        ticks = [*sink.ticks, core.tick(datetime.now(UTC))]
+        starts = {g.start_at for t in ticks for g in t.gaps if g.symbol == "ETH-USDT"}
+        assert starts == {began}, "G1 | the gap of what enters does not begin at the change"
+
+    asyncio.run(go())
+    assert had == [{"BTC-USDT", "ETH-USDT"}], "G1 | it came back with the list of before"
 
 
 def test_each_connection_is_renewed_far_from_what_happens_on_the_hour() -> None:

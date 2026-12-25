@@ -65,11 +65,16 @@ class Tape:
             return kline("FUTURES", sub.symbol, at.replace(second=0, microsecond=0), at)
         return mark(sub.symbol, at.replace(microsecond=0))  # KuCoin gives whole seconds
 
-    def change(self, *specs: InstrumentSpec, subscribed: float | None = 0.4) -> None:
-        assert self.core.apply_universe(specs, MIDNIGHT)
+    def change(
+        self,
+        *specs: InstrumentSpec,
+        subscribed: float | None = 0.4,
+        at: datetime = MIDNIGHT,
+    ) -> None:
+        assert self.core.apply_universe(specs, at)
         self.gives = set(self.core.subscriptions("FUTURES"))
         if subscribed is not None:
-            self.core.on_state("FUTURES", "subscribed", MIDNIGHT + subscribed * SEC, "")
+            self.core.on_state("FUTURES", "subscribed", at + subscribed * SEC, "")
 
     @property
     def gaps(self) -> list[DataGap]:
@@ -148,6 +153,50 @@ def test_the_book_of_50_levels_comes_and_goes_alone() -> None:
     ]
     assert len(new) >= 12, "G1 | the new book has no intervals"
     assert {s.state for s in new} == {SlotState.VALIDA}, "G1 | the new book is not good"
+
+
+def test_a_change_at_another_time_has_its_gap_from_that_time() -> None:
+    """A missed evaluation is made late: what changes then was recorded until then."""
+    late = MIDNIGHT + timedelta(minutes=1, seconds=13)
+    finer = replace(ETH, multiplier=Decimal("0.0001"))
+    for before, after, cut in (
+        ((XBT,), (XBT, SOL), {("SOLUSDTM", c) for c in SOL.channels()}),
+        ((XBT, ETH), (XBT, replace(ETH, l50=True)), {("ETHUSDTM", "obu50")}),
+        ((XBT, ETH), (XBT, finer), {("ETHUSDTM", c) for c in ETH.channels()}),
+    ):
+        tape = Tape(*before)
+        tape.run(late)
+        tape.change(*after, at=late, subscribed=0.6)
+        tape.run(MIDNIGHT + timedelta(minutes=4))
+        assert {(g.symbol, g.channel, g.start_at, g.end_at) for g in tape.gaps} == {
+            (*key, late, late + 0.6 * SEC) for key in cut
+        }, "G1 | the gap of a change is not from its time to its subscription"
+        flows = tape.flows("XBTUSDTM", "mark-price")
+        assert set(flows.values()) == {FlowState.S1}, "G1 | one that stays was cut"
+        for symbol, channel in cut & {("ETHUSDTM", "trade"), ("SOLUSDTM", "trade")}:
+            flows = tape.flows(symbol, channel)
+            minute = MIDNIGHT + timedelta(minutes=1)
+            assert flows[minute] is FlowState.S2, "G1 | the minute of the change is whole"
+            assert flows[minute + timedelta(minutes=1)] is FlowState.S1, "G1 | nor the next one"
+
+
+def test_an_empty_list_closes_what_there_was_and_can_be_left() -> None:
+    tape = Tape(XBT)
+    tape.run(MIDNIGHT)
+    tape.change(subscribed=None)
+    assert not tape.gives, "G1 | something is still asked for"
+    tape.run(MIDNIGHT + 30 * SEC)
+    assert not tape.gaps and not tape.core.anomalies
+    flows = tape.flows("XBTUSDTM", "mark-price")
+    assert flows == {START + k * timedelta(minutes=1): FlowState.S1 for k in range(2)}, (
+        "G1 | the minutes before the change are not closed, or there are others"
+    )
+    back = MIDNIGHT + 30 * SEC
+    tape.change(XBT, at=back, subscribed=1.5)
+    tape.run(MIDNIGHT + timedelta(minutes=2, seconds=20))
+    assert {(g.channel, g.start_at, g.end_at) for g in tape.gaps} == {
+        (channel, back, back + 1.5 * SEC) for channel in XBT.channels()
+    }, "G1 | the gap of what comes back"
 
 
 def test_the_last_messages_of_what_left_are_no_anomaly() -> None:

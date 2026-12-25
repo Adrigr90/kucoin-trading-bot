@@ -15,12 +15,14 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from kbot.ingest.service import SETTLED_PER_STEP, Recorder
+from kbot.ingest.alimento import Alta
+from kbot.ingest.service import CANDLES_WEIGHT, SETTLED_PER_STEP, Recorder
 from kbot.ingest.sinks import MemorySink
 from kbot.ingest.tasas import EVERY, FIRST, LIMIT, TasasEsperadas
 from kbot.kucoin.ratelimit import RestRateLimiter
 from kbot.kucoin.rest import KucoinRestClient
 from tests.unit.ingest.fake_kucoin import FakeKucoin
+from tests.unit.ingest.messages import trade
 
 TK = datetime(2026, 12, 25, 8, tzinfo=UTC)
 SEC = timedelta(seconds=1)
@@ -59,6 +61,26 @@ def test_a_contract_that_is_not_recorded_any_more_is_let_go() -> None:
     wait.anunciada("A", TK)
     assert wait.pedir(TK + FIRST, set(), 5) == [], "G4 | one that is not recorded"
     assert wait.pedir(TK + FIRST, {"A"}, 5) == [], "G4 | it was not let go"
+
+
+def test_a_calendar_that_changes_leaves_each_moment_with_its_own_wait() -> None:
+    """KuCoin takes a contract from a funding every 8 h to one every 4, or back. The T_k that is
+    not announced any more is asked for all the same, and let go at its time."""
+    sooner = TK - HOURS / 2
+    wait = TasasEsperadas()
+    wait.anunciada("A", TK)
+    wait.anunciada("A", sooner)
+    assert wait.pedir(sooner + FIRST, {"A"}, 5) == [("A", sooner)], "G4 | the new moment"
+    wait.llegada("A", sooner)
+    assert wait.pedir(TK + FIRST, {"A"}, 5) == [("A", TK)], "G4 | the later one was let go"
+
+    wait = TasasEsperadas()
+    wait.anunciada("A", sooner)
+    wait.anunciada("A", TK)  # the one of before does not exist any more
+    asked = [t for k in range(400) for _, t in wait.pedir(sooner + k * EVERY, {"A"}, 5)]
+    assert set(asked) == {sooner}, "G4 | one that is not announced any more"
+    assert len(asked) == (LIMIT - FIRST) / EVERY, "G4 | it was not let go at its time"
+    assert wait.pedir(TK + FIRST, {"A"}, 5) == [("A", TK)], "G4 | the new moment"
 
 
 @given(
@@ -102,14 +124,18 @@ def test_each_rate_comes_with_the_first_question_after_it_appears(
         assert questions[name] <= (LIMIT - FIRST) / EVERY, "G4 | too many questions"
 
 
-@pytest.mark.parametrize("start", [-180, 10, 120])
-def test_the_recorder_stores_it_as_soon_as_kucoin_gives_it(
-    test_client: Factory, start: int
-) -> None:
-    """Started before the T_k, just after it, and when KuCoin already gives its rate: then the
-    sweep of the start brings it, and nobody asks for it again."""
+APPEARS = TK + 57 * SEC
+NAMES = [f"C{k}USDTM" for k in range(8)]
+Script = Callable[[Recorder, MemorySink, RestRateLimiter, datetime], None]
+
+
+def record(
+    test_client: Factory, start: int, script: Script = lambda *_: None
+) -> tuple[MemorySink, list[tuple[str, datetime]]]:
+    """A recorder from ``start`` seconds after the T_k to three minutes after it, a step every
+    second, with what ``script`` does before each one. Returns what it stored, and what it
+    asked for out of the sweep. A step that waits for the budget fails."""
     clock = [TK + start * SEC]
-    appears = TK + 57 * SEC
     asked: list[tuple[str, datetime]] = []
 
     class Kucoin(FakeKucoin):
@@ -134,7 +160,7 @@ def test_the_recorder_stores_it_as_soon_as_kucoin_gives_it(
                 if q["startAt"] == q["endAt"]:  # the sweep asks for a day
                     asked.append((q["symbol"], now))
                 stamp = int(TK.timestamp() * 1000)
-                there = now >= appears and int(q["startAt"]) <= stamp <= int(q["endAt"])
+                there = now >= APPEARS and int(q["startAt"]) <= stamp <= int(q["endAt"])
                 data = {
                     "symbol": q["symbol"],
                     "list": [{"fundingRate": "0.0001", "ts": stamp}] if there else [],
@@ -143,10 +169,12 @@ def test_the_recorder_stores_it_as_soon_as_kucoin_gives_it(
                 return await super().handle_async_request(request)
             return httpx.Response(200, json={"code": "200000", "data": data})
 
-    names = [f"C{k}USDTM" for k in range(8)]
+    async def waits(_seconds: float) -> None:
+        raise AssertionError("G4 | a step waited for the budget")
+
     sink = MemorySink()
-    fake = Kucoin(spot=["BTC-USDT"], futures=names)
-    budget = RestRateLimiter(pool_weight=10**6)
+    fake = Kucoin(spot=["BTC-USDT"], futures=NAMES)
+    budget = RestRateLimiter(clock=lambda: clock[0].timestamp(), sleep=waits)
     recorder = Recorder(sink, rest=test_client(fake, budget))
 
     async def go() -> None:
@@ -157,15 +185,80 @@ def test_the_recorder_stores_it_as_soon_as_kucoin_gives_it(
             core.on_state(market, "connected", clock[0], "wss://...")
         while clock[0] < TK + timedelta(minutes=3):
             clock[0] += SEC
+            script(recorder, sink, budget, clock[0])
             await recorder.step(clock[0])
 
     asyncio.run(go())
+    return sink, asked
+
+
+@pytest.mark.parametrize("start", [-180, 10, 120])
+def test_the_recorder_stores_it_as_soon_as_kucoin_gives_it(
+    test_client: Factory, start: int
+) -> None:
+    """Started before the T_k, just after it, and when KuCoin already gives its rate: then the
+    sweep of the start brings it, and nobody asks for it again."""
+    sink, asked = record(test_client, start)
     stored = [f for f in sink.funding if f.kind == "liquidado"]
-    assert Counter(f.symbol for f in stored) == Counter(names), "G4 | not each one once"
+    assert Counter(f.symbol for f in stored) == Counter(NAMES), "G4 | not each one once"
     assert {(f.funding_time, f.rate) for f in stored} == {(TK, Decimal("0.0001"))}, "G4 | other"
     if start == 120:
         assert not asked, "G4 | asked for what the sweep had brought"
         return
-    assert max(at for _, at in asked) <= appears + EVERY + 2 * SEC, "G4 | late, or for ever"
+    assert max(at for _, at in asked) <= APPEARS + EVERY + 2 * SEC, "G4 | late, or for ever"
     each = Counter(at for _, at in asked)
     assert max(each.values()) <= SETTLED_PER_STEP, "G4 | a step that asks for all of them"
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_it_leaves_the_budget_to_the_candles(test_client: Factory, blocked: bool) -> None:
+    """With the budget used up, or refused by KuCoin, no step waits for a rate (``record``
+    fails if one does), and what a candle of each instrument needs is always left."""
+    free = TK + 75 * SEC
+    rooms: list[tuple[datetime, float]] = []
+
+    def script(_: Recorder, __: MemorySink, budget: RestRateLimiter, now: datetime) -> None:
+        if now == TK + 40 * SEC and blocked:
+            budget._block_for((free - now).total_seconds())
+        if now == free - 30 * SEC and not blocked:  # what is spent weighs 30 s
+            budget._spent.append((now.timestamp(), int(budget.room()) - CANDLES_WEIGHT - 4))
+        if now >= TK + 40 * SEC:
+            rooms.append((now, budget.room()))
+
+    sink, asked = record(test_client, -180, script)
+    late = [at for _, at in asked if at >= free]
+    assert late, "G4 | not asked for with the budget free again"
+    if blocked:
+        assert min(at for _, at in asked) == free, "G4 | asked for with the budget blocked"
+    else:
+        between = [at for _, at in asked if free - 30 * SEC <= at < free]
+        assert not between, "G4 | it took what is of the candles"
+    assert min(room for at, room in rooms if at >= free) >= CANDLES_WEIGHT
+    stored = Counter(f.symbol for f in sink.funding if f.kind == "liquidado")
+    assert stored == Counter(NAMES), "G4 | not each one once"
+
+
+def test_a_contract_out_of_the_universe_still_covered_has_its_rate(test_client: Factory) -> None:
+    """A position open keeps its contract recorded (§7.3.3): its funding is charged too. One
+    that nobody covers is not asked for."""
+    leaves = TK - 60 * SEC
+
+    def script(recorder: Recorder, sink: MemorySink, _: RestRateLimiter, now: datetime) -> None:
+        if now == leaves - 30 * SEC:
+            for market in ("SPOT", "FUTURES"):
+                recorder._on_state(market, "connected", now - 0.9 * SEC, "wss://...")
+            at = now - 0.8 * SEC
+            recorder._on_message("FUTURES", trade("FUTURES", NAMES[0], at), at)
+            sink.feed_altas.append(Alta(1, "FUTURES", NAMES[0], at + SEC / 2))
+        if now == leaves:
+            core = recorder.core
+            assert core is not None
+            stay = [s for s in core.specs if s.symbol not in NAMES[:2]]
+            recorder._tomorrow = (now, stay)
+            recorder._switch_day(now)
+            assert {s.symbol for s in core.specs} & set(NAMES[:2]) == {NAMES[0]}
+
+    sink, asked = record(test_client, -180, script)
+    stored = Counter(f.symbol for f in sink.funding if f.kind == "liquidado")
+    assert stored == Counter(set(NAMES) - {NAMES[1]}), "G4 | not those that are recorded"
+    assert NAMES[0] in {name for name, _ in asked}, "G4 | the one that is covered"

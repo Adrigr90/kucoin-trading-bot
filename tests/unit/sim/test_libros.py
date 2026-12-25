@@ -9,8 +9,17 @@ from decimal import Decimal as D
 import hypothesis.strategies as st
 from hypothesis import HealthCheck, given, settings
 
-from kbot.sim.libros import Desconexion, LibroRecibido, LibrosError, libro_admisible
+from kbot.sim.libros import (
+    Desconexion,
+    LibroRecibido,
+    Libros,
+    LibrosError,
+    Pruebas,
+    libro_admisible,
+    libros_vigentes,
+)
 from kbot.sim.lote import Libro, Nivel
+from kbot.sim.motor import Mercado
 from tests.unit.sim.reglas import rechaza
 
 T0 = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
@@ -67,8 +76,21 @@ def test_the_channel_needs_a_recent_proof_of_life() -> None:
     assert libro_admisible(books, [], proofs, at(7), V) is not None, "S19 | prueba en t_x - V"
     assert libro_admisible(books, [], proofs, at(7.001), V) is None, "S19 | prueba demasiado vieja"
     assert libro_admisible(books, [], (), at(2), V) is None, "S19 | sin pruebas de vida"
+
+
+def test_a_market_out_of_order_is_refused() -> None:
+    """Every query takes its books and proofs in order: a market checks them once."""
+    books = (recibido("C2", 5), recibido("C1", 1))
     with rechaza("S19", LibrosError):
-        libro_admisible([recibido("C2", 5), recibido("C1", 1)], [], PROOFS, at(7), V)
+        Mercado(libros=books)
+    with rechaza("S19", LibrosError):
+        Mercado(pruebas_libro=(at(2), at(0)))
+    m = Mercado(libros=books[::-1], pruebas_libro=PROOFS)
+    cut = m.conocido(at(4))
+    assert type(cut.libros) is Libros and cut.libros == books[1:], "S19 | those received by then"
+    assert type(cut.pruebas_libro) is Pruebas and max(cut.pruebas_libro) <= at(4), "S19 | the same"
+    assert m.conocido(at(300)).libros is m.libros, "S42 | not checked again"
+    assert libros_vigentes(m.libros, at(4)) == {"C1"} and libros_vigentes(m.libros, at(0)) == set()
 
 
 EXAMPLES = int(os.environ.get("KBOT_SIM_EXAMPLES", "300"))

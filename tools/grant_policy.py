@@ -383,6 +383,7 @@ RISK_OWNED = (
     "trading.position_balance(bigint,text,text)",
     "trading.compete(timestamp with time zone,timestamp with time zone,bigint)",
     "trading.is_branch(timestamp with time zone[],text[],bigint)",
+    "trading.breaks_cause(uuid)",
     "trading.in_order(bigint,text,timestamp with time zone,uuid)",
     FUNDING_INSTANTS,
     "trading.book_in_force(text,text,bigint,timestamp with time zone,bigint,"

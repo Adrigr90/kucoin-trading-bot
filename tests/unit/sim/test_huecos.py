@@ -11,11 +11,12 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from kbot.sim.alternativas import alternativas
+from kbot.sim.alternativas import mundos
 from kbot.sim.marca import CanalSucesos, Hueco, MarcaError, admitida, progreso
 from kbot.sim.motor import MotorError, TasaFunding, ValorMark, fuentes, minutos_vela
 from kbot.sim.ordenes import Operacion
-from tests.unit.sim.test_alternativas import discrepant
+from tests.unit.sim.reglas import admite
+from tests.unit.sim.test_alternativas import _tagged, discrepant
 from tests.unit.sim.test_motor import (
     TIEMPOS,
     Q,
@@ -252,18 +253,18 @@ def test_the_live_line_keeps_what_was_settled_before_the_gap() -> None:
     p, pl = position(), plan()
     kept = gapped([op(1, 92, "94")], [vela(1, "100", "93", 135)], d=100, r=130, a=95)
     two = live(p, pl, kept, (99, 200))
-    assert two.revision is None and two.vivo.linea.disparo is not None, (
+    assert two.revision is None and two.linea.disparo is not None, (
         "S30 | a compatible candle opens no revision"
     )
-    assert two.vivo.linea.disparo.cruce == at(92), "S30 | the settled trigger stays"
+    assert two.linea.disparo.cruce == at(92), "S30 | the settled trigger stays"
     new = gapped([op(1, 92, "97")], [vela(1, "100", "93", 135)], d=100, r=130, a=95)
     one = live(p, pl, new, (99,))
-    assert one.vivo.linea.disparo is None, "S30 | before d the operations did not cross it"
+    assert one.linea.disparo is None, "S30 | before d the operations did not cross it"
     two = live(p, pl, new, (99, 200))
-    assert two.revision is None and two.vivo.linea.disparo is not None, (
+    assert two.revision is None and two.linea.disparo is not None, (
         "S30 | the crossing only the candle has triggers it"
     )
-    assert two.vivo.linea.disparo.instante == at(135), "S30 | at the release of the candle"
+    assert two.linea.disparo.instante == at(135), "S30 | at the release of the candle"
 
 
 def test_the_target_of_a_gap_minute_executes_with_its_candle() -> None:
@@ -294,7 +295,7 @@ def test_the_first_released_crossing_triggers_the_stop() -> None:
 
 def test_the_first_released_crossing_executes_the_target() -> None:
     m = gapped([op(1, 50, "111")], [vela(2, "112", "99", 195)], d=100, r=150)
-    sim = run(position(), plan(), m, until=300)
+    sim = _tagged("S30", lambda: run(position(), plan(), m, until=300))
     targets = [s for s in sim.asentados if s.suceso.startswith("objetivo:")]
     assert targets and targets[0].suceso == "objetivo:op:1", "S30 | the operation of 50 s first"
 
@@ -305,7 +306,7 @@ def live(p, pl, m, steps):
         paso = first(p, pl, m, steps[0])
         for until in steps[1:]:
             paso = step(paso, p, pl, m, until)
-    except MotorError as error:
+    except (MotorError, ValueError) as error:
         raise AssertionError(f"S30 | the live engine through a gap: {error}") from error
     return paso
 
@@ -371,15 +372,18 @@ def test_a_candle_of_a_gap_is_released_at_d_at_the_earliest() -> None:
 
 def test_a_candle_written_before_the_gap_was_known_comes_at_d() -> None:
     """The example the random model found: the candle of minute 1, written at 121, crosses the
-    target; the gap is known at 122. It comes to the live engine at 122, a datum of that step,
-    and never undoes the stop settled at 59 (C1)."""
+    target; the gap is known at 122. It comes to the live engine at 122, a datum of the step
+    that knows it (122 + c), and never undoes the stop settled at 59 (C1)."""
     m = gap_market(97, 122, 123, ((57, 93, 59),), ((1, 111, 111, 121), (2, 92, 92, 181)))
-    paso = live(position(), plan(), m, (3, 121, 122))
-    assert paso.vivo.linea.disparo is not None and paso.vivo.linea.disparo.cruce == at(57), (
+    paso = live(position(), plan(), m, (3, 121, 122.5))
+    assert paso.linea.disparo is not None and paso.linea.disparo.cruce == at(57), (
         "S30 | the stop settled at 59 stays"
     )
-    assert paso.revision is not None and paso.revision.desenlace == "sin_cota", (
-        "S30 | the candle may come before the stop: a late datum, the revision opens"
+    assert paso.libre.sin_cota and paso.vivo.bloqueada, (
+        "S30 | the candle may come before the stop, and nothing bounds that branch"
+    )
+    assert not paso.vivo.distinta and paso.revision is None, (
+        "S38 | the free line does what is booked: only its evidence changes (S39)"
     )
 
 
@@ -480,7 +484,7 @@ def test_a_candle_known_later_with_an_earlier_target_crossing_opens_the_revision
     revision corrects only what is worse."""
     known = Operacion(at(121.2), D(111), 2, at(121.5), at(123.2))
     paid = late_target("-.001", known, 140, (124,))
-    assert paid.vivo.linea.posicion.res == D("20.2"), "S30 | +20.2, the funding received"
+    assert paid.linea.posicion.res == D("20.2"), "S30 | +20.2, the funding received"
     paso = late_target("-.001", known, 140, (124, 220))
     assert paso.revision is not None and paso.revision.desenlace == "corregida", (
         "S30 | the candle closes before the funding: +20, a correction of 0.2"
@@ -492,7 +496,7 @@ def test_a_candle_known_later_with_an_earlier_target_crossing_opens_the_revision
     assert paso.revision is not None and paso.revision.desenlace == "confirmada", (
         "S30 | paying the funding the candle would be better: nothing is improved"
     )
-    assert paso.vivo.linea.posicion.res == D("19.8"), "S30 | -0.2 paid, booked, stays"
+    assert paso.linea.posicion.res == D("19.8"), "S30 | -0.2 paid, booked, stays"
     # The other order: the candle first, then an operation of minute 0 released at 300.
     earlier = Operacion(at(50), D(111), 2, at(299), at(300))
     paso = late_target("-.001", earlier, 140, (141, 320))
@@ -503,7 +507,7 @@ def test_a_candle_known_later_with_an_earlier_target_crossing_opens_the_revision
     assert paso.revision is not None and paso.revision.desenlace == "conservada", (
         "S30 | booked the worst branch of the candle; the operation would be better: it stays"
     )
-    assert paso.vivo.linea.posicion.res == D("19.8"), "S21 | -0.2 of funding paid, booked"
+    assert paso.linea.posicion.res == D("19.8"), "S21 | -0.2 of funding paid, booked"
 
 
 @pytest.mark.parametrize("late", [0, 1])
@@ -514,7 +518,7 @@ def test_a_candle_after_24_hours_opens_no_revision(late: int) -> None:
     paso = late_target("-.001", known, came, (124, came + 60))
     if late:
         assert paso.revision is None, "S30 | a candle come late corrects nothing by itself"
-        assert paso.vivo.linea.posicion.res == D("20.2"), "S21 | +0.2 of funding received"
+        assert paso.linea.posicion.res == D("20.2"), "S21 | +0.2 of funding received"
     else:
         assert paso.revision is not None and paso.revision.desenlace == "corregida", (
             "S30 | at the deadline it is still a source"
@@ -567,9 +571,10 @@ def test_a_candle_after_24_hours_gives_no_version_to_the_alternatives() -> None:
     h = Hueco(at(90), at(100), at(130), ((at(60), at(came)),))
     c = CanalSucesos("last", tuple(at(i) for i in range(301)), (h,))
     m = replace(market([op(1, 3, "100")]), velas=(vela(1, "100", "99", came),), canales=(c,))
-    sim = run(position(), plan(), m, 300)
-    s = series({minute(1): discrepant(maximos=("101", "111"))})
-    found = alternativas(sim, position(), plan(), m, TIEMPOS, Q, at(300), 24, s)
-    assert [(a.motivo, a.acotada) for a in found] == [("objetivo", False)], (
-        "S30 | the version of the minute without its late candle sells at 110: no bound"
-    )
+    s = series({minute(1): discrepant(("99", "99"), ("101", "111"))})
+    for until in (300, came + 10):  # before the late candle comes, and with it already there
+        with admite("S30"):
+            found = mundos(position(), plan(), m, TIEMPOS, Q, at(until), 24, s)
+        assert found.dudosos == {(minute(1), "objetivo")} and not found.acotados, (
+            f"S30 | {until}: the version of the minute without its late candle sells at 110"
+        )

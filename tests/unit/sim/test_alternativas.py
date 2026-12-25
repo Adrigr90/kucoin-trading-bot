@@ -14,20 +14,23 @@ import pytest
 from kbot.ledger.events import Correccion
 from kbot.sim.alternativas import (
     MINUTE,
+    Mundo,
+    Mundos,
+    Version,
     _actua,
     _clases,
+    _con_cota,
     _contexto,
     _firma,
-    _juzgar,
-    _liberaciones,
+    _liberacion,
     _representantes,
+    _SinCota,
     _umbrales,
-    _vigentes,
-    alternativas,
     con_supuestos,
+    mundos,
 )
 from kbot.sim.clasificador import Criterio
-from kbot.sim.libros import LibroRecibido
+from kbot.sim.libros import LibroRecibido, libros_vigentes
 from kbot.sim.lote import Libro, Nivel
 from kbot.sim.marca import CanalPeriodico, CanalSucesos
 from kbot.sim.motor import (
@@ -46,10 +49,10 @@ from kbot.sim.resultado import Series, evaluar, rango
 from kbot.sim.tiempos import Tiempos
 from kbot.sim.ventanas import MinutoLast
 from kbot.sim.vivo import Paso, avanzar, iniciar
-from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received
+from tests.unit.sim.test_motor import TIEMPOS, Q, at, market, op, plan, position, received, vela
 from tests.unit.sim.test_motor import run as _run
 from tests.unit.sim.test_resultado import VALID, minute, series
-from tests.unit.sim.test_vivo import balances, followed, ledger
+from tests.unit.sim.test_vivo import balances, caso, followed, ledger
 
 HASTA = 300
 
@@ -68,23 +71,27 @@ def run(*args):
     return _tagged("S28", lambda: _run(*args))
 
 
-def alts(sim: Simulacion, pl: Plan, m: Mercado, s: Series, until: float = HASTA):
-    return _tagged(
-        "S28", lambda: alternativas(sim, position(), pl, m, TIEMPOS, Q, at(until), 24, s)
-    )
+def worlds(pl: Plan, m: Mercado, s: Series, until: float = HASTA) -> Mundos:
+    return _tagged("S28", lambda: mundos(position(), pl, m, TIEMPOS, Q, at(until), 24, s))
 
 
 def judge(sim: Simulacion, pl: Plan, m: Mercado, s: Series):
-    found = alts(sim, pl, m, s)
-    books = {b: "valida" for b in sim.libros} | VALID
+    """The criteria of a line that is the worst of its worlds, with every book valid."""
+    found = worlds(pl, m, s)
+    books = {b: "valida" for b in found.soporte | sim.soporte} | VALID
     ev = _tagged(
         "S28",
-        lambda: evaluar(sim, pl, TIEMPOS.lam, True, at(HASTA), s, books, m, alternativas=found),
+        lambda: evaluar(sim, pl, TIEMPOS, True, at(HASTA), s, books, m, mundos=found),
     )
     return ev, found
 
 
-def discrepant(minimos=("95", "95"), maximos=("100", "100")) -> MinutoLast:
+def doubts(*claves: tuple[int, str]) -> frozenset:
+    return frozenset((minute(k), motivo) for k, motivo in claves)
+
+
+def discrepant(minimos=("96", "96"), maximos=("100", "100")) -> MinutoLast:
+    """By default, with extremes that reach neither the stop at 95 nor the target at 110."""
     return MinutoLast("discrepante", None, minimos, maximos)
 
 
@@ -94,31 +101,31 @@ PROBABLE = MinutoLast(None, "sin_operaciones_probable")
 # C3 at 40 renews the last book, so no consumption sets two closed lines apart at the end.
 STOP_BOOKS = [received("C1", 0), received("C2", 21, bid="94.5"), received("C3", 40)]
 STOP_OPS = [op(1, 10, "96"), op(2, 20, "95")]
+# The same a minute later: the doubtful minute 0 has only what crosses nothing.
+LATER_STOP = [op(1, 10, "96"), op(2, 80, "95")]
+LATER_STOP_BOOKS = [received("C1", 0), received("C2", 81, bid="94.5"), received("C3", 100)]
 
 
 def test_a_discrepancy_that_crosses_nothing_is_partial_with_a_degenerate_range() -> None:
-    m = market(STOP_OPS, STOP_BOOKS)
+    m = market(LATER_STOP, LATER_STOP_BOOKS)
     sim = run(position(), plan(), m)
     s = series({minute(0): discrepant(maximos=("101", "102"))})
     ev, found = judge(sim, plan(), m, s)
-    assert [(a.motivo, a.acotada, a.mejor) for a in found] == [("objetivo", True, None)], (
-        "S28 | one alternative, degenerate"
-    )
+    assert found.dudosos == doubts((0, "objetivo")), "S28 | a doubtful minute"
+    assert found.acotados and len(found.mundos) == 1, "S28 | and its other version is this line"
     assert ev.criterios.f2v is Criterio.PARCIAL, "S28 | an alternative, bounded"
     assert ev.rango == (D(-11), D(-11)), "S28 | nothing changes: a degenerate range"
 
 
 def test_another_result_with_the_same_residual_state_is_partial_with_its_range() -> None:
-    m = market(STOP_OPS, STOP_BOOKS)
+    m = market(LATER_STOP, LATER_STOP_BOOKS)
     sim = run(position(), plan(), m)
     # The other version reaches 111: the target could have sold both at 110 in that minute.
     s = series({minute(0): discrepant(maximos=("101", "111"))})
     ev, found = judge(sim, plan(), m, s)
-    assert len(found) == 1, "S28 | one alternative"
-    (a,) = found
-    assert a.acotada and (a.mejor, a.peor) == (D(20), D(-11)) and a.linea is None, (
-        "S28 | bounded, not worse"
-    )
+    assert found.dudosos == doubts((0, "objetivo")), "S28 | a doubtful minute"
+    assert found.acotados and found.rango == (D(20), D(-11)), "S28 | bounded"
+    assert found.peor is found.mundos[0], "S28 | what was observed is the worst"
     assert ev.criterios.f2v is Criterio.PARCIAL, "S28 | partial"
     assert ev.rango == (D(20), D(-11)), "S28 | the best of the alternative, the worst booked"
 
@@ -130,23 +137,24 @@ def test_another_residual_state_has_no_bound_and_fails() -> None:
     sim = run(position(), plan(), m)
     assert sim.posicion.res == D(20), "S28 | the target sells both"
     s = series({minute(1): PROBABLE})
-    stops = [a for a in alts(sim, plan(), m, s) if a.motivo == "stop"]
-    assert stops, "S28 | the stop has an alternative"
-    stop = stops[0]
-    assert not stop.acotada, "S28 | the stop's alternative leaves another residual state"
-    ev, _ = judge(sim, plan(), m, s)
+    ev, found = judge(sim, plan(), m, s)
+    assert (minute(1), "stop") in found.dudosos, "S28 | the stop has an alternative"
+    assert not found.acotados and "residual state" in (found.falta or ""), (
+        f"S28 | it leaves another residual state: {found.falta}"
+    )
+    assert [w.versiones for w in found.mundos] == [()], "S28 | only what was observed is followed"
     assert ev.criterios.f2v is Criterio.FALLA and ev.rango is None, "S28 | no range"
 
 
 def test_an_alternative_without_its_book_has_no_result_and_no_bound() -> None:
-    # No proof of life after 30 s: in minute 1, the attempt of the stop finds no book.
-    m = market([op(1, 10, "96"), op(2, 150, "111")], [received("C1", 0)], proofs=[at(0)])
-    sim = run(position(), plan(), m)
-    s = series({minute(1): PROBABLE})
-    stops = [a for a in alts(sim, plan(), m, s) if a.motivo == "stop"]
-    assert stops, "S28 | the stop has an alternative"
-    stop = stops[0]
-    assert not stop.acotada, "S28 | the stop waits for a book that does not come"
+    # The last book of before minute 1 is not valid: the attempt of a stop finds none.
+    books = [received("C1", 0), LibroRecibido(Libro("BAD", (), ()), at(50), False)]
+    m = market([op(1, 10, "96"), op(2, 150, "111")], books)
+    found = worlds(plan(), m, series({minute(1): PROBABLE}))
+    assert (minute(1), "stop") in found.dudosos, "S28 | the stop has an alternative"
+    assert not found.acotados and "leaves the position open" in (found.falta or ""), (
+        f"S28 | the stop waits for a book that does not come: {found.falta}"
+    )
 
 
 def test_an_alternative_not_simulated_fails() -> None:
@@ -154,7 +162,7 @@ def test_an_alternative_not_simulated_fails() -> None:
     sim = run(position(), plan(), m)
     s = series({minute(0): discrepant(maximos=("101", "111"))})
     books = VALID | {"C2": "valida"}
-    ev = _tagged("S28", lambda: evaluar(sim, plan(), TIEMPOS.lam, True, at(HASTA), s, books, m))
+    ev = _tagged("S28", lambda: evaluar(sim, plan(), TIEMPOS, True, at(HASTA), s, books, m))
     assert ev.criterios.f2v is Criterio.FALLA, "S28 | never partial without simulating it"
 
 
@@ -167,33 +175,46 @@ WORSE_BOOKS = [
 ]
 
 
+def test_a_candle_that_comes_later_changes_no_alternative_of_now() -> None:
+    """At 200, minute 1 has no candle and no evidence: the stop may have acted in it. Its candle
+    comes at 250: a replay at 200 that has it already says what the one of then said."""
+    books = [received("C1", 0), received("C2", 115, bid="94"), received("C3", 150)]
+    velas = (vela(0, "101", "99", 61), vela(2, "101", "99", 181))
+    m = replace(market(books=books), velas=velas, solo_velas=True)
+    later = replace(m, velas=(velas[0], vela(1, "101", "99", 250), velas[1]))
+    s = series({minute(1): PROBABLE})
+    pl = plan(target=None)
+    now = worlds(pl, m, s, 200)
+    assert now.dudosos == doubts((1, "stop")) and not now.acotados, (
+        f"S28 | sold in minute 1, or still open: {now.falta}"
+    )
+    again = worlds(pl, later, s, 200)
+    assert again == now, "S28 | what comes later is not known at 200"
+
+
 def _first(m: Mercado, s: Series, until: float) -> Paso:
-    return _tagged("S28", lambda: iniciar(position(), plan(), m, TIEMPOS, Q, at(until), 24, s))
+    return _tagged("S28", lambda: iniciar(caso(position(), plan()), m, at(until), s))
 
 
 def _step(paso: Paso, m: Mercado, s: Series, until: float) -> Paso:
-    return _tagged(
-        "S28",
-        lambda: avanzar(paso.vivo, position(), plan(), m, TIEMPOS, Q, at(until), 24, "r-p", s),
-    )
+    return _tagged("S28", lambda: avanzar(paso.vivo, caso(position(), plan()), m, at(until), s))
 
 
 def test_a_worse_bounded_alternative_is_booked_with_one_correction() -> None:
     m = market(STOP_OPS, WORSE_BOOKS)
     s = series({minute(0): discrepant(minimos=("95", "94"))})
-    sim = run(position(), plan(), m)
-    discard, crossing = (a for a in alts(sim, plan(), m, s) if a.motivo == "stop")
-    assert crossing.acotada and crossing.mejor is None, "S28 | both versions cross: no change"
-    assert discard.acotada and discard.linea is not None, "S28 | a crossing before 21 s"
-    assert (discard.mejor, discard.peor) == (D(-2), D(-20)), "S28 | out at 99, or at 90"
+    found = worlds(plan(), m, s)
+    assert found.dudosos == doubts((0, "stop")) and found.acotados, "S28 | bounded"
+    ends = {w.linea.posicion.res for w in found.mundos}
+    # The crossing window changes nothing: both versions cross. The discard, before 20 s, does.
+    assert ends == {D(-11), D(-2), D(-20)}, f"S28 | out at 94.5, or at 99, or at 90: {ends}"
+    assert found.rango == (D(-2), D(-20)) and found.peor.versiones, "S28 | the worst is not seen"
     one = _first(m, s, 30)
     assert one.vivo.bloqueada, "S28 | at 30 the book consumed is still the last: no bound"
     two = _step(one, m, s, 45)
     assert two.revision is not None and two.revision.desenlace == "corregida", "S28 | a correction"
     assert len([e for e in two.eventos if isinstance(e, Correccion)]) == 1, "S28 | one"
-    assert two.vivo.linea.posicion.res == D(-20) and not two.vivo.bloqueada, (
-        "S28 | out at 90, unblocked"
-    )
+    assert two.retenido == D(-20) and not two.vivo.bloqueada, "S28 | out at 90, unblocked"
     p = position()
     assert balances(ledger(p, one, two)) == balances(followed(two)), "S24 | booked = followed"
     three = _step(two, m, s, 60)
@@ -297,6 +318,9 @@ LATE_MARK_MARKET = replace(
 )
 TARGET_STATE = discrepant(("96", "96"), ("100", "111"))
 STOP_STATE = discrepant(("96", "94"), ("100", "100"))
+# With the extremes of what those markets received in the minute: 111 and 95.
+WITNESS_STATE = discrepant(("96", "94"), ("111", "111"))
+CONFIRM_STATE = discrepant(("95", "95"), ("100", "111"))
 # The bridge (F5E4A-03): the stop at 95 with a level of 98 from 20.25 s, fresh for 3.5 s (instants
 # that no other cut meets), and books of 96 from 19 s
 # and of 94 from 25 s; and a cierre consumed at 30 s against the stop. The old signature gave
@@ -316,14 +340,23 @@ LEVEL_STATE = discrepant(("99", "97"), ("100", "100"))
 LATE_LEVEL_PLAN = replace(LEVEL_PLAN, stops=(NivelStop(at(40.25), D("98")),))
 LEVEL_ONE_BOOK = market([op(1, 200, "90")], [received("C1", 0), received("C2", 19, bid="96")])
 CIERRE_PLAN = replace(plan(), salidas=(SalidaPlan("x1", at(30), "tiempo", D("2")),))
+# The target crossed at 10 s by an operation received at 50 s (F5E2C-01): a version after it,
+# released before the decision of an exit, says that the crossing had happened.
+LATE_CROSSING = market(
+    [Operacion(at(10), D(111), 1, at(50), at(50))], [received("C1", 0), received("FRESH", 100)]
+)
+WITNESS_PLAN = replace(plan(), salidas=(SalidaPlan("x1", at(20), "tiempo", D("2")),))
 CASES = [
+    ("objetivo_testigo", WITNESS_PLAN, LATE_CROSSING, TARGET_STATE, 200, "111", True),
+    ("stop_testigo", plan(), LATE_CROSSING, WITNESS_STATE, 200, "94", True),
     ("objetivo", TARGET_PLAN, TARGET_MARKET, TARGET_STATE, 200, "111", True),
     ("objetivo_funding", TARGET_PLAN, TARGET_FUNDING, TARGET_STATE, 200, "111", True),
-    ("objetivo_confirmacion", plan(), CONFIRM_MARKET, TARGET_STATE, 200, "111", True),
+    ("objetivo_confirmacion", plan(), CONFIRM_MARKET, CONFIRM_STATE, 200, "111", True),
     ("stop", plan(), FUNDING_MARKET, STOP_STATE, HASTA, "94", True),
     ("stop_pruebas", plan(), SPARSE_MARKET, STOP_STATE, HASTA, "94", True),
     ("stop_marca", plan(), MARK_MARKET, STOP_STATE, HASTA, "94", True),
-    ("stop_last_sin_pruebas", plan(), LAST_GAP_MARKET, STOP_STATE, HASTA, "94", True),
+    # The last silent for a minute: its reception would be a proof of life (F5E2C-07).
+    ("stop_last_sin_pruebas", plan(), LAST_GAP_MARKET, STOP_STATE, HASTA, "94", False),
     ("stop_marca_tardia", plan(), LATE_MARK_MARKET, STOP_STATE, 600, "94", False),
     ("stop_nivel", LEVEL_PLAN, LEVEL_MARKET, LEVEL_STATE, HASTA, "97", False),
     ("stop_nivel_un_libro", LATE_LEVEL_PLAN, LEVEL_ONE_BOOK, LEVEL_STATE, HASTA, "97", True),
@@ -350,7 +383,7 @@ def _key(sim: Simulacion, m: Mercado, until: float, extra: Operacion) -> tuple:
     acts itself; and the residual state (with the memories and the live orders while open),
     unless the operation acts itself and the position stays open: then it keeps the
     instants of the operation, and the version has no bound."""
-    vigentes = _vigentes(m, at(until))
+    vigentes = libros_vigentes(m.libros, at(until))
     own = _tagged("S28", lambda: _actua(sim, frozenset({extra})))
     open_own = own and not sim.posicion.cerrada
     return (
@@ -368,30 +401,28 @@ def _sample(
     rng: random.Random, m: Mercado, until: float, tiempos: Tiempos = TIEMPOS
 ) -> tuple[float, float, float] | None:
     """A version at a random instant of the minute, received at it or up to L later, with
-    one of its releases (``_liberaciones``); None if it is not known by ``until``."""
+    its release (``_liberacion``); None if it is not known by ``until``."""
     tau = rng.randrange(60_000_000) / 1_000_000
     span = tiempos.L // timedelta(microseconds=1)
     received = tau + rng.randrange(span + 1) / 1_000_000
-    releases = _tagged("S28", lambda: _liberaciones(at(tau), at(received), m, tiempos))
-    if not releases:
+    release = _tagged("S28", lambda: _liberacion(at(tau), at(received), m, tiempos))
+    if release is None:
         return None
-    released = (rng.choice(releases) - at(0)).total_seconds()
+    released = (release - at(0)).total_seconds()
     return (tau, released, received) if released <= until else None
 
 
 def test_the_range_covers_every_instant_of_the_minute() -> None:
     """The target after its activation, and the stop with another order against the funding:
     both outside the single instant that stood for the minute before (F5E2A-17)."""
-    base = run(position(), TARGET_PLAN, TARGET_MARKET, 200)
-    a = _one(alts(base, TARGET_PLAN, TARGET_MARKET, series({minute(0): TARGET_STATE}), 200))
+    best, _ = _bounded(TARGET_PLAN, TARGET_MARKET, TARGET_STATE, 200)
     later = _replay(TARGET_PLAN, TARGET_MARKET, 50, 50, "111", 200)
     assert later.posicion.res == D(20), "S28 | a crossing after the activation"
-    assert a.acotada and a.mejor is not None and a.mejor >= D(20), "S28 | it is in the range"
-    base = run(position(), plan(), FUNDING_MARKET, HASTA)
-    a = _one(alts(base, plan(), FUNDING_MARKET, series({minute(0): STOP_STATE})))
+    assert best >= D(20), "S28 | it is in the range"
+    _, worst = _bounded(plan(), FUNDING_MARKET, STOP_STATE)
     late = _replay(plan(), FUNDING_MARKET, 59.9, 59.9, "94", HASTA)
     assert late.posicion.res == D("-2.2"), "S28 | a stop that meets the funding"
-    assert a.acotada and a.peor is not None and a.peor <= D("-2.2"), "S28 | it is in the range"
+    assert worst <= D("-2.2"), "S28 | it is in the range"
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
@@ -403,9 +434,12 @@ def test_any_operation_of_the_minute_is_in_the_range_and_its_signature_says_its_
     two with the same signature give the same line, its residual state and its orders."""
     motivo, pl, m, state, until, price, acotada = case
     base = run(position(), pl, m, until)
-    a = _one(alts(base, pl, m, series({minute(0): state}), until))
-    assert a.acotada == acotada, f"S28 | bounded: {acotada}"
-    assert not acotada or (a.mejor is not None and a.peor is not None), "S28 | its range"
+    found = worlds(pl, m, series({minute(0): state}), until)
+    assert found.acotados == acotada, f"S28 | bounded: {found.falta}"
+    assert {t for t, _ in found.dudosos} == {minute(0)}, "S28 | one doubtful minute"
+    if acotada:
+        assert (minute(0), motivo.split("_")[0]) in found.dudosos, "S28 | in that window"
+    best, worst = found.rango
     ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, TIEMPOS, Q, at(until)))
     rng = random.Random(f"F5E2A-17:{motivo}")
     lines: dict[tuple, tuple] = {}
@@ -416,17 +450,20 @@ def test_any_operation_of_the_minute_is_in_the_range_and_its_signature_says_its_
         tau, released, received = sample
         sim = _replay(pl, m, tau, released, price, until, received)
         res = sim.posicion.res
-        if a.peor is not None and a.mejor is not None:
-            assert a.peor <= res <= a.mejor, f"S28 | {sample}: {res} out of the range"
+        if acotada:
+            assert worst <= res <= best, f"S28 | {sample}: {res} out of the range"
         extra = _op(tau, released, price, received)
         firma = _tagged("S28", lambda extra=extra: _firma(ctx, extra))
         key = _key(sim, m, until, extra)
         assert lines.setdefault(firma, key) == key, f"S28 | {sample}: same signature"
 
 
-def _one(found):
-    assert len(found) == 1, f"S28 | one alternative of the minute, not {len(found)}"
-    return found[0]
+def _bounded(pl: Plan, m: Mercado, state: MinutoLast, until: float = HASTA) -> tuple[D, D]:
+    """The range of the worlds with that state of the first minute."""
+    found = worlds(pl, m, series({minute(0): state}), until)
+    assert found.acotados, f"S28 | bounded: {found.falta}"
+    assert {t for t, _ in found.dudosos} == {minute(0)}, "S28 | one doubtful minute"
+    return found.rango
 
 
 def _op(tau: float, released: float, price: str, received: float | None = None) -> Operacion:
@@ -483,7 +520,7 @@ def test_every_operation_of_the_minute_has_a_representative_with_its_signature(c
         )
 
 
-def test_the_confirmation_of_the_target_against_the_trigger_is_in_its_signature() -> None:
+def test_the_release_of_the_target_against_the_exit_is_in_its_signature() -> None:
     """The third review (F5E2A-17): the target at 55 s released at 55 or at 57, against a
     stop triggered at 56. Two lines, two signatures, and both in the range."""
     base = run(position(), plan(), CONFIRM_MARKET, 200)
@@ -494,49 +531,48 @@ def test_the_confirmation_of_the_target_against_the_trigger_is_in_its_signature(
     own = frozenset({_op(55, 55, "111")})
     assert _tagged("S28", lambda: _actua(known, own)), "S28 | the target of its own executes"
     assert _sig(ctx, 55, 55, "111") != _sig(ctx, 55, 57, "111"), "S28 | two signatures"
-    # Released before the trigger both, confirmed before it (55.4 + c) or after it (55.8 + c).
+    # Released before the decision of the exit both, confirmed before the trigger (55.4 + c) or
+    # after it (55.8 + c): the exit had seen the crossing, which comes before what it does.
     before = _replay(plan(), CONFIRM_MARKET, 55, 55.4, "111", 200)
     after = _replay(plan(), CONFIRM_MARKET, 55, 55.8, "111", 200)
-    assert before.posicion.res != after.posicion.res, "S28 | the confirmation, two lines"
-    assert _sig(ctx, 55, 55.4, "111") != _sig(ctx, 55, 55.8, "111"), (
-        "S28 | the confirmation, two signatures"
+    assert before.posicion.res == after.posicion.res == known.posicion.res, (
+        "S28 | the confirmation, one line"
     )
-    a = _one(alts(base, plan(), CONFIRM_MARKET, series({minute(0): TARGET_STATE}), 200))
+    assert _sig(ctx, 55, 55.4, "111") == _sig(ctx, 55, 55.8, "111"), (
+        "S28 | the confirmation, one signature"
+    )
+    best, worst = _bounded(plan(), CONFIRM_MARKET, CONFIRM_STATE, 200)
     both = (known.posicion.res, late.posicion.res)
-    assert a.acotada and a.peor is not None and a.mejor is not None, "S28 | bounded"
-    assert a.peor <= min(both) and max(both) <= a.mejor, f"S28 | {both} in the range"
+    assert worst <= min(both) and max(both) <= best, f"S28 | {both} in the range"
 
 
 def test_a_version_is_released_when_the_channels_release_it() -> None:
     """The third review (F5E2A-17): a version at 10 s received at 11 is released when the
     mark reaches it, at 70 s, not by 12; its exit meets the book of 70, and the alternative
     reaches it."""
-    releases = _tagged("S28", lambda: _liberaciones(at(10), at(11), MARK_MARKET, TIEMPOS))
-    assert releases == (at(70),), f"S28 | released by the mark: {releases}"
-    base = run(position(), plan(), MARK_MARKET, HASTA)
+    release = _tagged("S28", lambda: _liberacion(at(10), at(11), MARK_MARKET, TIEMPOS))
+    assert release == at(70), f"S28 | released by the mark: {release}"
     late = _replay(plan(), MARK_MARKET, 10, 70, "94", HASTA, received=11)
-    a = _one(alts(base, plan(), MARK_MARKET, series({minute(0): STOP_STATE})))
-    assert a.acotada and a.peor is not None, "S28 | bounded"
-    assert a.peor <= late.posicion.res, f"S28 | {late.posicion.res} in the range"
+    _, worst = _bounded(plan(), MARK_MARKET, STOP_STATE)
+    assert worst <= late.posicion.res, f"S28 | {late.posicion.res} in the range"
 
 
-def test_its_own_reception_is_a_proof_of_life_of_the_last() -> None:
+def test_where_its_reception_would_be_a_proof_of_life_there_is_no_bound() -> None:
     """Without proofs of the last from 30 s to 90 s, a version at 40 s received at 41 is
-    released at 42 if its reception is the proof, at 90 with the channel as recorded: both
-    are covered (F5E2A-17)."""
-    releases = _tagged("S28", lambda: _liberaciones(at(40), at(41), LAST_GAP_MARKET, TIEMPOS))
-    assert releases == (at(42), at(90)), f"S28 | both releases: {releases}"
+    released at 90 with the channel as recorded, and at 42 if its reception is a proof of life:
+    the connection was silent for more than V, so there is no bound (F5E2C-07), and only the
+    channel as recorded counts."""
+    release = _tagged("S28", lambda: _liberacion(at(40), at(41), LAST_GAP_MARKET, TIEMPOS))
+    assert release == at(90), f"S28 | as recorded: {release}"
+    found = _tagged("S28", lambda: worlds(plan(), LAST_GAP_MARKET, series({minute(0): STOP_STATE})))
+    assert not found.acotados and "silent" in (found.falta or ""), f"S28 | {found.falta}"
 
 
 def test_with_v_under_l_the_latest_reception_of_a_class_stands_for_it() -> None:
-    """With V under L, the reception of a version keeps the last alive at tau + L only from
-    tau + L - V: the operation of each class is received as late as the class allows, and
-    every version still has its signature among them (F5E2A-17)."""
+    """With V under L, every version still has its signature among those of the operations that
+    stand for them (F5E2A-17)."""
     tiempos = replace(TIEMPOS, V=timedelta(seconds=1))
     m = SPARSE_LAST_MARKET
-    early = _tagged("S28", lambda: _liberaciones(at(40), at(40.5), m, tiempos))
-    late = _tagged("S28", lambda: _liberaciones(at(40), at(41.5), m, tiempos))
-    assert (early, late) == ((at(90),), (at(42), at(90))), f"S28 | {early}, {late}"
     pl, price = plan(), D("94")
     base = _tagged("S28", lambda: simular(position(), pl, m, tiempos, Q, at(HASTA), 24))
     ctx = _tagged("S28", lambda: _contexto(minute(0), base, pl, m, tiempos, Q, at(HASTA)))
@@ -577,8 +613,8 @@ def test_in_each_class_of_the_instant_the_release_keeps_its_form(case) -> None:
     taus = _clases(minute(0), minute(0) + MINUTE - timedelta(microseconds=1), cortes)
 
     def form(tau):
-        got = _tagged("S28", lambda: _liberaciones(tau, tau + tiempos.L, m, tiempos))
-        return tuple("L" if r == tau + tiempos.L else r for r in got)
+        r = _tagged("S28", lambda: _liberacion(tau, tau + tiempos.L, m, tiempos))
+        return "L" if r == tau + tiempos.L else r
 
     rng = random.Random(f"F5E2A-17:forma:{case[0]}")
     for _ in range(2000):
@@ -588,8 +624,7 @@ def test_in_each_class_of_the_instant_the_release_keeps_its_form(case) -> None:
 
 
 def test_the_operation_of_each_pair_is_received_as_late_as_the_pair_allows() -> None:
-    """With V under L, its own proof of life covers tau + L only from tau + L - V: each
-    operation simulated is received L after its instant or at the end of its class of
+    """Each operation simulated is received L after its instant or at the end of its class of
     reception (F5E2A-17)."""
     m, tiempos, pl = SPARSE_LAST_MARKET, V_UNDER_L, plan()
     base = _tagged("S28", lambda: simular(position(), pl, m, tiempos, Q, at(HASTA), 24))
@@ -625,15 +660,15 @@ def test_a_partial_exit_of_its_own_keeps_its_instants_and_has_no_bound() -> None
     two = _replay(NO_TARGET, m, 21, 23, "94", until)
     assert _sig(ctx, 20, 22, "94") == _sig(ctx, 21, 23, "94"), "S28 | one signature"
     assert not one.posicion.cerrada and not two.posicion.cerrada, "S28 | a contract open"
-    vigentes = _vigentes(m, at(until))
+    vigentes = libros_vigentes(m.libros, at(until))
     assert estado_residual(one.posicion, vigentes) != estado_residual(two.posicion, vigentes), (
         "S28 | each keeps its own instants"
     )
     assert _key(one, m, until, _op(20, 22, "94")) == _key(two, m, until, _op(21, 23, "94")), (
         "S28 | what the signature keeps"
     )
-    a = _one(alts(base, NO_TARGET, m, series({minute(0): STOP_STATE}), until))
-    assert not a.acotada, "S28 | no bound"
+    found = worlds(NO_TARGET, m, series({minute(0): STOP_STATE}), until)
+    assert found.dudosos == doubts((0, "stop")) and not found.acotados, "S28 | no bound"
 
 
 def test_a_version_of_its_own_left_open_has_no_bound_even_with_the_residual_of_the_line() -> None:
@@ -643,26 +678,21 @@ def test_a_version_of_its_own_left_open_has_no_bound_even_with_the_residual_of_t
     m, until = replace(PARTIAL_MARKET, operaciones=(op(1, 20, "94"),)), 100
     base = run(position(), NO_TARGET, m, until)
     version = frozenset({_op(20, 22, "94")})
-    alt = run(position(), NO_TARGET, con_supuestos(m, version, frozenset()), until)
-    vigentes = _vigentes(m, at(until))
+    other = con_supuestos(m, version, frozenset())
+    alt = run(position(), NO_TARGET, other, until)
+    vigentes = libros_vigentes(m.libros, at(until))
     assert _tagged("S28", lambda: _actua(alt, version)), "S28 | its operation triggers"
     assert not alt.posicion.cerrada, "S28 | a contract open"
     assert estado_residual(alt.posicion, vigentes) == estado_residual(base.posicion, vigentes), (
         "S28 | the residual state of the line"
     )
-    found = _tagged(
-        "S28",
-        lambda: _juzgar(
-            minute(0),
-            "stop",
-            base,
-            [(version, frozenset())],
-            vigentes,
-            lambda mk: _run(position(), NO_TARGET, mk, until),
-            m,
-        ),
-    )
-    assert not found.acotada, "S28 | no bound"
+    world = Mundo((Version(minute(0), "stop", True, version),), alt, (), other)
+    try:
+        _con_cota(world, estado_residual(base.posicion, vigentes), vigentes)
+    except _SinCota as error:
+        assert "leaves the position open" in str(error), f"S28 | its reason: {error}"
+    else:
+        raise AssertionError("S28 | no bound")
 
 
 def test_the_cuts_meet_the_consumptions_of_the_bridge() -> None:
@@ -701,11 +731,11 @@ def _crossing_case(stops, fresh: float, first: str, other: str, level: str) -> N
     assert sim.disparo is not None and sim.disparo.nivel == D(level), "S28 | the trigger's level"
     assert sim.posicion.res == D(-2), "S28 | the line leaves at 99"
     s = series({minute(0): discrepant((first, other), ("100", "100"))})
-    stops_found = [a for a in alts(sim, pl, m, s) if a.motivo == "stop"]
-    assert any(
-        not a.acotada or (a.mejor is not None and a.peor is not None and a.peor <= D(-20))
-        for a in stops_found
-    ), "S28 | the other version (-20, another book) is in the range or has no bound"
+    found = worlds(pl, m, s)
+    assert (minute(0), "stop") in found.dudosos, "S28 | its minute is doubtful"
+    assert not found.acotados or found.rango[1] <= D(-20), (
+        "S28 | the other version (-20, another book) is in the range or has no bound"
+    )
 
 
 def test_the_crossing_is_judged_by_the_level_that_triggered() -> None:

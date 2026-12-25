@@ -281,13 +281,16 @@ def _json_text(stored: str) -> str:
     take, with decimals or beyond 2**53 - 1. The levels of a signal are floats, of any number of
     decimals (§7.5.17)."""
     exact: list[Decimal] = []
+    digits = len(str(-MAX_SAFE_INTEGER))
 
     def number(text: str) -> Decimal:
         exact.append(Decimal(text))
         return exact[-1]
 
     def integer(text: str) -> int | Decimal:
-        return int(text) if abs(int(text)) <= MAX_SAFE_INTEGER else number(text)
+        # by its length first: Python refuses to make an int of a very long text
+        fits = len(text) <= digits and abs(int(text)) <= MAX_SAFE_INTEGER
+        return int(text) if fits else number(text)
 
     value = json.loads(stored, parse_float=number, parse_int=integer)
     return _exact(value) if exact else json_text(value)

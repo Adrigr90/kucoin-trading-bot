@@ -356,5 +356,17 @@ def test_the_text_of_a_jsonb_that_had_one_does_not_change(value: Any) -> None:
     assert local._json_text(json.dumps(value)) == json_text(value)
 
 
+@pytest.mark.parametrize("digits", [16, 17, 18, 4300, 4301, 5000, 131_072])
+@pytest.mark.parametrize("sign", ["", "-"])
+def test_an_integer_of_any_length_is_a_number(digits: int, sign: str) -> None:
+    """The residual of F5E5B-04: a numeric has up to 131,072 digits, and Python refuses to make
+    an int of a text of more than 4,300."""
+    n = sign + "1" + "0" * (digits - 2) + "7"
+    assert local._json_text(n) == local._json_text(n + ".0") == n
+    nested = '{"a": [%s, {"b": %s}]}'
+    assert local._json_text(nested % (n, n + ".00")) == f'{{"a":[{n},{{"b":{n}}}]}}'
+    assert local._json_text(f'"{n}"') == f'"{n}"'
+
+
 def test_a_number_that_ends_in_zeros_is_the_same_number() -> None:
     assert local._json_text('{"b": [1.50, 2.0], "a": "1.50"}') == '{"a":"1.50","b":[1.5,2]}'

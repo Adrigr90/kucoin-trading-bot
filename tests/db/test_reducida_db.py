@@ -27,7 +27,7 @@ from kbot.capa.mercado import EPOCA
 from kbot.capa.repeticion import Alimento, Pedido, leer
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
-from kbot.sim.libros import LibroRecibido
+from kbot.sim.libros import LibroRecibido, LibrosError
 from kbot.sim.motor import Mercado, NivelStop, Plan, simular
 from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import Series
@@ -316,7 +316,12 @@ def compared(
     for at in ats:
         known = {t: s for t, s in doubts.items() if t + 2 * MIN <= at}
         series = Series(known, {}) if known else None
-        feeds = whole, less = escrito.leer(caso, at), escrito.leer(caso, at, known)
+        whole = escrito.leer(caso, at)
+        try:
+            less = escrito.leer(caso, at, known)
+        except LibrosError as error:
+            raise AssertionError(f"R17 | {seed} at {at}: {error}") from error
+        feeds = whole, less
         seen["fuera"] += len(whole.mercado.operaciones) - len(less.mercado.operaciones)
         same(whole.marks, less.marks, f"{seed} at {at}, when its marks came")
         try:
@@ -485,6 +490,8 @@ UNO = [(-5.0, 0, 7, "100", -3.0, 0), (30.0, 0, 2, "100", 32.0, 0)]
         ([*UNO, (301, 0, 7, "100", 303, 0), (302, 0, 9, "100", 304, 0)], None, 4),
         # nor the last operation that the stop looks at: the one before it is
         ([*UNO, (70, 0, 9, "100", 72, 0), (75, 0, 7, "94", 76, 0)], 80, None),
+        # one that was received more than five minutes before its time is the last one too
+        ([*UNO, (335, 0, 8, "100", 32, 0)], 340, None),
         # and one of a later batch does not exist: the other is the first, and the last
         ([(70, 0, 9, "94", 71, 0, 2), (70, 0, 9, "100", 72, 0)], 80, None),
     ],

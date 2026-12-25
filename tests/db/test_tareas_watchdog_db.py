@@ -156,6 +156,11 @@ def test_an_alert_that_cannot_be_delivered_leaves_the_others(guardia: Guardia) -
     found = [name for name in keys if any(key.endswith(name) for key in taken)]
     check("PR5", found == keys[1:], f"taken: {taken}")
     check("PR5", len(taken) == 2, f"taken: {taken}")
+    conn.execute(  # nothing is left for the other tests
+        "SELECT ops.finish_event(e.event_id, 1, 'completado', NULL) FROM ops.events e"
+        " WHERE e.dedupe_key LIKE %s",
+        (f"%{keys[0]}",),
+    )
 
 
 def test_the_loop_from_a_breach_to_its_beat(guardia: Guardia, tmp_path: Path) -> None:

@@ -5666,6 +5666,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 12. **Un registro es de una cuenta y de un proceso.** Con infracciones de otra cuenta, o con otra copia en marcha, el watchdog no arranca.
 13. **Una infracción anotada sin su foto** no la puede repetir nadie: pasa a `sin_evidencia`, con esa línea como origen.
 14. **`python -m kbot.watchdog alerta UNIDAD`** es lo que lanza `kbot-alerta@.service`. No toca la ronda: un fallo de otro servicio no deja nada por perdido.
+15. **Cada alerta se entrega por separado.** Una que la base no admite no corta las demás de la misma tanda, que gastarían sus intentos sin haberse mirado. La cola la vuelve a dar, y a los ocho intentos la da por fallida, con su aviso. El watchdog no tiene `finish_event`: sus eventos solo acaban con `deliver_alert`.
 
 #### 7.7.2 Lo común
 
@@ -6001,7 +6002,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/db/test_tareas_watchdog_db.py` | cada consulta y cada llamada del servicio |
 | `tests/db/test_procesos_vivos.py` | los tres servicios como procesos del sistema: una pérdida que solo vio el watchdog acaba en el estado de la F4 |
 
-- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (28), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (7) de `tools/mutantes_capa.py`. [MUTANTES]
+- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (28), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 131, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
 - **Falta, con F5-E6b, parte 2:** PR12 y el resumen.
 
 #### 7.7.12 Qué no hace F5-E6

@@ -1,6 +1,7 @@
-"""``svc-risk`` and ``svc-broker`` as they run in the server: two processes, each one with its role,
-over PostgreSQL (02 §7.7.11; F5-E6a). The test is the recorder, with a batch each second, and the
-watchdog, with its beats. They are killed, lose their connection and are stopped.
+"""The services as they run in the server: each one a process, with its role, over PostgreSQL (02
+§7.7.11; F5-E6). The test is the recorder, with a batch each second, and the watchdog, with its
+beats, but where ``svc-watchdog`` itself runs. They are killed, lose their connection and are
+stopped.
 
 The rules, as "PRn | what failed", are those of 02 §7.7.11."""
 
@@ -17,6 +18,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -60,12 +62,13 @@ class Grabador(threading.Thread):
         self.feed.conn = conn
         self.parado = threading.Event()
         self.callado = threading.Event()  # the watchdog says nothing
+        self.precio = "100"
         self.error: BaseException | None = None
 
     def run(self) -> None:
         try:
             while not self.parado.wait(0.4):
-                deep_book(self.feed)
+                deep_book(self.feed, str(Decimal(self.precio) - Decimal("0.1")), self.precio)
                 asked = self.mesa.conn.execute(SIN_COBERTURA, (self.mesa.paper,)).fetchall()
                 if asked:
                     self.mesa.cover(*({"intent_id": i} for (i,) in asked))
@@ -102,6 +105,8 @@ class Vivos:
         said["riesgo"] = {k: str(v) for k, v in files.items()}
         self.config = root / "procesos.json"
         self.config.write_text(json.dumps(said), encoding="utf-8")
+        self.registro = root / "watchdog"
+        self.registro.mkdir()
         self.procesos: list[subprocess.Popen[bytes]] = []
         self.grabador: Grabador
 
@@ -110,18 +115,37 @@ class Vivos:
         return self.mesa.paper
 
     def arranca(self, servicio: str) -> subprocess.Popen[bytes]:
-        role = {"riesgo": "kbot_risk", "broker": "kbot_broker"}[servicio]
-        environment = os.environ | {
-            "KBOT_PROCESO_DSN": f"host={self.host} dbname={DATABASE} user={role}",
+        command = [sys.executable, "-m", "kbot.procesos", servicio, "--cuenta", str(self.paper),
+                   "--repositorio", str(REPO), "--configuracion", str(self.config),
+                   "--registro", str(self.registro)]  # fmt: skip
+        with (self.root / f"{servicio}-{len(self.procesos)}.log").open("wb") as out:
+            done = subprocess.Popen(
+                command, stdout=out, stderr=out, env=self.entorno(servicio), cwd=self.root
+            )
+        self.procesos.append(done)
+        return done
+
+    def entorno(self, servicio: str) -> dict[str, str]:
+        role = {"riesgo": "kbot_risk", "broker": "kbot_broker", "watchdog": "kbot_watchdog"}
+        return os.environ | {
+            "KBOT_PROCESO_DSN": f"host={self.host} dbname={DATABASE} user={role[servicio]}",
             "PYTHONPATH": str(REPO / "src"),
             "PYTHONUNBUFFERED": "1",
         }
-        command = [sys.executable, "-m", "kbot.procesos", servicio, "--cuenta", str(self.paper),
-                   "--repositorio", str(REPO), "--configuracion", str(self.config)]  # fmt: skip
-        with (self.root / f"{servicio}-{len(self.procesos)}.log").open("wb") as out:
-            done = subprocess.Popen(command, stdout=out, stderr=out, env=environment, cwd=self.root)
-        self.procesos.append(done)
-        return done
+
+    def con_watchdog(self) -> None:
+        """``svc-watchdog`` itself beats from now on, and not the test."""
+        self.grabador.callado.set()
+        self.grabador.vigia.conn.close()
+
+    def verifica(self) -> tuple[int, str]:
+        """What ``python -m kbot.watchdog verificar`` says of the register and the base."""
+        done = subprocess.run(
+            [sys.executable, "-m", "kbot.watchdog", "--registro", str(self.registro),
+             "verificar", "--cuenta", str(self.paper)],
+            env=self.entorno("watchdog"), capture_output=True, encoding="utf-8",
+        )  # fmt: skip
+        return done.returncode, done.stdout + done.stderr
 
     def dicho(self) -> str:
         """What the processes wrote, for a failure."""
@@ -285,13 +309,55 @@ def test_a_process_that_hangs_with_the_account_lets_it_go(vivos: Vivos, connect:
             hung.execute("SELECT 1")
 
 
+def test_a_loss_that_only_the_watchdog_was_there_to_see(vivos: Vivos) -> None:
+    """With the three processes: ``svc-risk`` is dead when the stop of a life is crossed far below
+    it. The watchdog raises the halt, dies too, and what it saw is in the state of the F4 before
+    anything else (PR5 and PR6)."""
+    vivos.con_watchdog()
+    watchdog, risk = vivos.arranca("watchdog"), vivos.arranca("riesgo")
+    vivos.arranca("broker")
+
+    def beats() -> bool:
+        return vivos.latido("svc-watchdog", "sana")
+
+    vivos.espera("PR2", "they are not healthy", lambda: vivos.sana() and beats())
+    entry = vivos.senal()
+    vivos.espera("PR10", "its lot is not settled", lambda: vivos.posicion(entry))
+    vivos.espera("PR4", "it is not evaluated with it", vivos.sana)
+    risk.kill()
+    vivos.grabador.precio = "60"
+
+    def states() -> list[str]:
+        return [state for (state,) in vivos.conn.execute(
+            "SELECT s.state FROM ops.watchdog_action_states s JOIN ops.watchdog_actions a"
+            " USING (action_id) WHERE a.paper_account_id = %s ORDER BY a.seq, s.step",
+            (vivos.paper,)).fetchall()]  # fmt: skip
+
+    vivos.espera("PR6", "there is no action", states, tope=70)
+    check("PR5", states() == ["aplicada"], f"{states()}")
+    check("PR5", vivos.mesa.halts() == ["watchdog"], f"{vivos.mesa.halts()}")
+    watchdog.kill()
+    watchdog.wait()
+    vivos.arranca("riesgo")
+    vivos.arranca("watchdog")
+    vivos.espera("PR5", "it is not taken in", lambda: states()[:2] == ["aplicada", "integrada"],
+                 tope=70)  # fmt: skip
+    state = json.loads(vivos.mesa.stored()[5])
+    check("PR6", state["daily_limit_until"] is not None, "the limit is not in the state")
+    vivos.espera("PR11", "it does not beat again", beats)
+    code, said = vivos.verifica()
+    check("PR8", code == 0, f"the register: {said}")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="there is no SIGTERM")
 def test_told_to_stop_it_ends_well(vivos: Vivos) -> None:
-    both = vivos.arranca("riesgo"), vivos.arranca("broker")
-    vivos.espera("PR1", "both are not healthy", vivos.sana)
-    for process in both:
+    vivos.con_watchdog()
+    three = [vivos.arranca(name) for name in ("watchdog", "riesgo", "broker")]
+    vivos.espera("PR1", "they are not healthy", vivos.sana)
+    for process in three:
         process.send_signal(signal.SIGTERM)
-    check("PR1", [p.wait(30) for p in both] == [0, 0], vivos.dicho())
+    check("PR1", [p.wait(30) for p in three] == [0, 0, 0], vivos.dicho())
+    check("PR11", vivos.verifica()[0] == 0, f"{vivos.verifica()}")
 
 
 def test_without_its_configuration_it_does_not_start(vivos: Vivos) -> None:

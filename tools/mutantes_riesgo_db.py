@@ -143,6 +143,7 @@ OPEN_ROUND = "trading.open_round(int8, text)"
 BEGIN_SESSION = "ops.begin_session(int8, text)"
 BEAT = "ops.beat(int8, text)"
 STARTUP = "ops.record_startup(int8, bool, text)"
+ALERT = "ops.raise_alert(int8, text, text, text, text)"
 AFTER_BOOKING = "trading.after_booking()"
 STEP = "trading.record_step(int8, uuid, int8, timestamptz, bool)"
 LATE = "trading.late_crossing(int8, timestamptz, text, text, timestamptz)"
@@ -3951,6 +3952,36 @@ PROCESS_MUTANTS = (
         "PR2",
         drop=PROCESS_TRUNCATE_TRIGGERS,
         only="not_rewritten",
+    ),
+    Mutant(
+        "Y66",
+        "una alerta que cambia de texto, un conflicto",
+        "PR10",
+        ALERT,
+        (
+            (
+                "    IF EXISTS (SELECT 1 FROM ops.events e WHERE e.dedupe_key = v_key) THEN\n"
+                "        RETURN false;\n    END IF;\n",
+                "",
+            ),
+        ),
+        only="told_once",
+    ),
+    Mutant(
+        "Y67",
+        "una alerta para todos los servicios",
+        "PR10",
+        ALERT,
+        (("'proceso:' || v_service || ':' ||", "'proceso:' ||"),),
+        only="told_once",
+    ),
+    Mutant(
+        "Y68",
+        "una alerta para todas las cuentas",
+        "PR10",
+        ALERT,
+        (("|| p_paper_account || ':' || p_key", "|| p_key"),),
+        only="told_once",
     ),
 )
 GROUPS = {

@@ -531,7 +531,7 @@ def _paso(
         if _cambia(vida, paso) or (not booked and send.agotados != vida.agotados):
             send.corregir()
     released = False
-    if not booked and before is not None and paso.alcance != "aplazados":
+    if not booked and before is not None:
         juicio = cierre.juzgar(conn, vida, feed, states, paso)
         released = juicio is not None and send.terminar(juicio)
     if not released:

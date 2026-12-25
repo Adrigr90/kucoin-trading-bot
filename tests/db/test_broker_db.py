@@ -841,9 +841,12 @@ def test_what_comes_late_does_not_take_the_mark_back(
     check("R16", then.asentada > quiet.asentada, f"and it does not go on: {then.asentada}")
 
 
-def test_what_is_settled_without_enough_work_leaves_nothing(desk: Mesa) -> None:
+def test_what_is_settled_without_enough_work_leaves_nothing(
+    desk: Mesa, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The stop is crossed, and booking it takes more than the limit: the step writes only that it
-    ran out. A service with a larger one goes on, and the life keeps it."""
+    ran out, also when it does after writing the crossing. A service with a larger one goes on,
+    and the life keeps it."""
     beyond: dict[str, Any] = {"price": "94", "mark": "95", "book": ("94", "94.1")}
     life = Operativa(desk)
     limited(life, 1)
@@ -851,7 +854,17 @@ def test_what_is_settled_without_enough_work_leaves_nothing(desk: Mesa) -> None:
     quiet = life.after_a_batch()
     known = said(life)
     check("R16", work_of(known) == 1, f"the limit of the evidence: {known[1][1]}")
-    for _ in range(2):
+    whole, plays = broker.avanzar, []
+
+    def second(*args: Any, **options: Any) -> Any:
+        plays.append(1)
+        if len(plays) == 2:
+            raise SinTrabajo("more than 1 events played")
+        return whole(*args, **options)
+
+    for given in (whole, second):
+        monkeypatch.setattr(broker, "avanzar", given)
+        limited(life, 1 if given is whole else 5_000)
         for _ in range(3):
             life.feed(**beyond)
         done = life.step()
@@ -867,7 +880,7 @@ def test_what_is_settled_without_enough_work_leaves_nothing(desk: Mesa) -> None:
             life.position,
         )
         check("R16", crossed == 0, "the crossing of a step that wrote nothing")
-    limited(life, 5_000)
+    check("R16", len(plays) == 2, "the crossing was not found the first time")
     end = life.step()  # the same batch: with more work, it is another attempt
     what = (end.agotada, end.cruce, end.grupos)
     check("R16", what == (None, True, 0), f"it does not go on: {what}")
@@ -920,6 +933,39 @@ def test_the_worlds_that_do_not_fit_wait(desk: Mesa, monkeypatch: pytest.MonkeyP
         if n == 2 and not attempt:
             check("R16", not done.liberada and not life.judged(), "classified without its worlds")
     check("R16", booked == 1 and done.paso.linea.posicion.cerrada, f"the stop waited: {booked}")
+
+
+def test_a_life_is_not_released_while_its_worlds_wait(
+    desk: Mesa, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A closed life with all its minutes: when its worlds run out it has no bound, and nothing
+    is said again of it until they are tried another time."""
+    life = Operativa(desk)
+    life.enter()
+    beyond: dict[str, Any] = {"price": "94", "mark": "95", "book": ("94", "94.1")}
+    life.until("the stop", **beyond)
+    life.minutes()
+    life.slots()
+    whole, short = vivo.mundos, []
+
+    def worlds(*args: Any) -> Any:
+        if not short:
+            short.append(args[5])
+            raise SinTrabajo("more than 5000 events played")
+        return whole(*args)
+
+    monkeypatch.setattr(vivo, "mundos", worlds)
+    out = life.after_a_batch(**beyond)
+    told, known = life.judged(), said(life)
+    check("R16", told[-1][-1] == "no_verificable" and not out.liberada, f"{told}, {out.liberada}")
+    until = out.hasta + 10 * SECOND
+    while True:
+        done = life.after_a_batch(**beyond)
+        if done.hasta >= until:
+            break
+        check("R16", done.paso.alcance == "aplazados" and not done.liberada, f"{done.paso.alcance}")
+        check("R16", (life.judged(), said(life)) == (told, known), f"{life.judged()}, {told}")
+    check("R16", done.liberada and life.judged()[-1][-1] == "final_modelo", f"{life.judged()}")
 
 
 def test_an_operation_that_did_not_arrive_may_have_crossed_the_stop_first(

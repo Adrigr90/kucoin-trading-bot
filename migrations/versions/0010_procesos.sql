@@ -321,6 +321,36 @@ BEGIN
 END
 $$;
 
+-- What a service has to tell the owner by itself (§7.7.4, §7.7.5): once for each key, whatever it
+-- says later, also after another start. Whether it is new.
+CREATE FUNCTION ops.raise_alert(p_paper_account int8, p_market text, p_symbol text, p_key text, p_payload text)
+    RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = ops, trading, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_service text := ops.calling_service();
+    v_run text := ops.assert_session(p_paper_account, v_service);
+    v_key text := 'proceso:' || v_service || ':' || p_paper_account || ':' || p_key;
+    v_alert uuid;
+BEGIN
+    IF p_key IS NULL OR p_key = '' OR jsonb_typeof(p_payload::jsonb) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'alerta: it needs its key and an object, not % and %', p_key, p_payload;
+    END IF;
+    IF EXISTS (SELECT 1 FROM ops.events e WHERE e.dedupe_key = v_key) THEN
+        RETURN false;
+    END IF;
+    v_alert := ops.emit_event(
+        p_paper_account, p_market, p_symbol, 'alerta', 'alertas', v_key, v_run, NULL, p_payload,
+        false
+    );
+    RETURN true;
+END
+$$;
+
 -- What is booked leaves the account half settled, in its own transaction (§7.7.1), whoever books
 -- it; and the step of its life is no longer up to date. The cash that an entry reserves and gives
 -- back is of no life yet: it books nothing that happened in the market.
@@ -617,6 +647,7 @@ REVOKE ALL ON FUNCTION trading.open_round(int8, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.begin_session(int8, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.beat(int8, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.record_startup(int8, bool, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ops.raise_alert(int8, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.after_booking() FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.late_crossing(int8, timestamptz, text, text, timestamptz)
@@ -638,6 +669,8 @@ GRANT EXECUTE ON FUNCTION ops.begin_session(int8, text) TO kbot_risk, kbot_broke
 GRANT EXECUTE ON FUNCTION ops.beat(int8, text) TO kbot_risk, kbot_broker, kbot_watchdog;
 GRANT EXECUTE ON FUNCTION trading.is_half_settled(int8) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION ops.record_startup(int8, bool, text) TO kbot_risk;
+GRANT EXECUTE ON FUNCTION ops.raise_alert(int8, text, text, text, text)
+    TO kbot_risk, kbot_broker, kbot_watchdog;
 GRANT EXECUTE ON FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool)
     TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.supervise(int8, int8, timestamptz) TO kbot_broker;
@@ -668,6 +701,9 @@ ALTER FUNCTION ops.beat(int8, text) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION ops.record_startup(int8, bool, text) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION ops.raise_alert(int8, text, text, text, text) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.after_booking() OWNER TO kbot_fn_owner;

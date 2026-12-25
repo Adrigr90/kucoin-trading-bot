@@ -46,6 +46,7 @@ pytestmark = pytest.mark.db
 BEGIN = "SELECT ops.begin_session(%s, %s)"
 BEAT = "SELECT ops.beat(%s, %s)"
 STARTUP = "SELECT ops.record_startup(%s, %s, %s)"
+ALERT = "SELECT ops.raise_alert(%s, %s, %s, %s, %s)"
 HALF = "SELECT trading.is_half_settled(%s)"
 LATE = "SELECT trading.late_crossing(%s, %s, %s, %s, %s)"
 SEC = timedelta(seconds=1)
@@ -249,6 +250,56 @@ def test_a_start_is_written_when_it_changes(desk: Broker, connect: Connect) -> N
         found = desk.conn.execute(rows + " ORDER BY seq", (run,)).fetchall()
         kept = [(1, False, "a"), (2, False, "b"), (3, False, "a"), (4, True, "c")]
         check("PR2", found == kept, f"{found}")
+
+
+def test_what_a_service_tells_is_told_once(desk: Broker, connect: Connect) -> None:
+    """§7.7.4 and §7.7.5: an alert for each key, of its service and its account, whatever it says
+    later and also after another start."""
+    paper, other = desk.paper, opened(desk.conn)
+    told = "SELECT kind, consumer, dedupe_key, correlation_id, market, symbol, payload, is_risk"
+    told += " FROM ops.events WHERE dedupe_key LIKE 'proceso:%%' AND paper_account_id = %s"
+    pair = ("FUTURES", "XBTUSDTM")
+    with connect("kbot_risk") as risk:
+        refused(
+            "PR10",
+            "an alert without a session",
+            lambda: call(risk, ALERT, paper, None, None, "x", "{}"),
+            because="sin_sesion",
+        )
+    runs = {}
+    for turn in (1, 2):
+        for role, service in SERVICES.items():
+            with connect(role) as conn:
+                run = begin(conn, paper, service)
+                for body in (f'{{"n":{turn}}}', '{"n":3}'):
+                    new = accepted(
+                        "PR10",
+                        f"an alert of {service}",
+                        lambda c=conn, b=body: call(c, ALERT, paper, *pair, "vida:7", b),
+                    )
+                    check("PR10", new is (service not in runs), f"{service}, {turn}: new {new}")
+                    runs.setdefault(service, run)
+                for bad in (("", "{}"), (None, "{}"), ("y", "[]"), ("y", "nothing")):
+                    refused(
+                        "PR10",
+                        f"an alert of {bad}",
+                        lambda c=conn, b=bad: call(c, ALERT, paper, None, None, *b),
+                    )
+            time.sleep(0.2)
+    rows = desk.conn.execute(told + " ORDER BY seq", (paper,)).fetchall()
+    want = [
+        ("alerta", "alertas", f"proceso:{s}:{paper}:vida:7", runs[s], *pair, '{"n":1}', False)
+        for s in SERVICES.values()
+    ]
+    check("PR10", rows == want, f"{rows}")
+    with connect("kbot_risk") as risk:
+        begin(risk, other, "svc-risk")
+        new = accepted(
+            "PR10",
+            "the alert of another account",
+            lambda: call(risk, ALERT, other, None, None, "vida:7", "{}"),
+        )
+        check("PR10", new is True, "one account hides the alert of another")
 
 
 # the half settled account -----------------------------------------------------------------

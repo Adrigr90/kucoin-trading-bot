@@ -431,7 +431,7 @@ def test_each_time_in_a_row_doubles_the_wait_up_to_five_minutes() -> None:
     said, waits, now = None, [], 0
     for _ in range(9):
         said = Agotados.otra(said, at(now))
-        wait = next(s for s in range(1, 1000) if not said.esperan(at(now + s)))
+        wait = next((s for s in range(1, 1000) if not said.esperan(at(now + s))), 1000)
         assert said.esperan(at(now + wait - 0.001)), "S46 | tried before its time"
         waits.append(wait)
         now += wait + 3  # the batch that tries again comes later than it could

@@ -3401,15 +3401,6 @@ BROKER = (
     ),
     M(
         "T32",
-        "una vida se clasifica con sus mundos aplazados",
-        "R16",
-        BROKER_PY,
-        ' and paso.alcance != "aplazados":',
-        ":",
-        "do_not_fit",
-    ),
-    M(
-        "T33",
         "un lote ya pasado se vuelve a dar",
         "R16",
         BROKER_PY,

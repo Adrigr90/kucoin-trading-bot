@@ -337,15 +337,19 @@ def _evaluate(  # type: ignore[no-untyped-def]
     valuation = value_account(foto, params, limits, trace)
     risk = total_risk(foto, valuation, params, trace) if valuation.state == "determinable" else None
 
+    # G18: a valuation that mixes two moments, or that nobody supervises, moves no reference
+    # and begins no financial limit (02 §7.7.1)
+    suspended = _suspended(foto, params)
+
     # 4. the owner's actions, in the order of their audit id
     results: list[ActionResult] = []
     for action in sorted(acciones, key=lambda a: a.audit_id):
-        results.append(_apply(action, state, foto, valuation, params, limits, trace))
+        results.append(_apply(action, state, foto, valuation, params, limits, trace, suspended))
     # a restored state may come from an earlier day: its cutoff applies now (G8)
     _apply_cutoff(state, at)
 
     # 6. the peak, only from a reliable one
-    if state["peak_exact"] is not None and not state["unreliable"]:
+    if state["peak_exact"] is not None and not state["unreliable"] and not suspended:
         new_peak = next_peak(
             state["peak_exact"], valuation, limits, floor=state["peak_floor_exact"]
         )
@@ -353,7 +357,7 @@ def _evaluate(  # type: ignore[no-untyped-def]
             state["peak_exact"], state["peak_at"] = new_peak, at
 
     # 7. E0 if pending: the first determinable snapshot of [cutoff, cutoff + τ_max]
-    if state["e0_exact"] is None and not state["unreliable"]:
+    if state["e0_exact"] is None and not state["unreliable"] and not suspended:
         start = state["cutoff_at"]
         window_end = start + timedelta(seconds=params.tau_max_seconds)
         if (
@@ -396,12 +400,18 @@ def _evaluate(  # type: ignore[no-untyped-def]
     # the operating loss (rounded up) against the exact budget: it triggers no later (G6)
     if (
         loss is not None
+        and not suspended
         and loss >= state["e0_exact"] * limits.max_daily_loss_pct / 100
         and state["daily_limit_until"] is None
     ):
         state["daily_limit_until"] = state["cutoff_at"] + timedelta(days=1)
         began.append("limite_diario")
-    if dd is not None and dd >= limits.max_drawdown_pct / 100 and state["halt_dd_since"] is None:
+    if (
+        dd is not None
+        and not suspended
+        and dd >= limits.max_drawdown_pct / 100
+        and state["halt_dd_since"] is None
+    ):
         state["halt_dd_since"] = at
         state["pending_owner_request"] = "halt_dd"
         began.append("halt_dd")
@@ -411,7 +421,7 @@ def _evaluate(  # type: ignore[no-untyped-def]
         state["general_stop_since"] = at
         began.append("parada_general")
 
-    account = set(_persistent_blocks(RiskState(**state)))
+    account = {*_persistent_blocks(RiskState(**state)), *suspended}
     if foto.health.run_id != state["run_id"]:
         if foto.health.reconciled and valuation.all_fresh:
             state["run_id"] = foto.health.run_id
@@ -428,9 +438,6 @@ def _evaluate(  # type: ignore[no-untyped-def]
     heartbeat = foto.health.watchdog_heartbeat_at
     if heartbeat is None or at - heartbeat >= WATCHDOG_LIMIT:
         account.add("sin_watchdog")
-    watermark = foto.health.stops_watermark_at
-    if watermark is None or at - watermark >= timedelta(seconds=params.tau_exec_seconds):
-        account.add("stops_sin_supervisar")
     if foto.health.limits_fingerprint != limits.fingerprint():
         account.add("limites_alterados")
     if state["e0_exact"] is None:
@@ -457,6 +464,19 @@ def _evaluate(  # type: ignore[no-untyped-def]
         fresh_start=fresh_start,
         evaluation_id=evaluation_id,
     )
+
+
+def _suspended(foto: Snapshot, params: RiskParameters) -> tuple[str, ...]:
+    """The blocks with which a valuation does not move the financial state (G18): the account
+    is half settled, or the stops are not supervised. The general stop does not depend on
+    them: a deficit and a broken invariant are settled facts, not a valuation."""
+    found = []
+    if foto.health.cuenta_a_medias:
+        found.append("cuenta_a_medias")
+    watermark = foto.health.stops_watermark_at
+    if watermark is None or foto.at - watermark >= timedelta(seconds=params.tau_exec_seconds):
+        found.append("stops_sin_supervisar")
+    return tuple(found)
 
 
 def _apply_cutoff(state: dict, at: datetime) -> None:  # type: ignore[type-arg]
@@ -492,6 +512,7 @@ def _apply(  # type: ignore[no-untyped-def]
     params: RiskParameters,
     limits: RiskLimits,
     trace: Trace,
+    suspended: tuple[str, ...],
 ) -> ActionResult:
     def result(applied: bool, reason: str) -> ActionResult:
         return ActionResult(action.audit_id, action.kind, applied, reason)
@@ -520,6 +541,8 @@ def _apply(  # type: ignore[no-untyped-def]
         # otherwise overwrite this reset without saying so
         if state["unreliable"]:
             return result(False, "estado_no_fiable")
+        if suspended:
+            return result(False, suspended[0])
         market = valuation.e_market_exact
         if (
             valuation.state != "determinable"
@@ -534,6 +557,8 @@ def _apply(  # type: ignore[no-untyped-def]
     if action.kind == "reanudar_tras_dd":
         if state["halt_dd_since"] is None:
             return result(False, "sin_halt_dd")
+        if suspended:
+            return result(False, suspended[0])
         if (
             state["unreliable"]
             or state["peak_exact"] is None

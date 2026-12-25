@@ -245,6 +245,7 @@ def healthy(**changes: object) -> Health:
         "evaluation_id": "ev-1",
         "watchdog_heartbeat_at": AT - timedelta(seconds=1),
         "stops_watermark_at": AT - timedelta(seconds=1),
+        "cuenta_a_medias": False,
         "limits_fingerprint": LIMITS.fingerprint(),
         "failed_risk_events": (),
     }

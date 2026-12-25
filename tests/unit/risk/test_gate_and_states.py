@@ -314,7 +314,9 @@ def test_the_daily_limit_starts_without_any_intent(cash, limited) -> None:
 def test_halt_dd_also_with_e0_pending_and_it_survives_restarts() -> None:
     # at noon, out of the window of E0: only cash, so the old quotes do not matter
     noon = MIDNIGHT + timedelta(hours=12)
-    foto = _loss_snapshot("8900").model_copy(update={"at": noon})
+    # its stops are watched: with an old watermark no limit begins (G18)
+    health = healthy(stops_watermark_at=noon)
+    foto = _loss_snapshot("8900").model_copy(update={"at": noon, "health": health})
     evaluation = evaluar(foto, running(e0_exact=None, e0_at=None), (), P, LIMITS)
     assert evaluation.state.e0_exact is None
     assert evaluation.measures.drawdown == D("0.11")

@@ -49,6 +49,7 @@ ACCOUNT_ORDER = (
     "equity_no_determinable",
     "estimacion_incompleta",
     "sin_watchdog",
+    "cuenta_a_medias",
     "stops_sin_supervisar",
     "limites_alterados",
     "e0_pendiente",

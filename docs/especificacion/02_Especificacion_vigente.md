@@ -2300,6 +2300,7 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
 - `account_new`;
 - `run_id`;
 - `watchdog_heartbeat_at` y `stops_watermark_at`, cada uno un instante UTC o nulo (ausencia explícita). **Uno posterior a `at` es un error de forma** (F4E3-10);
+- `cuenta_a_medias`: unas vidas están puestas al día y otras no (§7.7.1, F5E6-03). Lo dice la base;
 - `limits_fingerprint`;
 - `failed_risk_events`.
 
@@ -2318,12 +2319,21 @@ La F5 guarda el estado siguiente y ejecuta los efectos en la misma transacción.
 | `equity_no_determinable` / `equity_invalida` | Según §6.9.7 | Al volver a `determinable` |
 | `estimacion_incompleta` | Alguna estimación `cota_inferior` (§6.9.10) | Al desaparecer la causa |
 | `sin_watchdog` | `watchdog_heartbeat_at` nulo, o `at` − `watchdog_heartbeat_at` ≥ 60 s | Con un heartbeat de **menos** de 60 s (§4.2) |
+| `cuenta_a_medias` | `cuenta_a_medias` verdadero (F5E6-03) | Al volver a falso |
 | `stops_sin_supervisar` | `stops_watermark_at` nulo, o `at` − `stops_watermark_at` ≥ $\tau_{ejec}$ | Con la marca de agua a menos de $\tau_{ejec}$ |
 | `limites_alterados` | `limits_fingerprint` distinta de la de `RiskLimits` | Al coincidir |
 | `e0_pendiente` | No hay $E_0$ del día | Al fijarse $E_0$ |
 | `foto_invalida` | La foto no tiene forma (`SnapshotError`) | Con la siguiente foto válida |
 
 **Los bordes de los dos plazos (F4E3-10)** no dejan hueco. Con 60 s menos 1 µs no hay bloqueo; con 60 s exactos y con 60 s más 1 µs, sí. La marca de agua sigue la misma regla con $\tau_{ejec}$.
+
+**Con `cuenta_a_medias` o `stops_sin_supervisar`, la valoración no mueve el estado financiero** (G18, enmienda de §7.7.1; F5E6-03). En una evaluación con cualquiera de los dos:
+- el pico y $E_0$ no cambian, y `limite_diario` y `halt_dd` no empiezan. Los que ya estaban siguen;
+- el corte se aplica, y las medidas se calculan y se guardan;
+- `reiniciar_pico` y `reanudar_tras_dd` se rechazan con ese motivo. La F5 no las presenta mientras la cuenta está a medias: siguen pendientes (§7.7.1);
+- `parada_general` no cambia: el déficit y los invariantes son hechos asentados, no una valoración. Tampoco cambian `reanudar_parada`, `restablecer_estado` ni las salidas.
+
+La primera evaluación sin ninguno de los dos aplica lo que corresponda a su foto.
 
 **Bloqueos de un instrumento.** Impiden las entradas en ese instrumento:
 - **datos antiguos:** su precio de valoración no es fresco;
@@ -2509,6 +2519,7 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
 | **G15** | **La decisión esperada, en los dos sentidos:** el oráculo aplica todas las comprobaciones de §6.10.4 en su orden (bloqueos, ocupación, modo, D20, los dos candidatos, B2 y la condición de §6.3). La puerta da su mismo resultado, la misma cantidad y la misma causa: aprueba o reduce lo que el oráculo admite, y rechaza con su motivo lo que no admite. Una entrada que solo D20 impide, como un largo de Futures en ETH con una posición Spot de ETH en pérdida, se rechaza |
 | **G16** | Los bloqueos devueltos son exactamente los esperados por el oráculo, en los dos sentidos: ninguno de más y ninguno de menos. Un bloqueo transitorio desaparece en la primera evaluación sin su causa |
 | **G17** | Como mucho una entrada pendiente por instrumento, y nunca junto a su posición |
+| **G18** | Con `cuenta_a_medias` o `stops_sin_supervisar`, tras el corte y las acciones, el pico, $E_0$, `limite_diario` y `halt_dd` quedan como estaban |
 
 **La prueba de estados** (Hypothesis, `RuleBasedStateMachine`):
 - **El mundo** es un modelo propio de una cuenta: efectivo, posiciones con su stop, su margen y su tabla de tramos, reservas, precios con su instante, el calendario del funding, el reloj, el watchdog, la marca de agua, la huella de los límites, la salud del ledger, el `run_id` y el estado guardado. A partir de él construye la foto en cada paso.
@@ -2523,6 +2534,7 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
   - un stop se dispara y se ejecuta, o queda pendiente;
   - se contabiliza una liquidación de funding;
   - el watchdog o la marca de agua se pierden, se adelantan (un instante futuro, que es error de forma) y vuelven;
+  - la cuenta queda a medias, y vuelve a estar entera;
   - el ledger se vuelve inconsistente o aparece un déficit, **y se repara**;
   - la huella de los límites cambia y vuelve;
   - un parámetro falta o cambia de versión;
@@ -2533,7 +2545,7 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
   - una intención de cualquier tipo, también repetida o mal formada;
   - una acción del propietario, también en lote;
   - **tramos sin intenciones:** varios pasos seguidos solo con precio, reloj y heartbeats (F4-AL-01).
-- **Las reglas G1 a G17** se comprueban tras cada suceso, en el propio registro de cada decisión y de cada evaluación.
+- **Las reglas G1 a G18** se comprueban tras cada suceso, en el propio registro de cada decisión y de cada evaluación.
 - **Los mutantes** que la prueba debe detectar, cada uno con la regla que lo detecta:
 
 | Mutante | Regla |
@@ -2557,6 +2569,10 @@ Se escriben antes del código (práctica del 30 nov) y se comprueban tras cada s
 | Omitir la parada general | G16 |
 | No levantar un bloqueo transitorio al desaparecer su causa | G16 |
 | Aprobar una segunda entrada con una reserva vigente | G17 |
+| Subir el pico, fijar $E_0$, o empezar `limite_diario` o `halt_dd`, con la cuenta a medias (cuatro) | G18 |
+| Que una sola de las dos condiciones suspenda, y la otra solo bloquee (dos) | G18 |
+| Reiniciar el pico o reanudar tras `HALT_DD` con la cuenta a medias (dos) | G18 |
+| Hacer esperar la parada general por déficit a la cuenta entera | G16 |
 
 - **La medida de los mutantes** sigue la práctica del 1 dic: el alcance de cada uno se mide por trazas, y la búsqueda aleatoria se repite (`--repeat 3`). El informe da, para cada mutante, la regla que lo detecta y en cuántos ejemplos.
 
@@ -2633,7 +2649,7 @@ Son cambios que el código de F4-E3 hace en módulos aprobados, para la revisió
 
 **Precisiones de la implementación** (decisiones de Claude por delegación, para la revisión):
 - **El orden de los motivos.** Con varios bloqueos activos, una entrada se rechaza con el primero de este orden, del más grave al menos grave, y el registro guarda todos:
-  - en la cuenta: `foto_invalida`, `estado_no_fiable`, `arranque`, `no_reconciliado`, `parada_general`, `halt_dd`, `limite_diario`, `equity_invalida`, `equity_no_determinable`, `estimacion_incompleta`, `sin_watchdog`, `stops_sin_supervisar`, `limites_alterados` y `e0_pendiente`;
+  - en la cuenta: `foto_invalida`, `estado_no_fiable`, `arranque`, `no_reconciliado`, `parada_general`, `halt_dd`, `limite_diario`, `equity_invalida`, `equity_no_determinable`, `estimacion_incompleta`, `sin_watchdog`, `cuenta_a_medias`, `stops_sin_supervisar`, `limites_alterados` y `e0_pendiente`;
   - en el instrumento: `datos_antiguos`, `stop_atravesado_pendiente`, `evento_de_riesgo_fallido`, `calendario_cambiado`, `profundidad_insuficiente`, `comision_no_verificada` y `ocupado`.
 - **La profundidad insuficiente de un instrumento** es un libro no válido: sin libro, la profundidad es 0 (F4E2-26), y el código es `profundidad_insuficiente`. La de una posición abierta hace su estimación `cota_inferior`, y eso ya bloquea toda la cuenta (`estimacion_incompleta`).
 - **Una foto sin forma:**

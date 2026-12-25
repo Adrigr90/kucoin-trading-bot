@@ -240,6 +240,7 @@ def _leer(
             evaluation_id=proceso.evaluation_id,
             watchdog_heartbeat_at=proceso.latido_watchdog,
             stops_watermark_at=watermark[0] if watermark else None,
+            cuenta_a_medias=False,
             limits_fingerprint=limits[0],
             failed_risk_events=tuple(column(FAILED)),
         ),

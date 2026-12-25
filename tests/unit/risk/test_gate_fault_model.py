@@ -1,10 +1,11 @@
-"""The state test of F4-E3 (02 §6.10.8): a world, an oracle written apart, and rules G1 to G17.
+"""The state test of F4-E3 (02 §6.10.8): a world, an oracle written apart, and rules G1 to G18.
 
 The world is one account as F5 keeps it: cash, positions with their stop, margin and tier table,
 entry reservations, prices with the instant they were seen, the funding calendar, the clock, the
-watchdog, the stop watermark, the limits fingerprint, the ledger's health, the ``run_id`` and the
-saved state. Each step changes the world, builds the snapshot, calls ``evaluar`` or ``decidir``,
-and then carries out the effects and the approved intents as F5 would.
+watchdog, the stop watermark, whether the account is half settled, the limits fingerprint, the
+ledger's health, the ``run_id`` and the saved state. Each step changes the world, builds the
+snapshot, calls ``evaluar`` or ``decidir``, and then carries out the effects and the approved
+intents as F5 would.
 
 The oracle follows E0, the peak and its floor, L_día, DD, the persistent blocks, the expected
 blocks and the expected decision with exact fractions. From the approved F4-E2 library it takes
@@ -130,6 +131,7 @@ ACCOUNT_PRECEDENCE = (
     "equity_no_determinable",
     "estimacion_incompleta",
     "sin_watchdog",
+    "cuenta_a_medias",
     "stops_sin_supervisar",
     "limites_alterados",
     "e0_pendiente",
@@ -313,6 +315,7 @@ class Outlook:
     previous_failing: tuple[str, ...] = ()
     measures: dict[str, Fraction | None] = field(default_factory=dict)
     fresh_start: bool = False
+    held: Expected | None = None  # with G18, the state after the cutoff and the actions
 
 
 @dataclass(frozen=True)
@@ -353,6 +356,7 @@ class World:
     watchdog_alive: bool = True
     watermark: datetime | None = START - SECOND
     watermark_alive: bool = True
+    half: bool = False  # F5 has some lives settled further than others (§7.7.1)
     fingerprint_ok: bool = True
     ledger_ok: bool = True
     invariants_ok: bool = True
@@ -504,6 +508,7 @@ class World:
                     evaluation_id=f"ev-{self.evaluations}",
                     watchdog_heartbeat_at=self.heartbeat,
                     stops_watermark_at=self.watermark,
+                    cuenta_a_medias=self.half,
                     limits_fingerprint=LIMITS.fingerprint() if self.fingerprint_ok else "otra",
                     failed_risk_events=tuple(sorted(self.failed)),
                 ),
@@ -803,6 +808,8 @@ ADJUSTMENTS = ("acercar_stop", "alejar_stop", "cierre", "ampliacion")
 FAULTS = (
     *(f"watchdog:{k}" for k in ("pierde", "59.999999", "60", "60.000001", "futuro", "vuelve")),
     *(f"marca:{k}" for k in ("pierde", "4.999999", "5", "5.000001", "futuro", "vuelve")),
+    "cuenta:a_medias",
+    "cuenta:completa",
     "ledger:inconsistente",
     "ledger:deficit",
     "ledger:invariantes",
@@ -828,7 +835,7 @@ MARKET = (
 
 
 class GateStates(RuleBasedStateMachine):
-    """One account under random events; G1 to G17 after every evaluation and decision."""
+    """One account under random events; G1 to G18 after every evaluation and decision."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -927,19 +934,23 @@ class GateStates(RuleBasedStateMachine):
         determinable = valuation.state == "determinable"
         risk = total_risk(photo, valuation, params, Trace()) if determinable else None
         fresh = world.positions_fresh()
+        unwatched = self.unwatched()
+        holding = world.half or unwatched  # G18: nothing of the valuation moves the state
         results = [self.apply(action, s, valuation, fresh) for action in ordered]
         s.failing = previous_failing  # a restored state does not bring the last checks
         s.cut(at)
+        held = copy.copy(s) if holding else None
         marks = (s.daily_until, s.halt_since, s.stop_since)
         market, prudent = valuation.e_market_exact, valuation.e_prudent_exact
-        if s.peak is not None and not s.unreliable:
+        if s.peak is not None and not s.unreliable and not holding:
             peak = max(s.peak, s.floor) if s.floor is not None else s.peak
             if determinable and fresh and market is not None:
                 peak = max(peak, market)
             if peak != s.peak:
                 s.peak, s.peak_at = peak, at
         window = s.cutoff <= at <= s.cutoff + TAU_MAX
-        if s.e0 is None and not s.unreliable and window and determinable and market is not None:
+        first = s.e0 is None and not s.unreliable and not holding and window
+        if first and determinable and market is not None:
             s.e0, s.e0_at, s.e0_degraded = market, at, at > s.cutoff + TAU_FRESH
         cap_b2 = None
         measures: dict[str, Fraction | None] = dict.fromkeys(MEASURE_RULES)
@@ -952,7 +963,7 @@ class GateStates(RuleBasedStateMachine):
             measures["pnl"] = down18(fr(prudent) - fr(s.e0))
             measures["loss"] = loss
             measures["excess"] = up18(max(Fraction(0), exact_loss - fr(s.e0) * DAILY))
-            if loss >= fr(s.e0) * DAILY and s.daily_until is None:
+            if loss >= fr(s.e0) * DAILY and s.daily_until is None and not holding:
                 s.daily_until = s.cutoff + DAY
             if risk is not None and risk.total_exact is not None:
                 pnl = fr(prudent) - fr(s.e0)
@@ -962,7 +973,7 @@ class GateStates(RuleBasedStateMachine):
         if determinable and prudent is not None and s.peak is not None and not s.unreliable:
             dd = up18((fr(s.peak) - fr(prudent)) / fr(s.peak))
             measures["drawdown"] = dd
-            if dd >= DD_LIMIT and s.halt_since is None:
+            if dd >= DD_LIMIT and s.halt_since is None and not holding:
                 s.halt_since, s.request = at, "halt_dd"
         if (not world.invariants_ok or world.deficit > 0) and s.stop_since is None:
             s.stop_since = at
@@ -991,7 +1002,9 @@ class GateStates(RuleBasedStateMachine):
             account.add("estimacion_incompleta")
         if world.heartbeat is None or at - world.heartbeat >= WATCHDOG:
             account.add("sin_watchdog")
-        if world.watermark is None or at - world.watermark >= TAU_EXEC:
+        if world.half:
+            account.add("cuenta_a_medias")
+        if unwatched:
             account.add("stops_sin_supervisar")
         if not world.fingerprint_ok:
             account.add("limites_alterados")
@@ -1014,7 +1027,12 @@ class GateStates(RuleBasedStateMachine):
             previous_failing,
             measures,
             not saved,
+            held,
         )
+
+    def unwatched(self) -> bool:
+        mark = self.world.watermark
+        return mark is None or self.world.now - mark >= TAU_EXEC
 
     def apply(
         self, action: OwnerAction, s: Expected, valuation: Valuation, fresh: bool
@@ -1041,6 +1059,8 @@ class GateStates(RuleBasedStateMachine):
         if action.kind == "reiniciar_pico":
             if s.unreliable:
                 return out(False, "estado_no_fiable")
+            if world.half or self.unwatched():
+                return out(False, "cuenta_a_medias" if world.half else "stops_sin_supervisar")
             market = valuation.e_market_exact
             if valuation.state != "determinable" or not fresh or market is None or market <= 0:
                 return out(False, "pico_no_valido")
@@ -1050,6 +1070,8 @@ class GateStates(RuleBasedStateMachine):
         if action.kind == "reanudar_tras_dd":
             if s.halt_since is None:
                 return out(False, "sin_halt_dd")
+            if world.half or self.unwatched():
+                return out(False, "cuenta_a_medias" if world.half else "stops_sin_supervisar")
             prudent = valuation.e_prudent_exact
             if (
                 s.unreliable
@@ -1288,6 +1310,19 @@ class GateStates(RuleBasedStateMachine):
                 fr(theirs) if theirs is not None else None
             ):
                 fail("G9", f"{name} {mine} en lugar de {theirs}")
+
+        # G18: with the account half settled, or nobody watching its stops, the valuation moves
+        # no reference and begins no financial limit; the general stop is not one of them
+        if outlook.held is not None:
+            still = outlook.held
+            for name, mine, theirs in (
+                ("pico", state.peak_exact, still.peak),
+                ("E0", state.e0_exact, still.e0),
+                ("limite_diario", state.daily_limit_until, still.daily_until),
+                ("halt_dd", state.halt_dd_since, still.halt_since),
+            ):
+                if mine != theirs:
+                    fail("G18", f"{name}: {mine} en lugar de {theirs}, sin la cuenta al día")
 
         # G11: the same inputs give the same record
         if not same:
@@ -1608,8 +1643,9 @@ class GateStates(RuleBasedStateMachine):
     @rule(kind=st.sampled_from(FAULTS))
     def fault(self, kind: str, evaluate: bool = True) -> None:
         """The watchdog or the watermark are lost, run ahead (a future instant, a form error)
-        or come back; the ledger breaks or shows a deficit, and is repaired; the limits
-        fingerprint changes and comes back; the reconciliation fails and comes back."""
+        or come back; the account is half settled, and whole again; the ledger breaks or shows
+        a deficit, and is repaired; the limits fingerprint changes and comes back; the
+        reconciliation fails and comes back."""
         world = self.world
         what, how = kind.split(":")
         if what == "watchdog":
@@ -1618,6 +1654,8 @@ class GateStates(RuleBasedStateMachine):
         elif what == "marca":
             world.watermark_alive = how == "vuelve"
             world.watermark = _beat(world.now, how)
+        elif what == "cuenta":
+            world.half = how == "a_medias"
         elif kind == "ledger:inconsistente":
             world.ledger_ok = False
         elif kind == "ledger:deficit":
@@ -2086,3 +2124,91 @@ def test_trace_g7_a_saved_state_with_a_reference_ahead_is_a_lost_one() -> None:
 def test_trace_g17_one_pending_entry_per_instrument() -> None:
     machine = trace(("enter", XBT, LONG, NEAR), ("enter", XBT, LONG, MID))
     assert len(machine.world.pending) == 1
+
+
+def test_trace_g18_a_loss_and_a_gain_settled_apart_begin_nothing() -> None:
+    """Two closes of the same moment, the loss first: the account in between never was."""
+    machine = trace(
+        ("enter", XBT, LONG, NEAR),
+        ("execute_entry", 0, Fraction(1)),
+        ("fault", "cuenta:a_medias"),
+        ("price_moves", XBT, D("-0.15")),
+        ("price_moves", XBT, D("0.18")),
+        ("fault", "cuenta:completa"),
+    )
+    state = machine.world.saved
+    assert isinstance(state, RiskState)
+    assert state.halt_dd_since is None and state.daily_limit_until is None
+
+
+def test_trace_g18_the_limits_begin_with_the_account_whole() -> None:
+    machine = trace(
+        ("enter", XBT, LONG, NEAR),
+        ("execute_entry", 0, Fraction(1)),
+        ("fault", "cuenta:a_medias"),
+        ("price_moves", XBT, D("-0.15")),
+        ("quiet",),
+        ("fault", "cuenta:completa"),
+    )
+    state = machine.world.saved
+    assert isinstance(state, RiskState)
+    assert state.halt_dd_since == machine.world.now
+    assert state.daily_limit_until is not None
+
+
+def test_trace_g18_a_gain_settled_first_is_no_peak() -> None:
+    machine = trace(
+        ("enter", XBT, LONG, NEAR),
+        ("execute_entry", 0, Fraction(1)),
+        ("fault", "cuenta:a_medias"),
+        ("price_moves", XBT, D("0.06")),
+        ("price_moves", XBT, D("-0.06")),
+        ("fault", "cuenta:completa"),
+    )
+    assert machine.world.saved.peak_exact == CAPITAL  # type: ignore[union-attr]
+
+
+def test_trace_g18_e0_waits_for_the_account_whole() -> None:
+    machine = trace(
+        ("fault", "cuenta:a_medias"),
+        ("next_cutoff", 5),
+        ("clock", 1),
+        ("fault", "cuenta:completa"),
+    )
+    state = machine.world.saved
+    assert isinstance(state, RiskState)
+    assert state.e0_at == machine.world.now, "G18 | E0 of an account half settled"
+
+
+def test_trace_g18_nobody_watching_the_stops_moves_nothing_either() -> None:
+    machine = trace(
+        ("enter", XBT, LONG, NEAR),
+        ("execute_entry", 0, Fraction(1)),
+        ("fault", "marca:pierde"),
+        ("price_moves", XBT, D("-0.15")),
+        ("price_moves", XBT, D("0.20")),
+        ("next_cutoff", 5),
+        ("owner", ["reiniciar_pico"], True),
+    )
+    state = machine.world.saved
+    assert isinstance(state, RiskState)
+    assert state.halt_dd_since is None and state.e0_at is None
+    assert state.peak_exact == CAPITAL
+
+
+def test_trace_g18_a_deficit_stops_everything_all_the_same() -> None:
+    machine = trace(("fault", "cuenta:a_medias"), ("fault", "ledger:deficit"))
+    assert machine.world.saved.general_stop_since is not None  # type: ignore[union-attr]
+
+
+def test_trace_g18_the_owner_waits_too() -> None:
+    machine = trace(
+        ("enter", XBT, LONG, NEAR),
+        ("execute_entry", 0, Fraction(1)),
+        ("price_moves", XBT, D("-0.15")),
+        ("fault", "cuenta:a_medias"),
+        ("owner", ["reiniciar_pico", "reanudar_tras_dd"], True),
+    )
+    state = machine.world.saved
+    assert isinstance(state, RiskState)
+    assert state.halt_dd_since is not None and state.peak_exact == CAPITAL

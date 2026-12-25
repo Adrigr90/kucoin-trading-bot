@@ -375,7 +375,9 @@ class Reservation(_Frozen):
 
 class Health(_Frozen):
     """What F5 has proved (02 §4.2, §6.10.2). No field has a default: a missing one is a form
-    error. A null heartbeat or watermark is an explicit absence, and it blocks entries."""
+    error. A null heartbeat or watermark is an explicit absence, and it blocks entries.
+    ``cuenta_a_medias``: some lives are settled further than others, so the account mixes two
+    moments (§7.7.1); the base says it."""
 
     ledger_consistent: bool
     invariants_ok: bool
@@ -387,6 +389,7 @@ class Health(_Frozen):
     evaluation_id: Annotated[str, AfterValidator(_not_empty)]
     watchdog_heartbeat_at: Instant | None
     stops_watermark_at: Instant | None
+    cuenta_a_medias: bool
     limits_fingerprint: str
     failed_risk_events: tuple[str, ...]
 

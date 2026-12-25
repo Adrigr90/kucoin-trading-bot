@@ -6,7 +6,8 @@ The rule, as "PR14 | what failed", is of 02 §7.7.11."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,15 @@ def check(good: bool, what: str) -> None:
     assert good, f"PR14 | {what}"
 
 
+@contextmanager
+def nothing_out(what: str) -> Iterator[None]:
+    """Nothing that fails takes the summary with it."""
+    try:
+        yield
+    except Exception as error:
+        raise AssertionError(f"PR14 | {what}: {type(error).__name__}: {error}") from error
+
+
 class Base:
     """A connection that has ``rows`` and refuses the queries of ``broken``."""
 
@@ -109,7 +119,8 @@ def summary(
 
 def said(resumen: Resumen) -> dict[str, str]:
     """Each thing of the text by its title, with its lines of below."""
-    text, _ = redactar(resumen, NOW)
+    with nothing_out("no summary"):
+        text, _ = redactar(resumen, NOW)
     out: dict[str, str] = {}
     title = ""
     for line in text.splitlines()[1:]:
@@ -233,6 +244,12 @@ def test_nothing_of_the_base_is_a_zero_when_there_is_no_base(tmp_path: Path) -> 
         ({"MARCAS": [(END - SEC, END - 2 * SEC), (T0 + 9 * SEC, T0), (T0 - SEC, T0 - 3 * SEC)]},
          MARCA, "86.399,0 s"),
         ({"ALERTAS": []}, "Alertas del día", "0"),
+        # both of the first instant of the day, and not that of the next one
+        ({"ALERTAS": [(END, "d", '{"motivo":"x"}'), (T0, "c", '{"motivo":"x"}'),
+                      (T0, "b", '{"motivo":"x"}'), (T0 - SEC, "a", '{"motivo":"x"}')]},
+         "Alertas del día", "2\n  x: 2"),
+        ({"PARADAS": [], "FALLIDOS": [(f"e{k}",) for k in range(23)]}, ESPERA,
+         f"1 cosas\n  eventos fallidos: 23 ({', '.join(f'e{k}' for k in range(20))} y 3 más)"),
         ({"PARADAS": [], "FALLIDOS": []}, ESPERA, "nada"),
         ({"PARADAS": [("pausa_propietario", T0, "x")], "FALLIDOS": []}, ESPERA,
          "1 cosas\n  paradas: 1 (pausa_propietario)"),
@@ -291,7 +308,8 @@ def test_the_file_of_the_day_is_written_with_or_without_a_base(
     def refused() -> psycopg.Connection:
         raise psycopg.OperationalError("connection refused (simulated)")
 
-    whole = resumir(refused, 1, DIA, registro, tmp_path, lambda: SEC, NOW)
+    with nothing_out("without a base"):
+        whole = resumir(refused, 1, DIA, registro, tmp_path, lambda: SEC, NOW)
     file = tmp_path / "2027-01-11.txt"
     check(not whole, "without a base, and whole")
     text = file.read_text(encoding="utf-8")
@@ -300,3 +318,18 @@ def test_the_file_of_the_day_is_written_with_or_without_a_base(
     guardar(tmp_path, DIA, "otro\n")
     check(file.read_text(encoding="utf-8") == "otro\n", "the last one does not stay")
     check([p.name for p in tmp_path.iterdir()] == ["2027-01-11.txt"], "something else is left")
+
+
+def test_the_file_of_a_day_is_whole_or_the_one_of_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guardar(tmp_path, DIA, "entero\n")
+
+    def full(_file: int) -> None:
+        raise OSError("no space left (simulated)")
+
+    monkeypatch.setattr(module.os, "fsync", full)
+    with pytest.raises(OSError, match="simulated"):
+        guardar(tmp_path, DIA, "a medias")
+    text = (tmp_path / "2027-01-11.txt").read_text(encoding="utf-8")
+    check(text == "entero\n", f"what is left of the day: {text}")

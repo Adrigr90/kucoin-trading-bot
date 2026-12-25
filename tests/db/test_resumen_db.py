@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -106,6 +107,7 @@ def test_the_summary_says_what_the_account_has(
         accepted("PR14", "an alert", lambda k=key, s=said: guardia.vigia.alertar(k, s))
     last = call(conn, "SELECT clock_timestamp()")
     accepted("PR14", "a capture", lambda: call(conn, FEES, Jsonb(una_captura(last))))
+    time.sleep(1.1)  # what is said has no fractions
     other = una_captura(call(conn, "SELECT clock_timestamp()")) | {"source": "otra"}
     accepted("PR14", "of another", lambda: call(conn, OTHERS, Jsonb(other)))
     # of the day; if it ends meanwhile, what is counted is in two

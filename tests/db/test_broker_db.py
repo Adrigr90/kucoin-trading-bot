@@ -73,8 +73,9 @@ MODELO = Modelo(
 def conectados(connect: Callable[..., psycopg.Connection], feed_partitions: None) -> None:
     """Both markets were connected again in a minute before these tests. Another test may leave
     one cut, and then the first life would begin inside a gap: the engine uses no operation of
-    the minute in which the connection comes back. So there is a proof of life in the second
-    after the last cut of each market, and these tests begin when its minute is over."""
+    the minute in which the connection comes back, and waits for its candle. So there is a proof
+    of life in the second after the last cut of each market, and these tests begin when that
+    minute is over and what the recorder holds of an instrument (``Mesa.ring``) begins after it."""
     with connect("postgres") as conn, conn.transaction():
         conn.execute("SET LOCAL session_replication_role = replica")
         back = conn.execute(
@@ -89,7 +90,7 @@ def conectados(connect: Callable[..., psycopg.Connection], feed_partitions: None
             " SELECT max(t) FROM cuts"
         ).fetchone()
     if back is not None and back[0] is not None:
-        after(back[0].replace(second=0, microsecond=0) + MINUTE)
+        after(back[0].replace(second=0, microsecond=0) + MINUTE + Mesa.ring)
 
 
 @pytest.fixture

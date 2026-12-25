@@ -16,7 +16,7 @@ jobs:
   phase1:
     name: Fase 1 - comprobaciones
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       KBOT_CI: "1"
     steps:
@@ -71,7 +71,13 @@ jobs:
           KBOT_PGHOST: /var/run/postgresql
           KBOT_GITLEAKS: ${{ runner.temp }}/gitleaks/gitleaks
           KBOT_REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-        run: bash ci/step.sh "pytest" uv run pytest -p no:cacheprovider
+        # those of PostgreSQL beside the others, that use no base: one after the other, 38 minutes
+        run: |
+          bash ci/step.sh "pytest" uv run pytest -p no:cacheprovider --ignore=tests/db &
+          others=$!
+          base=0
+          bash ci/step.sh "pytest de PostgreSQL" uv run pytest -p no:cacheprovider tests/db || base=$?
+          wait "$others" && exit "$base"
 
   # The campaigns of mutants in PostgreSQL run the tests of their file once per mutant. They
   # run beside the tests, each group with a cluster of its own, and measure the same as in one

@@ -54,7 +54,7 @@ def series(last=None, mark=None, minutes: int = 6) -> Series:
 
 
 def judge(sim: Simulacion, pl: Plan, m: Mercado, s: Series, books=None) -> Evaluacion:
-    return _evaluar(sim, pl, TIEMPOS.lam, True, at(300), s, books or VALID, m)
+    return _evaluar(sim, pl, TIEMPOS, True, at(300), s, books or VALID, m)
 
 
 def _evaluar(*args, **kwargs) -> Evaluacion:
@@ -91,7 +91,8 @@ def test_a_stop_exit_with_its_minutes_fulfilled_is_final_modelo() -> None:
         ("objetivo", Uso.DESCARTE),
         ("liquidacion", Uso.DESCARTE),
     }, "S11 | the discard windows of the stop, the target and the liquidation, the crossing"
-    assert all(v.hasta <= at(22.3) for v in ev.ventanas), "S11 | they end when it closes"
+    ends = max(v.hasta for v in ev.ventanas)
+    assert ends < at(61), "S11 | they end when nothing competes with its closing (±1 s)"
 
 
 def test_a_series_outside_the_windows_does_not_count_even_if_it_fails() -> None:
@@ -201,31 +202,20 @@ def test_a_dust_sale_is_judged_only_by_its_book() -> None:
 
 def test_the_range_is_exact_whatever_the_context_of_the_caller() -> None:
     worst = D("12.34567890123456789")
-    gaps = (
-        SimpleNamespace(mejor=D("1.000000000000000001"), peor=D("-3.333333333333333333")),
-        SimpleNamespace(mejor=None, peor=None),
-        SimpleNamespace(mejor=D("7"), peor=D("7")),
-    )
-    cases = [((), (worst, worst)), (gaps, (D("16.679012234567901224"), worst))]
-    for resoluciones, expected in cases:
-        for precautoria in (None, (D("0.5"), D("0.25"))):
-            sim = SimpleNamespace(
-                posicion=SimpleNamespace(res=worst),
-                resoluciones=resoluciones,
-                precautoria=precautoria,
-            )
-            extra = D("0.25") if precautoria else D(0)
-            for precision in (3, 28, 60, 80):
-                for rounding in (ROUND_DOWN, ROUND_UP, ROUND_HALF_EVEN):
-                    with localcontext() as ctx:
-                        ctx.prec, ctx.rounding = precision, rounding
-                        best, low = rango(sim)  # type: ignore[arg-type]
-                    assert (best, low) == (expected[0] + extra, expected[1]), (
-                        f"S11 | [best, worst] exact at precision {precision}, {rounding}"
-                    )
-                    assert str(low) == "12.34567890123456789" and best >= low, (
-                        "S11 | its worst end as booked, and never above the best"
-                    )
+    cases = [(D(0), worst), (D("4.333333333333333334"), D("16.679012234567901224"))]
+    for distancia, expected in cases:
+        sim = SimpleNamespace(posicion=SimpleNamespace(res=worst), distancia=distancia)
+        for precision in (3, 28, 60, 80):
+            for rounding in (ROUND_DOWN, ROUND_UP, ROUND_HALF_EVEN):
+                with localcontext() as ctx:
+                    ctx.prec, ctx.rounding = precision, rounding
+                    best, low = rango(sim)  # type: ignore[arg-type]
+                assert (best, low) == (expected, worst), (
+                    f"S11 | [best, worst] exact at precision {precision}, {rounding}"
+                )
+                assert str(low) == "12.34567890123456789" and best >= low, (
+                    "S11 | its worst end as booked, and never above the best"
+                )
 
 
 # F5E2A-18: no classification while the result is provisional ---------------------------------
@@ -236,7 +226,7 @@ def test_an_open_position_is_provisional_and_never_final() -> None:
     sim = run(position(), plan(target=None), m, 20)
     assert provisional(sim, at(20)) == "the position is still open", "S11 | provisional"
     with rechaza("S11", SinClasificar, "provisional"):
-        _evaluar(sim, plan(target=None), TIEMPOS.lam, True, at(20), series(), VALID, m)
+        _evaluar(sim, plan(target=None), TIEMPOS, True, at(20), series(), VALID, m)
 
 
 def test_a_closing_is_classified_only_once_it_is_known() -> None:
@@ -244,8 +234,8 @@ def test_a_closing_is_classified_only_once_it_is_known() -> None:
     assert provisional(sim, at(22.7)) == "its closing is not known yet", "S11 | not yet"
     assert provisional(sim, at(22.8)) is None, "S11 | known: it can be classified"
     with rechaza("S11", SinClasificar, "provisional"):
-        _evaluar(sim, plan(), TIEMPOS.lam, True, at(22.7), series(), VALID, m)
-    ev = _evaluar(sim, plan(), TIEMPOS.lam, True, at(300), series(), VALID, m)
+        _evaluar(sim, plan(), TIEMPOS, True, at(22.7), series(), VALID, m)
+    ev = _evaluar(sim, plan(), TIEMPOS, True, at(300), series(), VALID, m)
     assert estado(ev.criterios) is Estado.FINAL_MODELO, "S11 | then final_modelo"
 
 

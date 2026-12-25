@@ -78,14 +78,11 @@ def test_a_component_without_a_bound_gets_one_when_its_branches_close_later() ->
     early = run(position(), plan(), RECOVERY, 20)
     (r,) = early.resoluciones
     assert not r.acotada and early.sin_cota, "S27 | some branches still have a contract open"
-    assert r.ramas is not None and sorted(b.posicion.abierto for b in r.ramas if b.posicion) == [
-        0,
-        0,
-        0,
-        1,
-        1,
-        1,
-    ]
+    # The cancellation competes with the crossing alone: of the six orderings, four branches.
+    assert r.ramas is not None, "S27 | enumerated"
+    assert sorted(b.posicion.abierto for b in r.ramas if b.posicion) == [0, 0, 1, 1], (
+        "S27 | two closed, two with a contract"
+    )
     # Closed at 70, but LATER is still the last book: what each branch took of it differs.
     middle = run(position(), plan(), RECOVERY, 75)
     assert not middle.resoluciones[0].acotada, "S27 | the consumed liquidity sets them apart"
@@ -112,7 +109,7 @@ def test_the_followed_line_moves_to_the_worst_branch_with_one_correction() -> No
     fixes = [e for e in three.eventos if isinstance(e, Correccion)]
     assert len(fixes) == 1, "S27 | one corrective entry to the worst branch"
     assert not three.vivo.bloqueada, "S27 | the bound ends the block"
-    assert three.vivo.linea.posicion.res == D(-11), "S27 | the worst branch followed"
+    assert three.libre.posicion.res == three.retenido == D(-11), "S27 | the worst branch"
     assert balances(ledger(p, one, two, three)) == balances(followed(three)), (
         "S24 | what is booked is the line followed"
     )

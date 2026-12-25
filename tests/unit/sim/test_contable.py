@@ -148,7 +148,9 @@ def test_two_t_k_settle_in_their_order() -> None:
 def test_a_zero_amount_settles_the_t_k_without_an_event() -> None:
     m = _funding_market([ValorMark(at(10), D("100"), at(12))], [TasaFunding(at(10), D("0"))])
     sim = run(position(), plan(target=None), m, 20)
-    (zero,) = [a for a in sim.asentados if a.suceso.startswith("funding:")]
+    settled = [a for a in sim.asentados if a.suceso.startswith("funding:")]
+    assert len(settled) == 1, f"S21 | settled once: {[a.suceso for a in settled]}"
+    (zero,) = settled
     assert zero.eventos == () and sim.posicion.funding_hasta == at(10), (
         "S21 | no event, and the T_k is not pending"
     )

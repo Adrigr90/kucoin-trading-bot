@@ -122,6 +122,7 @@ FEES = "trading.record_fees(jsonb)"
 BALANCE = "trading.position_balance(int8, text, text)"
 COMPETE = "trading.compete(timestamptz, timestamptz, int8)"
 IS_BRANCH = "trading.is_branch(timestamptz[], text[], int8)"
+BREAKS_CAUSE = "trading.breaks_cause(uuid)"
 IN_ORDER = "trading.in_order(int8, text, timestamptz, uuid)"
 INSTANTS = "trading.funding_instants(text, timestamptz, timestamptz)"
 BOOK_IN_FORCE = "trading.book_in_force(text, text, int8, timestamptz, int8, timestamptz, int8)"
@@ -185,6 +186,7 @@ FUNCTIONS = (
     BALANCE,
     COMPETE,
     IS_BRANCH,
+    BREAKS_CAUSE,
     IN_ORDER,
     INSTANTS,
     BOOK_IN_FORCE,
@@ -2750,10 +2752,7 @@ COMPONENT_MUTANTS = (
     ),
 )
 # what each event of a component is, and what it leaves (F5E5A-15)
-_DUE_UNTIL = (
-    "        max(e.released_at) + (p_request ->> 'confirmation_us')::int8"
-    " * interval '1 microsecond'\n"
-)
+_DUE_UNTIL = "        max(e.released_at)\n"
 _OUTCOME = "        WHEN v_class = 'funding' AND v_open > 0 THEN 'funding'\n"
 _EXECUTIONS = "'^(funding|mark|cancelacion):'"
 EVENT_MUTANTS = (
@@ -2792,11 +2791,12 @@ EVENT_MUTANTS = (
     ),
     _one(
         "E06",
-        "los cobros que vencen antes que el último dato",
+        "los cobros que vencen antes de la confirmación",
         "R7",
         COMPONENT,
         _DUE_UNTIL,
-        "        max(e.released_at)\n",
+        "        max(e.released_at) + (p_request ->> 'confirmation_us')::int8"
+        " * interval '1 microsecond'\n",
     ),
     _one(
         "E07",
@@ -3196,16 +3196,16 @@ EVENT_MUTANTS = (
         "el objetivo vende después de cancelarse en su rama",
         "R7",
         CHECK_EVENT,
-        " AND e.place < p_place\n",
-        " AND false\n",
+        " AND e.place < p_place\n              AND e.name",
+        " AND false\n              AND e.name",
     ),
     _one(
         "E56",
         "el objetivo no vende antes de cancelarse en su rama",
         "R7",
         CHECK_EVENT,
-        " AND e.place < p_place\n",
-        "\n",
+        " AND e.place < p_place\n              AND e.name",
+        "\n              AND e.name",
     ),
     _one(
         "E57",
@@ -3239,6 +3239,110 @@ EVENT_MUTANTS = (
         COMPONENT,
         "(e.outcome = 'lote' OR e.name !~ '^(funding|mark|cancelacion):')",
         "e.name !~ '^(funding|mark|cancelacion):'",
+    ),
+    _one(
+        "E61",
+        "los intentos sin efecto no cuentan",
+        "R7",
+        CHECK_EVENT,
+        "AND e.outcome = 'sin_efecto'\n        )) INTO v_name",
+        "AND false\n        )) INTO v_name",
+    ),
+    _one(
+        "E62",
+        "cuentan también los intentos con su lote, dos veces",
+        "R7",
+        CHECK_EVENT,
+        "              AND split_part(e.name, ':', 1) = v_class AND e.outcome = 'sin_efecto'\n",
+        "              AND split_part(e.name, ':', 1) = v_class\n",
+    ),
+    _one(
+        "E63",
+        "cuentan los sucesos sin efecto que no son intentos",
+        "R7",
+        CHECK_EVENT,
+        "              AND split_part(e.name, ':', 1) = v_class AND e.outcome = 'sin_efecto'\n",
+        "              AND e.outcome = 'sin_efecto'\n",
+    ),
+    _one(
+        "E64",
+        "una rama que rompe el orden causal de una decisión",
+        "R7",
+        COMPONENT,
+        "    IF trading.breaks_cause(v_id) THEN",
+        "    IF false THEN",
+    ),
+    _one(
+        "E65",
+        "la cancelación, detrás de un intento posterior",
+        "R7",
+        BREAKS_CAUSE,
+        "b.name LIKE 'cancelacion:%' AND b.economic_at < a.economic_at",
+        "false",
+    ),
+    _one(
+        "E66",
+        "lo que ya se sabía justo al decidir, detrás",
+        "R7",
+        BREAKS_CAUSE,
+        "b.released_at <= a.economic_at",
+        "b.released_at < a.economic_at",
+    ),
+    _one(
+        "E67",
+        "la decisión, en el instante de lo que hace",
+        "R7",
+        BREAKS_CAUSE,
+        " - o.latency_us * interval '1 microsecond'",
+        "",
+    ),
+    _one(
+        "E68",
+        "una cancelación no mira lo que ya se sabía",
+        "R7",
+        BREAKS_CAUSE,
+        "WHEN 'cancelacion' THEN o.acts_at = a.economic_at",
+        "WHEN 'cancelacion' THEN false",
+    ),
+    _one(
+        "E69",
+        "un intento no mira lo que ya se sabía",
+        "R7",
+        BREAKS_CAUSE,
+        "ELSE o.order_id::text = split_part(a.name, ':', 1)",
+        "ELSE false",
+    ),
+    _one(
+        "E70",
+        "un T_k con efecto puede ir detrás de quien ya lo sabía",
+        "R7",
+        BREAKS_CAUSE,
+        "(b.name ~ '^(mark|objetivo):' OR b.outcome = 'funding')",
+        "b.name ~ '^(mark|objetivo):'",
+    ),
+    _one(
+        "E71",
+        "un T_k sin efecto, por su liberación",
+        "R7",
+        BREAKS_CAUSE,
+        "(b.name ~ '^(mark|objetivo):' OR b.outcome = 'funding')",
+        "b.name ~ '^(mark|objetivo|funding):'",
+    ),
+    _one(
+        "E72",
+        "un mark puede ir detrás de quien ya lo sabía",
+        "R7",
+        BREAKS_CAUSE,
+        "'^(mark|objetivo):'",
+        "'^objetivo:'",
+    ),
+    _one(
+        "E73",
+        "un cruce puede ir detrás de quien ya lo sabía",
+        "R7",
+        BREAKS_CAUSE,
+        "'^(mark|objetivo):'",
+        "'^mark:'",
     ),
 )
 GROUPS = {

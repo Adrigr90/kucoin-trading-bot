@@ -13,10 +13,19 @@ and nothing once the position is closed. An event that needs an input it does no
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
+from decimal import (
+    ROUND_CEILING,
+    ROUND_FLOOR,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+)
 from fractions import Fraction
 from types import MappingProxyType
 
@@ -376,6 +385,110 @@ def liquida(posicion: Posicion, mark: Decimal, r_mod: Decimal) -> bool:
     return equity <= x * p * Fraction(r_mod)
 
 
+_PASO = Fraction(1, 10**MAX_SCALE)  # of the amounts of the ledger
+
+
+def redondeos(contratos: int, cobros: int) -> tuple[Fraction, Fraction]:
+    """What the roundings of the ledger can take, at most, from what keeps a contract from its
+    liquidation, its margin and its notional together, and what they can give it, with so many
+    fundings to come and closings in any number and order (F5E2C-04).
+
+    A funding rounds against the account, by less than a step for all the contracts open. A
+    closing that leaves n of them shares the margin and the notional with an error below a step
+    in each, so below a step / n for a contract. Each closing takes at least a contract: no n
+    comes twice, and 1 + 1/2 + ... + 1/(N - 1) is at most the binary digits of N - 1."""
+    cierres = 2 * (contratos - 1).bit_length()
+    return _PASO * (cobros + cierres), _PASO * cierres
+
+
+@dataclass(frozen=True, slots=True)
+class Alcance:
+    """The marks that can liquidate a Futures position with the fundings still to come, in any
+    order: ``puede``, those that do it with the margin that every payment leaves; ``seguro``,
+    those that do it even with every receipt. A partial closing keeps the margin and the
+    notional of each contract, but for the roundings, which are counted in the margin."""
+
+    direccion: int
+    contrato: Fraction  # the multiplier
+    nocional: Fraction  # of each contract, at its entry
+    r_mod: Fraction
+    bajo: Fraction  # the least margin of a contract, and the most
+    alto: Fraction
+
+    def _llega(self, mark: Decimal, margen: Fraction) -> bool:
+        value = self.contrato * Fraction(mark)
+        return margen + self.direccion * (value - self.nocional) <= value * self.r_mod
+
+    def puede(self, mark: Decimal) -> bool:
+        return self._llega(mark, self.bajo)
+
+    def seguro(self, mark: Decimal) -> bool:
+        return self._llega(mark, self.alto)
+
+    def tope(self) -> Decimal | None:
+        """A price that every mark that can liquidate reaches: to discard the rest without
+        fractions. None if any mark can."""
+        sesgo = 1 - self.direccion * self.r_mod
+        if sesgo <= 0:
+            return None
+        limite = (self.nocional - self.direccion * self.bajo) / (self.contrato * sesgo)
+        rounding = ROUND_CEILING if self.direccion == 1 else ROUND_FLOOR
+        # Rounded on purpose, always outwards, and in its own context: nothing of the caller's
+        # (F5E2C-08). The two integers are exact, whatever their digits.
+        ctx = Context(
+            prec=40,
+            rounding=rounding,
+            Emin=-999_999,
+            Emax=999_999,
+            capitals=1,
+            clamp=0,
+            flags=[],
+            traps=[InvalidOperation, DivisionByZero, Overflow],
+        )
+        return ctx.divide(Decimal(limite.numerator), Decimal(limite.denominator))
+
+
+def alcance(posicion: Posicion, r_mod: Decimal, cobros: Iterable[FundingTk]) -> Alcance | None:
+    """The reach of the marks with the fundings of ``cobros`` still to come, or None with
+    nothing open. A T_k without its rate or its mark says nothing yet."""
+    memory = posicion.book.futures.get(posicion.id)
+    if memory is None or memory.contracts == 0:
+        return None
+    pagos = recibos = Fraction(0)
+    n = 0
+    for cobro in cobros:
+        if cobro.tasa is None or cobro.mark is None:
+            continue
+        paid = (
+            memory.direction
+            * Fraction(cobro.tasa)
+            * Fraction(memory.multiplier)
+            * Fraction(cobro.mark)
+        )
+        pagos, recibos = pagos + max(paid, Fraction(0)), recibos + max(-paid, Fraction(0))
+        n += 1
+    return cota(posicion, r_mod, pagos, recibos, n)
+
+
+def cota(
+    posicion: Posicion, r_mod: Decimal, pagos: Fraction, recibos: Fraction, cobros: int
+) -> Alcance:
+    """The reach of an open position with so many fundings to come, that take ``pagos`` from a
+    contract and give it ``recibos``, before their roundings."""
+    memory = posicion.book.futures[posicion.id]
+    contracts = Fraction(memory.contracts)
+    margin = Fraction(posicion.book.balance(acc.margin(posicion.id))) / contracts
+    quitan, dan = redondeos(memory.contracts, cobros)
+    return Alcance(
+        memory.direction,
+        Fraction(memory.multiplier),
+        Fraction(memory.notional) / contracts,
+        Fraction(r_mod),
+        margin - pagos - quitan,
+        margin + recibos + dan,
+    )
+
+
 def _liquidacion(posicion: Posicion, suceso: MarkLiquidacion) -> Aplicado:
     if posicion.spot:
         raise PosicionError("a Spot position has no liquidation")
@@ -452,6 +565,7 @@ def estado_residual(posicion: Posicion, vigentes: frozenset[str]) -> tuple:
 
 
 __all__ = [
+    "Alcance",
     "Aplicado",
     "Cancelacion",
     "FundingTk",
@@ -464,6 +578,7 @@ __all__ = [
     "SalidaMercado",
     "SinEntrada",
     "SucesoEconomico",
+    "alcance",
     "aplicar_suceso",
     "contable",
     "estado_residual",

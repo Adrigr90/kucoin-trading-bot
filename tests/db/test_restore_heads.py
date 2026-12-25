@@ -486,8 +486,8 @@ def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
     # competes with it, in one component
     order = desk.closing(position, "2")
     due = asiento.Settled(desk, symbol)
+    quote = desk.quote(symbol)  # its attempt did not know the T_k yet
     rate_at, mark_at = due.write_rate(), due.write_mark()
-    quote = desk.quote(symbol)
     component, desk.libro.book = desk.component(
         position,
         max(rate_at, mark_at, quote[0]),

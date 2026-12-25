@@ -28,7 +28,7 @@ from __future__ import annotations
 import itertools
 from bisect import bisect_right
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 MINUTO = timedelta(minutes=1)
@@ -92,6 +92,11 @@ class Hueco:
             and (end > last)
         )
 
+    def conocido(self, t: datetime) -> Hueco:
+        """What was known of it at ``t``."""
+        r = self.r if self.r is not None and self.r <= t else None
+        return replace(self, r=r, velas=tuple(v for v in self.velas if v[1] <= t))
+
 
 def admitida(minuto: datetime, disponible_en: datetime) -> bool:
     """A candle of a gap counts by itself, for the cursor and for the engine, only if it came
@@ -120,6 +125,14 @@ class CanalSucesos:
         extra = [h.d for h in self.huecos] + [d for h in self.huecos for _, d in h.velas]
         return tuple(sorted({*self.pruebas, *extra}))
 
+    def conocido(self, t: datetime) -> CanalSucesos:
+        """What was known of it at ``t``."""
+        return replace(
+            self,
+            pruebas=tuple(p for p in self.pruebas if p <= t),
+            huecos=tuple(h.conocido(t) for h in self.huecos if h.d <= t),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class CanalPeriodico:
@@ -133,6 +146,10 @@ class CanalPeriodico:
 
     def llegadas(self) -> tuple[datetime, ...]:
         return tuple(d for _, d in self.valores)
+
+    def conocido(self, t: datetime) -> CanalPeriodico:
+        """What was known of it at ``t``."""
+        return replace(self, valores=tuple(v for v in self.valores if v[1] <= t))
 
 
 Canal = CanalSucesos | CanalPeriodico

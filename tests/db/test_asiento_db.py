@@ -117,14 +117,19 @@ class Desk(Layer):
         return row[0], row[1]
 
     def quote(
-        self, symbol: str, bid: str = "100.4", valid: bool = True, depth: int = 50
+        self,
+        symbol: str,
+        bid: str = "100.4",
+        valid: bool = True,
+        depth: int = 50,
+        size: str = "9",
     ) -> tuple[datetime, int]:
         """A book of this symbol, received and recorded: its reception and its sequence."""
         b = batch_after(self.conn, self.now())
         t, sequence = just_before(b), next(self.sequence)
         after(t)
         market = "SPOT" if "-" in symbol else "FUTURES"
-        levels = (sequence, t, Jsonb([[bid, "9"]]), Jsonb([["100.6", "9"]]), None)
+        levels = (sequence, t, Jsonb([[bid, size]]), Jsonb([["100.6", "9"]]), None)
         bad = (None, None, None, None, "secuencia_retrocede")
         b.books = [(second(t), t, market, symbol, depth, valid, *(levels if valid else bad))]
         b.proofs = [proof(t, market)]
@@ -138,6 +143,7 @@ class Desk(Layer):
         marks: Iterable[datetime] = (),
         value: str = "100.4",
         market: str | None = None,
+        price: str = "110",
     ) -> datetime:
         """Trades, by their sequence, and marks of some instants, received together and recorded:
         their reception."""
@@ -145,7 +151,7 @@ class Desk(Layer):
         t = just_before(b)
         after(t)
         market = market or ("SPOT" if "-" in symbol else "FUTURES")
-        b.trades = [(t, market, symbol, ns_of(at), str(n), "110", "1", "buy") for n, at in trades]
+        b.trades = [(t, market, symbol, ns_of(at), str(n), price, "1", "buy") for n, at in trades]
         b.marks = [(t, symbol, ns_of(at)[:-6], value) for at in marks]  # in milliseconds
         write(self.conn, b)
         return t

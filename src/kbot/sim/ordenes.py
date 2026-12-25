@@ -16,12 +16,12 @@ exit attempt uses.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from kbot.sim.libros import Desconexion, LibroRecibido, libro_admisible
+from kbot.sim.libros import Desconexion, LibroRecibido, libro_admisible, llegadas
 from kbot.sim.lote import Libro
 from kbot.sim.tiempos import cruce_con_velas
 
@@ -51,6 +51,9 @@ class Disparo:
     # The level that triggered it (02 §7.4.6; F5E4A-03, 07): 0 the stop, k its k-th level.
     tramo: int = 0
     nivel: Decimal | None = None
+    # Whether it was the last one released when the level began (``ultimo_liberado``), and not
+    # the first one released after it.
+    al_mirar: bool = False
 
     @property
     def cruce(self) -> datetime:
@@ -142,6 +145,13 @@ def _released(operaciones: Sequence[Operacion]) -> list[Operacion]:
     return sorted(operaciones, key=lambda o: (o.t_lib, o.tau, o.secuencia))
 
 
+def ultimo_liberado(operaciones: Iterable[Operacion], at: datetime) -> Operacion | None:
+    """What the stop looks at when a level begins (§7.2.2 and §7.4.6): the last of the channel
+    among those released by then."""
+    known = [o for o in operaciones if o.t_lib <= at]
+    return max(known, key=lambda o: (o.tau, o.secuencia)) if known else None
+
+
 def disparo_stop(
     operaciones: Sequence[Operacion],
     inicio: datetime,
@@ -161,12 +171,11 @@ def disparo_stop(
     released = _released(operaciones)
     for k, (desde, nivel) in enumerate(tramos):
         fin = tramos[k + 1][0] if k + 1 < len(tramos) else None
-        known = [o for o in operaciones if o.t_lib <= desde]
-        if known:
-            last = max(known, key=lambda o: (o.tau, o.secuencia))
+        last = ultimo_liberado(operaciones, desde)
+        if last is not None:
             fresh = k == 0 or (frescura is not None and desde - last.tau <= frescura)
             if fresh and stop_atravesado(direccion, nivel, last.precio):
-                return Disparo(last, desde, k, nivel)
+                return Disparo(last, desde, k, nivel, al_mirar=True)
         for op in released:
             if op.t_lib <= desde or (fin is not None and op.t_lib > fin):
                 continue
@@ -299,14 +308,10 @@ def siguiente_intento(
     acting at ``t + lambda`` with the admissible book of that instant. If there is none then,
     it waits again from ``t + lambda``. None while none comes."""
     while True:
-        starts = sorted(
-            {r.disponible_en for r in libros if r.disponible_en > desde}
-            | {p for p in pruebas if p > desde}
-        )
         found = next(
             (
                 t
-                for t in starts
+                for t in llegadas(libros, pruebas, desde)
                 if (libro := libro_admisible(libros, desconexiones, pruebas, t, V)) is not None
                 and libro.book_id not in usados
             ),
@@ -338,4 +343,5 @@ __all__ = [
     "primer_intento",
     "siguiente_intento",
     "stop_atravesado",
+    "ultimo_liberado",
 ]

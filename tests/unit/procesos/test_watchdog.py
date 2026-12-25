@@ -28,11 +28,12 @@ from kbot.procesos.comun import Averias, ConexionPerdida, mantener
 from kbot.procesos.watchdog import Bucle
 from kbot.upload.durable import FileOps
 from kbot.watchdog.cuaderno import Cuaderno, OtraCuenta
-from kbot.watchdog.registro import Registro, RegistroError, Ronda, leer
+from kbot.watchdog.registro import Registro, RegistroError, Ronda, foto, leer
 from tests.unit.procesos.reloj import T0, RelojFalso, nada
 
 CALMA = 150.0  # the last seconds of a world, without anything that fails
 PARADAS = ("limite_diario", "halt_dd", "parada_general")
+CAUSAS = ("desacuerdo", "riesgo_parado", "sin_evidencia")
 
 
 def check(rule: str, condition: bool, what: str) -> None:
@@ -143,6 +144,11 @@ class Mundo:
         if self.suerte(0.01):
             self.parado = self.reloj.t + self.rng.uniform(0, 120)
 
+    def paradas_en(self, *states: str) -> set[str]:
+        """The halts of the actions that are in one of those states."""
+        said = [self.dicho[key] for key, state in self.acciones.items() if state in states]
+        return {name for request in said for name in request.get("paradas", ())}
+
     # -- what the oracle says ---------------------------------------------------------------------
 
     def a_salvo(self, at: float, paradas: Sequence[str]) -> bool:
@@ -234,8 +240,7 @@ class Tareas:
         if not m.suerte(m.p_toque):
             self._llama(False)
             return None
-        waiting = {p for key, state in m.acciones.items() if state in ("aplicada", "en_conflicto")
-                   for p in m.dicho[key].get("paradas", ())}  # fmt: skip
+        waiting = m.paradas_en("aplicada", "en_conflicto")
         names = [p for p in PARADAS if p not in m.estado | waiting and m.rng.random() < 0.6]
         if not names:
             return None
@@ -258,7 +263,7 @@ class Tareas:
         old = seen < self.sesion.inicio or m.reloj.t - seen >= 30
         return "riesgo_parado" if old else None
 
-    def actuar(self, peticion: str, foto: str | None) -> str:
+    def actuar(self, peticion: str, photo: str | None) -> str:
         m, key, said = self.mundo, ident(peticion), json.loads(peticion)
         self._llama(True)
         if m.roto <= m.reloj.t:
@@ -267,7 +272,16 @@ class Tareas:
             m.vale("PR5", key in told, "it goes to the base before it is on the disk")
         if key not in m.acciones:
             lost = said["causa"] == "sin_evidencia"
-            m.vale("PR6", lost or ident(foto or "") == said["foto_sha256"], "another snapshot")
+            m.vale("PR5", said["causa"] in CAUSAS, f"an action by {said['causa']}")
+            waiting = m.paradas_en("aplicada", "en_conflicto")
+            twice = waiting & set(said.get("paradas", ()))
+            m.vale("PR5", not twice, f"another action for {twice}")
+            m.vale("PR6", lost or ident(photo or "") == said["foto_sha256"], "another snapshot")
+            if not lost and m.roto <= m.reloj.t:
+                try:
+                    foto(m.carpeta, said["foto_sha256"])
+                except RegistroError as error:
+                    m.vale("PR6", False, f"its snapshot is not on the disk: {error}")
             seen = 0.0 if lost else (from_rfc3339(said["visto"]) - T0).total_seconds()
             same = not any(t >= seen for t in m.evaluaciones)
             seen_too = not lost and set(said["paradas"]) <= m.estado
@@ -329,6 +343,12 @@ def acaba(m: Mundo) -> None:
     check("PR5", set(m.acciones) == acted, "the base and the register do not say the same")
     ended = [x.datos["actuacion"] for x in lines if x.clase == "resultado"]
     check("PR5", set(ended) == acted, "an action without its result")
+    again = Registro(m.carpeta, m.reloj.ahora)
+    left = (again.infracciones(), again.pendientes())
+    check("PR6", left == ((), ()), f"the next process would find it open: {left}")
+    told = [x.clase for x in lines if x.clase in ("caida", "vuelta")]
+    whole = ["caida", "vuelta"] * (len(told) // 2)
+    check("PR6", told == whole, f"the outages in the register: {told}")
 
 
 @pytest.mark.parametrize("seed", range(60))
@@ -347,8 +367,11 @@ def test_an_outage_without_a_breach_raises_nothing(tmp_path: Path, seed: int) ->
     acaba(m)
     check("PR6", m.caidas > 0 and m.acciones == {}, f"{m.caidas} outages: {m.acciones}")
     if not seed % 2:
-        told = [x.clase for c in leer(tmp_path)[0] for x in c.lineas if x.clase != "alerta"]
+        lines = [x for c in leer(tmp_path)[0] for x in c.lineas]
+        told = [x.clase for x in lines if x.clase != "alerta"]
         check("PR6", told == ["caida", "vuelta"] * m.caidas, f"{m.caidas} outages: {told}")
+        keys = [x.datos["clave"] for x in lines if x.clase == "alerta"]
+        check("PR8", keys == m.alertadas, f"alerts without their line: {keys}")
 
 
 def test_a_quiet_watchdog_beats_each_round(tmp_path: Path) -> None:
@@ -394,12 +417,62 @@ def test_without_a_round_on_the_disk_it_does_not_look(tmp_path: Path) -> None:
     check("PR11", any(k.startswith("registro:") for k in m.dichas), f"{m.dichas}")
 
 
+def test_what_is_seen_goes_to_the_base_without_the_disk(tmp_path: Path) -> None:
+    """``svc-risk`` is stopped, and the disk fails right after the round was opened: the action
+    does not wait for it, and it is in the base within the 30 s and one look at the cases."""
+    m = mundo(tmp_path, 1, fin=400.0)
+    m.parado = 400.0
+
+    class Toca(Tareas):
+        def observar(self) -> Infraccion | None:
+            m.p_toque = 0.0 if m.vistas else 1.0
+            while (found := super().observar()) is None and m.p_toque:
+                pass
+            if found is not None:
+                m.roto = m.reloj.t + 100
+            return found
+
+    reg = Registro(tmp_path, m.reloj.ahora, Disco(m))
+    m.bucle, m.reloj.fin = Bucle(Cuaderno(reg, 1), m.reloj, nada), 200.0
+    tasks = Toca(m, Sesion(1, "run", 0.0))
+    m.bucle.servir(tasks, Averias(m.reloj, tasks.alertar, lambda: tasks.cortada))
+    m.mira()
+    ((seen, _),) = m.vistas
+    check("PR6", len(m.pedidas) == 1, f"{m.pedidas}")
+    waited = m.pedidas[0][0] - seen
+    check("PR6", 30 <= waited < 33, f"its action, after {waited:.1f} s")
+    check("PR11", min(m.latidos) > seen + 100, "a beat before it is on the disk")
+
+
+def test_a_look_that_fails_is_not_a_look(tmp_path: Path) -> None:
+    """The set in force cannot be read, for example: without looking there is no beat (§7.7.7)."""
+    m = mundo(tmp_path, 1, fin=200.0)
+
+    class Ciego(Tareas):
+        def observar(self) -> Infraccion | None:
+            if m.reloj.t < 100:
+                raise ValueError("there is no way")
+            return super().observar()
+
+    reg = Registro(tmp_path, m.reloj.ahora)
+    m.bucle, m.reloj.fin = Bucle(Cuaderno(reg, 1), m.reloj, nada), 200.0
+    tasks = Ciego(m, Sesion(1, "run", 0.0))
+    m.bucle.servir(tasks, Averias(m.reloj, tasks.alertar, lambda: False))
+    m.mira()
+    check("PR11", 100 < min(m.latidos) < 116, f"the first beat at {min(m.latidos)}")
+    check("PR10", any(k.startswith("observar:") for k in m.dichas), f"nobody is told: {m.dichas}")
+
+
 def test_the_register_of_another_account(tmp_path: Path) -> None:
     clock = RelojFalso().ahora
     reg = Registro(tmp_path, clock)
     reg.anotar("infraccion", {"cuenta": 2, "foto_sha256": reg.guardar_foto(b"x")})
-    with pytest.raises(OtraCuenta):
+    refused = False
+    try:
         Cuaderno(Registro(tmp_path, clock), 1)
+    except OtraCuenta:
+        refused = True
+    check("PR6", refused, "it goes on with the breaches of another account")
 
 
 def test_a_breach_without_its_snapshot_is_something_lost(tmp_path: Path) -> None:
@@ -410,8 +483,11 @@ def test_a_breach_without_its_snapshot_is_something_lost(tmp_path: Path) -> None
                                      "paradas": ["halt_dd"], "visto": to_rfc3339(T0)})  # fmt: skip
     next((tmp_path / "fotos").iterdir()).unlink()
     m.corre()
-    ((_, said),) = m.pedidas
-    check("PR6", said == {"cuenta": 1, "causa": "sin_evidencia", "origen": line.huella}, f"{said}")
+    lost = {"cuenta": 1, "causa": "sin_evidencia", "origen": line.huella}
+    check("PR6", [said for _, said in m.pedidas] == [lost], f"{m.pedidas}")
+    m.fin = 400.0
+    m.corre()
+    check("PR5", len(m.pedidas) == 1, f"the next process does it again: {m.pedidas}")
 
 
 def test_the_connection_lost_after_it_saw_something(tmp_path: Path) -> None:

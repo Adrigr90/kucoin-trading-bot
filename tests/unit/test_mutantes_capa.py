@@ -13,6 +13,8 @@ import pytest
 
 from tools import mutantes_capa as tool
 
+PROCESOS = ("bucles", "tareas", "tareas_broker", "vigilante", "registro", "actuaciones",
+            "tareas_watchdog")  # fmt: skip
 ALL = tuple((group, m) for group, mutants in tool.GROUPS.items() for m in mutants)
 
 
@@ -20,7 +22,16 @@ ALL = tuple((group, m) for group, mutants in tool.GROUPS.items() for m in mutant
 def collected(where: str) -> tuple[str, ...]:
     """The names of the tests of ``where``, with the cases of each one."""
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", where],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            *where.split(),
+        ],
         cwd=tool.REPO,
         capture_output=True,
         text=True,
@@ -34,7 +45,7 @@ def collected(where: str) -> tuple[str, ...]:
 def test_each_mutant_changes_its_file(group: str, mutant: tool.Mutant) -> None:
     text = (tool.SRC / mutant.path).read_text(encoding="utf-8")
     assert text.count(mutant.old) == 1 and mutant.new != mutant.old, mutant.name
-    processes = group in ("bucles", "tareas", "tareas_broker")
+    processes = group in PROCESOS
     rules = r"PR(?:[1-9]|1[0-2])" if processes else r"R(?:[1-9]|1[0-7])"
     assert re.fullmatch(rules, mutant.rule)
     for word in set(re.findall(r"\w+", mutant.tests)) - {"or", "and", "not"}:

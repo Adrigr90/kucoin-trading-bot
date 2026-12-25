@@ -440,6 +440,26 @@ def test_the_one_answer_index_of_the_feed_is_exactly_its_condition(
         ("UNIQUE INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido)", False),
         ("INDEX feed_marks_otro ON market.feed_marks (symbol, recibido)", False),
         ("INDEX feed_marks_recibido ON trading.feed_marks (symbol, recibido)", False),
+        (
+            "INDEX feed_marks_progreso"
+            " ON market.feed_marks (symbol, (kucoin_time::numeric), recibido)",
+            True,
+        ),
+        ("INDEX feed_marks_progreso ON market.feed_marks (symbol, kucoin_time, recibido)", False),
+        (
+            "INDEX feed_marks_progreso"
+            " ON market.feed_marks (symbol, (kucoin_time::int8), recibido)",
+            False,
+        ),
+        (
+            "INDEX feed_marks_progreso"
+            " ON market.feed_marks (symbol, (kucoin_time::numeric) DESC, recibido)",
+            False,
+        ),
+        (
+            "INDEX feed_marks_recibido ON market.feed_marks (symbol, (kucoin_time::numeric))",
+            False,
+        ),
         ("INDEX feed_coverage_par ON market.feed_coverage (market, symbol)", True),
         ("INDEX feed_coverage_par ON market.feed_coverage (symbol)", False),
         (

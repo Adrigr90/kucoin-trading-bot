@@ -5040,6 +5040,8 @@ GRANT UPDATE (event_id) ON TABLE ops.events TO kbot_fn_owner;
 -- KuCoin, so without an index each reading goes through the fourteen days.
 CREATE INDEX feed_trades_recibido ON market.feed_trades (market, symbol, recibido);
 CREATE INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido);
+-- the greatest time of the marks received by an instant (§7.5.17)
+CREATE INDEX feed_marks_progreso ON market.feed_marks (symbol, (kucoin_time::numeric), recibido);
 -- What the reference price of the bridge reads (§7.5.17): the coverages of an instrument, and
 -- the few batches that say what the recorder lost, among one a second for ever.
 CREATE INDEX feed_coverage_par ON market.feed_coverage (market, symbol);

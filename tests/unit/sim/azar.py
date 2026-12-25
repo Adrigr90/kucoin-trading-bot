@@ -29,7 +29,7 @@ Q = S / 10
 FEE = Comision(D("0.0006"), "prueba")
 BORDES = (60, 120, 180)
 PROBABLE = MinutoLast(None, "sin_operaciones_probable")
-TRABAJO = 1500  # events played for a result: what these worlds need, and never minutes of it
+TRABAJO = 3000  # events played for a result: what these worlds need, and never minutes of it
 CRUZADA = MinutoLast("cerrada_cruzada", None)
 Mundo = tuple[Posicion, Plan, Mercado, Tiempos]
 

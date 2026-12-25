@@ -53,6 +53,7 @@ CORRECCION = SIM / "correccion.py"
 VIVO = SIM / "vivo.py"
 RESULTADO = SIM / "resultado.py"
 ALTERNATIVAS = SIM / "alternativas.py"
+CONTEXTO = "tests/unit/sim/test_contexto.py::"
 FIXED = [
     "tests/unit/sim/test_lote.py",
     "tests/unit/sim/test_lote_bordes.py",
@@ -80,6 +81,8 @@ FIXED = [
     "tests/unit/sim/test_testigos.py",
     "tests/unit/sim/test_trabajo.py",
     "tests/unit/sim/test_intentos.py",
+    CONTEXTO + "test_the_worlds_do_not_depend_on_the_context_of_the_caller",
+    CONTEXTO + "test_the_marks_that_liquidate_do_not_depend_on_it_either",
 ]
 HUECOS = "tests/unit/sim/test_huecos.py::"
 SEARCH = [
@@ -91,6 +94,7 @@ SEARCH = [
     "tests/unit/sim/test_modelo_base.py",
     "tests/unit/sim/test_lectura_reducida.py",
     "tests/unit/sim/test_realidades.py",
+    CONTEXTO + "test_no_live_step_depends_on_it",
 ]
 
 MUTANTS = (
@@ -1996,7 +2000,7 @@ MUTANTS = (
     Mutant(
         "F5E2C-m31 la recuperación sin los libros de las correcciones",
         "S45",
-        (Edit(VIVO, "revision, base, corregidos=corregidos)\n", "revision, base)\n"),),
+        (Edit(VIVO, "base, distinta, bloqueada, corregidos\n", "base, distinta, bloqueada\n"),),
     ),
     Mutant(
         "F5E2C-m32 el apoyo sin los libros de una componente",
@@ -2064,9 +2068,9 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "F5E2C-m40 lo que toma una línea, gratis",
+        "F5E2C-m40 lo que simula una línea, gratis",
         "S46",
-        (Edit(MOTOR, "            ctx.trabajo.gastar(1)\n", "            pass\n"),),
+        (Edit(MOTOR, "    _pagar(ctx, len(sucesos))\n", ""),),
     ),
     Mutant(
         "F5E2C-m41 agotado, con los mundos ya jugados",
@@ -2105,7 +2109,11 @@ MUTANTS = (
     Mutant(
         "F5E2C-m44 agotado en vivo, con revisión",
         "S46",
-        (Edit(VIVO, "    if not asentar or agotada:\n", "    if not asentar:\n"),),
+        (
+            Edit(
+                VIVO, "    if agotada:\n        return Paso(", "    if False:\n        return Paso("
+            ),
+        ),
     ),
     Mutant(
         "F5E2C-m45 un límite para cada mundo",
@@ -2201,6 +2209,109 @@ MUTANTS = (
                 "    elif bloqueada and distinta and not (vivo and vivo.bloqueada and"
                 " vivo.distinta):\n",
                 "    elif bloqueada and distinta:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m54 lo asentado, repetido gratis (F5E2C-09)",
+        "S46",
+        (
+            Edit(
+                MOTOR,
+                "        rama = _jugar(ctx, before, [group[name].suceso for name in names])\n",
+                "        rama = simular_rama(before, [group[name].suceso for name in names])\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m55 las memorias, gratis (F5E2C-09)",
+        "S46",
+        (
+            Edit(
+                MOTOR,
+                '    """Apply a memory, paid before."""\n    _pagar(ctx, 1)\n',
+                '    """Apply a memory, paid before."""\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m56 lo que se toma y se deja, gratis",
+        "S46",
+        (
+            Edit(
+                MOTOR,
+                "            _pagar(ctx, 1)\n"
+                "            heapq.heappop(st.heap)  # it does nothing in any order\n",
+                "            heapq.heappop(st.heap)  # it does nothing in any order\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m57 el trabajo, pagado después de hacerlo (F5E2C-09)",
+        "S46",
+        (
+            Edit(
+                MOTOR,
+                "    _pagar(ctx, len(sucesos))\n    return simular_rama(posicion, sucesos)\n",
+                "    rama = simular_rama(posicion, sucesos)\n"
+                "    _pagar(ctx, len(sucesos))\n"
+                "    return rama\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m58 el representante, con el contexto de fuera (F5E2C-08)",
+        "S47",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "    with accounting():  # exact, never the caller's context: it has to cross",
+                "    if True:  # exact, never the caller's context: it has to cross",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m59 el alcance, con el contexto de quien llama (F5E2C-08)",
+        "S47",
+        (
+            Edit(
+                POSICION,
+                "        return ctx.divide(Decimal(limite.numerator), "
+                "Decimal(limite.denominator))\n",
+                "        return Decimal(limite.numerator) / Decimal(limite.denominator)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m60 la recuperación que olvida la diferencia (F5E2C-10)",
+        "S40",
+        (
+            Edit(
+                VIVO,
+                "base, distinta, bloqueada, corregidos\n",
+                "base, False, bloqueada, corregidos\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m61 la recuperación que olvida el bloqueo (F5E2C-10)",
+        "S40",
+        (
+            Edit(
+                VIVO,
+                "base, distinta, bloqueada, corregidos\n",
+                "base, distinta, False, corregidos\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E2C-m62 la recuperación que no repite lo asentado",
+        "S40",
+        (
+            Edit(
+                VIVO,
+                "    _asentada(caso, mercado, hasta, fijado)\n    return Vivo(",
+                "    return Vivo(",
             ),
         ),
     ),

@@ -70,6 +70,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from kbot.core.decimal import accounting
 from kbot.sim.libros import libros_vigentes, recibidos
 from kbot.sim.lote import Futuros
 from kbot.sim.marca import Canal, CanalSucesos, admitida
@@ -758,9 +759,12 @@ def _alcanzados(
     if motivo == "stop":
         return [n for n in niveles if extremo is None or stop_atravesado(direccion, n, extremo)]
     paso = _PASO if direccion == 1 else -_PASO
-    return [
-        n + paso for n in niveles if extremo is None or objetivo_atravesado(direccion, n, extremo)
-    ]
+    with accounting():  # exact, never the caller's context: it has to cross (F5E2C-08)
+        return [
+            n + paso
+            for n in niveles
+            if extremo is None or objetivo_atravesado(direccion, n, extremo)
+        ]
 
 
 def _dudosos(caso: _Caso, mundo: Mundo) -> list[tuple[Clave, list[Ventana]]]:

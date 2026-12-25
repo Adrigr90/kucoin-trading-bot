@@ -142,25 +142,12 @@ def _hechos(linea: Simulacion) -> tuple[object, ...]:
     )
 
 
-def _evaluar(
-    vivo: Vivo | None,
-    caso: Caso,
-    mercado: Mercado,
-    hasta: datetime,
-    series: Series | None,
-    asentar: bool,
-) -> Paso:
-    """What is booked at ``hasta``, from what was (``vivo``), and the comparison with the free
-    line. Without ``asentar``, the comparison alone, over what is booked already.
-
-    Each of the two lines has its limit of work (``kbot.sim.trabajo``). Without enough for the
-    settled one, ``SinTrabajo``: the step books nothing at all. Without enough for the free one,
-    what is settled goes on, as the stops need, but nothing can be compared: the account is
-    blocked, there is no revision, and what was known of the difference stays as it was."""
-    c = caso
-    trabajo = Trabajo(c.b_trabajo)
-    visto = hasta - c.tiempos.c
-    fijado = vivo.fijado if vivo is not None else ()
+def _asentada(
+    caso: Caso, mercado: Mercado, hasta: datetime, fijado: tuple[Fijado, ...]
+) -> Simulacion:
+    """The settled line: what is booked, that has to come back the same, and what follows it. Its
+    limit of work also pays for playing again what is booked (F5E2C-09)."""
+    c, trabajo = caso, Trabajo(caso.b_trabajo)
     linea = peor_rama(
         lambda eleccion: simular(
             c.posicion,
@@ -168,13 +155,36 @@ def _evaluar(
             mercado,
             c.tiempos,
             c.q,
-            visto,
+            hasta - c.tiempos.c,
             c.b_ramas,
             eleccion,
             fijado,
             trabajo,
         )
     )
+    if tuple(a.fijado() for a in _efectivos(linea)[: len(fijado)]) != fijado:
+        raise MotorError("what is booked does not come back")
+    return linea
+
+
+def _evaluar(
+    vivo: Vivo | None,
+    caso: Caso,
+    mercado: Mercado,
+    hasta: datetime,
+    series: Series | None,
+) -> Paso:
+    """What is booked at ``hasta``, from what was (``vivo``), and the comparison with the free
+    line.
+
+    Each of the two lines has its limit of work (``kbot.sim.trabajo``). Without enough for the
+    settled one, ``SinTrabajo``: the step books nothing at all. Without enough for the free one,
+    what is settled goes on, as the stops need, but nothing can be compared: the account is
+    blocked, there is no revision, and what was known of the difference stays as it was."""
+    c = caso
+    visto = hasta - c.tiempos.c
+    fijado = vivo.fijado if vivo is not None else ()
+    linea = _asentada(c, mercado, hasta, fijado)
     # Without the state of the minutes (``series``), only what was observed.
     agotada = False
     try:
@@ -186,12 +196,8 @@ def _evaluar(
         found = Mundos((Mundo((), linea, (), mercado),), False, falta=str(error))
     libre, cota = found.peor.linea, found.acotados
     entry, after = linea.asentados[:1], _efectivos(linea)
-    if tuple(a.fijado() for a in after[: len(fijado)]) != fijado:
-        raise MotorError("what is booked does not come back")
-    nuevos: tuple[Asentado, ...] = ()
-    if asentar:
-        nuevos = (*(entry if vivo is None or not vivo.entrada else ()), *after[len(fijado) :])
-        fijado = tuple(a.fijado() for a in after)
+    nuevos = (*(entry if vivo is None or not vivo.entrada else ()), *after[len(fijado) :])
+    fijado = tuple(a.fijado() for a in after)
     correcciones = vivo.correcciones if vivo is not None else ()
     corregidos: frozenset[str] = vivo.corregidos if vivo is not None else frozenset()
     base, last = (vivo.base, vivo.revision) if vivo is not None else (1, 1)
@@ -206,7 +212,7 @@ def _evaluar(
     bloqueada = not cota or (distinta and not comparable)
     estado = Vivo(
         hasta,
-        bool(entry) if asentar or vivo is None else vivo.entrada,
+        bool(entry),
         fijado,
         correcciones,
         last,
@@ -215,7 +221,7 @@ def _evaluar(
         bloqueada,
         corregidos,
     )
-    if not asentar or agotada:
+    if agotada:
         return Paso(estado, linea, libre, nuevos, None, found)
     numero = last + 1
     desenlace: Desenlace | None = None
@@ -251,7 +257,7 @@ def _evaluar(
 def iniciar(caso: Caso, mercado: Mercado, hasta: datetime, series: Series | None = None) -> Paso:
     """The first step. With ``series``, the state of the minutes known by ``hasta - c``, their
     alternatives count."""
-    return _evaluar(None, caso, mercado, hasta, series, True)
+    return _evaluar(None, caso, mercado, hasta, series)
 
 
 def avanzar(
@@ -261,7 +267,7 @@ def avanzar(
     evidence opens or closes."""
     if hasta <= vivo.hasta:
         raise MotorError("a step goes forward in time")
-    return _evaluar(vivo, caso, mercado, hasta, series, True)
+    return _evaluar(vivo, caso, mercado, hasta, series)
 
 
 def retomar(
@@ -273,13 +279,21 @@ def retomar(
     correcciones: tuple[Correccion, ...] = (),
     revision: int = 1,
     base: int = 1,
-    series: Series | None = None,
     corregidos: frozenset[str] = frozenset(),
+    *,
+    distinta: bool,
+    bloqueada: bool,
 ) -> Vivo:
-    """The state after the step of ``hasta``, from what the ledger holds of it. ``corregidos``: the
-    books of the lines that its corrections moved to, which the evidence of each one keeps."""
-    booked = Vivo(hasta, entrada, fijado, correcciones, revision, base, corregidos=corregidos)
-    return _evaluar(booked, caso, mercado, hasta, series, False).vivo
+    """The state after the step of ``hasta``, from what the base holds of it. What is booked has to
+    come back the same. ``corregidos``: the books of the lines that its corrections moved to, which
+    the evidence of each one keeps. ``distinta`` and ``bloqueada``: what the last comparison said,
+    also from the evidence. They are never worked out again: the step may have lacked the work for
+    it, and with another limit the answer would not be the one that the next step needs
+    (F5E2C-10)."""
+    _asentada(caso, mercado, hasta, fijado)
+    return Vivo(
+        hasta, entrada, fijado, correcciones, revision, base, distinta, bloqueada, corregidos
+    )
 
 
 def clasificar(

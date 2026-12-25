@@ -132,8 +132,9 @@ def _pasos(rng, dudas, seen, where):
                 state.correcciones,
                 state.revision,
                 state.base,
-                series,
                 state.corregidos,
+                distinta=state.distinta,
+                bloqueada=state.bloqueada,
             )
             assert again == state, f"S40 | {label}: resumed, it is not the same"
             seen["retomados"] += 1

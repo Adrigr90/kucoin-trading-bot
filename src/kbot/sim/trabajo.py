@@ -5,6 +5,10 @@ product has no useful bound. So the work is counted, in events played (never in 
 data gives the same count on any machine), and shared by all that is nested: the branches inside
 a component, the lines that go on by themselves and the worlds. When it runs out, nothing of
 what was being worked out is used.
+
+One for each time that an event or a memory is applied to a position, also when what is booked is
+played again (F5E2C-09), and one for each that a line takes and leaves out. It is always paid
+before it is done.
 """
 
 from __future__ import annotations

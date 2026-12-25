@@ -832,7 +832,7 @@ def test_in_live_mode_and_after_a_restart_too() -> None:
     assert set(one.linea.libros) == {"C1"} and two.retenido == D(-8), (
         "S45 | C1, and corrected to C3"
     )
-    again = _tagged("S45", lambda: _retomado(two, case, THREE_LINES, series()))
+    again = _tagged("S45", lambda: _retomado(two, case, THREE_LINES))
     assert again == two.vivo, "S45 | what is resumed is what there was"
     after = _tagged("S45", lambda: avanzar(again, case, THREE_LINES, at(295), series()))
     for paso in (two, after):
@@ -845,7 +845,7 @@ def test_in_live_mode_and_after_a_restart_too() -> None:
     assert after.asentados == () and after.revision is None, "S45 | and nothing booked is undone"
 
 
-def _retomado(paso: Paso, case, m: Mercado, s: Series) -> Vivo:
+def _retomado(paso: Paso, case, m: Mercado) -> Vivo:
     v = paso.vivo
     return retomar(
         case,
@@ -856,8 +856,9 @@ def _retomado(paso: Paso, case, m: Mercado, s: Series) -> Vivo:
         v.correcciones,
         v.revision,
         v.base,
-        s,
         v.corregidos,
+        distinta=v.distinta,
+        bloqueada=v.bloqueada,
     )
 
 
@@ -936,7 +937,7 @@ def test_the_books_of_a_correction_stay_when_the_evidence_leaves_it_out() -> Non
     assert clasificar(three, case, series(), {**valid, "C0": "invalida"}).criterios.f3 is (
         Criterio.FALLA
     ), "S45 | F3 judges it"
-    again = _tagged("S45", lambda: _retomado(three, case, m, series()))
+    again = _tagged("S45", lambda: _retomado(three, case, m))
     assert again == three.vivo and again.corregidos == {"C1", "C0"}, "S45 | and after a restart"
 
 

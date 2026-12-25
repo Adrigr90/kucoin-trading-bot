@@ -729,7 +729,8 @@ def simular(
     exit it decided: of the two alternatives of a precautionary one (§7.2.5), only the free
     replay follows the other, if it is worse.
 
-    ``trabajo`` counts the events played, in every line and branch; without it, no limit."""
+    ``trabajo`` counts the events played, in every line and branch, and what is booked already;
+    without it, no limit."""
     if mercado.solo_velas and mercado.operaciones:
         raise MotorError("a replay takes the last as operations or as candles, not both")
     if (
@@ -1144,16 +1145,17 @@ def _fijar(st: _Estado, ctx: _Ctx) -> None:
         while st.heap and st.heap[0][:4] < first:
             *_, item = heapq.heappop(st.heap)
             if not _activo(st, ctx, item):
+                _pagar(ctx, 1)
                 continue
             if isinstance(item.suceso, Memoria):
-                st.run.posicion = aplicar_suceso(st.run.posicion, item.suceso).posicion
+                st.run.posicion = _recordar(ctx, st.run.posicion, item.suceso)
             elif isinstance(item.suceso, Cancelacion) and item.suceso.id not in ctx.fijos.ids:
                 _suelto(st, ctx, item)
             else:
                 aparte.append(item)
         before, puestas = _colocada(st, ctx, list(group.values()))
         _quitar(st, {*names, *puestas})
-        rama = simular_rama(before, [group[name].suceso for name in names])
+        rama = _jugar(ctx, before, [group[name].suceso for name in names])
         if rama.posicion is None:
             raise MotorError(f"{'+'.join(names)}: booked, and it lacks {rama.falta}")
         settled = _rama(st, ctx, list(group.values()), rama, before, fijo.t_con)
@@ -1161,6 +1163,23 @@ def _fijar(st: _Estado, ctx: _Ctx) -> None:
             raise MotorError(f"{'+'.join(names)}: what is booked does not come back")
     for item in aparte:
         _push(st, item)
+
+
+def _pagar(ctx: _Ctx, sucesos: int) -> None:
+    if ctx.trabajo is not None:
+        ctx.trabajo.gastar(sucesos)
+
+
+def _jugar(ctx: _Ctx, posicion: Posicion, sucesos: Sequence[SucesoEconomico]) -> Rama:
+    """Play these events in this order, paid before."""
+    _pagar(ctx, len(sucesos))
+    return simular_rama(posicion, sucesos)
+
+
+def _recordar(ctx: _Ctx, posicion: Posicion, suceso: Memoria) -> Posicion:
+    """Apply a memory, paid before."""
+    _pagar(ctx, 1)
+    return aplicar_suceso(posicion, suceso).posicion
 
 
 def _booked_items(st: _Estado, ctx: _Ctx, names: Sequence[str]) -> dict[str, _Item]:
@@ -1180,18 +1199,18 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
     run, ultimo = st.run, ctx.fijos.ultimo
     while st.heap and not run.posicion.cerrada:
         first = st.heap[0][-1]
-        if ctx.trabajo is not None:
-            ctx.trabajo.gastar(1)
         if not _activo(st, ctx, first):
+            _pagar(ctx, 1)
             heapq.heappop(st.heap)  # this line knew the position closed before the trigger
             continue
         if isinstance(first.suceso, Memoria):
             heapq.heappop(st.heap)
-            run.posicion = aplicar_suceso(run.posicion, first.suceso).posicion
+            run.posicion = _recordar(ctx, run.posicion, first.suceso)
             continue
         if first.orden is None:
             raise MotorError(f"{first.suceso.id}: a market event without its order data")
         if not _alcanza(st, first):
+            _pagar(ctx, 1)
             heapq.heappop(st.heap)  # it does nothing in any order
             continue
         if ultimo is not None and first.suceso.instante < ultimo and _cobro(first):
@@ -1270,7 +1289,9 @@ def _colocada(st: _Estado, ctx: _Ctx, group: Sequence[_Item]) -> tuple[Posicion,
             continue
         taken.add(item.suceso.id)
         if _activo(st, ctx, item):
-            posicion = aplicar_suceso(posicion, item.suceso).posicion
+            posicion = _recordar(ctx, posicion, item.suceso)
+        else:
+            _pagar(ctx, 1)
     return posicion, taken
 
 
@@ -1388,7 +1409,7 @@ def _resolver(st: _Estado, ctx: _Ctx, first: _Item) -> tuple[list[_Item], Resolu
         before, _ = _colocada(st, ctx, group)
         res: Resolucion | None = None
         if len(group) == 1:
-            ramas: tuple[Rama, ...] = (simular_rama(before, [group[0].suceso]),)
+            ramas: tuple[Rama, ...] = (_jugar(ctx, before, [group[0].suceso]),)
         else:
             res = resolver(
                 before,
@@ -1470,7 +1491,7 @@ def _eleccion(res: Resolucion, eleccion: tuple[tuple[str, int], ...]) -> int | N
 
 def _suelto(st: _Estado, ctx: _Ctx, item: _Item) -> None:
     before = st.run.posicion
-    _rama(st, ctx, [item], simular_rama(before, [item.suceso]), before)
+    _rama(st, ctx, [item], _jugar(ctx, before, [item.suceso]), before)
 
 
 def _rama(
@@ -1491,7 +1512,7 @@ def _rama(
     own = [items[p.suceso.id] for p in rama.pasos]
     t_eco, t_lib = max(i.suceso.instante for i in own), max(i.t_lib for i in own)
     t_con = booked or max(_t_con(i.suceso.instante, i.t_lib, c) for i in own)
-    done = simular_rama(before, [_con(i.suceso, t_con) for i in own])
+    done = _jugar(ctx, before, [_con(i.suceso, t_con) for i in own])
     if done.posicion is None:
         raise MotorError("a branch that had a result has none")
     partes, last = [], before

@@ -118,10 +118,10 @@ def test_the_live_steps_are_the_same_with_the_reduced_reading(parte):
                 state.correcciones,
                 state.revision,
                 state.base,
-                series,
                 state.corregidos,
             )
-            a, b = (live.retomar(caso, x, hasta, *held) for x in readings)
+            last = {"distinta": state.distinta, "bloqueada": state.bloqueada}
+            a, b = (live.retomar(caso, x, hasta, *held, **last) for x in readings)
             _igual(a, b, f"{seed} at {at:.3f}, what is resumed")
             steps += 1
     assert steps > casos(6), "S42 | there are steps"

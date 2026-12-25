@@ -16,7 +16,16 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal, Inexact, localcontext
+from decimal import (
+    ROUND_CEILING,
+    ROUND_FLOOR,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+)
 from fractions import Fraction
 from types import MappingProxyType
 
@@ -424,10 +433,19 @@ class Alcance:
             return None
         limite = (self.nocional - self.direccion * self.bajo) / (self.contrato * sesgo)
         rounding = ROUND_CEILING if self.direccion == 1 else ROUND_FLOOR
-        with localcontext() as ctx:
-            ctx.prec, ctx.rounding = 40, rounding
-            ctx.traps[Inexact] = False
-            return Decimal(limite.numerator) / Decimal(limite.denominator)
+        # Rounded on purpose, always outwards, and in its own context: nothing of the caller's
+        # (F5E2C-08). The two integers are exact, whatever their digits.
+        ctx = Context(
+            prec=40,
+            rounding=rounding,
+            Emin=-999_999,
+            Emax=999_999,
+            capitals=1,
+            clamp=0,
+            flags=[],
+            traps=[InvalidOperation, DivisionByZero, Overflow],
+        )
+        return ctx.divide(Decimal(limite.numerator), Decimal(limite.denominator))
 
 
 def alcance(posicion: Posicion, r_mod: Decimal, cobros: Iterable[FundingTk]) -> Alcance | None:

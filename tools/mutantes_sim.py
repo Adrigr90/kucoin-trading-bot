@@ -2538,6 +2538,17 @@ MUTANTS = (
         "S44",
         (Edit(ALTERNATIVAS, "                and _floor(v.desde) <= minute <= v.hasta\n", ""),),
     ),
+    Mutant(
+        "F5E5B-m26 una versión, desde la última vez que se recibe",
+        "S44",
+        (
+            Edit(
+                MOTOR,
+                "v.disponible_en < before.disponible_en",
+                "v.disponible_en > before.disponible_en",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

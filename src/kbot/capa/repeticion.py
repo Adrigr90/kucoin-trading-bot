@@ -207,6 +207,7 @@ class Alimento:
     # when each mark and each rate came: what the base asks for of what a funding used
     marks: dict[datetime, datetime]
     tasas: dict[datetime, datetime]
+    nivel: int  # the depth of its books: 50, or 5 without that channel
 
 
 def _instante(kucoin: str, nanosegundos: bool) -> datetime:
@@ -247,7 +248,7 @@ def leer(
     if found is None or found[0] is None:
         raise SinCobertura(f"{par[1]}: the interest {interes} is not covered at {hasta}")
     desde, l50 = found
-    futuros = par[0] == "FUTURES"
+    futuros, nivel = par[0] == "FUTURES", 50 if l50 else 5
     pruebas = tuple(p for (p,) in lectura.rows(PRUEBAS, antes=desde, fin=hasta))
     gaps = huecos(lectura, desde, L)
     canales: list[Canal] = [CanalSucesos("last", pruebas, gaps)]
@@ -284,7 +285,7 @@ def leer(
             marks.append(ValorMark(tau, value, when))
             received[tau] = recibido
 
-    books = _libros(lectura.rows(LIBROS, desde=desde, nivel=50 if l50 else 5), par[1])
+    books = _libros(lectura.rows(LIBROS, desde=desde, nivel=nivel), par[1])
     tasas, tks = {}, ()
     funding = []
     if futuros:
@@ -306,7 +307,7 @@ def leer(
         canales=tuple(canales),
         velas=_velas(lectura, gaps, L),
     )
-    return Alimento(corte, mercado, received, tasas)
+    return Alimento(corte, mercado, received, tasas, nivel)
 
 
 def _velas(lectura: Lectura, gaps: Sequence[Hueco], L: timedelta) -> tuple[VelaLast, ...]:

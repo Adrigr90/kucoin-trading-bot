@@ -17,6 +17,7 @@ entry goes alone: its target, which the line needs from then on, is born with it
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -28,6 +29,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from kbot.capa import caso as casos
+from kbot.capa import cierre
 from kbot.capa.alimento import Lectura, corte
 from kbot.capa.caso import MICRO, CasoInvalido, Modelo, Vida
 from kbot.capa.libro import Seguidor
@@ -37,11 +39,13 @@ from kbot.ledger import accounts
 from kbot.ledger.book import aplicar
 from kbot.ledger.db import payload
 from kbot.ledger.events import Event
+from kbot.sim.clasificador import Criterio
 from kbot.sim.libros import LibroRecibido, ultimo_libro
 from kbot.sim.lote import Futuros, Spot
 from kbot.sim.motor import Asentado, Parte
 from kbot.sim.ordenes import Disparo, DisparoEntrada, DisparoVela
 from kbot.sim.posicion import Cancelacion, FundingTk, Limitada, MarkLiquidacion, SalidaMercado
+from kbot.sim.resultado import Evaluacion
 from kbot.sim.vivo import Paso, avanzar, iniciar
 
 # The table of tiers that sized the entry, by its instant: it stays with the position.
@@ -77,6 +81,7 @@ class Hecho:
     grupos: int = 0
     revision: int = 0  # that of its last evidence
     cruce: bool = False
+    liberada: bool = False
 
 
 def _iso(moment: datetime) -> str:
@@ -152,7 +157,9 @@ class _Envio:
 
     # the evidence
 
-    def evidencia(self, asentado: Asentado | None = None) -> dict[str, Any]:
+    def evidencia(
+        self, asentado: Asentado | None = None, final: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """The next revision of the evidence (§7.2.12, points 9 and 15): what the next step
         starts from, and what the result rests on."""
         state, paso = self.paso.vivo, self.paso
@@ -171,6 +178,7 @@ class _Envio:
                 "lote": self.alimento.corte.lote,
                 "modelo": self.vida.modelo.registro(),
                 "grupo": None if asentado is None else casos.grupo(asentado),
+                "final": final,
             }
         )
         return {
@@ -347,18 +355,17 @@ class _Envio:
                 request["risk_tiers"] = _tramos(self.conn, vida)
         self.pedir("trading.settle_lot", request | {"evidence": self.evidencia()})
 
+    def _anotar(self, said: dict[str, Any]) -> None:
+        names = ("result_id", "revision", "evidence", "evidence_sha256", "available_until")
+        self.pedir("trading.add_evidence", *(said[name] for name in names))
+
     # the revision
 
     def corregir(self) -> None:
         """What late evidence decided (§7.2.8). The engine numbers a revision after the last one
         that it knew; here each group of the step has taken one in between."""
         found = self.paso.revision
-        said = self.evidencia()
-        self.pedir(
-            "trading.add_evidence",
-            *(said[k] for k in ("result_id", "revision", "evidence", "evidence_sha256")),
-            said["available_until"],
-        )
+        self._anotar(self.evidencia())
         if found is None or found.correccion is None:
             return
         n, result = self.revision, self.vida.caso.resultado
@@ -367,6 +374,22 @@ class _Envio:
         )
         (record,) = self._eventos([fix])
         self.pedir("trading.apply_correction", result, n, self.vida.base, record, None)
+
+    # the end
+
+    def terminar(self, juicio: Evaluacion) -> bool:
+        """The classification of the result, in a revision of the evidence that says what it
+        rests on, and the release of the life if nothing keeps it. Whether it is released."""
+        final = cierre.resumen(juicio, self.paso)
+        if json.loads(canonico(final)) != self.vida.evidencia.get("final"):
+            said = self.evidencia(final=final)
+            self._anotar(said)
+            n, sha = said["revision"], said["evidence_sha256"]
+            asked = cierre.clasificacion(self.conn, self.vida, juicio, self.paso, n, sha)
+            self.pedir("trading.classify_result", said["result_id"], n, asked)
+        if self.paso.vivo.bloqueada or juicio.criterios.f1 is Criterio.FALLA:
+            return False
+        return bool(self.pedir("trading.release_life", self.vida.reserva))
 
 
 def _tramos(conn: psycopg.Connection, vida: Vida) -> str:
@@ -401,7 +424,8 @@ def dar(
         return done
     times = vida.caso.tiempos
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V)
-    span = (feed.mercado, until.hasta, series(Lectura(conn, until, vida.par), vida.caso.plan.t_d))
+    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d)
+    span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
 
     def play(life: Vida) -> Paso:
@@ -427,7 +451,13 @@ def dar(
             send.asentar(asentado)
         if _cambia(vida, paso):
             send.corregir()
-    return Hecho(reserva, until.hasta, paso, len(booked), send.revision, disparo is not None)
+    released = False
+    if not booked and before is not None:
+        juicio = cierre.juzgar(conn, vida, feed, states, paso)
+        released = juicio is not None and send.terminar(juicio)
+    return Hecho(
+        reserva, until.hasta, paso, len(booked), send.revision, disparo is not None, released
+    )
 
 
 __all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar"]

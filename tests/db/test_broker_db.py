@@ -19,6 +19,8 @@ from kbot.capa.broker import Hecho, Servicio, dar
 from kbot.capa.caso import Modelo, Vida, vivas
 from kbot.capa.cuenta import en_cuenta
 from kbot.capa.libro import Seguidor
+from kbot.market.depth import slot_start
+from tests.db.conftest import create_partitions
 from tests.db.test_alimento import after, batch_after, just_before, proof, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import SECOND, Desk, future_metadata, future_symbol
@@ -45,7 +47,8 @@ class Operativa:
 
     def __init__(self, desk: Desk, direction: int = 1, stop: str = "95.1") -> None:
         self.desk, self.direction, self.symbol = desk, direction, future_symbol()
-        past = desk.now() - 10 * MINUTE
+        self.born = desk.now()
+        past = self.born - 10 * MINUTE
         future_metadata(desk, self.symbol, past)
         desk.conn.execute(
             "INSERT INTO market.risk_tiers (market, symbol, level, observed_at, max_risk_limit,"
@@ -130,6 +133,59 @@ class Operativa:
         self.feed("100", "100", ("99.9", "100"))
         return self.until("the entry", price="100", mark="100", book=("99.9", "100"))
 
+    def minutes(self, slots: str = "valida") -> None:
+        """The recorder closes all the minutes of the life, and the 10 s intervals of its books."""
+        now = self.desk.now()
+        minute = self.born.replace(second=0, microsecond=0)
+        while minute <= now:
+            for channel in ("trade", "mark-price"):
+                self.desk.conn.execute(
+                    "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+                    " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+                    " VALUES ('FUTURES', %s, %s, %s, 'S1', 60, 0, 0, 0)",
+                    (self.symbol, channel, minute),
+                )
+            self.desk.conn.execute(
+                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
+                " close, volume, turnover, ws_volume, ws_turnover, state, evidence, flow_channel,"
+                " flow_state) VALUES ('last', 'FUTURES', %s, %s, 100, 111, 99, 100, 4, 400, 4, 400,"
+                " 'cerrada_cruzada', 'vela_cruzada_consistente', 'trade', 'S1')",
+                (self.symbol, minute),
+            )
+            self.desk.conn.execute(
+                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
+                " close, state, evidence, samples, flow_channel, flow_state) VALUES ('mark',"
+                " 'FUTURES', %s, %s, 100, 111, 99, 100, 'cerrada_propia', 'construida_flujo', 60,"
+                " 'mark-price', 'S1')",
+                (self.symbol, minute),
+            )
+            minute += MINUTE
+        start = slot_start(self.born)
+        while start <= now:
+            self.desk.conn.execute(
+                "INSERT INTO market.depth_slot_status (market, symbol, depth, slot_start, state,"
+                " sequence, snapshot_age_ms) VALUES ('FUTURES', %s, 50, %s, %s, 7, 100)",
+                (self.symbol, start, slots),
+            )
+            start += 10 * SECOND
+
+    def judged(self) -> list[tuple[Any, ...]]:
+        return self.desk.conn.execute(
+            "SELECT c.revision, c.f1, c.f2v, c.f2m, c.f3, c.state FROM trading.sim_classifications"
+            " c JOIN trading.sim_results r USING (result_id) WHERE r.position_id = %s"
+            " ORDER BY c.seq",
+            (self.position,),
+        ).fetchall()
+
+    def released(self) -> bool:
+        return bool(
+            call(
+                self.desk.conn,
+                "SELECT count(*) FROM trading.life_releases WHERE reservation_id = %s",
+                self.reservation,
+            )
+        )
+
     def lots(self) -> list[tuple[str, str, int]]:
         return self.desk.conn.execute(
             "SELECT o.class, split_part(l.trigger, ':', 1), l.quantity::int FROM trading.lots l"
@@ -177,3 +233,26 @@ def test_a_funding_between_the_entry_and_the_target(desk: Desk) -> None:
     paid = life.until("the funding", price="100", mark="100")
     check("R16", paid.revision == 2, f"{paid}")
     life.until("the target", price="111", mark="110")
+
+
+@pytest.mark.parametrize("slots", ["valida", "libro_inconsistente"])
+def test_a_closed_life_is_classified_with_its_minutes_and_released(desk: Desk, slots: str) -> None:
+    today = desk.now().date()
+    create_partitions(desk.conn, today - timedelta(days=1), today + timedelta(days=1))
+    life = Operativa(desk)
+    life.enter()
+    life.feed("111", "110")
+    life.until("the target", price="111", mark="110")
+    life.feed("112", "110")
+    waiting = life.step()
+    check("R16", not waiting.liberada and not life.judged(), f"without its minutes: {waiting}")
+    life.minutes(slots)
+    life.feed("112", "110")
+    end = life.step()
+    told = life.judged()
+    good = slots == "valida"
+    want = ("cumple", "cumple", "no_aplica", "cumple" if good else "falla")
+    check("R16", len(told) == 1 and told[0][1:5] == want, f"{told}")
+    check("R16", told[0][5] == ("final_modelo" if good else "no_verificable"), f"{told}")
+    check("R16", end.liberada and life.released(), f"{end}")
+    check("R16", vivas(desk.conn, desk.paper) == (), "the life goes on after its release")

@@ -32,7 +32,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from datetime import time as time_of_day
 from typing import Any
 
 import structlog
@@ -232,6 +231,15 @@ class SessionRotation(Exception):
     """The connection reached its planned lifetime and is reopened."""
 
 
+def renewal_after(opened: datetime, minute: int, max_session: float) -> datetime:
+    """When a session opened at ``opened`` is renewed: the last time that a clock says that
+    minute of an hour within its longest life (02 §7.6.2). So it lasts at most that, and at least
+    an hour less, whenever it began: a start, a cut or a retry needs no rule of its own."""
+    limit = opened + timedelta(seconds=max_session)
+    at = limit.replace(minute=minute, second=0, microsecond=0)
+    return at if at <= limit else at - timedelta(hours=1)
+
+
 def reconnect_delay(failures: int, *, base: float, cap: float, rng: random.Random) -> float:
     """Seconds to wait before the next connection attempt.
 
@@ -254,8 +262,9 @@ class PublicStream:
     ``on_state`` receives ``connected`` and ``disconnected`` with the time, so that the
     data layer can record every gap (02 §3.5 and §3.7). ``on_control`` receives the
     server's welcome, acknowledgements and pongs. KuCoin closes connections after 24 h, so
-    the stream reopens its connection itself before then, each day at ``renewal`` (UTC) if it
-    is given. Every disconnection and every reconnection goes to the log as well.
+    the stream reopens its connection itself before then, at the minute ``renewal`` of an hour
+    if it is given (``renewal_after``). Every disconnection and every reconnection goes to the
+    log as well.
 
     ``change`` replaces the subscriptions without closing the connection (02 §7.6.2): the
     session takes those confirmed to those wanted, first the ones that leave, and says
@@ -279,7 +288,7 @@ class PublicStream:
         reconnect_delay: float = RECONNECT_DELAY_SECONDS,
         max_reconnect_delay: float = MAX_RECONNECT_DELAY_SECONDS,
         max_session_seconds: float = MAX_SESSION_SECONDS,
-        renewal: time_of_day | None = None,
+        renewal: int | None = None,
         rng: random.Random | None = None,
     ) -> None:
         self._subscriptions = _checked(subscriptions, trade_type)
@@ -287,6 +296,8 @@ class PublicStream:
         self._settled = False
         if trade_type not in PUBLIC_ENDPOINTS:
             raise ValueError(f"unknown trade type: {trade_type!r}")
+        if renewal is not None and max_session_seconds < 3600:
+            raise ValueError("a session shorter than an hour may have no minute to end at")
         # The URL is fixed and the transport is not a parameter: nothing that builds a
         # stream can point it elsewhere.
         self._url = PUBLIC_ENDPOINTS[trade_type]
@@ -399,13 +410,6 @@ class PublicStream:
                 task.add_done_callback(self._closing.discard)
                 raise
 
-    def _renews_at(self, opened: datetime) -> datetime | None:
-        """The first ``renewal`` after ``opened``."""
-        if self._renewal is None:
-            return None
-        at = datetime.combine(opened.date(), self._renewal, tzinfo=UTC)
-        return at if at > opened else at + timedelta(days=1)
-
     def _pending(self, confirmed: Mapping[Subscription, None]) -> tuple[str, list[Subscription]]:
         """What is left to ask for, given what is ``confirmed``. What leaves goes first, so
         that there are never more topics than those of the larger list."""
@@ -424,7 +428,9 @@ class PublicStream:
         # Never shorter than what KuCoin says a pong may take, when it says it.
         pong_timeout = max(self._pong_timeout, _ping_timeout_seconds(welcome) or 0.0)
         self._last_alive = self._wall.now()
-        renews_at = self._renews_at(self._last_alive)
+        renews_at = None
+        if self._renewal is not None:
+            renews_at = renewal_after(self._last_alive, self._renewal, self._max_session)
         last_received = self._clock()
         self._on_control(welcome, self._last_alive)
         budget = MessageBudget(clock=self._clock, sleep=self._sleep)

@@ -9,26 +9,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable, Coroutine
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from datetime import time as time_of_day
 from functools import partial
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from websockets.asyncio.server import ServerConnection, serve
 
 from kbot.kucoin import ws as ws_module
 from kbot.kucoin.ws import (
+    MAX_SESSION_SECONDS,
     MAX_TOPICS_PER_CONNECTION,
     ConnectionPacer,
     PublicStream,
     Subscription,
+    renewal_after,
 )
 from tests.unit.kucoin.test_ws_stream import Observed, local_transport
 
@@ -60,6 +62,7 @@ class Exchange:
     asked: list[tuple[int, str, str]] = field(default_factory=list)
     opened: list[float] = field(default_factory=list)
     sent: int = 0
+    falling: bool = False  # it has what was asked for, and it is about to be cut
 
     async def handler(self, connection: ServerConnection) -> None:
         mine: set[Topic] = set()
@@ -79,6 +82,7 @@ class Exchange:
                 order = len(self.asked)
                 topic = (message["channel"], message["symbol"])
                 refused = order in self.refuse
+                self.falling = order in self.cut
                 if not refused and message["action"] == "SUBSCRIBE":
                     mine.add(topic)
                 elif not refused:
@@ -94,6 +98,7 @@ class Exchange:
         finally:
             beats.cancel()
             mine.clear()
+            self.falling = False
 
     async def _beats(self, connection: ServerConnection, mine: set[Topic]) -> None:
         while True:
@@ -315,6 +320,9 @@ def test_the_exchange_ends_with_the_last_list_whatever_happens(
             await asyncio.sleep(wait)
 
         def there() -> bool:
+            # the exchange may have the last list for a moment, on its way from one to another
+            if not stream._settled or exchange.falling:
+                return False
             return bool(exchange.topics) and exchange.topics[-1] == last and seen_up(observed)
 
         await until(there, 8, "G2 | it never has the last list")
@@ -348,7 +356,40 @@ class Wall:
         return self._start + timedelta(seconds=(time.monotonic() - self._zero) * self._speed)
 
 
-def test_a_renewal_comes_at_its_time_once_a_day_and_does_not_wait() -> None:
+@settings(max_examples=300, deadline=None)
+@given(
+    start=st.datetimes(datetime(2026, 1, 1), datetime(2027, 1, 1), timezones=st.just(UTC)),
+    minute=st.sampled_from((37, 52)),
+    cuts=st.lists(
+        st.tuples(
+            st.one_of(st.none(), st.floats(0, 24)),  # hours until it falls by itself, if it does
+            st.floats(0, 3 * 3600),  # seconds until it is open again
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+)
+# its minute is just when the 23.5 h end, and just before
+@example(datetime(2026, 12, 25, 14, 7, tzinfo=UTC), 37, [(None, 0.0)])
+@example(datetime(2026, 12, 25, 14, 6, 59, 999999, tzinfo=UTC), 37, [(None, 0.0)])
+def test_each_session_ends_at_its_minute_and_never_reaches_its_limit(
+    start: datetime, minute: int, cuts: list[tuple[float | None, float]]
+) -> None:
+    """Over several days, whenever each one began: a start, a cut or a retry are the same."""
+    opened = start
+    for cut, wait in cuts:
+        ends = renewal_after(opened, minute, MAX_SESSION_SECONDS)
+        said = (ends.minute, ends.second, ends.microsecond)
+        assert said == (minute, 0, 0), "G3 | a renewal at another minute"
+        lasts = ends - opened
+        assert lasts <= timedelta(hours=23.5), "G3 | a session of more than 23.5 h"
+        assert lasts > timedelta(hours=22.5), "G3 | a session renewed too early"
+        fell = None if cut is None else opened + timedelta(hours=cut)
+        ends = ends if fell is None else min(ends, fell)
+        opened = ends + timedelta(seconds=wait)
+
+
+def test_a_renewal_comes_at_its_time_once_and_does_not_wait() -> None:
     exchange = Exchange()
     # two days in about three seconds
     wall = Wall(datetime(2026, 12, 25, 2, 0, tzinfo=UTC), 60_000.0)
@@ -360,22 +401,40 @@ def test_a_renewal_comes_at_its_time_once_a_day_and_does_not_wait() -> None:
         exchange,
         script,
         trades("A"),
-        renewal=time_of_day(2, 37),
+        renewal=37,
         wall_clock=wall,
         reconnect_delay=5.0,
     )
     downs = [d for s, d in observed.states if s == "disconnected"]
-    assert downs == ["SessionRotation: planned reconnection at 02:37 UTC"] * 2, (
-        "G3 | not once a day"
-    )
+    ups = [at for s, at in observed.moments if s == "connected"]
+    assert len(downs) == 2, "G3 | not once"
+    for up, down in zip(ups, downs, strict=False):
+        found = re.fullmatch(r"SessionRotation: planned reconnection at (\d\d):37 UTC", down)
+        assert found, f"G3 | it did not end at its minute: {down}"
+        # the hour it says, the first one from 22 h after the session was open
+        at = (up + timedelta(hours=22)).replace(minute=37, second=0, microsecond=0)
+        while at.hour != int(found[1]):
+            at += timedelta(hours=1)
+        assert at - up <= timedelta(hours=23.5), "G3 | a session of more than 23.5 h"
     gaps = [
         up[1] - down[1]
         for down, up in zip(observed.moments[1:], observed.moments[2:], strict=False)
         if down[0] == "disconnected"
     ]
-    assert len(gaps) == 2, "G3 | not once a day"
     # 5 s of wait would be more than three days of this clock
     assert max(gaps) < timedelta(days=1), "G3 | a planned renewal waited as a failure"
+
+
+def test_a_session_too_short_to_have_its_minute_is_refused() -> None:
+    with pytest.raises(ValueError, match="shorter than an hour"):
+        PublicStream(
+            "SPOT",
+            trades("A"),
+            on_message=lambda _message, _at: None,
+            pacer=ConnectionPacer(),
+            max_session_seconds=3599.0,
+            renewal=37,
+        )
 
 
 def test_a_renewal_does_not_wait_for_the_answer_to_the_closing() -> None:
@@ -402,7 +461,10 @@ def test_a_renewal_does_not_wait_for_the_answer_to_the_closing() -> None:
         await until(lambda: states(observed).count("connected") == 2, 8, "G3 | it is not renewed")
         closing.append(time.monotonic())
 
-    observed = play(exchange, script, trades("A"), renewal=time_of_day(2, 37), wall_clock=wall)
+    # with an hour at most, it ends at the next minute 37: in a second
+    observed = play(
+        exchange, script, trades("A"), renewal=37, wall_clock=wall, max_session_seconds=3600.0
+    )
     down = next(at for s, at in observed.moments if s == "disconnected")
     up = [at for s, at in observed.moments if s == "connected"][1]
     assert up - down < timedelta(seconds=2), "G3 | the new connection waited for the old one"

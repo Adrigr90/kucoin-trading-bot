@@ -36,6 +36,7 @@ SETTLED = "tests/unit/ingest/test_tasas.py"
 RUN = "tests/unit/ingest/test_service_run.py"
 SEARCH = [
     f"{CHANGE}::test_the_exchange_ends_with_the_last_list_whatever_happens",
+    f"{CHANGE}::test_each_session_ends_at_its_minute_and_never_reaches_its_limit",
     f"{UNIVERSE}::test_only_what_changes_has_a_gap",
     f"{SETTLED}::test_each_rate_comes_with_the_first_question_after_it_appears",
 ]
@@ -253,7 +254,7 @@ MUTANTS = [
         "    if len(result) > MAX_TOPICS_PER_CONNECTION:\n",
         "    if len(result) > MAX_TOPICS_PER_CONNECTION + 1:\n",
     ),
-    # G3, the renewal of each day
+    # G3, the renewal of each connection
     _m(
         STREAM,
         "G3 la conexión no se renueva a su hora",
@@ -263,10 +264,17 @@ MUTANTS = [
     ),
     _m(
         STREAM,
-        "G3 tras renovarse se renueva otra vez",
+        "G3 una sesión pasa de su límite",
         "G3",
-        "        return at if at > opened else at + timedelta(days=1)\n",
-        "        return at\n",
+        "    return at if at <= limit else at - timedelta(hours=1)\n",
+        "    return at\n",
+    ),
+    _m(
+        STREAM,
+        "G3 una sesión se renueva una hora antes",
+        "G3",
+        "    return at if at <= limit else at - timedelta(hours=1)\n",
+        "    return at - timedelta(hours=1)\n",
     ),
     _m(
         STREAM,
@@ -286,15 +294,15 @@ MUTANTS = [
         SERVICE,
         "G3 las dos conexiones se renuevan a la vez",
         "G3",
-        'RENEWALS = {"SPOT": time_of_day(2, 37), "FUTURES": time_of_day(2, 52)}\n',
-        'RENEWALS = {"SPOT": time_of_day(2, 52), "FUTURES": time_of_day(2, 52)}\n',
+        'RENEWALS = {"SPOT": 37, "FUTURES": 52}\n',
+        'RENEWALS = {"SPOT": 52, "FUTURES": 52}\n',
     ),
     _m(
         SERVICE,
         "G3 una renovación en punto",
         "G3",
-        'RENEWALS = {"SPOT": time_of_day(2, 37), "FUTURES": time_of_day(2, 52)}\n',
-        'RENEWALS = {"SPOT": time_of_day(2, 37), "FUTURES": time_of_day(3, 0)}\n',
+        'RENEWALS = {"SPOT": 37, "FUTURES": 52}\n',
+        'RENEWALS = {"SPOT": 37, "FUTURES": 0}\n',
     ),
     # G4, the settled rate in seconds
     _m(

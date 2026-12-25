@@ -657,7 +657,7 @@ def test_a_change_of_universe_keeps_the_connections_open(
 
 def test_each_connection_is_renewed_far_from_what_happens_on_the_hour() -> None:
     assert set(service_module.RENEWALS) == {"SPOT", "FUTURES"}
-    minutes = [t.hour * 60 + t.minute for t in service_module.RENEWALS.values()]
+    minutes = list(service_module.RENEWALS.values())
     assert abs(minutes[0] - minutes[1]) >= 10, "G3 | the two at the same time"
     for minute in minutes:
         # at least 5 minutes before the next candle of 15, and 5 after the last

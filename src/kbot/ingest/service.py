@@ -39,7 +39,6 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from datetime import time as time_of_day
 from typing import Any
 
 import httpx
@@ -80,9 +79,10 @@ from kbot.market.universe import UniverseEntry, evaluate
 log = structlog.get_logger("kbot.ingest")
 
 DAY = timedelta(days=1)
-# When each connection is renewed, every day (02 §7.6.2): KuCoin closes them after 24 h. Far
-# from every funding, always on the hour, and from the close of any candle of 15 minutes or more.
-RENEWALS = {"SPOT": time_of_day(2, 37), "FUTURES": time_of_day(2, 52)}
+# The minute of an hour at which each connection is renewed (02 §7.6.2): KuCoin closes them after
+# 24 h. Of any hour, it is far from every funding, always on the hour, and from the close of any
+# candle of 15 minutes or more.
+RENEWALS = {"SPOT": 37, "FUTURES": 52}
 EVALUATION_TIME = timedelta(hours=23, minutes=59)  # tomorrow's universe, from today's data
 EVALUATION_RETRY = timedelta(seconds=30)  # after incomplete listings
 CLOSE_LOOKBACK = timedelta(days=30)  # how far back start-up looks for days left unclosed

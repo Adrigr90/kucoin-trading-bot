@@ -66,19 +66,25 @@ MODELO = Modelo(
 
 @pytest.fixture(autouse=True, scope="module")
 def conectados(connect: Callable[..., psycopg.Connection], feed_partitions: None) -> None:
-    """Both markets were connected again before these tests. Another test may leave one cut, and
-    then the first life would begin inside a gap: the engine uses no operation of the minute in
-    which the connection comes back."""
+    """Both markets were connected again in a minute before these tests. Another test may leave
+    one cut, and then the first life would begin inside a gap: the engine uses no operation of
+    the minute in which the connection comes back. So there is a proof of life in the second
+    after the last cut of each market, and these tests begin when its minute is over."""
     with connect("postgres") as conn, conn.transaction():
         conn.execute("SET LOCAL session_replication_role = replica")
-        conn.execute(
-            "INSERT INTO market.feed_proofs (segundo, recibido, batch_id, market)"
-            " SELECT date_trunc('second', t), t, b.batch_id, m"
-            " FROM (SELECT now() - interval '61 seconds') a (t),"
-            " unnest(ARRAY['FUTURES', 'SPOT']) m,"
-            " (SELECT max(batch_id) FROM market.feed_batches) b (batch_id)"
-            " WHERE b.batch_id IS NOT NULL ON CONFLICT DO NOTHING"
-        )
+        back = conn.execute(
+            "WITH cuts AS (SELECT m, date_trunc('second', greatest("
+            " (SELECT max(d.recibido) FROM market.feed_disconnections d"
+            " WHERE d.market = m AND d.recibido <= now()), (SELECT max(b.lost_to)"
+            " FROM market.feed_batches b WHERE b.lost_to <= now()))) + interval '1 second' AS t"
+            " FROM unnest(ARRAY['FUTURES', 'SPOT']) m), given AS ("
+            " INSERT INTO market.feed_proofs (segundo, recibido, batch_id, market)"
+            " SELECT t, t, (SELECT max(batch_id) FROM market.feed_batches), m"
+            " FROM cuts WHERE t IS NOT NULL ON CONFLICT DO NOTHING)"
+            " SELECT max(t) FROM cuts"
+        ).fetchone()
+    if back is not None and back[0] is not None:
+        after(back[0].replace(second=0, microsecond=0) + MINUTE)
 
 
 @pytest.fixture

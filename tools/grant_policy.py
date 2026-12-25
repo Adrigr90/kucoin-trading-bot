@@ -478,7 +478,9 @@ PROCESS_OWNED = (
     "trading.late_crossing(bigint,timestamp with time zone,text,text,timestamp with time zone)",
     SUPERVISE,
 )
-DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED)
+# Of kbot_owner, that owns the sequence that it reads: nobody has any right on it (F5E6A-01).
+THIS_CONNECTION = "ops.this_connection()"
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED, THIS_CONNECTION)
 FUNCTION_OWNED |= {name: "migrations/versions/0010_procesos.sql" for name in PROCESS_OWNED}
 FUNCTION_OWNER_GRANTS |= frozenset(
     {
@@ -492,7 +494,10 @@ FUNCTION_OWNER_GRANTS |= frozenset(
             for table, columns in PROCESS_UPDATED.items()
             for column in columns
         ),
-        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in PROCESS_OWNED),
+        *(
+            Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name)
+            for name in (*PROCESS_OWNED, THIS_CONNECTION)
+        ),
     }
 )
 RISK_EXECUTABLE = frozenset(

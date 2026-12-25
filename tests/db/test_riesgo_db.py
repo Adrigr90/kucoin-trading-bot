@@ -71,14 +71,23 @@ def broker(conn: psycopg.Connection, paper: int, writer: psycopg.Connection | No
     """The session of svc-broker in this connection (§7.7.2), as if it had begun before anything
     of the account. Written by hand: the tests have many accounts in a connection, and more than
     one broker of an account, which ``ops.begin_session`` does not admit. With ``writer``, the
-    connection that writes it, if this one is of the service and may not."""
-    run = f"broker-{paper}-{conn.info.backend_pid}"
-    if call(conn, "SELECT current_setting('kbot.session.broker', true)") == run:
+    connection that writes it, if this one is of the service and may not: the number of this one is
+    then read from a real session of it, for another account."""
+    mine = f"broker-{paper}-"
+    if (call(conn, "SELECT current_setting('kbot.session.broker', true)") or "").startswith(mine):
         return
+    if writer is None:
+        number = call(conn, "SELECT ops.this_connection()")
+    else:
+        other = f"broker-{uuid.uuid4().hex}"
+        call(conn, "SELECT ops.begin_session(%s, %s)", opened(writer), other)
+        number = call(writer, "SELECT connection FROM ops.sessions WHERE run_id = %s", other)
+    run = f"{mine}{number}"
     (writer or conn).execute(
-        "INSERT INTO ops.sessions VALUES (%s, 'svc-broker', %s, %s,"
-        " pg_postmaster_start_time(), 0, 0, clock_timestamp()) ON CONFLICT DO NOTHING",
-        (run, paper, conn.info.backend_pid),
+        "INSERT INTO ops.sessions (run_id, service, paper_account_id, connection, backend_pid,"
+        " after_evaluation, after_beat, started_at)"
+        " VALUES (%s, 'svc-broker', %s, %s, %s, 0, 0, clock_timestamp()) ON CONFLICT DO NOTHING",
+        (run, paper, number, conn.info.backend_pid),
     )
     conn.execute("SELECT set_config('kbot.session.broker', %s, false)", (run,))
 

@@ -128,14 +128,16 @@ class Variante:
 
 
 def contradichas(variantes: Iterable[Variante]) -> tuple[Variante, ...]:
-    """Those of the operations that still have two different versions, time or price, in the order
-    of their times."""
-    by_id: dict[int, list[Variante]] = {}
+    """The versions of the operations that came with more than one, another time or another price,
+    in the order of their times. Each version goes once, when it was first received: a copy of it
+    says nothing else (F5E5B-11)."""
+    by_id: dict[int, dict[tuple[datetime, Decimal], Variante]] = {}
     for v in variantes:
-        by_id.setdefault(v.secuencia, []).append(v)
-    found = [
-        v for group in by_id.values() if len({(v.tau, v.precio) for v in group}) > 1 for v in group
-    ]
+        said = by_id.setdefault(v.secuencia, {})
+        before = said.get((v.tau, v.precio))
+        if before is None or v.disponible_en < before.disponible_en:
+            said[v.tau, v.precio] = v
+    found = [v for said in by_id.values() if len(said) > 1 for v in said.values()]
     return tuple(sorted(found, key=lambda v: (v.tau, v.secuencia, v.disponible_en, v.precio)))
 
 

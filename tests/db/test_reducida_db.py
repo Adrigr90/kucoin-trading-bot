@@ -536,6 +536,9 @@ UNO = [(-5.0, 0, 7, "100", -3.0, 0), (30.0, 0, 2, "100", 32.0, 0)]
         ([*UNO, (61, 0, 7, "100", 63, 0), (62, 0, 9, "100", 64, 0)], None, 0),
         # nor if the first one came more than five minutes before
         ([*UNO, (301, 0, 7, "100", 303, 0), (302, 0, 9, "100", 304, 0)], None, 4),
+        # one that was received more than five minutes before its time is it too, alone or not
+        ([*UNO, (302, 0, 8, "100", -1, 0)], None, 4),
+        ([*UNO, (302, 0, 8, "100", -1, 0), (303, 0, 9, "100", 306, 0)], None, 4),
         # with two versions it may not be one, so the next one is read too (F5E5B-10)
         (
             [
@@ -646,6 +649,11 @@ LATE = [(0.5, 0, 1, "100", 2.5, 0), (10, 0, 5, "111", 30, 0), (155, 0, 9, "100",
             [(15, 0, 6, "100", 17, 0), (5, 0, 6, "100", 135, 0), (12, 0, 7, "100", 21, 0)],
             True,
             False,
+        ),
+        # a copy of the second version, that also says it: it was known since the first time
+        (
+            [(15, 0, 6, "100", 17, 0), (12, 0, 6, "100", 18, 0), (12, 0, 6, "100", 135, 0)],
+            *[True] * 2,
         ),
         # with another price that crosses nothing, and of a batch that is not there yet
         ([(15, 0, 6, "100", 17, 0), (15, 0, 6, "101", 135, 0)], True, False),

@@ -4999,11 +4999,11 @@ COMISIONES = (
     ),
     M(
         "CM-16",
-        "la captura no dice cuándo llegó cada respuesta",
+        "cada respuesta, con la hora de la primera",
         "PR13",
         COMISIONES_PY,
-        '            "recibido": r.at.astimezone(UTC).isoformat(),\n',
-        "",
+        '"recibido": r.at.astimezone(UTC).isoformat()',
+        '"recibido": recibidas[0].at.astimezone(UTC).isoformat()',
         "",
     ),
     M(

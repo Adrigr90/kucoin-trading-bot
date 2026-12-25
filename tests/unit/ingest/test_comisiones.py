@@ -232,6 +232,8 @@ def test_its_age_is_that_of_its_oldest_answer() -> None:
     check(at == DUE - 9 * SEC, f"received at {at}")
     index = json.loads(json.loads(kept["body"])[INDEX])["respuestas"]
     check([r["archivo"] for r in index] == [r.archivo for r in three()], f"its index: {index}")
+    times = [datetime.fromisoformat(r["recibido"]) for r in index]
+    check(times == [r.at for r in three()], f"the times of its answers: {times}")
 
 
 @pytest.mark.parametrize("empty", ["contratos_futures.json", "instrumento_spot_todos.json"])

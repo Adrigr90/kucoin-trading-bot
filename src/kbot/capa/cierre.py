@@ -29,7 +29,7 @@ from kbot.sim.libros import ultimo_libro
 from kbot.sim.motor import Simulacion
 from kbot.sim.posicion import SalidaMercado
 from kbot.sim.resultado import Evaluacion, Series, SinClasificar
-from kbot.sim.vivo import Paso
+from kbot.sim.vivo import Caso, Paso
 from kbot.sim.vivo import clasificar as evaluar
 
 VERSION: Final = "f5e5b"
@@ -62,13 +62,9 @@ def _usos(paso: Paso, alimento: Alimento, t_x: datetime) -> dict[str, set[dateti
     return uses
 
 
-def intervalos(
-    conn: psycopg.Connection, vida: Vida, alimento: Alimento, paso: Paso
-) -> dict[str, str | None]:
-    """The terminal state of each book that the result rests on: ``valida`` only if all its
-    intervals are; None while any of them is not closed."""
-    plan = vida.caso.plan
-    uses = _usos(paso, alimento, plan.t_d + vida.caso.tiempos.lam)
+def ranuras(caso: Caso, alimento: Alimento, paso: Paso) -> dict[str, set[datetime]]:
+    """The 10 s intervals that each book of the result answers for."""
+    uses = _usos(paso, alimento, caso.plan.t_d + caso.tiempos.lam)
     books = alimento.mercado.libros
     slots: dict[str, set[datetime]] = {}
     for name in paso.libros | uses.keys():
@@ -80,6 +76,15 @@ def intervalos(
         first = slot_start(books[n].disponible_en)
         count = (slot_start(end) - first) // SLOT
         slots[name] = {first + k * SLOT for k in range(count + 1)}
+    return slots
+
+
+def intervalos(
+    conn: psycopg.Connection, vida: Vida, alimento: Alimento, paso: Paso
+) -> dict[str, str | None]:
+    """The terminal state of each book that the result rests on: ``valida`` only if all its
+    intervals are; None while any of them is not closed."""
+    slots = ranuras(vida.caso, alimento, paso)
     wanted = [s for found in slots.values() for s in found]
     if not wanted:
         return {}
@@ -175,4 +180,4 @@ def clasificacion(
     return escrita(clasificar(revision, juicio.criterios, ends, rama(paso), before), sha)
 
 
-__all__ = ["clasificacion", "escrita", "intervalos", "juzgar", "rama", "resumen"]
+__all__ = ["clasificacion", "escrita", "intervalos", "juzgar", "rama", "ranuras", "resumen"]

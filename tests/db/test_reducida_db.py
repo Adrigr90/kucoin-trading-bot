@@ -1,0 +1,269 @@
+"""What a step asks the base for (02 §7.5.19) gives, to the byte, what the whole feed does: the
+replay, the joint worlds and each live step (rule R17). The worlds are random and their rows are
+those that the recorder would have written, with copies, late rows and times ahead of the clock;
+over a market in memory, see ``tests/unit/capa/test_reducida.py``.
+
+Each world is written and read in a transaction that never ends well, in a base without any other
+batch: the proofs, the cuts and the batches are of the whole market, not of an instrument."""
+
+from __future__ import annotations
+
+import random
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from kbot.capa.alimento import Corte
+from kbot.capa.cierre import ranuras
+from kbot.capa.mercado import EPOCA
+from kbot.capa.repeticion import Alimento, Pedido, leer
+from kbot.sim import vivo as live
+from kbot.sim.alternativas import mundos
+from kbot.sim.libros import LibroRecibido
+from kbot.sim.motor import Mercado, Plan, simular
+from kbot.sim.posicion import Posicion
+from kbot.sim.resultado import Series
+from kbot.sim.tiempos import Tiempos
+from tests.db.conftest import create_partitions
+from tests.db.test_alimento import Batch, insert_rows, second
+from tests.unit.sim.azar import MIN, T0, TRABAJO, Q, S, casos, con_salida, con_todo, estados_de
+
+pytestmark = pytest.mark.db
+
+D = Decimal
+US = timedelta(microseconds=1)
+SHARED = ("feed_proofs", "feed_disconnections", "feed_coverage", "feed_batches")
+FEED = ("feed_trades", "feed_marks", "feed_books", "feed_proofs")
+
+
+def nanos(moment: datetime) -> int:
+    return (moment - EPOCA) // US * 1000
+
+
+@contextmanager
+def alone(conn: psycopg.Connection) -> Iterator[None]:
+    """A transaction whose writes nobody sees, with the partitions of the day of the worlds and
+    without the triggers nor the rows of the others."""
+    with conn.transaction(force_rollback=True):
+        conn.execute("SET LOCAL session_replication_role = replica")
+        create_partitions(conn, T0.date(), T0.date())
+        conn.execute("SET ROLE kbot_owner")
+        for table in FEED:
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS market.{table}_p{T0:%Y%m%d} PARTITION OF"
+                f" market.{table} FOR VALUES FROM ('{T0.date()} 00:00+00')"
+                f" TO ('{T0.date() + timedelta(days=1)} 00:00+00')"
+            )
+        conn.execute("RESET ROLE")
+        for table in SHARED:
+            conn.execute(f"DELETE FROM market.{table}")
+        yield
+
+
+class Escrito:
+    """A random world, as the rows of an instrument and of its interest."""
+
+    def __init__(self, conn: psycopg.Connection, rng: random.Random, m: Mercado, spot: bool):
+        self.conn, self.rng = conn, rng
+        self.market = "SPOT" if spot else "FUTURES"
+        self.symbol = "TEST-USDT" if spot else "TESTUSDTM"
+        self.desde = T0 - rng.choice((0, 3, 10)) * S
+        row = conn.execute(
+            "INSERT INTO market.feed_interest (market, symbol, reason, owner, kind)"
+            " VALUES (%s, %s, 'reserva', 'r', 'alta') RETURNING interest_id",
+            (self.market, self.symbol),
+        ).fetchone()
+        assert row is not None
+        self.interes = int(row[0])
+        b = Batch(T0 + timedelta(hours=1))
+        b.marks = [] if spot else self.marks(m)
+        b.books = self.books(m.libros)
+        proofs = self.proofs(m)
+        b.proofs = [(second(t), t, self.market) for t in proofs]
+        cuts = {c.instante: c.disponible_en for c in m.desconexiones}
+        cuts |= {h.a: h.d for c in m.canales for h in getattr(c, "huecos", ())}
+        b.disconnections = [
+            (self.market, start, known, "sin_pong") for start, known in cuts.items()
+        ]
+        b.coverage = [
+            (self.market, self.symbol, "abierta", self.interes, self.desde, None, None, True)
+        ]
+        insert_rows(conn, 1, b)
+        self.trades(m)
+        self.candles(m)
+        if not spot:
+            self.funding(m)
+
+    def trades(self, m: Mercado) -> None:
+        rng = self.rng
+        found = [(o.tau, o.precio, o.disponible_en) for o in m.operaciones]
+        for _ in range(rng.randrange(0, 60)):
+            tau = T0 + round(rng.uniform(-12, 330), 6) * S
+            found.append((tau, D(rng.choice((99, 100, 101))), tau + rng.choice((0.1, 0.2, 3)) * S))
+        rows = []
+        for number, (tau, price, came) in enumerate(sorted(found), 1):
+            if rng.random() < 0.02:  # a clock that runs far ahead: ``adelantada``
+                came = tau - rng.choice((299, 300, 301, 400)) * S
+            time = nanos(tau) + rng.choice((0, 0, 1, 999))
+            rows.append((came, time, number, price, 0))
+            if rng.random() < 0.15:  # said again, perhaps with another price
+                again = came + rng.choice((0, 1, 40)) * S
+                other = price if rng.random() < 0.5 else price + rng.choice((-12, 12))
+                rows.append((again, time, number, other, int(again == came)))
+        for came, time, number, price, place in rows:
+            batch = 2 if rng.random() < 0.02 else 1  # a later one does not exist at the cut
+            self.conn.execute(
+                "INSERT INTO market.feed_trades (recibido, batch_id, market, symbol, kucoin_time,"
+                " sequence, price, size, side, orden)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, '1', 'buy', %s)",
+                (came, batch, self.market, self.symbol, str(time), str(number), str(price), place),
+            )
+
+    def marks(self, m: Mercado) -> list[tuple[Any, ...]]:
+        """Those of the world, and those of a channel that says one each few seconds."""
+        rng, rows = self.rng, {}
+        for x in m.marks:
+            rows[x.tau, x.t_lib] = x.valor
+        every, hole = rng.choice((1, 1, 2, 5)), rng.uniform(20, 400)
+        t = -13.0
+        while t < 345:
+            t += every
+            if not hole < t < hole + 25:
+                tau = T0 + t * S
+                rows.setdefault((tau, tau + rng.choice((0.1, 0.1, 0.3, 4)) * S), D(100))
+        return [
+            (came, self.symbol, str(nanos(tau) // 1_000_000), str(value))
+            for (tau, came), value in rows.items()
+        ]
+
+    def books(self, books: tuple[LibroRecibido, ...]) -> list[tuple[Any, ...]]:
+        """As the recorder writes them: the last valid one of each second and all the others."""
+        rows: dict[Any, tuple[Any, ...]] = {}
+        for n, b in enumerate(books, 1):
+            t = b.disponible_en
+            head = (second(t), t, self.market, self.symbol, 50)
+            if b.comprobado:
+                sides = [
+                    Jsonb([[str(x.price), str(x.qty)] for x in side])
+                    for side in (b.libro.bids, b.libro.asks)
+                ]
+                rows[second(t)] = (*head, True, n, t, *sides, None)
+            else:
+                rows[t] = (*head, False, None, None, None, None, "secuencia_retrocede")
+        return list({r[1]: r for r in rows.values()}.values())
+
+    def proofs(self, m: Mercado) -> list[datetime]:
+        cuts = [(c.instante, c.disponible_en) for c in m.desconexiones]
+        cuts += [(h.a, h.r) for c in m.canales for h in getattr(c, "huecos", ())]
+        out = {}
+        for k in range(-15, 345):
+            t = T0 + (k + self.rng.choice((0, 0.3, 0.9))) * S
+            if not any(start < t < end for start, end in cuts):
+                out[second(t)] = t
+        out |= {second(end): end + US for _, end in cuts}  # known, and then connected
+        return list(out.values())
+
+    def candles(self, m: Mercado) -> None:
+        for v in m.velas:
+            self.conn.execute(
+                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
+                " close, volume, turnover, state, evidence, flow_channel, flow_state, recorded_at)"
+                " VALUES ('last', %s, %s, %s, 100, %s, %s, 100, 1, 100, 'cerrada_rest',"
+                " 'vela_rest_suficiente', 'trade', 'S3', %s)",
+                (self.market, self.symbol, v.minuto, v.alto, v.bajo, v.disponible_en),
+            )
+
+    def funding(self, m: Mercado) -> None:
+        rates = {f.t_k: (f.tasa, f.t_lib) for f in m.funding}
+        sql = (
+            "INSERT INTO market.funding_rates (market, symbol, kind, funding_time, observed_at,"
+            " rate, granularity_ms, recorded_at) VALUES ('FUTURES', %s, %s, %s, %s, %s, %s, %s)"
+        )
+        early = T0 - timedelta(hours=1)
+        for t_k in m.tks or (T0 + timedelta(hours=7),):
+            self.conn.execute(sql, (self.symbol, "previsto", t_k, early, 0, 28_800_000, early))
+        for t_k, (rate, came) in rates.items():
+            self.conn.execute(sql, (self.symbol, "liquidado", t_k, t_k, rate, None, came))
+
+    def leer(self, caso: live.Caso, hasta: datetime, dudas: Any = None) -> Alimento:
+        """With ``dudas``, what a step asks for; without them, all of it."""
+        asked = None if dudas is None else Pedido(caso, tuple(sorted(dudas)))
+        par, t = (self.market, self.symbol), caso.tiempos
+        return leer(self.conn, Corte(1, hasta), par, self.interes, t.L, t.V, asked)
+
+
+World = tuple[Posicion, Plan, Mercado, Tiempos, bool, dict[datetime, Any]]
+
+
+def world(rng: random.Random, dudas: float) -> World:
+    spot = rng.random() < 0.2
+    p, plan, m, tiempos = con_todo(rng, spot)
+    doubts = estados_de(rng, plan, m, p.direccion)[0] if rng.random() < dudas else {}
+    return p, plan, m, tiempos, spot, doubts
+
+
+def same(a: Any, b: Any, what: str) -> None:
+    if repr(a) != repr(b):
+        raise AssertionError(f"R17 | {what}: the reduced reading gives something else")
+
+
+@pytest.mark.parametrize("parte", range(4))
+def test_a_step_reads_what_gives_the_same(
+    connect: Callable[..., psycopg.Connection], parte: int
+) -> None:
+    seen: Counter[str] = Counter()
+    worlds = casos(10)
+    with connect("postgres") as conn, alone(conn):
+        for n in range(worlds):
+            seed = 90_000 + 1000 * parte + n
+            with conn.transaction(force_rollback=True):
+                one(conn, random.Random(seed), seed, parte % 2, seen)
+    enough = seen["fuera"] > 10 * worlds and seen["salidas"] >= worlds and seen["libros"] > 0
+    assert enough and (seen["mundos"] or not parte % 2), f"the worlds say little: {seen}"
+    print(f"{seen}")
+
+
+def one(
+    conn: psycopg.Connection, rng: random.Random, seed: int, dudas: int, seen: Counter[str]
+) -> None:
+    p, plan, m, tiempos, spot, doubts = world(rng, dudas)
+    end = T0 + round(rng.uniform(150, 345), 2) * S
+    if doubts:
+        plan = con_salida(plan, end - 30 * S)
+    caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
+    escrito = Escrito(conn, rng, m, spot)
+    conn.execute("SET LOCAL ROLE kbot_broker")
+    states, at = (None, None), plan.t_d + 1 * S
+    while at < end:
+        at = min(at + round(rng.uniform(15, 120), 3) * S, end)
+        known = {t: s for t, s in doubts.items() if t + 2 * MIN <= at}
+        series = Series(known, {}) if known else None
+        feeds = whole, less = escrito.leer(caso, at), escrito.leer(caso, at, known)
+        seen["fuera"] += len(whole.mercado.operaciones) - len(less.mercado.operaciones)
+        same({t: whole.marks[t] for t in less.marks}, less.marks, f"{seed} at {at}, the marks")
+        args = tiempos, Q, at, 24
+        lines = [simular(p, plan, x.mercado, *args) for x in feeds]
+        same(*lines, f"{seed} at {at}, the replay")
+        steps = [
+            live.iniciar(caso, x.mercado, at, series)
+            if state is None
+            else live.avanzar(state, caso, x.mercado, at, series)
+            for x, state in zip(feeds, states, strict=True)
+        ]
+        same(*steps, f"{seed} at {at}, the step")
+        slots = [ranuras(caso, x, paso) for x, paso in zip(feeds, steps, strict=True)]
+        same(*(sorted((k, sorted(v)) for k, v in x.items()) for x in slots), f"{seed}, its books")
+        states = steps[0].vivo, steps[1].vivo
+        seen["salidas"] += steps[0].linea.posicion.cerrada
+        seen["libros"] += len(slots[0]) > 1
+        if known:
+            worlds = [mundos(p, plan, x.mercado, *args, series, b_trabajo=TRABAJO) for x in feeds]
+            same(*worlds, f"{seed} at {at}, the worlds")
+            seen["mundos"] += len(worlds[0].mundos) > 1

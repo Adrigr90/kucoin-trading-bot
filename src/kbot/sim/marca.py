@@ -26,10 +26,12 @@
 from __future__ import annotations
 
 import itertools
-from bisect import bisect_right
-from collections.abc import Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import cached_property
+from typing import Self
 
 MINUTO = timedelta(minutes=1)
 PLAZO_RELLENO = timedelta(hours=24)  # §7.2.8: the candles of a gap, within 24 h
@@ -91,6 +93,16 @@ class Hueco:
             and end is not None
             and (end > last)
         )
+
+    def cierre(self, L: timedelta) -> tuple[datetime | None, datetime]:
+        """When it is resolved, None if it is not, and the end of its last minute."""
+        first, last = self.minutos(L)
+        if last is None or self.r is None:
+            return None, datetime.max.replace(tzinfo=self.a.tzinfo)
+        came = {m: d for m, d in sorted(self.velas, reverse=True) if admitida(m, d)}
+        minutes = [first + k * MINUTO for k in range((last - first) // MINUTO + 1)]
+        whole = all(m in came for m in minutes)
+        return max(self.r, *(came[m] for m in minutes)) if whole else None, last + MINUTO
 
     def conocido(self, t: datetime) -> Hueco:
         """What was known of it at ``t``."""
@@ -162,16 +174,18 @@ def progreso(canal: Canal, t: datetime, L: timedelta, V: timedelta) -> datetime 
         if n == 0:
             return None
         base = min(t, canal.pruebas[n - 1] + V) - L
+        suelo = None  # what the gaps known leave as reached: it never goes back
         for hueco in canal.huecos:
             if hueco.d > t:
                 break  # not known yet: nothing changes
             frozen = min(hueco.d, hueco.a + V) - L
             end = hueco.resuelto_hasta(t, L)
+            reached = frozen if end is None else max(frozen, end)
+            suelo = reached if suelo is None else max(suelo, reached)
             if not hueco.resuelto(t, L):
-                return frozen if end is None else max(frozen, end)
-            # resolved: the proofs rule again, never below the end of the minute of r
-            base = max(base, frozen, end if end is not None else frozen)
-        return base
+                return suelo
+        # all resolved: the proofs rule again, never below the end of the minute of r
+        return base if suelo is None else max(base, suelo)
     seen = [tau for tau, disponible in canal.valores if disponible <= t]
     return max(seen) if seen else None
 
@@ -205,11 +219,117 @@ def t_lib(
     return None
 
 
+class Liberador:
+    """The release of the observations of a set of channels (``t_lib``), for many of them.
+
+    The progress of a channel never goes back, so the first instant at which it has reached a
+    time is looked up by bisection. An event channel reaches ``tau`` at ``tau + L``, or with the
+    first proof of life of ``tau + L - V`` or later if it comes after that; a gap known by then
+    changes nothing if all its minutes were resolved and end before ``tau``."""
+
+    def __init__(self, canales: Sequence[Canal], L: timedelta, V: timedelta) -> None:
+        self.L, self.V = L, V
+        self.avances: list[Callable[[datetime], datetime | None]] = []
+        self.alcances = [
+            self._periodico(canal) if isinstance(canal, CanalPeriodico) else self._sucesos(canal)
+            for canal in canales
+        ]
+
+    def progreso(self, at: datetime) -> datetime | None:
+        """The time that every channel had reached at an instant (``marca``)."""
+        found = [avance(at) for avance in self.avances]
+        known = [t for t in found if t is not None]
+        return min(known) if len(known) == len(found) else None
+
+    def _periodico(self, canal: CanalPeriodico) -> Callable[[datetime], datetime | None]:
+        taus: list[datetime] = []  # the greatest one received by each arrival
+        when: list[datetime] = []
+        for tau, disponible in canal.valores:
+            if not taus or tau > taus[-1]:
+                taus.append(tau)
+                when.append(disponible)
+
+        def avance(at: datetime) -> datetime | None:
+            n = bisect_right(when, at)
+            return taus[n - 1] if n else None
+
+        def alcance(tau: datetime) -> datetime | None:
+            n = bisect_left(taus, tau)
+            return when[n] if n < len(when) else None
+
+        self.avances.append(avance)
+        return alcance
+
+    def _sucesos(self, canal: CanalSucesos) -> Callable[[datetime], datetime | None]:
+        L, V = self.L, self.V
+        self.avances.append(lambda at: progreso(canal, at, L, V))
+        arrivals, proofs = canal.llegadas(), canal.pruebas
+        gaps = [(h.d, *h.cierre(L)) for h in canal.huecos]
+
+        def alcance(tau: datetime) -> datetime | None:
+            alone = tau + L
+            n = bisect_left(proofs, alone - V)
+            if n < len(proofs):
+                first = max(alone, proofs[n])
+                if all(
+                    known > first or (closed is not None and closed <= first and end < tau)
+                    for known, closed, end in gaps
+                ):
+                    return first
+
+            def reached(t: datetime) -> bool:
+                done = progreso(canal, t, L, V)
+                return done is not None and done >= tau
+
+            n = bisect_left(arrivals, True, key=reached)
+            came = arrivals[n] if n < len(arrivals) else None
+            return alone if (came is None or alone < came) and reached(alone) else came
+
+        return alcance
+
+    def __call__(self, tau: datetime, disponible_en: datetime) -> datetime | None:
+        out = disponible_en
+        for alcance in self.alcances:
+            when = alcance(tau)
+            if when is None:
+                return None
+            out = max(out, when)
+        return out
+
+
+class Canales(tuple[Canal, ...]):
+    """The channels of a market. What is looked up many times in them is worked out once."""
+
+    def __new__(cls, items: Iterable[Canal] = ()) -> Self:
+        return items if type(items) is cls else super().__new__(cls, items)
+
+    @cached_property
+    def en_orden(self) -> tuple[tuple[tuple[datetime, ...], tuple[datetime, ...]], ...]:
+        """Of each channel, its arrivals and the times of its values, both in order."""
+        return tuple(
+            (c.llegadas(), tuple(sorted(tau for tau, _ in c.valores)))
+            if isinstance(c, CanalPeriodico)
+            else (c.llegadas(), ())
+            for c in self
+        )
+
+    @cached_property
+    def _liberadores(self) -> dict[tuple[timedelta, timedelta], Liberador]:
+        return {}
+
+    def liberador(self, L: timedelta, V: timedelta) -> Liberador:
+        if (L, V) not in self._liberadores:
+            self._liberadores[L, V] = Liberador(self, L, V)
+        return self._liberadores[L, V]
+
+
 __all__ = [
     "Canal",
     "CanalPeriodico",
     "CanalSucesos",
+    "Canales",
     "Hueco",
+    "Liberador",
     "MarcaError",
     "marca",
     "progreso",

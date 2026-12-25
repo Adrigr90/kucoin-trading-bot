@@ -73,8 +73,7 @@ from decimal import Decimal
 from kbot.core.decimal import accounting
 from kbot.sim.libros import libros_vigentes, recibidos
 from kbot.sim.lote import Futuros
-from kbot.sim.marca import Canal, CanalSucesos, admitida
-from kbot.sim.marca import t_lib as _t_lib
+from kbot.sim.marca import Canales, CanalSucesos, admitida
 from kbot.sim.motor import (
     Eleccion,
     Mercado,
@@ -311,14 +310,14 @@ def _instantes(
     return sucesos, cola
 
 
-def _tope(tau: datetime, canales: Sequence[Canal], tiempos: Tiempos, propia: bool):
+def _tope(tau: datetime, canales: Canales, tiempos: Tiempos, propia: bool):
     """The first instant with ``W >= τ`` (``kbot.sim.marca``), or None: each channel reaches
     τ at its own instant and W at the last of them. The last, an event channel, from
     ``τ + L`` once a proof of life ``p >= τ + L - V`` has come (with ``propia``, the reception
     of the version is one); a periodic channel, with the first value whose ``τ`` reaches it."""
     L, V = tiempos.L, tiempos.V
     out: list[datetime] = []
-    for canal in canales:
+    for canal, alcance in zip(canales, canales.liberador(L, V).alcances, strict=True):
         if isinstance(canal, CanalSucesos):
             if propia:
                 out.append(tau + L)
@@ -328,14 +327,14 @@ def _tope(tau: datetime, canales: Sequence[Canal], tiempos: Tiempos, propia: boo
                 return None
             out.append(max(tau + L, canal.pruebas[i]))
         else:
-            reach = [d for t, d in canal.valores if t >= tau]
-            if not reach:
+            reach = alcance(tau)
+            if reach is None:
                 return None
-            out.append(min(reach))
+            out.append(reach)
     return max(out)
 
 
-def _forma(tau: datetime, canales: Sequence[Canal], tiempos: Tiempos) -> tuple:
+def _forma(tau: datetime, canales: Canales, tiempos: Tiempos) -> tuple:
     """How the release depends on τ: ``τ + L``, a fixed instant, or none."""
 
     def one(propia: bool) -> tuple:
@@ -360,17 +359,23 @@ def _cortes_marca(
     candidatos: set[datetime] = set()
     rec: set[datetime] = set()
     sucesos = any(isinstance(canal, CanalSucesos) for canal in canales)
-    for canal in canales:
-        llegadas = canal.llegadas()
-        candidatos |= {a - L for a in llegadas}
+
+    def del_minuto(instantes: Sequence[datetime], antes: timedelta) -> set[datetime]:
+        """The instants of the minute that are ``antes`` before one of these."""
+        lo = bisect.bisect_left(instantes, minute + antes)
+        hi = bisect.bisect_left(instantes, minute + MINUTE + antes)
+        return {t - antes for t in instantes[lo:hi]}
+
+    for canal, (llegadas, valores) in zip(canales, canales.en_orden, strict=True):
+        candidatos |= del_minuto(llegadas, L)
         if isinstance(canal, CanalSucesos):
-            candidatos |= {a - L + V for a in llegadas}
+            candidatos |= del_minuto(llegadas, L - V)
         else:
-            candidatos |= {t for t, _ in canal.valores}
+            candidatos |= del_minuto(valores, ZERO_TIME)
             if not sucesos:
                 rec |= set(llegadas)
     tau: set[datetime] = set()
-    for x in sorted(x for x in candidatos if minute <= x < minute + MINUTE):
+    for x in sorted(candidatos):
         here = _forma(x, canales, tiempos)
         if here != _forma(x - _US, canales, tiempos) or here != _forma(x + _US, canales, tiempos):
             tau.add(x)
@@ -387,7 +392,7 @@ def _liberacion(
     (``_callada``). One the channels never reach is not released."""
     if not mercado.canales:
         return recibida
-    return _t_lib(tau, recibida, mercado.canales, tiempos.L, tiempos.V)
+    return mercado.canales.liberador(tiempos.L, tiempos.V)(tau, recibida)
 
 
 def _alcance(minute: datetime, tiempos: Tiempos, q: timedelta) -> tuple[datetime, datetime]:

@@ -1,0 +1,141 @@
+"""The reading that a step asks the base for (``kbot.capa.reducida``) gives, to the byte, what the
+whole market does: the replay, the joint worlds, each live step and what is resumed. The market is
+in memory here, and answers no more than what it is asked; over the base, see
+``tests/db/test_reducida_db.py`` (rule R17)."""
+
+from __future__ import annotations
+
+import random
+from collections import Counter
+from collections.abc import Collection, Iterable
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from kbot.capa.reducida import Cruces, reducir
+from kbot.sim import vivo as live
+from kbot.sim.alternativas import mundos
+from kbot.sim.libros import LibroRecibido, ultimo_libro
+from kbot.sim.motor import Mercado, Plan, simular
+from kbot.sim.ordenes import Operacion
+from kbot.sim.posicion import Posicion
+from kbot.sim.resultado import Series
+from kbot.sim.tiempos import Tiempos
+from tests.unit.sim.azar import MIN, T0, TRABAJO, Q, S, casos, con_salida, con_todo, estados_de
+
+pytestmark = pytest.mark.regla("R17")
+
+
+class Memoria:
+    """A market in memory that answers what it is asked, and nothing else."""
+
+    def __init__(self, m: Mercado) -> None:
+        self.m = m
+
+    def importan(self, cruces: Cruces, minutos: Collection[datetime]) -> Iterable[Operacion]:
+        def crosses(o: Operacion) -> bool:
+            up = cruces.arriba is not None and o.precio >= cruces.arriba
+            return up or (cruces.abajo is not None and o.precio <= cruces.abajo)
+
+        def asked(o: Operacion) -> bool:
+            return any(t <= o.tau < t + MIN for t in minutos)
+
+        return [o for o in self.m.operaciones if crosses(o) or asked(o)]
+
+    def tramo(self, tau: datetime, recibida: datetime) -> Iterable[Operacion]:
+        return [o for o in self.m.operaciones if o.tau >= tau and o.disponible_en <= recibida]
+
+    def primera(self, tau: datetime) -> datetime | None:
+        after = [o for o in self.m.operaciones if o.tau >= tau]
+        return min(after, key=lambda o: o.disponible_en).t_lib if after else None
+
+    def ultima(self, at: datetime, fuera: Collection[datetime]) -> datetime | None:
+        known = [
+            o
+            for o in self.m.operaciones
+            if o.t_lib <= at and not any(t <= o.tau < t + MIN for t in fuera)
+        ]
+        return max(known, key=lambda o: o.disponible_en).tau if known else None
+
+    def libro(self, at: datetime) -> LibroRecibido | None:
+        return ultimo_libro(self.m.libros, at)
+
+    def libros(self, entrada: datetime, desde: datetime) -> Iterable[LibroRecibido]:
+        books = self.m.libros
+        last = [[b for b in books if b.disponible_en <= t][-1:] for t in (entrada, desde)]
+        ids = {b.libro.book_id for found in last for b in found}
+        return [b for b in books if b.libro.book_id in ids or b.disponible_en > desde]
+
+
+def leida(
+    m: Mercado,
+    p: Posicion,
+    plan: Plan,
+    tiempos: Tiempos,
+    hasta: datetime,
+    dudas: Iterable[datetime] = (),
+) -> Mercado:
+    m = m.conocido(hasta)
+    given = (m, m.marks, p, plan, tiempos, Q, 24, hasta, tuple(sorted(dudas)))
+    return reducir(Memoria(m), *given)
+
+
+def igual(a: Any, b: Any, what: str) -> None:
+    assert repr(a) == repr(b), f"{what}: the reduced reading gives something else"
+
+
+def _mundo(rng: random.Random, dudas: float = 0.6) -> tuple[Any, ...]:
+    p, plan, m, tiempos = con_todo(rng, rng.random() < 0.2)
+    doubts = estados_de(rng, plan, m, p.direccion)[0] if rng.random() < dudas else {}
+    return p, plan, m, tiempos, doubts
+
+
+@pytest.mark.parametrize("parte", range(4))
+def test_the_replay_and_its_worlds_are_the_same(parte: int) -> None:
+    seen: Counter[str] = Counter()
+    for n in range(casos(12)):
+        seed = 70_000 + 1000 * parte + n
+        rng = random.Random(seed)
+        p, plan, m, tiempos, doubts = _mundo(rng, min(parte, 1))
+        hasta = T0 + round(rng.uniform(150 if parte else 3, 340), 2) * S
+        if doubts:
+            plan = con_salida(plan, hasta - 30 * S)
+        known = {t: s for t, s in doubts.items() if t + 2 * MIN <= hasta}
+        red = leida(m, p, plan, tiempos, hasta, known)
+        seen["fuera"] += len(m.conocido(hasta).operaciones) - len(red.operaciones)
+        args = tiempos, Q, hasta, 24
+        igual(simular(p, plan, m, *args), simular(p, plan, red, *args), f"{seed}, the replay")
+        if known:
+            series = Series(known, {})
+            whole = mundos(p, plan, m, *args, series, b_trabajo=TRABAJO)
+            less = mundos(p, plan, red, *args, series, b_trabajo=TRABAJO)
+            igual(whole, less, f"{seed}, the worlds")
+            seen["mundos"] += len(whole.mundos) > 1
+    assert seen["fuera"] > 20 and (seen["mundos"] or not parte), f"{seen}"
+
+
+@pytest.mark.parametrize("parte", range(4))
+def test_the_live_steps_are_the_same(parte: int) -> None:
+    steps = 0
+    for n in range(casos(5)):
+        seed = 80_000 + 1000 * parte + n
+        rng = random.Random(seed)
+        p, plan, m, tiempos, doubts = _mundo(rng)
+        caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
+        state, at = None, 1.3
+        while at < 340:
+            at += rng.uniform(10, 90)
+            hasta = T0 + round(at, 3) * S
+            known = {t: s for t, s in doubts.items() if t + 2 * MIN <= hasta}
+            series = Series(known, {}) if known else None
+            a, b = (
+                live.iniciar(caso, x, hasta, series)
+                if state is None
+                else live.avanzar(state, caso, x, hasta, series)
+                for x in (m.conocido(hasta), leida(m, p, plan, tiempos, hasta, known))
+            )
+            igual(a, b, f"{seed} at {at:.3f}, the step")
+            state = a.vivo
+            steps += 1
+    assert steps > casos(5), "there are steps"

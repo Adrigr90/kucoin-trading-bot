@@ -59,7 +59,7 @@ from kbot.sim.lote import (
     entrada_futuros,
     entrada_spot,
 )
-from kbot.sim.marca import Canal, CanalSucesos, admitida, marca
+from kbot.sim.marca import Canal, Canales, CanalSucesos, admitida, marca
 from kbot.sim.orden import Suceso, cierre, compite_hasta
 from kbot.sim.ordenes import (
     Disparo,
@@ -144,6 +144,7 @@ class Mercado:
     def __post_init__(self) -> None:
         object.__setattr__(self, "libros", Libros(self.libros))
         object.__setattr__(self, "pruebas_libro", Pruebas(self.pruebas_libro))
+        object.__setattr__(self, "canales", Canales(self.canales))
 
     def conocido(self, hasta: datetime) -> Mercado:
         """What was known of it at ``hasta``: the values released and the deliveries received
@@ -159,7 +160,7 @@ class Mercado:
             libros=Libros(self.libros).conocido(hasta),
             pruebas_libro=Pruebas(self.pruebas_libro).conocido(hasta),
             desconexiones=tuple(d for d in self.desconexiones if d.disponible_en <= hasta),
-            canales=tuple(c.conocido(hasta) for c in self.canales),
+            canales=Canales(c.conocido(hasta) for c in self.canales),
         )
 
 

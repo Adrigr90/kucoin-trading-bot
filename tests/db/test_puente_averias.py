@@ -46,6 +46,7 @@ from kbot.strategies.rules import Check, Signal, Trail, context_open
 from tests.db.test_alimento import Connect
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_puente_db import CAL, MIN, Puente, S, floor, repite, rule, same
+from tests.db.test_puente_db import sin_huerfanas as sin_huerfanas
 from tests.db.test_resultados import check
 from tests.unit.capa.contextos import CONTEXTOS, contexto
 from tests.unit.puente.datos import Prueba

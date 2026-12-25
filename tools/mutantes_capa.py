@@ -3195,7 +3195,7 @@ BROKER = (
 )
 CONSUMIDOR = (
     M(
-        "K01",
+        "J01",
         "las entradas antes que las salidas",
         "R16",
         CONSUMO_PY,
@@ -3204,7 +3204,7 @@ CONSUMIDOR = (
         "in_order",
     ),
     M(
-        "K02",
+        "J02",
         "lo consumido, otra vez",
         "R16",
         CONSUMO_PY,
@@ -3213,7 +3213,7 @@ CONSUMIDOR = (
         "in_order",
     ),
     M(
-        "K03",
+        "J03",
         "un efecto que no espera al anterior",
         "R16",
         CONSUMO_PY,
@@ -3222,7 +3222,7 @@ CONSUMIDOR = (
         "in_order",
     ),
     M(
-        "K04",
+        "J04",
         "un fallo definitivo que se repite",
         "R16",
         EVENTOS_PY,
@@ -3231,7 +3231,7 @@ CONSUMIDOR = (
         "fails",
     ),
     M(
-        "K05",
+        "J05",
         "un fallo que se da por definitivo",
         "R16",
         EVENTOS_PY,
@@ -3240,7 +3240,7 @@ CONSUMIDOR = (
         "fails",
     ),
     M(
-        "K06",
+        "J06",
         "un fallo que no se apunta",
         "R16",
         EVENTOS_PY,
@@ -3249,7 +3249,7 @@ CONSUMIDOR = (
         "fails",
     ),
     M(
-        "K07",
+        "J07",
         "un plazo perdido que se apunta como fallo",
         "R16",
         EVENTOS_PY,
@@ -3261,7 +3261,7 @@ CONSUMIDOR = (
 # R17: the reading of a step (§7.5.19), over a market in memory
 REDUCIDA = (
     M(
-        "E01",
+        "T01",
         "sin las operaciones de los minutos dudosos",
         "R17",
         REDUCIDA_PY,
@@ -3269,7 +3269,7 @@ REDUCIDA = (
         "    kept = list(fuente.importan(cruces(plan, direccion, hasta), ()))\n",
     ),
     M(
-        "E02",
+        "T02",
         "sin el testigo de lo que cruza",
         "R17",
         REDUCIDA_PY,
@@ -3277,7 +3277,7 @@ REDUCIDA = (
         "    spans = []\n",
     ),
     M(
-        "E03",
+        "T03",
         "sin el testigo de un minuto dudoso",
         "R17",
         REDUCIDA_PY,
@@ -3285,7 +3285,7 @@ REDUCIDA = (
         "    ends = []\n",
     ),
     M(
-        "E04",
+        "T04",
         "sin el testigo de la vela que cruza el objetivo",
         "R17",
         REDUCIDA_PY,
@@ -3293,7 +3293,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "E05",
+        "T05",
         "sin la última operación de cada mirada",
         "R17",
         REDUCIDA_PY,
@@ -3301,7 +3301,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "E06",
+        "T06",
         "la última, sin apartar los minutos de vela",
         "R17",
         REDUCIDA_PY,
@@ -3309,7 +3309,7 @@ REDUCIDA = (
         "        if False:\n",
     ),
     M(
-        "E07",
+        "T07",
         "los niveles movidos no cruzan",
         "R17",
         REDUCIDA_PY,
@@ -3317,7 +3317,7 @@ REDUCIDA = (
         "    levels = [plan.stop]\n",
     ),
     M(
-        "E08",
+        "T08",
         "solo se mira al entrar",
         "R17",
         REDUCIDA_PY,
@@ -3325,7 +3325,7 @@ REDUCIDA = (
         "(t_con,)",
     ),
     M(
-        "E09",
+        "T09",
         "sin los marks de los T_k",
         "R17",
         REDUCIDA_PY,
@@ -3333,7 +3333,7 @@ REDUCIDA = (
         "        if top is None or",
     ),
     M(
-        "E10",
+        "T10",
         "sin los marks que pueden liquidar",
         "R17",
         REDUCIDA_PY,
@@ -3341,7 +3341,7 @@ REDUCIDA = (
         "top is None:",
     ),
     M(
-        "E11",
+        "T11",
         "sin el testigo de los marks",
         "R17",
         REDUCIDA_PY,
@@ -3349,7 +3349,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "E12",
+        "T12",
         "sin el testigo de cada T_k",
         "R17",
         REDUCIDA_PY,
@@ -3357,7 +3357,7 @@ REDUCIDA = (
         "        if i in kept:\n",
     ),
     M(
-        "E13",
+        "T13",
         "los libros, sin contar los minutos dudosos",
         "R17",
         REDUCIDA_PY,
@@ -3365,7 +3365,7 @@ REDUCIDA = (
         "    out += [s.t_d for s in plan.salidas]\n",
     ),
     M(
-        "E14",
+        "T14",
         "los libros, sin contar los cierres",
         "R17",
         REDUCIDA_PY,
@@ -3373,7 +3373,7 @@ REDUCIDA = (
         "    out += list(dudas)\n",
     ),
     M(
-        "E15",
+        "T15",
         "los libros, sin contar el stop por la vela",
         "R17",
         REDUCIDA_PY,
@@ -3381,7 +3381,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "E16",
+        "T16",
         "los libros, sin contar la entrada más allá de su stop",
         "R17",
         REDUCIDA_PY,
@@ -3389,7 +3389,7 @@ REDUCIDA = (
         "",
     ),
     M(
-        "E17",
+        "T17",
         "el alcance, sin los fundings de la vida",
         "R17",
         REDUCIDA_PY,
@@ -3400,7 +3400,7 @@ REDUCIDA = (
 # R17: and over the base
 LECTURA = (
     M(
-        "L01",
+        "W01",
         "una operación adelantada que no se encuentra",
         "R17",
         REPETICION_PY,
@@ -3408,7 +3408,7 @@ LECTURA = (
         "OR t.price::numeric <= 0\n",
     ),
     M(
-        "L02",
+        "W02",
         "otra copia con otro precio",
         "R17",
         REPETICION_PY,
@@ -3416,7 +3416,7 @@ LECTURA = (
         "        AND false\n",
     ),
     M(
-        "L03",
+        "W03",
         "la primera copia, de un lote que aún no existe",
         "R17",
         REPETICION_PY,
@@ -3424,7 +3424,7 @@ LECTURA = (
         "        AND a.kucoin_time = t.kucoin_time\n",
     ),
     M(
-        "L04",
+        "W04",
         "sin las operaciones de los minutos dudosos",
         "R17",
         REPETICION_PY,
@@ -3432,7 +3432,7 @@ LECTURA = (
         "       OR %(minutos)s::numeric[] IS NULL)\n",
     ),
     M(
-        "L05",
+        "W05",
         "el testigo, el primero que llegó de cualquier hora",
         "R17",
         REPETICION_PY,
@@ -3440,7 +3440,7 @@ LECTURA = (
         "%(hasta)s AND %(suelo)s > 0\n",
     ),
     M(
-        "L06",
+        "W06",
         "la última de una mirada, sin liberar",
         "R17",
         REPETICION_PY,
@@ -3448,7 +3448,7 @@ LECTURA = (
         "  AND t.recibido BETWEEN %(desde)s AND %(fin)s AND %(techo)s::numeric IS NOT NULL\n",
     ),
     M(
-        "L07",
+        "W07",
         "la última de una mirada, de un minuto de vela",
         "R17",
         REPETICION_PY,
@@ -3456,7 +3456,7 @@ LECTURA = (
         "  AND %(fuera)s::numeric[] IS NOT NULL\n",
     ),
     M(
-        "L08",
+        "W08",
         "el testigo, a la hora en que llegó y no en que se liberó",
         "R17",
         REPETICION_PY,
@@ -3464,7 +3464,7 @@ LECTURA = (
         "        return found[1]\n",
     ),
     M(
-        "L09",
+        "W09",
         "el último libro, solo si vale",
         "R17",
         REPETICION_PY,
@@ -3472,7 +3472,7 @@ LECTURA = (
         "  AND b.segundo <= %(fin)s AND b.valid\n",
     ),
     M(
-        "L10",
+        "W10",
         "sin el libro de la entrada",
         "R17",
         REPETICION_PY,
@@ -3480,7 +3480,7 @@ LECTURA = (
         "        rows = last\n",
     ),
     M(
-        "L11",
+        "W11",
         "sin el libro de antes de la primera salida",
         "R17",
         REPETICION_PY,
@@ -3488,7 +3488,7 @@ LECTURA = (
         "        rows = first\n",
     ),
     M(
-        "L12",
+        "W12",
         "los niveles de otro libro",
         "R17",
         REPETICION_PY,

@@ -64,6 +64,7 @@ from kbot.strategies.ficha import Ficha
 from kbot.strategies.recorded import CandleRow, Observation, minutes_from_rows
 from kbot.strategies.rules import Signal
 from kbot.strategies.service import postgres, signal_row
+from tests.db.huerfanas import borra_huerfanas
 from tests.db.test_alimento import Connect, after, batch_after, just_before, proof
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_ciclo_db import Mesa, deep_book
@@ -886,6 +887,14 @@ class Escena(Puente):
         done = self.paso(7, 30)
         same("the signal", self.estados_de(done), {leida.signal_id: "decidida"})
         return leida, self.abre(self.pedida(leida), self.t(7, 40), quantity=D(quantity))
+
+
+@pytest.fixture(autouse=True, scope="module")
+def sin_huerfanas(connect: Connect) -> Iterator[None]:
+    """What these tests make up does not stay in the base: a restore would refuse it."""
+    yield
+    with connect("postgres") as conn:
+        borra_huerfanas(conn)
 
 
 @pytest.fixture

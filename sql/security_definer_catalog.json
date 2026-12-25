@@ -173,7 +173,7 @@
     "signature": "market.last_fees()",
     "owner": "kbot_fn_owner",
     "config": [
-      "search_path=trading, ledger, pg_temp",
+      "search_path=market, pg_temp",
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
@@ -223,7 +223,7 @@
     "signature": "market.record_fees(jsonb)",
     "owner": "kbot_fn_owner",
     "config": [
-      "search_path=trading, ledger, pg_temp",
+      "search_path=market, pg_temp",
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
@@ -287,7 +287,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "85e45b19233d73d6522360e12f008dccaa022e3d27532d07a31fab2f0dfcf0df"
+    "body_sha256": "e423e72ac5ec86b64888aa6be496e9232d403a4572667a92c571cf999ae8cfe6"
   },
   {
     "signature": "ops.beat(bigint,text)",
@@ -307,7 +307,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "30fe6f882ca8133f12f38946cca010e0d8d6bda0c60c6060854a5e3366f2c488"
+    "body_sha256": "10cfdff93e2a4fbd3a277a052f40913970c620f0c8102802ed9ccea171913ca5"
   },
   {
     "signature": "ops.calling_service()",
@@ -438,6 +438,16 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "dbcaf1728d1d7ae290d637657a3ba4b789d4fb6d05b3fcc3162deaeefbe2ccc0"
+  },
+  {
+    "signature": "ops.this_connection()",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=ops, trading, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "7305f70c9e6bd16d59c8e79d0c4407ea0a6bfc2ed89966386a053f5d3e97decc"
   },
   {
     "signature": "ops.unseen_breaches(bigint,text[],timestamp with time zone)",

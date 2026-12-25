@@ -1459,22 +1459,6 @@ ASIENTO_MUTANTS = (
         ";",
     ),
     _one(
-        "A04",
-        "la marca vuelve atrás",
-        "R7",
-        WATERMARK,
-        "    IF p_until < v_until THEN",
-        "    IF false THEN",
-    ),
-    _one(
-        "A05",
-        "la marca se escribe aunque no avance",
-        "R7",
-        WATERMARK,
-        "    IF p_until > v_until OR v_until IS NULL THEN",
-        "    IF true THEN",
-    ),
-    _one(
         "A06",
         "se sueltan primero las reservas más antiguas",
         "R7",
@@ -3955,6 +3939,22 @@ PROCESS_MUTANTS = (
     ),
     Mutant(
         "Y66",
+        "la marca vuelve atrás",
+        "PR3",
+        WATERMARK,
+        (("    IF p_until < v_until THEN", "    IF false THEN"),),
+        only="never_beyond",
+    ),
+    Mutant(
+        "Y67",
+        "la marca se escribe aunque no avance",
+        "PR3",
+        WATERMARK,
+        (("    IF p_until > v_until OR v_until IS NULL THEN", "    IF true THEN"),),
+        only="never_beyond",
+    ),
+    Mutant(
+        "Y68",
         "una alerta que cambia de texto, un conflicto",
         "PR10",
         ALERT,
@@ -3968,7 +3968,7 @@ PROCESS_MUTANTS = (
         only="told_once",
     ),
     Mutant(
-        "Y67",
+        "Y69",
         "una alerta para todos los servicios",
         "PR10",
         ALERT,
@@ -3976,7 +3976,7 @@ PROCESS_MUTANTS = (
         only="told_once",
     ),
     Mutant(
-        "Y68",
+        "Y70",
         "una alerta para todas las cuentas",
         "PR10",
         ALERT,
@@ -4003,7 +4003,13 @@ def _triggers(conn: Any) -> Named:
         " WHERE n.nspname || '.' || c.relname = ANY(%s) AND t.tgname = ANY(%s)",
         ([*RISK_TABLES, *PROCESS_INSERT_ONLY, *BOOKED], list(TRIGGERS)),
     ).fetchall()
-    return {str(name): (str(table), str(definition)) for name, table, definition in rows}
+    # ``ops.events`` and ``ledger.events`` have triggers of the same name: of what is booked,
+    # only its own
+    return {
+        str(name): (str(table), str(definition))
+        for name, table, definition in rows
+        if table != "ledger.events" or name == BOOKED[table]
+    }
 
 
 def _keys(conn: Any) -> Named:

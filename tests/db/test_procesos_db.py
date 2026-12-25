@@ -583,6 +583,10 @@ def test_the_watermark_is_never_beyond_a_life(desk: Broker) -> None:
     check("PR3", desk.watermark() == end - SEC / 2, "the least of the two")
     desk.send_step(behind, batch, end, False)
     check("PR3", desk.supervise(batch, end) and desk.watermark() == end, "with both there")
+    marks = "SELECT count(*) FROM trading.stop_watermarks WHERE paper_account_id = %s"
+    before = one(desk.conn, marks, desk.paper)
+    check("PR3", desk.supervise(batch, end), "until where it already was")
+    check("PR3", one(desk.conn, marks, desk.paper) == before, "the same mark, written again")
     refused("PR3", "back", lambda: desk.supervise(batch, end - SEC), because="marca")
 
 

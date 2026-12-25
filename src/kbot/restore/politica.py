@@ -7,10 +7,11 @@ them from the repository; an older head from its snapshot under ``sql/historico/
 taken from Git at the commit where that head was the last one. Any other head is refused:
 a copy is never checked against expectations nobody wrote down.
 
-The roles created after the head of a copy may exist in the isolated cluster, because the
-copy of the global objects that comes with it may be newer: they are tolerated only with
-the attributes of the installed code (``pgcheck.EXPECTED_ATTRIBUTES``), without login to the
-database and without any privilege on it. Nothing else is relaxed.
+The copy of the global objects that comes with a hot copy may be newer than its head, so in
+the isolated cluster the roles may be those of the installed code
+(``pgcheck.EXPECTED_ATTRIBUTES``): a role created after the head may exist, without login to
+the database and without any privilege on it, and one that the head had may have its new
+attributes, such as the limit of its transactions (0010). Nothing else is relaxed.
 """
 
 from __future__ import annotations
@@ -50,12 +51,12 @@ class Policy:
 
     @property
     def tolerated(self) -> Attributes:
-        """The roles of the installed code that this head did not have, with the attributes
-        they must have if the global objects bring them."""
+        """The roles of the installed code that this head did not have, or had with other
+        attributes, with those that they have if the global objects bring them."""
         return {
             name: expected
             for name, expected in pgcheck.EXPECTED_ATTRIBUTES.items()
-            if name not in self.attributes
+            if self.attributes.get(name) != expected
         }
 
 

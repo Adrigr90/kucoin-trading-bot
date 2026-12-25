@@ -1458,22 +1458,6 @@ ASIENTO_MUTANTS = (
         ";",
     ),
     _one(
-        "A04",
-        "la marca vuelve atrás",
-        "R7",
-        WATERMARK,
-        "    IF p_until < v_until THEN",
-        "    IF false THEN",
-    ),
-    _one(
-        "A05",
-        "la marca se escribe aunque no avance",
-        "R7",
-        WATERMARK,
-        "    IF p_until > v_until OR v_until IS NULL THEN",
-        "    IF true THEN",
-    ),
-    _one(
         "A06",
         "se sueltan primero las reservas más antiguas",
         "R7",
@@ -3952,6 +3936,22 @@ PROCESS_MUTANTS = (
         drop=PROCESS_TRUNCATE_TRIGGERS,
         only="not_rewritten",
     ),
+    Mutant(
+        "Y66",
+        "la marca vuelve atrás",
+        "PR3",
+        WATERMARK,
+        (("    IF p_until < v_until THEN", "    IF false THEN"),),
+        only="never_beyond",
+    ),
+    Mutant(
+        "Y67",
+        "la marca se escribe aunque no avance",
+        "PR3",
+        WATERMARK,
+        (("    IF p_until > v_until OR v_until IS NULL THEN", "    IF true THEN"),),
+        only="never_beyond",
+    ),
 )
 GROUPS = {
     "estado": MUTANTS,
@@ -3972,7 +3972,13 @@ def _triggers(conn: Any) -> Named:
         " WHERE n.nspname || '.' || c.relname = ANY(%s) AND t.tgname = ANY(%s)",
         ([*RISK_TABLES, *PROCESS_INSERT_ONLY, *BOOKED], list(TRIGGERS)),
     ).fetchall()
-    return {str(name): (str(table), str(definition)) for name, table, definition in rows}
+    # ``ops.events`` and ``ledger.events`` have triggers of the same name: of what is booked,
+    # only its own
+    return {
+        str(name): (str(table), str(definition))
+        for name, table, definition in rows
+        if table != "ledger.events" or name == BOOKED[table]
+    }
 
 
 def _keys(conn: Any) -> Named:

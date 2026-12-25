@@ -577,10 +577,10 @@ MUTANTS = (
     ),
     _one(
         "K35",
-        "la pausa del propietario como parada de un servicio",
+        "la parada de otro como la de svc-risk",
         "R13",
         SET_HALT,
-        "    IF p_kind IS NULL OR p_kind NOT IN ('watchdog', 'parametros') THEN",
+        "    IF p_kind IS DISTINCT FROM 'parametros' THEN",
         "    IF false THEN",
     ),
     # R8: the lock

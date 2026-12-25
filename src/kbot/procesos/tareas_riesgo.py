@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from kbot.capa import puente as puentes
 from kbot.capa import riesgo as capa
 from kbot.capa import vidas
+from kbot.capa.actuaciones import integrar
 from kbot.capa.alimento import corte
 from kbot.capa.auditoria import auditar
 from kbot.capa.cuenta import en_cuenta
@@ -155,6 +156,8 @@ class TareasRiesgo:
         )
         if done.resultado is not None:
             self.auditoria = None  # its evaluation says how far it got
+        if done.espera == "actuacion_pendiente":
+            self._integrar()
 
     # -- the account ------------------------------------------------------------------------------
 
@@ -169,11 +172,23 @@ class TareasRiesgo:
 
     def evaluar(self) -> bool:
         done, self.memoria = capa.evaluar_cuenta(self.conn, self._servicio(), self.memoria)
+        if isinstance(done, capa.SinEvaluar) and done.motivo == "actuacion_pendiente":
+            self._integrar()
+            done, self.memoria = capa.evaluar_cuenta(self.conn, self._servicio(), self.memoria)
         if isinstance(done, capa.SinEvaluar):
             self._sin_evaluar(done)
             return True
         self.auditoria = None
         return not (isinstance(done.foto, Snapshot) and done.foto.health.cuenta_a_medias)
+
+    def _integrar(self) -> None:
+        """What the watchdog saw goes in before anything else (§7.7.7): each action, in order."""
+        while True:
+            done, self.memoria = integrar(self.conn, self._servicio(), self.memoria)
+            if done is None:
+                return
+            self.auditoria = None
+            log.warning("actuacion", actuacion=done.actuacion, conflicto=done.conflicto)
 
     def _sin_evaluar(self, done: capa.SinEvaluar) -> None:
         """Without a set of parameters nothing is watched: told once in each session."""

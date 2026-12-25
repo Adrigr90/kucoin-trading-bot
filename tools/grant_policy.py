@@ -444,6 +444,9 @@ PROCESS_INSERT_ONLY = (
     "ops.startups",
     "trading.account_rounds",
     "trading.late_crossings",
+    "ops.watchdog_actions",
+    "ops.watchdog_action_states",
+    "ops.telegram_outbox",
 )
 PROCESS_UPDATED = {
     "ops.heartbeats": ("run_id", "number", "beat_at", "state"),
@@ -464,6 +467,13 @@ RAISE_ALERT = "ops.raise_alert(bigint,text,text,text,text)"
 RECORD_STEP = "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean)"
 SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
 AFTER_BOOKING = "trading.after_booking()"
+CLAIM_EVENTS = "ops.claim_events(text,text,integer)"
+FINISH_EVENT = "ops.finish_event(uuid,integer,text,text)"
+DELIVER_ALERT = "ops.deliver_alert(uuid,integer)"
+WATCHDOG_ACT = "ops.watchdog_act(bigint,text,text)"
+UNSEEN_BREACHES = "ops.unseen_breaches(bigint,text[],timestamp with time zone)"
+WATCHDOG_CONFLICT = "ops.watchdog_conflict(bigint,text,text)"
+RESOLVE_WATCHDOG = "ops.resolve_watchdog(bigint,text,text)"
 PROCESS_OWNED = (
     "ops.calling_service()",
     "ops.assert_session(bigint,text)",
@@ -477,6 +487,14 @@ PROCESS_OWNED = (
     RECORD_STEP,
     "trading.late_crossing(bigint,timestamp with time zone,text,text,timestamp with time zone)",
     SUPERVISE,
+    "ops.applied_action(bigint)",
+    "ops.assert_repeated(text,text,jsonb)",
+    "ops.move_action(text,text,text,uuid,timestamp with time zone)",
+    UNSEEN_BREACHES,
+    WATCHDOG_ACT,
+    WATCHDOG_CONFLICT,
+    RESOLVE_WATCHDOG,
+    DELIVER_ALERT,
 )
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED)
 FUNCTION_OWNED |= {name: "migrations/versions/0010_procesos.sql" for name in PROCESS_OWNED}
@@ -512,6 +530,7 @@ RISK_EXECUTABLE = frozenset(
         AUTHORIZE,
         EXPIRE_RESERVATION,
         RECORD_BRIDGE,
+        WATCHDOG_CONFLICT,
     }
 )
 BROKER_EXECUTABLE = frozenset(
@@ -536,7 +555,21 @@ BROKER_EXECUTABLE = frozenset(
         APPLY_CORRECTION,
     }
 )
-WATCHDOG_EXECUTABLE = frozenset({BEGIN_SESSION, BEAT, RAISE_ALERT, LOCK_ACCOUNT, SET_HALT})
+WATCHDOG_EXECUTABLE = frozenset(
+    {
+        BEGIN_SESSION,
+        BEAT,
+        RAISE_ALERT,
+        LOCK_ACCOUNT,
+        ACCOUNT_IS_NEW,
+        IS_HALF_SETTLED,
+        UNSEEN_BREACHES,
+        WATCHDOG_ACT,
+        CLAIM_EVENTS,
+        FINISH_EVENT,
+        DELIVER_ALERT,
+    }
+)
 # What the services read (§7.5.11): the photo of the risk, and what the simulator needs. The
 # broker reads neither the outbox nor the states of the risk.
 SERVICE_READS = (
@@ -562,8 +595,57 @@ RISK_READS = (
     *SERVICE_READS,
     *RISK_STATE_TABLES,
     "ops.startups",
+    "ops.watchdog_actions",
+    "ops.watchdog_action_states",
     "trading.signals",
     "market.minute_status",
+)
+# The photo of the account, which the watchdog evaluates by itself, and how the others are
+# (§7.7.7): what ``kbot.capa.foto`` names, and no more.
+WATCHDOG_READS = (
+    "ledger.accounts",
+    "ledger.closures",
+    "ledger.events",
+    "ledger.journal",
+    "ledger.postings",
+    "market.candles",
+    "market.feed_batches",
+    "market.feed_books",
+    "market.feed_coverage",
+    "market.feed_marks",
+    "market.feed_trades",
+    "market.funding_rates",
+    "market.instruments",
+    "market.risk_tiers",
+    "ops.event_resolutions",
+    "ops.event_results",
+    "ops.events",
+    "ops.halt_flags",
+    "ops.heartbeats",
+    "ops.sessions",
+    "ops.watchdog_action_states",
+    "ops.watchdog_actions",
+    "trading.close_reservation_moves",
+    "trading.close_reservations",
+    "trading.consumptions",
+    "trading.fee_observation_pairs",
+    "trading.fee_observations",
+    "trading.life_releases",
+    "trading.paper_accounts",
+    "trading.paper_positions",
+    "trading.parameter_captures",
+    "trading.parameter_sets",
+    "trading.position_states",
+    "trading.position_stops",
+    "trading.reservation_ends",
+    "trading.risk_evaluations",
+    "trading.risk_reservations",
+    "trading.risk_states",
+    "trading.sim_evidence",
+    "trading.sim_orders",
+    "trading.sim_results",
+    "trading.stop_crossings",
+    "trading.stop_watermarks",
 )
 # The broker reads besides the signal of a life, the set that sized it, and the state of each
 # minute and of each interval of the books that a result rests on (§7.2.7).
@@ -583,7 +665,9 @@ BROKER_READS = (
 # The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it
 # (but the lock, that each takes with its own class).
-OWNER_EXECUTABLE = frozenset({LOCK_ACCOUNT, OWNER_ACTION, OWNER_HALT, RESOLVE_EVENT})
+OWNER_EXECUTABLE = frozenset(
+    {LOCK_ACCOUNT, OWNER_ACTION, OWNER_HALT, RESOLVE_EVENT, RESOLVE_WATCHDOG}
+)
 OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWNER_EXECUTABLE)
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
@@ -643,10 +727,11 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_broker", "execute", FUNCTION, name) for name in BROKER_EXECUTABLE),
         *(
             Grant(role, "usage", SCHEMA, schema)
-            for role in ("kbot_risk", "kbot_broker")
+            for role in ("kbot_risk", "kbot_broker", "kbot_watchdog")
             for schema in ("ledger", "market")
         ),
         *(Grant("kbot_risk", "select", TABLE, table) for table in RISK_READS),
+        *(Grant("kbot_watchdog", "select", TABLE, table) for table in WATCHDOG_READS),
         *(Grant("kbot_broker", "select", TABLE, table) for table in BROKER_READS),
         # svc-ingest records market data: SELECT and INSERT only, never UPDATE or DELETE.
         Grant("kbot_ingest", "usage", SCHEMA, "market"),

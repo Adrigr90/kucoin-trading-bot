@@ -658,6 +658,8 @@ def halt(conn: psycopg.Connection, paper: int, lock: str, kind: str, raised: boo
     with locked(conn, paper, lock):
         if kind == "pausa_propietario":
             return call(conn, "SELECT ops.owner_halt(%s, %s, 'prueba')", paper, raised)
+        if kind == "watchdog":  # through its actions (``test_actuaciones_db``)
+            return call(conn, "SELECT ops.write_halt(%s, %s, %s, 'prueba')", paper, kind, raised)
         return call(conn, "SELECT ops.set_halt(%s, %s, %s, 'prueba')", paper, kind, raised)
 
 
@@ -665,6 +667,7 @@ def test_who_raises_and_who_clears_each_halt(admin: psycopg.Connection) -> None:
     allowed = {
         ("watchdog", "watchdog", True),
         ("riesgo", "watchdog", False),
+        ("propietario", "watchdog", False),
         ("riesgo", "parametros", True),
         ("riesgo", "parametros", False),
         ("propietario", "pausa_propietario", True),
@@ -688,11 +691,13 @@ def test_who_raises_and_who_clears_each_halt(admin: psycopg.Connection) -> None:
                     refused("R13", what, run, because="sin_bloqueo")
     paper = opened(admin)
 
-    def as_service() -> None:
-        with locked(admin, paper, "propietario"):
-            call(admin, "SELECT ops.set_halt(%s, 'pausa_propietario', true, 'x')", paper)
+    for kind, lock in (("pausa_propietario", "propietario"), ("watchdog", "watchdog")):
 
-    refused("R13", "a service raises the pause", as_service, because="not of the services")
+        def as_service(k: str = kind, lk: str = lock) -> None:
+            with locked(admin, paper, lk):
+                call(admin, "SELECT ops.set_halt(%s, %s, true, 'x')", paper, k)
+
+        refused("R13", f"a service raises {kind}", as_service, because="not of svc-risk")
 
 
 def test_the_class_is_of_the_role_that_calls(admin: psycopg.Connection, connect: Connect) -> None:
@@ -758,7 +763,7 @@ def test_the_class_is_of_the_role_that_calls(admin: psycopg.Connection, connect:
                         call(c, "SELECT ops.set_halt(%s, %s, %s, 'x')", p, f, r)
 
                 refused("R13", f"{what} choosing {kind}", choosing, because="clase_ajena")
-                because = "not of the services" if flag == "pausa_propietario" else "clase_ajena"
+                because = "not of svc-risk" if role == "kbot_risk" else "permission denied"
                 refused("R13", f"{what} writing {kind}", writing, because=because)
                 check("R13", flags(admin, paper) == before, f"{what}: something is recorded")
 

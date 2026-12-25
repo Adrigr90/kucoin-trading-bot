@@ -1223,8 +1223,12 @@ DECLARE
     v_expired bool;
     v_reservation uuid;
     v_released text;
+    v_now timestamptz;
+    v_watchdog text;
+    v_done bool;
 BEGIN
     v_at := trading.assert_lock(p_paper_account, ARRAY['riesgo']);
+    v_now := v_at;
     IF jsonb_typeof(p_request) IS DISTINCT FROM 'object'
         OR jsonb_typeof(p_request -> 'state') IS DISTINCT FROM 'object'
         OR jsonb_typeof(p_request -> 'effects') IS DISTINCT FROM 'array'
@@ -1244,6 +1248,15 @@ BEGIN
         END IF;
         RETURN jsonb_build_object('evaluation_id', v_id, 'state_seq', v_existing.state_seq,
             'snapshot_kept', v_existing.snapshot IS NOT NULL, 'recorded', false);
+    END IF;
+    -- §7.7.7: while an action of the watchdog waits, only its own evaluation, at its instant
+    v_watchdog := ops.applied_action(p_paper_account);
+    IF p_request ->> 'watchdog_action' IS DISTINCT FROM v_watchdog THEN
+        RAISE EXCEPTION 'actuacion_pendiente: the evaluation is of %, and the one that waits is %',
+            p_request ->> 'watchdog_action', v_watchdog;
+    END IF;
+    IF v_watchdog IS NOT NULL THEN
+        v_at := ops.assert_repeated(v_watchdog, p_kind, p_request);
     END IF;
     IF (p_request ->> 'at')::timestamptz IS DISTINCT FROM v_at THEN
         RAISE EXCEPTION 'instante_ajeno: the evaluation is of %, and the lock of %',
@@ -1275,10 +1288,11 @@ BEGIN
     END IF;
 
     -- the actions of the owner: every pending one, in the order of the F4, with one result. Those
-    -- that use the valuation wait while the account is half settled (§7.7.1)
+    -- that use the valuation wait while the account is half settled (§7.7.1), and all of them
+    -- while an action of the watchdog does
     SELECT array_agg(a.audit_id ORDER BY a.audit_id COLLATE "C") INTO v_pending
     FROM trading.owner_actions a
-    WHERE a.paper_account_id = p_paper_account
+    WHERE a.paper_account_id = p_paper_account AND v_watchdog IS NULL
       AND (a.kind NOT IN ('reiniciar_pico', 'reanudar_tras_dd')
           OR NOT trading.is_half_settled(p_paper_account))
       AND NOT EXISTS (SELECT 1 FROM trading.owner_action_results r WHERE r.audit_id = a.audit_id);
@@ -1383,6 +1397,7 @@ BEGIN
     ORDER BY e.seq DESC
     LIMIT 1;
     v_keep := p_kind = 'decidir' OR v_changed OR v_applied OR v_set IS NOT NULL
+        OR v_watchdog IS NOT NULL
         OR jsonb_array_length(v_fresh) > 0
         OR v_previous.run_id IS DISTINCT FROM p_request ->> 'run_id'
         OR date_trunc('hour', v_previous.evaluated_at) IS DISTINCT FROM date_trunc('hour', v_at);
@@ -1482,6 +1497,9 @@ BEGIN
             END LOOP;
         END IF;
     END LOOP;
+    IF v_watchdog IS NOT NULL THEN
+        v_done := ops.move_action(v_watchdog, 'integrada', 'repetida', v_id, v_now);
+    END IF;
     RETURN jsonb_build_object('evaluation_id', v_id, 'state_seq', v_state_seq,
         'snapshot_kept', v_keep, 'recorded', true);
 END
@@ -1562,7 +1580,8 @@ BEGIN
     -- §7.5.9: who raises and who clears each one
     v_at := trading.assert_lock(p_paper_account, CASE
         WHEN p_kind = 'watchdog' AND p_raised THEN ARRAY['watchdog']
-        WHEN p_kind IN ('watchdog', 'parametros') THEN ARRAY['riesgo']
+        WHEN p_kind = 'watchdog' THEN ARRAY['riesgo', 'propietario']  -- as its action ends
+        WHEN p_kind = 'parametros' THEN ARRAY['riesgo']
         WHEN p_kind = 'pausa_propietario' THEN ARRAY['propietario']
         WHEN p_kind = 'cruce_tardio' THEN ARRAY['broker']  -- through its functions (§7.7.5)
         ELSE ARRAY[]::text[]
@@ -1600,7 +1619,7 @@ BEGIN
 END
 $$;
 
--- The halts of the services.
+-- The halt of svc-risk. That of the watchdog goes with its actions (§7.7.7).
 CREATE FUNCTION ops.set_halt(p_paper_account int8, p_kind text, p_raised bool, p_cause text)
 RETURNS bool
     LANGUAGE plpgsql
@@ -1610,8 +1629,8 @@ RETURNS bool
     SET lock_timeout = '5s'
 AS $$
 BEGIN
-    IF p_kind IS NULL OR p_kind NOT IN ('watchdog', 'parametros') THEN
-        RAISE EXCEPTION 'ops.set_halt: the halt % is not of the services', p_kind;
+    IF p_kind IS DISTINCT FROM 'parametros' THEN
+        RAISE EXCEPTION 'ops.set_halt: the halt % is not of svc-risk', p_kind;
     END IF;
     RETURN ops.write_halt(p_paper_account, p_kind, p_raised, p_cause);
 END
@@ -5086,9 +5105,11 @@ GRANT USAGE ON SCHEMA trading, ops TO kbot_risk, kbot_watchdog;
 GRANT USAGE ON SCHEMA trading TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.lock_account(int8, text)
     TO kbot_risk, kbot_watchdog, kbot_broker;
-GRANT EXECUTE ON FUNCTION trading.account_is_new(int8) TO kbot_risk;
+GRANT EXECUTE ON FUNCTION trading.account_is_new(int8) TO kbot_risk, kbot_watchdog;
+GRANT EXECUTE ON FUNCTION ops.claim_events(text, text, int4) TO kbot_watchdog;
+GRANT EXECUTE ON FUNCTION ops.finish_event(uuid, int4, text, text) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION trading.record_evaluation(int8, jsonb) TO kbot_risk;
-GRANT EXECUTE ON FUNCTION ops.set_halt(int8, text, bool, text) TO kbot_risk, kbot_watchdog;
+GRANT EXECUTE ON FUNCTION ops.set_halt(int8, text, bool, text) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION trading.register_intent(int8, jsonb) TO kbot_risk, kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.find_intent(int8, text, text, text) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION trading.refuse_intent(int8, text, text) TO kbot_risk;

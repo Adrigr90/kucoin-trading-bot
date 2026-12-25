@@ -1,0 +1,525 @@
+"""What the watchdog sees, its actions and how ``svc-risk`` takes them in (02 §7.7.7; F5-E6b), in
+PostgreSQL and with the role of each service.
+
+The rules, as "PRn | what failed", are those of 02 §7.7.11: PR5 an action has its effect once and
+goes before anything else, and PR6 no breach is lost."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import uuid
+from collections.abc import Callable, Iterator
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from kbot.capa import actuaciones
+from kbot.capa.actuaciones import (
+    Infraccion,
+    Vigia,
+    actuar,
+    desenlace,
+    integrar,
+    observar,
+    sin_acabar,
+    sin_evidencia,
+)
+from kbot.capa.auditoria import auditar
+from kbot.capa.riesgo import Memoria
+from kbot.core.clock import to_rfc3339
+from kbot.risk.states import RiskState
+from tests.db.test_alimento import feed_partitions as feed_partitions
+from tests.db.test_ciclo_db import deep_book
+from tests.db.test_intenciones_db import Connect
+from tests.db.test_resultados import accepted, call, check, refused
+from tests.db.test_riesgo_db import act, locked
+from tests.db.test_tareas_db import Sala
+from tests.unit.risk.support import LIMITS
+
+pytestmark = pytest.mark.db
+
+SEC = timedelta(seconds=1)
+
+
+class Guardia(Sala):
+    """The account with an open life, ``svc-risk`` and the watchdog, each with its session."""
+
+    def __init__(self, admin: psycopg.Connection, connect: Connect, root: Path) -> None:
+        super().__init__(admin, connect, root)
+        self.memoria = Memoria.nueva(self.paper)
+        self.abre()
+
+    def abre(self) -> None:
+        self.vigia.latir("sana")
+        check("PR2", self.tareas.arrancar(), f"{self.starts()}")
+        accepted("PR5", "the evaluation that adopts the set", self.tareas.evaluar)
+        entry = self.mesa.signal()
+        self.mesa.cover(entry)
+        accepted("PR5", "its decision", lambda: self.tareas.decidir(self.tareas.solicitudes()[0]))
+        self.mesa.opens(entry)
+        self.evalua()
+
+    def evalua(self) -> None:
+        """A round of the broker and an evaluation of ``svc-risk``."""
+        self.mesa.supervised()
+        accepted("PR5", "an evaluation of svc-risk", self.tareas.evaluar)
+
+    def precio(self, bid: str) -> None:
+        deep_book(self.mesa.feed, bid, str(Decimal(bid) + 1))
+
+    def observa(self) -> Infraccion | None:
+        service = Vigia(self.paper, self.vigia.run_id, LIMITS, self.mesa.approved)
+        found, self.memoria = accepted(
+            "PR6", "a look", lambda: observar(self.vigia.conn, service, self.memoria)
+        )
+        check("PR6", found.motivo is None, f"nothing was evaluated: {found.motivo}")
+        breach: Infraccion | None = found.infraccion
+        return breach
+
+    def toca(self, recupera: str | None = "98.5") -> Infraccion:
+        """The daily limit is touched, only the watchdog sees it, and the price comes back: to a
+        bit less than before, so there is no new peak."""
+        self.precio("60")
+        self.mesa.supervised()
+        found = self.observa()
+        check("PR6", found is not None, "a loss of 40 % of a life is no breach")
+        assert found is not None
+        check("PR6", "limite_diario" in found.paradas, f"{found.paradas}")
+        if recupera is not None:
+            self.precio(recupera)
+        return found
+
+    def acaba(self, found: Infraccion, desde: Any = None) -> str | None:
+        return desenlace(self.vigia.conn, self.paper, found, desde or self.vigia.inicio)
+
+    def actua(self, found: Infraccion, causa: str = "riesgo_parado") -> str:
+        state: str = accepted(
+            "PR5",
+            "an action",
+            lambda: actuar(self.vigia.conn, self.paper, found.peticion(causa), found.foto),
+        )
+        return state
+
+    def pierde(self, origen: str = "a") -> str:
+        """The action of what may have been lost; its identity."""
+        text = sin_evidencia(self.paper, origen)
+        state = accepted(
+            "PR5", "without evidence", lambda: actuar(self.vigia.conn, self.paper, text, None)
+        )
+        check("PR6", state == "en_conflicto", f"{state}")
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def resuelve(self, action: str) -> bool:
+        with locked(self.mesa.conn, self.paper, "propietario"):
+            sql = "SELECT ops.resolve_watchdog(%s, %s, 'visto')"
+            return bool(call(self.mesa.conn, sql, self.paper, action))
+
+    def estados(self) -> list[list[str]]:
+        """The states of each action, in order."""
+        rows = self.mesa.conn.execute(
+            "SELECT array_agg(s.state ORDER BY s.step) FROM ops.watchdog_actions a"
+            " JOIN ops.watchdog_action_states s USING (action_id)"
+            " WHERE a.paper_account_id = %s GROUP BY a.seq ORDER BY a.seq",
+            (self.paper,),
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def parada(self) -> bool:
+        return "watchdog" in self.mesa.halts()
+
+    def estado(self) -> RiskState:
+        return RiskState.model_validate_json(self.mesa.stored()[5])
+
+
+@pytest.fixture
+def guardia(admin: psycopg.Connection, connect: Connect, tmp_path: Path) -> Iterator[Guardia]:
+    found = Guardia(admin, connect, tmp_path)
+    with found.stack:
+        yield found
+
+
+def ident(found: Infraccion, causa: str = "riesgo_parado") -> str:
+    return hashlib.sha256(found.peticion(causa).encode()).hexdigest()
+
+
+def test_an_account_without_a_breach(guardia: Guardia) -> None:
+    before = guardia.mesa.count()
+    check("PR6", guardia.observa() is None, "a quiet account has a breach")
+    check("PR6", guardia.mesa.count() == before, "the watchdog writes an evaluation")
+
+
+def test_the_watchdog_looks_while_the_account_is_taken(guardia: Guardia) -> None:
+    """§7.7.7: a ``svc-risk`` that hangs with it does not blind the watchdog."""
+    guardia.precio("60")
+    guardia.mesa.supervised()
+    with locked(guardia.mesa.conn, guardia.paper, "riesgo"):
+        check("PR6", guardia.observa() is not None, "it sees nothing")
+
+
+def test_a_breach_that_svc_risk_sees_too(guardia: Guardia) -> None:
+    found = guardia.toca(recupera=None)
+    check("PR6", guardia.acaba(found) is None, "it ends without waiting for svc-risk")
+    guardia.evalua()
+    check("PR6", guardia.acaba(found) == "atendida", f"{guardia.acaba(found)}")
+    check("PR6", guardia.observa() is None, "a breach that the state has is seen again")
+    check("PR6", guardia.actua(found) == "superada", f"{guardia.estados()}")
+    check("PR6", not guardia.parada(), "a breach that the F4 saw raises the halt")
+
+
+def test_a_breach_that_only_the_watchdog_saw(guardia: Guardia) -> None:
+    """The price came back and ``svc-risk`` did not evaluate: its action is taken in before the
+    evaluation of now, and the limit stays."""
+    found = guardia.toca()
+    check("PR6", guardia.acaba(found) is None, "it ends without waiting for svc-risk")
+    check("PR6", guardia.observa() is None, "the price did not come back")
+    check("PR5", guardia.actua(found) == "aplicada", f"{guardia.estados()}")
+    check("PR5", guardia.parada(), "an applied action raises no halt")
+    check("PR5", guardia.actua(found) == "aplicada", "the same one is not the same")
+    check("PR5", guardia.estados() == [["aplicada"]], f"{guardia.estados()}")
+    check("PR6", sin_acabar(guardia.vigia.conn, guardia.paper) == set(found.paradas), "sin acabar")
+
+    before = guardia.mesa.count()
+    guardia.evalua()
+    check("PR5", guardia.estados() == [["aplicada", "integrada"]], f"{guardia.estados()}")
+    check("PR5", guardia.mesa.count() == before + 2, "its evaluation, and the one of now")
+    check("PR5", not guardia.parada(), "the halt stays after its action ends")
+    check("PR6", guardia.estado().daily_limit_until is not None, "the limit is not in the state")
+    (at, origin) = guardia.mesa.conn.execute(
+        "SELECT e.evaluated_at, s.state = 'integrada' FROM ops.watchdog_action_states s"
+        " JOIN trading.risk_evaluations e USING (evaluation_id) WHERE s.action_id = %s",
+        (ident(found),),
+    ).fetchone() or (None, None)
+    check("PR6", (at, origin) == (found.visto, True), f"evaluated at {at}")
+    check("PR5", guardia.actua(found) == "integrada", "after it ended, it begins again")
+    check("PR5", not guardia.parada(), "after it ended, it raises the halt again")
+    check("PR6", not sin_acabar(guardia.vigia.conn, guardia.paper), "sin acabar")
+    audited = auditar(guardia.mesa.conn, guardia.paper, LIMITS)
+    check("PR5", audited.completa and not audited.diferencias, f"{audited}")
+    alerts = guardia.mesa.conn.execute(
+        "SELECT payload::jsonb ->> 'estado' FROM ops.events WHERE paper_account_id = %s"
+        " AND dedupe_key LIKE 'watchdog:%%'",
+        (guardia.paper,),
+    ).fetchall()
+    check("PR5", alerts == [("aplicada",)], f"the alerts: {alerts}")
+
+
+def test_a_breach_that_svc_risk_could_see_and_did_not(guardia: Guardia) -> None:
+    """It evaluated after it, with the price back: no wait. With another state, a conflict, and
+    only the owner takes the halt away."""
+    found = guardia.toca(recupera="150")  # a new peak: another state
+    guardia.evalua()
+    check("PR6", guardia.acaba(found) == "desacuerdo", f"{guardia.acaba(found)}")
+    check("PR6", guardia.actua(found, "desacuerdo") == "en_conflicto", f"{guardia.estados()}")
+    guardia.evalua()
+    check("PR6", guardia.parada(), "an evaluation takes away the halt of a conflict")
+    check("PR6", guardia.estado().daily_limit_until is None, "a conflict changes the state")
+    action = ident(found, "desacuerdo")
+    check("PR5", accepted("PR5", "the owner", lambda: guardia.resuelve(action)), "resolved")
+    check("PR5", not guardia.parada(), "the halt stays once resolved")
+    check("PR5", not guardia.resuelve(action), "resolved twice")
+    check("PR5", guardia.estados() == [["en_conflicto", "resuelta"]], f"{guardia.estados()}")
+
+
+def test_the_same_state_after_it_is_repeated(guardia: Guardia) -> None:
+    """It could have seen it and did not, but it left the state as it was: it is repeated."""
+    found = guardia.toca()
+    guardia.evalua()
+    check("PR6", guardia.acaba(found) == "desacuerdo", f"{guardia.acaba(found)}")
+    check("PR6", guardia.actua(found, "desacuerdo") == "aplicada", f"{guardia.estados()}")
+    guardia.evalua()
+    check("PR6", guardia.estado().daily_limit_until is not None, "the limit is not in the state")
+
+
+def test_an_evaluation_that_could_not_see_it_contradicts_nothing(guardia: Guardia) -> None:
+    """With the account half settled, no financial limit begins (§7.7.1)."""
+    found = guardia.toca()
+    call(guardia.mesa.conn, "SELECT trading.open_round(%s, 'evento')", guardia.paper)
+    check("PR4", not guardia.tareas.evaluar(), "the account is not half settled")
+    check("PR6", guardia.acaba(found) is None, f"{guardia.acaba(found)}")
+    general = Infraccion({**found.datos, "paradas": ["parada_general"]}, found.foto)
+    check("PR6", guardia.acaba(general) == "desacuerdo", f"{guardia.acaba(general)}")
+
+
+def test_how_long_it_waits_for_svc_risk(guardia: Guardia, monkeypatch: pytest.MonkeyPatch) -> None:
+    found = guardia.toca()
+    check("PR6", guardia.acaba(found) is None, "it does not wait")
+    check("PR6", guardia.acaba(found, found.visto + SEC) == "riesgo_parado", "of before the outage")
+    monkeypatch.setattr(actuaciones, "ESPERA", timedelta(0))
+    check("PR6", guardia.acaba(found) == "riesgo_parado", "after the wait")
+    monkeypatch.undo()
+    check("PR6", timedelta(seconds=20) < actuaciones.ESPERA, "less than a transaction of svc-risk")
+
+
+def test_a_daily_limit_that_had_ended_is_not_the_one_of_now(guardia: Guardia) -> None:
+    """The state in force may keep a limit of yesterday: another breach, today, is not seen."""
+    found = guardia.toca(recupera=None)
+    guardia.evalua()
+    until = guardia.estado().daily_limit_until
+    assert until is not None
+
+    def unseen(at: Any) -> Any:
+        sql = "SELECT ops.unseen_breaches(%s, ARRAY['limite_diario'], %s)"
+        return call(guardia.vigia.conn, sql, guardia.paper, at)
+
+    check("PR6", unseen(found.visto) == [], f"{unseen(found.visto)}")
+    check("PR6", unseen(until - SEC / 1000) == [], "in force until its last instant")
+    check("PR6", unseen(until) == ["limite_diario"], f"{unseen(until)}")
+
+
+def other_code(guardia: Guardia, patch: pytest.MonkeyPatch) -> str:
+    patch.setattr(actuaciones, "identidad_f4", lambda: "0" * 64)
+    return "f4_sha256"
+
+
+def other_result(guardia: Guardia, patch: pytest.MonkeyPatch) -> str:
+    good = actuaciones.evaluar
+
+    def wrong(*args: Any) -> Any:
+        found = good(*args)
+        state = found.state.model_copy(update={"daily_limit_until": None})
+        return dataclasses.replace(found, state=state)
+
+    patch.setattr(actuaciones, "evaluar", wrong)
+    return "otra huella"
+
+
+def cannot(guardia: Guardia, patch: pytest.MonkeyPatch) -> str:
+    def fails(*args: Any) -> Any:
+        raise ValueError("x")
+
+    patch.setattr(actuaciones, "evaluar", fails)
+    return "no se puede repetir"
+
+
+@pytest.mark.parametrize("why", [other_code, other_result, cannot])
+def test_an_action_that_cannot_be_repeated(
+    guardia: Guardia, monkeypatch: pytest.MonkeyPatch, why: Callable[..., str]
+) -> None:
+    """A conflict, and ``svc-risk`` goes on evaluating with the halt raised."""
+    found = guardia.toca()
+    guardia.actua(found)
+    said = why(guardia, monkeypatch)
+    guardia.evalua()
+    monkeypatch.undo()
+    check("PR6", guardia.estados() == [["aplicada", "en_conflicto"]], f"{guardia.estados()}")
+    check("PR6", guardia.parada(), "the halt of a conflict is not there")
+    check("PR6", guardia.estado().daily_limit_until is None, "it was taken in with other inputs")
+    (cause, alert) = guardia.mesa.conn.execute(
+        "SELECT s.cause, e.payload::jsonb ->> 'motivo' FROM ops.watchdog_action_states s"
+        " JOIN ops.events e ON e.dedupe_key = 'watchdog:' || s.action_id || ':conflicto'"
+        " WHERE s.action_id = %s AND s.state = 'en_conflicto'",
+        (ident(found),),
+    ).fetchone() or ("", "")
+    check("PR6", said in cause and cause == alert, f"{cause} | {alert}")
+    check("PR5", guardia.actua(found) == "en_conflicto", "the same action again")
+
+
+def test_nothing_else_is_evaluated_nor_decided_before(guardia: Guardia) -> None:
+    found = guardia.toca()
+    entry = guardia.mesa.signal()
+    guardia.mesa.cover(entry)
+    guardia.actua(found)
+    before = guardia.mesa.count()
+    result = guardia.mesa.evaluate("PR5")
+    check("PR5", getattr(result, "motivo", None) == "actuacion_pendiente", f"{result}")
+    waits = guardia.mesa.decide(entry, "PR5")
+    check("PR5", waits.espera == "actuacion_pendiente", f"{waits}")
+    check("PR5", guardia.mesa.count() == before, "something was evaluated")
+    # and the first thing that svc-risk does with a request is to take it in
+    accepted("PR5", "a try", lambda: guardia.tareas.decidir(guardia.tareas.solicitudes()[0]))
+    check("PR5", guardia.estados() == [["aplicada", "integrada"]], f"{guardia.estados()}")
+    accepted("PR5", "the next", lambda: guardia.tareas.decidir(guardia.tareas.solicitudes()[0]))
+    result = guardia.mesa.conn.execute(
+        "SELECT record::jsonb ->> 'result' FROM trading.risk_decisions WHERE intent_id = %s",
+        (entry["intent_id"],),
+    ).fetchone()
+    check("PR5", result == ("rechazada",), f"an entry with the daily limit: {result}")
+
+
+def test_the_base_only_admits_that_evaluation(
+    guardia: Guardia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the library sends: the same snapshot, state, set, limits, code and result."""
+    found = guardia.toca()
+    guardia.actua(found)
+    good = actuaciones.solicitud
+
+    def sha(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def snapshot(request: dict[str, Any]) -> None:
+        request["snapshot"] += " "
+        request["snapshot_sha256"] = sha(request["snapshot"])
+
+    def state(request: dict[str, Any]) -> None:
+        text = json.dumps(json.loads(request["state"]["text"]) | {"daily_limit_until": None})
+        request["state"] |= {"text": text, "sha256": sha(text)}
+
+    def code(request: dict[str, Any]) -> None:
+        record = json.loads(request["record"])
+        record["capa"]["f4"] = "0" * 64
+        request["record"] = json.dumps(record)
+        request["record_sha256"] = sha(request["record"])
+
+    def later(request: dict[str, Any]) -> None:
+        request["at"] = to_rfc3339(found.visto + SEC)
+
+    changes: list[tuple[Callable[[dict[str, Any]], None], str]] = [
+        (snapshot, "is not the one of"),
+        (state, "is not the one of"),
+        (code, "is not the one of"),
+        (lambda r: r.update(limits_sha256="0" * 64), "is not the one of"),
+        (lambda r: r.update(parameters_sha256="0" * 64), "is not the one of"),
+        (lambda r: r.update(base_seq=r["base_seq"] - 1), "is not the one of"),
+        (later, "instante_ajeno"),
+    ]
+    memory = guardia.mesa.memoria
+    for change, because in changes:
+
+        def tampered(c: Callable[..., None] = change, **given: Any) -> dict[str, Any]:
+            request = good(**given)
+            c(request)
+            return request
+
+        monkeypatch.setattr(actuaciones, "solicitud", tampered)
+        refused(
+            "PR5",
+            f"another evaluation ({because})",
+            lambda: integrar(guardia.tareas.conn, guardia.mesa.servicio(), memory),
+            because=because,
+        )
+    monkeypatch.undo()
+    check("PR5", guardia.estados() == [["aplicada"]], f"{guardia.estados()}")
+
+    def alone() -> None:  # an evaluation that names an action when none waits
+        with locked(guardia.tareas.conn, guardia.paper, "riesgo") as at:
+            request = {"evaluation_id": str(uuid.uuid4()), "at": to_rfc3339(at),
+                       "watchdog_action": "0" * 64, "state": {}, "effects": [],
+                       "actions": []}  # fmt: skip
+            call(guardia.tareas.conn, "SELECT trading.record_evaluation(%s, %s)",
+                 guardia.paper, Jsonb(request))  # fmt: skip
+
+    guardia.evalua()
+    refused("PR5", "the evaluation of an action that does not wait", alone, because="actuacion")
+
+
+def test_the_actions_of_the_owner_wait_for_it(guardia: Guardia) -> None:
+    """The evaluation of the watchdog had none: they go in the next one, which comes at once."""
+    found = guardia.toca()
+    act(guardia.mesa.conn, guardia.paper, audit_id="a-1", kind="reiniciar_pico")
+    guardia.actua(found)
+    guardia.evalua()
+    given = guardia.mesa.conn.execute(
+        "SELECT r.evaluation_id <> s.evaluation_id FROM trading.owner_action_results r,"
+        " ops.watchdog_action_states s"
+        " WHERE r.audit_id = 'a-1' AND r.paper_account_id = %s AND s.action_id = %s"
+        " AND s.state = 'integrada'",
+        (guardia.paper, ident(found)),
+    ).fetchall()
+    check("PR5", given == [(True,)], f"the action of the owner: {given}")
+
+
+def test_the_halt_stays_until_every_action_ends(guardia: Guardia) -> None:
+    lost = guardia.pierde()
+    check("PR6", guardia.parada(), "without evidence there is no halt")
+    check("PR5", guardia.pierde() == lost, "the same one is another")
+    found = guardia.toca()
+    guardia.actua(found)
+    guardia.evalua()
+    expected = [["en_conflicto"], ["aplicada", "integrada"]]
+    check("PR5", guardia.estados() == expected, f"{guardia.estados()}")
+    check("PR6", guardia.parada(), "the halt of the other action is gone")
+    other = guardia.pierde("b")
+    guardia.resuelve(lost)
+    check("PR6", guardia.parada(), "the halt of the last one is gone")
+    guardia.resuelve(other)
+    check("PR5", not guardia.parada(), "the halt stays without any action")
+
+
+def test_an_action_says_all_that_repeats_it(guardia: Guardia) -> None:
+    found = guardia.toca()
+    good, conn = json.loads(found.peticion("riesgo_parado")), guardia.vigia.conn
+    later = to_rfc3339(found.visto + timedelta(hours=1))
+    wrong: list[tuple[str, dict[str, Any], str | None, str]] = [
+        ("of another account", {"cuenta": guardia.paper + 1}, found.foto, "of the account"),
+        ("without halts", {"paradas": []}, found.foto, "does not say"),
+        ("with another halt", {"paradas": ["pausa"]}, found.foto, "does not say"),
+        ("of later", {"visto": later}, found.foto, "does not say"),
+        ("with another snapshot", {}, found.foto + " ", "does not say"),
+        ("without its snapshot", {}, None, "does not say"),
+        ("without its origin", {"causa": "sin_evidencia"}, None, "may have been lost"),
+        *(
+            (f"without {name}", {name: None}, found.foto, "does not say")
+            for name in (
+                "visto",
+                "estado_base",
+                "estado_base_sha256",
+                "estado_sha256",
+                "parametros_sha256",
+                "limites_sha256",
+                "f4_sha256",
+            )
+        ),
+    ]
+    for what, change, foto, because in wrong:
+        text = json.dumps(good | change)
+
+        def run(t: str = text, f: str | None = foto) -> None:
+            actuar(conn, guardia.paper, t, f)
+
+        refused("PR5", f"an action {what}", run, because=because)
+    check("PR5", guardia.estados() == [] and not guardia.parada(), f"{guardia.estados()}")
+
+
+def test_who_moves_an_action(guardia: Guardia) -> None:
+    lost = guardia.pierde()
+    watch, risk = guardia.vigia.conn, guardia.tareas.conn
+
+    def conflict(action: str) -> None:
+        with locked(risk, guardia.paper, "riesgo"):
+            call(risk, "SELECT ops.watchdog_conflict(%s, %s, 'x')", guardia.paper, action)
+
+    refused("PR5", "a conflict of one that does not wait", lambda: conflict(lost), because="waits")
+    refused("PR5", "resolving another", lambda: guardia.resuelve("0" * 64), because="conflict")
+    found = guardia.toca()
+    guardia.actua(found)
+    applied = ident(found)
+    refused("PR6", "resolving one applied", lambda: guardia.resuelve(applied), because="conflict")
+
+    def as_service(conn: psycopg.Connection, sql: str) -> Callable[[], Any]:
+        return lambda: call(conn, sql, guardia.paper, lost)
+
+    act_sql = "SELECT ops.watchdog_act(%s, %s, NULL)"
+    resolve = "SELECT ops.resolve_watchdog(%s, %s, 'x')"
+    for conn, sql in ((risk, act_sql), (risk, resolve), (watch, resolve)):
+        refused("PR5", sql, as_service(conn, sql), because="permission denied")
+
+
+def test_an_alert_is_taken_once(guardia: Guardia) -> None:
+    guardia.pierde()
+    conn, run = guardia.vigia.conn, guardia.vigia.run_id
+    deliver = "SELECT ops.deliver_alert(%s, %s)"
+    mine: list[tuple[str, int]] = []
+    while not mine:  # the queue is of every account
+        claimed = call(conn, "SELECT ops.claim_events('alertas', %s, 100)", run)
+        check("PR5", bool(claimed), "its alert is not claimed")
+        for given in claimed:
+            one = (given["event_id"], given["attempt"])
+            accepted("PR5", "a delivery", lambda o=one: call(conn, deliver, *o))
+            if given["paper_account_id"] == guardia.paper and "sin_evidencia" in given["payload"]:
+                mine.append(one)
+    rows = guardia.mesa.conn.execute(
+        "SELECT o.payload = e.payload, r.outcome FROM ops.telegram_outbox o"
+        " JOIN ops.events e USING (event_id) JOIN ops.event_results r USING (event_id)"
+        " WHERE o.event_id = %s",
+        (mine[0][0],),
+    ).fetchall()
+    check("PR5", rows == [(True, "completado")], f"{rows}")
+    refused("PR5", "the same alert again", lambda: call(conn, deliver, *mine[0]))

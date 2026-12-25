@@ -226,7 +226,7 @@ def written(conn: psycopg.Connection, paper: int) -> list[int]:
     for table in TABLES:
         if table in ("ops.event_claims", "ops.event_results", "ops.event_resolutions"):
             continue
-        if table in grant_policy.RISK_FEE_TABLES:  # of the market, of no account
+        if table in (*grant_policy.RISK_FEE_TABLES, *grant_policy.QUIET_TABLES):  # of no account
             continue
         out.append(call(conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", paper))
     return out
@@ -1562,6 +1562,7 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.OWNER_HALT,
             grant_policy.RESOLVE_EVENT,
         },
+        "kbot_ingest": {grant_policy.RECORD_QUIET},
     }
     for role in (*LOGIN_ROLES, OWNER):
         for function in grant_policy.RISK_OWNED:

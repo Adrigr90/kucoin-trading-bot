@@ -50,6 +50,7 @@ import psycopg
 from tools import mutantes_riesgo as base
 from tools.grant_policy import (
     PROCESS_INSERT_ONLY,
+    QUIET_TABLES,
     RISK_BOOKING_TABLES,
     RISK_FEE_TABLES,
     RISK_LIFE_TABLES,
@@ -76,6 +77,7 @@ TESTS = {
     "actuaciones": "tests/db/test_actuaciones_db.py",
     "comisiones": "tests/db/test_comisiones_db.py",
     "recorrido": "tests/db/test_recorrido_db.py",
+    "silencios": "tests/db/test_silencios_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -129,6 +131,7 @@ COMPONENT = "trading.settle_component(int8, jsonb)"
 RELEASE_LIFE = "trading.release_life(int8, uuid)"
 BRIDGE = "trading.record_bridge(int8, jsonb)"
 FEES = "trading.record_fees(jsonb)"
+QUIET = "market.record_quiet(jsonb)"
 BALANCE = "trading.position_balance(int8, text, text)"
 COMPETE = "trading.compete(timestamptz, timestamptz, int8)"
 IS_BRANCH = "trading.is_branch(timestamptz[], text[], int8)"
@@ -260,6 +263,7 @@ FUNCTIONS = (
     DELIVER,
     MARKET_FEES,
     LAST_FEES,
+    QUIET,
 )
 
 
@@ -279,6 +283,8 @@ PROCESS_TRUNCATE_TRIGGERS = _named(PROCESS_INSERT_ONLY, "sin_vaciado")
 _PATH = ("trading.crossings", "trading.step_times", "trading.step_confirmations")
 PATH_ROW_TRIGGERS = _named(_PATH, "solo_insercion")
 PATH_TRUNCATE_TRIGGERS = _named(_PATH, "sin_vaciado")
+QUIET_ROW_TRIGGERS = _named(QUIET_TABLES, "solo_insercion")
+QUIET_TRUNCATE_TRIGGERS = _named(QUIET_TABLES, "sin_vaciado")
 BOOKED = {"ledger.events": "events_a_medias", "trading.lots": "lots_a_medias"}
 DEFERRED = (
     "risk_reservations_exclusion",
@@ -298,6 +304,8 @@ TRIGGERS = (
     *LIFE_TRUNCATE_TRIGGERS,
     *BOOKING_ROW_TRIGGERS,
     *BOOKING_TRUNCATE_TRIGGERS,
+    *QUIET_ROW_TRIGGERS,
+    *QUIET_TRUNCATE_TRIGGERS,
     *DEFERRED,
     *PROCESS_ROW_TRIGGERS,
     *PROCESS_TRUNCATE_TRIGGERS,
@@ -4775,6 +4783,430 @@ PATH_MUTANTS = (
         only="is_not_rewritten",
     ),
 )
+# What the base keeps of the minutes without trades (02 §7.6.4)
+QUIET_MUTANTS = (
+    Mutant(
+        "Y160",
+        "una lista recibida antes de pedirla",
+        "G5",
+        QUIET,
+        (("v_received < v_requested", "false"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y161",
+        "una lista recibida más tarde que ahora",
+        "G5",
+        QUIET,
+        (("OR v_received > clock_timestamp()", "OR false"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y162",
+        "una lista sin la hora de su petición",
+        "G5",
+        QUIET,
+        (("v_requested IS NULL OR v_received IS NULL", "v_received IS NULL"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y163",
+        "un error de KuCoin, como una lista",
+        "G5",
+        QUIET,
+        (("v_answer ->> 'code' IS DISTINCT FROM '200000'", "false"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y164",
+        "la lista del otro mercado",
+        "G5",
+        QUIET,
+        (("v_answer #>> '{data,tradeType}' IS DISTINCT FROM v_market", "false"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y165",
+        "una operación sin hora",
+        "G5",
+        QUIET,
+        (
+            ("jsonb_typeof(t.value -> 'ts') IS DISTINCT FROM 'number'", "false"),
+            ("OR t.value ->> 'ts' !~ '^[1-9][0-9]{0,18}$'", ""),
+        ),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y166",
+        "la hora de una operación, en un texto",
+        "G5",
+        QUIET,
+        (("jsonb_typeof(t.value -> 'ts') IS DISTINCT FROM 'number'", "t.value -> 'ts' IS NULL"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y167",
+        "la hora de una operación, con decimales",
+        "G5",
+        QUIET,
+        (("OR t.value ->> 'ts' !~ '^[1-9][0-9]{0,18}$'", ""),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y168",
+        "una operación sin secuencia",
+        "G5",
+        QUIET,
+        (("jsonb_typeof(t.value -> 'sequence') IS DISTINCT FROM 'number'", "false"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y169",
+        "la operación de antes, la más antigua",
+        "G5",
+        QUIET,
+        (
+            (
+                (
+                    "ORDER BY (t.value ->> 'ts')::int8 DESC, (t.value ->>"
+                    " 'sequence')::numeric DESC LIMIT 1"
+                ),
+                ("ORDER BY (t.value ->> 'ts')::int8, (t.value ->> 'sequence')::numeric LIMIT 1"),
+            ),
+        ),
+        only="read_a_list_alike or hold_up",
+    ),
+    Mutant(
+        "Y170",
+        "la operación de después, la última",
+        "G5",
+        QUIET,
+        (
+            (
+                ("ORDER BY (t.value ->> 'ts')::int8, (t.value ->> 'sequence')::numeric LIMIT 1"),
+                (
+                    "ORDER BY (t.value ->> 'ts')::int8 DESC, (t.value ->>"
+                    " 'sequence')::numeric LIMIT 1"
+                ),
+            ),
+        ),
+        only="read_a_list_alike or hold_up",
+    ),
+    Mutant(
+        "Y171",
+        "la del final justo del minuto no es de después",
+        "G5",
+        QUIET,
+        (
+            (
+                "WHERE (t.value ->> 'ts')::int8 >= v_start + 60000000000",
+                "WHERE (t.value ->> 'ts')::int8 > v_start + 60000000000",
+            ),
+        ),
+        only="read_a_list_alike",
+    ),
+    Mutant(
+        "Y172",
+        "sin ninguna de antes",
+        "G5",
+        QUIET,
+        (
+            ("v_before.time IS NULL OR", "false OR"),
+            ("OR v_asked ->> 'before' IS DISTINCT FROM v_before.sequence", ""),
+        ),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y173",
+        "sin ninguna de después",
+        "G5",
+        QUIET,
+        (
+            ("OR v_after.time IS NULL", ""),
+            ("OR v_asked ->> 'after' IS DISTINCT FROM v_after.sequence", ""),
+        ),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y174",
+        "una lista pedida antes de que acabe el minuto",
+        "G5",
+        QUIET,
+        (("v_requested < v_minute + interval '1 minute'", "false"),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y175",
+        "otra operación de antes que la que dice el grabador",
+        "G5",
+        QUIET,
+        (("OR v_asked ->> 'before' IS DISTINCT FROM v_before.sequence", ""),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y176",
+        "otra operación de después que la que dice el grabador",
+        "G5",
+        QUIET,
+        (("OR v_asked ->> 'after' IS DISTINCT FROM v_after.sequence", ""),),
+        only="hold_up",
+    ),
+    Mutant(
+        "Y177",
+        "un minuto con una operación en la lista",
+        "G5",
+        QUIET,
+        (
+            (
+                (
+                    "OR EXISTS (\n"
+                    "                SELECT 1 FROM jsonb_array_elements(v_trades) AS t"
+                    " (value)\n"
+                    "                WHERE (t.value ->> 'ts')::int8 >= v_start\n"
+                    "                  AND (t.value ->> 'ts')::int8 < v_start +"
+                    " 60000000000\n"
+                    "            )"
+                ),
+                "",
+            ),
+        ),
+        only="read_a_list_alike or hold_up",
+    ),
+    Mutant(
+        "Y178",
+        "la del primer instante del minuto no cuenta",
+        "G5",
+        QUIET,
+        (
+            (
+                ("WHERE (t.value ->> 'ts')::int8 >= v_start\n"),
+                ("WHERE (t.value ->> 'ts')::int8 > v_start\n"),
+            ),
+        ),
+        only="read_a_list_alike",
+    ),
+    Mutant(
+        "Y179",
+        "un instrumento sin cobertura",
+        "G5",
+        QUIET,
+        (
+            (
+                ("IF NOT EXISTS (\n            SELECT 1 FROM market.feed_coverage c"),
+                ("IF false AND NOT EXISTS (\n            SELECT 1 FROM market.feed_coverage c"),
+            ),
+        ),
+        only="only_what_is_covered or hold_up",
+    ),
+    Mutant(
+        "Y180",
+        "un minuto de antes de la cobertura",
+        "G5",
+        QUIET,
+        (("AND c.desde < v_minute + interval '1 minute'", ""),),
+        only="only_what_is_covered",
+    ),
+    Mutant(
+        "Y181",
+        "el minuto en que empieza la cobertura, fuera",
+        "G5",
+        QUIET,
+        (("AND c.desde < v_minute + interval '1 minute'", "AND c.desde < v_minute"),),
+        only="only_what_is_covered",
+    ),
+    Mutant(
+        "Y182",
+        "un minuto de después de la cobertura",
+        "G5",
+        QUIET,
+        (("AND z.hasta <= v_minute", "AND false"),),
+        only="only_what_is_covered",
+    ),
+    Mutant(
+        "Y183",
+        "el minuto en que acaba la cobertura, fuera",
+        "G5",
+        QUIET,
+        (("AND z.hasta <= v_minute", "AND z.hasta <= v_minute + interval '1 minute'"),),
+        only="only_what_is_covered",
+    ),
+    Mutant(
+        "Y184",
+        "un minuto ya acreditado es un error",
+        "G5",
+        QUIET,
+        (
+            (
+                "WHERE q.market = v_market AND q.symbol = v_symbol AND q.minute = v_minute",
+                "WHERE false",
+            ),
+        ),
+        only="credits_the_minutes",
+    ),
+    Mutant(
+        "Y185",
+        "una operación del alimento no lo impide",
+        "G5",
+        QUIET,
+        (("AND t.recibido >= v_minute - interval '5 minutes'", "AND false"),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y186",
+        "una recibida mucho antes no lo impide",
+        "G5",
+        QUIET,
+        (("AND t.adelantada", "AND false"),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y187",
+        "una del minuto siguiente lo impide",
+        "G5",
+        QUIET,
+        (
+            (
+                (
+                    "AND t.recibido >= v_minute - interval '5 minutes'\n"
+                    "              AND t.kucoin_time::numeric >= v_start\n"
+                    "              AND t.kucoin_time::numeric < v_start + 60000000000"
+                ),
+                (
+                    "AND t.recibido >= v_minute - interval '5 minutes'\n"
+                    "              AND t.kucoin_time::numeric >= v_start\n"
+                    "              AND t.kucoin_time::numeric <= v_start + 60000000000"
+                ),
+            ),
+        ),
+        only="another_way",
+    ),
+    Mutant(
+        "Y188",
+        "una vela sin volumen lo impide",
+        "G5",
+        QUIET,
+        ((" AND c.volume > 0", ""),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y189",
+        "una vela con volumen no lo impide",
+        "G5",
+        QUIET,
+        (("c.volume > 0", "false"),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y190",
+        "una vela del WebSocket sin operaciones lo impide",
+        "G5",
+        QUIET,
+        ((("\n              AND w.traded"), ""),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y191",
+        "una vela del WebSocket no lo impide",
+        "G5",
+        QUIET,
+        (("AND w.traded", "AND false"),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y192",
+        "una vela tardía sin volumen lo impide",
+        "G5",
+        QUIET,
+        ((("\n              AND w.volume > 0"), ""),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y193",
+        "una vela tardía no lo impide",
+        "G5",
+        QUIET,
+        (("AND w.volume > 0", "AND false"),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y194",
+        "una operación tardía no lo impide",
+        "G5",
+        QUIET,
+        (("AND l.minute_start = v_minute", "AND false"),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y195",
+        "un flujo sin mensajes lo impide",
+        "G5",
+        QUIET,
+        ((" AND q.messages > 0", ""),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y196",
+        "los mensajes del minuto no lo impiden",
+        "G5",
+        QUIET,
+        (("q.messages > 0", "false"),),
+        only="another_way",
+    ),
+    Mutant(
+        "Y197",
+        "una lista por cada minuto",
+        "G5",
+        QUIET,
+        ((("                v_kept := true;\n"), ""),),
+        only="credits_the_minutes",
+    ),
+    Mutant(
+        "Y198",
+        "una lista que no acredita nada se guarda",
+        "G5",
+        QUIET,
+        (
+            (
+                (
+                    "            v_said := v_said || jsonb_build_object(v_asked ->>"
+                    " 'minute', 'con_operaciones');"
+                ),
+                (
+                    "            v_said := v_said || jsonb_build_object(v_asked ->>"
+                    " 'minute', 'con_operaciones');\n"
+                    "            INSERT INTO market.quiet_lists (market, symbol,"
+                    " requested_at, received_at, body, body_sha256) VALUES (v_market,"
+                    " v_symbol, v_requested, v_received, v_body,"
+                    " encode(sha256(convert_to(v_body, 'UTF8')), 'hex')) ON CONFLICT DO"
+                    " NOTHING;"
+                ),
+            ),
+        ),
+        only="another_way",
+    ),
+    Mutant(
+        "Y199",
+        "el lote que se miró, el primero",
+        "G5",
+        QUIET,
+        (("SELECT max(b.batch_id) INTO v_batch", "SELECT min(b.batch_id) INTO v_batch"),),
+        only="credits_the_minutes",
+    ),
+    Mutant(
+        "Y200",
+        "se cambia o se borra una acreditación",
+        "G5",
+        drop=QUIET_ROW_TRIGGERS,
+        only="by_its_function",
+    ),
+    Mutant(
+        "Y201",
+        "se vacían las tablas de las acreditaciones",
+        "G5",
+        drop=QUIET_TRUNCATE_TRIGGERS,
+        only="by_its_function",
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
@@ -4786,6 +5218,7 @@ GROUPS = {
     "actuaciones": ACTION_MUTANTS,
     "comisiones": FEE_MUTANTS,
     "recorrido": PATH_MUTANTS,
+    "silencios": QUIET_MUTANTS,
 }
 
 

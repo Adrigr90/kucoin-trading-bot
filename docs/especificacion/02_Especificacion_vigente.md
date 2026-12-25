@@ -4641,6 +4641,7 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 | Tabla | Qué guarda | Clave y únicas |
 |---|---|---|
 | `trading.fee_observations` | Cada respuesta oficial de comisiones (§6.11.7): fuente, hora de recepción, el texto tal como llegó y su huella, y por par los campos exactos de su identidad de comisión (§7.5.9) | (fuente, recepción); (par, recepción) |
+| `market.quiet_lists` y `market.quiet_minutes` | Las listas públicas que muestran un minuto sin operaciones, enteras, y esos minutos (§7.6.4) | (instrumento, recepción); (instrumento, minuto) |
 | `ops.halt_flags` | Las paradas que no son del estado de riesgo (§7.5.9): cada fila pone o quita un tipo, con su causa, su origen y su ámbito | `seq`; un tipo se quita solo si está puesto, y solo lo quita quien puede (§7.5.9) |
 | `ops.events` | Los eventos persistentes (§4.1): `event_id` (UUIDv7), tipo, consumidor, `dedupe_key`, `correlation_id`, la cuenta y el instrumento si los hay, el evento del que nace si lo hay (`origen`), la carga en JCS y si es de riesgo | `event_id`; `dedupe_key`, que empieza siempre por el espacio de su productor (§7.5.10) |
 | `ops.event_claims` | Cada reclamación de un evento: intento, `run_id`, `lease_until` | (`event_id`, intento) |
@@ -5573,7 +5574,7 @@ Con el código de la parte 3, la vida de 1 h con un minuto dudoso tardaba 1,61 s
 
 **Mutantes hasta la segunda revisión:** los grupos `reducida` y `lectura` de `tools/mutantes_capa.py`, 17 y 24, y cinco de `tools/mutantes_sim.py` (F5E5B-m1, de la parte 3, y m7 a m10). Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 46, cada uno con su regla. Para tres hicieron falta pruebas nuevas: la vela de un hueco que acaba después del dato, una mirada del stop junto a un hueco y la pieza que falta sin que cambie el resultado. Un recorte de la lectura que no podía cambiar nada se quitó. Doce son de la primera revisión, y para cuatro de ellos hicieron falta trazas nuevas. Uno venía del grupo `broker` de la parte 3 (dos operaciones con la misma secuencia y otra hora): un paso ya no usa esa parte de la lectura entera, y ahora lo caza la comparación de las dos.
 
-### 7.6 Los datos que faltan en una vida: enmiendas antes de instalar la Fase 5 (F5-E3d, F5-E3e, F5-E2d y F5-E5c) [diseño del 25 dic 2026, rama `fase-5-enmiendas`. **DISEÑO APROBADO en `38e411b`**, cuarta revisión, sin hallazgos nuevos (F5DAT-01 a 06, cerrados). Código de F5-E3d (§7.6.2 y §7.6.3): primera revisión en `043c520`, APROBABLE CON CORRECCIONES, con F5E3D-01. Segunda en `3dffdf8`: **APROBADO**, integrado en `main` y sin instalar]
+### 7.6 Los datos que faltan en una vida: enmiendas antes de instalar la Fase 5 (F5-E3d, F5-E3e, F5-E2d y F5-E5c) [diseño del 25 dic 2026, rama `fase-5-enmiendas`. **DISEÑO APROBADO en `38e411b`**, cuarta revisión, sin hallazgos nuevos (F5DAT-01 a 06, cerrados). Código de F5-E3d (§7.6.2 y §7.6.3): primera revisión en `043c520`, APROBABLE CON CORRECCIONES, con F5E3D-01. Segunda en `3dffdf8`: **APROBADO**, integrado en `main` y sin instalar. Código de F5-E3e (§7.6.4), en la rama `fase-5-e3e`: pendiente de su revisión]
 
 #### 7.6.1 Por qué
 
@@ -5603,7 +5604,7 @@ El simulador es prudente: si falta un dato, no supone nada. La posición espera,
 | Entrega | Cambios | Dónde |
 |---|---|---|
 | **F5-E3d** | el cambio de universo sin corte (§7.6.2) y la tasa en segundos (§7.6.3) | el grabador, sin migración |
-| **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y una tabla en la `0009` |
+| **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y dos tablas en la `0009` |
 | **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor |
 | **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6) | la capa y la `0009` |
 
@@ -5686,6 +5687,25 @@ Son dos $T_k$ y 12 contratos: dicen a qué hora empezar a preguntar, no un plazo
 - **La hora en que se conoce la contradicción** es la de esa operación o esa vela. Repetir un corte anterior da lo mismo que dio; desde el primero que la conoce, el minuto vuelve a ser lo que era sin acreditar, con esa operación.
 - **La corrección sale una sola vez,** por el camino de siempre: la línea libre deja de hacer lo mismo que la asentada (§7.2.12, punto 7).
 - **Mientras la vida no se suelta, alerta el paso que la incorpora.** Para las ya soltadas está la tarea diaria de §7.6.6.
+
+**Lo que precisa el código de F5-E3e:**
+
+| Dónde | Qué hace |
+|---|---|
+| `kbot.ingest.silencios` | lo que dice una lista de un minuto, y las vueltas de peticiones |
+| `market.record_quiet` (`0009`) | la comprobación de la base y el registro |
+| `kbot.capa.acreditados` | los minutos acreditados en un corte, para F5-E2d y F5-E5c |
+
+1. **Las peticiones van en una tarea aparte, y el registro lo escribe el paso del grabador,** por la conexión de los lotes. Un corte se fija por su marca, y eso solo vale si ninguna fila anterior a la marca se confirma después que el lote (§7.5.18). Con otra conexión podría pasar, y el mismo corte diría dos cosas.
+2. **Una vuelta por minuto,** a los 30 s, con una petición por instrumento para todos sus minutos. Cada petición espera a que las velas tengan libre su parte del presupuesto (como las tasas, §7.6.3), y una vuelta no empieza sin acabar la anterior.
+3. **Una lista con una operación dentro del minuto también acaba con las peticiones.** Pedir otra solo serviría para dar con una que la omitiera, y lo acreditaría en falso.
+4. **«Sin operaciones» se mira en todo lo que la base tiene:** el alimento; la vela de REST; las del WebSocket, a su hora o tardías; las operaciones tardías; y los mensajes del canal en ese minuto. Son más señales que las del diseño. La función que registra y la lectura de un corte usan las mismas. La que busca los minutos no mira las operaciones del alimento, que costaría más: si la base responde que ya conoce una, el minuto no se vuelve a pedir.
+5. **Un minuto con vela no se busca,** aunque sea una plana: ya tiene su explicación. Una plana que llega después no contradice nada.
+6. **Basta con que el instrumento estuviera cubierto en algún instante del minuto,** porque la lista habla del minuto entero.
+7. **Se buscan los minutos de las últimas 48 h,** lo mismo que el grabador insiste con una vela (§3.8). Los que ninguna lista va a acreditar se recuerdan en memoria: un reinicio los mira una vez más. La búsqueda va por las claves, minuto a minuto, y cuesta lo mismo con las estadísticas de PostgreSQL al día que sin ellas, como tras restaurar una copia: en torno a 1 s con 40 contratos cubiertos las 48 h.
+8. **Una respuesta con una sola operación que no se entiende no dice nada:** podría ser la del minuto.
+9. **La respuesta de KuCoin no nombra su instrumento.** Se guarda el de la petición, con las dos horas. La clave de una lista es su instrumento y su recepción.
+10. **Si la base conoce una operación que la lista no traía,** el minuto no se acredita, no se vuelve a pedir y el grabador lo dice en su registro (`quiet_list_with_a_gap`): el supuesto ha fallado.
 
 **Lo que hace el motor (F5-E2d),** desde la hora de registro y nunca antes:
 - **en S1,** el minuto cumple: nada pudo dispararse en él, y no da ninguna alternativa. Hasta ese momento sigue siendo dudoso y la cuenta sigue sin entradas;
@@ -5827,7 +5847,16 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 | **R19** | la resolución y el dato declarado: solo el propietario, solo cuando proceden, una vez, y sin asentar ni mejorar nada. **La cadena entera,** mirando lo retenido y el bloqueo después de cada paso: declarar, el paso que lo usa, sus asientos, el dato de verdad y su corrección; pedir la resolución, aplicarla, otra revisión, el bloqueo que vuelve y la suelta. **Las carreras:** un lote publicado antes y otro después del punto de lectura; el bróker esperando la cuenta; una tasa y una vela registradas sin un lote nuevo; otra revisión a la vez; una respuesta perdida, que devuelve la resolución que hay con su corte; un reinicio; y una petición que caduca con el bróker parado | PostgreSQL, con los roles `kbot_owner` y `kbot_broker` |
 | **R20** | cada dependencia de la tabla de §7.6.6, con su contradicción, antes de soltar la vida (el paso alerta y compara) y después (una objeción, una alerta y fuera de las estadísticas), también con el alimento ya podado. Un hecho que la confirma no hace nada. Repetir la tarea, o hacerla a la vez dos veces, no cambia nada; ninguna mueve dinero, bloquea ni reactiva; y un día sin mirar no se poda | PostgreSQL, con el rol del archivador |
 
-Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`, y después se mide en el servidor el minuto de las 00:00 de los tres primeros días.
+**Lo que prueba el código de F5-E3e (G5):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/ingest/test_silencios.py` | listas al azar de una historia conocida, atrasadas, cortadas, desordenadas y con repetidas, contra lo que permiten; la lista con un salto, que acredita en falso; y el paso del grabador con un reloj simulado: cuándo pide, cuándo deja de pedir, el presupuesto y averías y reinicios al azar |
+| `tests/db/test_silencios_db.py` | la base y el grabador leen igual cada lista, también en los bordes exactos del minuto; lo que se rechaza; las siete señales de una operación, cada una con otra que se le parece y no lo es; qué dice cada corte, antes y después; los minutos que se buscan; y los permisos |
+
+- **Mutantes:** los grupos `silencios` (36) y `silencios_db` (34) de `tools/mutantes_capa.py`, y `silencios` (42) de `tools/mutantes_riesgo_db.py`. Los cazan todos sus pruebas, por su regla.
+
+Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`. Hecho el 26 de diciembre de 2026, con el grabador 45 minutos en marcha: a las 00:00 UTC entró un contrato, no se cortó ninguna conexión y el minuto de las 00:00 quedó S1 en todos los canales menos en los tres del contrato nuevo. Después se mide en el servidor ese minuto los tres primeros días.
 
 #### 7.6.8 Lo que no hacen estas enmiendas
 
@@ -10285,3 +10314,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva las comisiones y el resumen, y la parte 3, las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
 | 25 dic 2026 | **Código de F5-E6b, parte 2: las comisiones y el resumen** (§7.7.9). La captura diaria, como tarea aislada del grabador; sus dos funciones en `market`, para que siga sin nada en `trading`; la alerta a las 25 h y no a las 24 h; y `python -m kbot.watchdog resumen`, con su temporizador. Reglas nuevas PR13 y PR14. Lo que precisa del diseño está en §7.7.1. Pendiente de su revisión |
 | 26 dic 2026 | **Código de F5-E6b, parte 3: las medidas** (§7.7.10). La base anota cada cruce con su plazo, las horas de cada paso y cuándo se supo confirmado; las alertas `recorrido_exceso` y `recorrido_indeterminado`; y `tools/medir_recorrido.py`, que da los dos recorridos por separado. Cambia una cota del diseño, que con `statement_timestamp()` podía ser falsa. Lo que precisa está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
+| 26 dic 2026 | **Código de F5-E3e: el minuto sin operaciones, acreditado** (§7.6.4). Una vuelta por minuto pide la lista pública de los instrumentos con minutos sin explicar; el paso del grabador registra los que una lista muestra, en `market.quiet_minutes`, con la respuesta entera en `market.quiet_lists`; la base repite la comprobación, y `kbot.capa.acreditados` dice cuáles valen en un corte. Todavía no lo usa el motor (F5-E2d). Lo que precisa del diseño está en §7.6.4, y lo que prueba, en §7.6.7. Pendiente de su revisión |

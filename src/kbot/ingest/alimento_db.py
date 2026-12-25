@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Final
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -33,6 +34,7 @@ from kbot.ingest.contraste import (
     comprobar,
     corte,
 )
+from kbot.ingest.silencios import Minuto, Prueba
 from kbot.market.timeutil import floor_to
 
 SEGUNDO = timedelta(seconds=1)
@@ -392,3 +394,64 @@ def escribir_comprobacion(conn: psycopg.Connection, hecha: Comprobacion) -> str:
             (v.market, v.symbol, v.minute),
         ).fetchone()
     return "igual" if there is not None and tuple(there) == row else "distinta"
+
+
+# Each sign is looked up by its key, minute by minute (``LIMIT 1``). As anti joins, without the
+# statistics of the tables PostgreSQL compares all the minutes of an instrument with each other: a
+# minute of the recorder instead of a second.
+POR_ACREDITAR: Final = (
+    "SELECT DISTINCT a.market, a.symbol, m.minute"
+    " FROM market.feed_coverage a"
+    " LEFT JOIN market.feed_coverage z ON z.interest_id = a.interest_id AND z.kind = 'cerrada'"
+    " CROSS JOIN LATERAL generate_series("
+    "  date_trunc('minute', greatest(a.desde, %(desde)s)),"
+    "  least(z.hasta, %(hasta)s) - interval '1 microsecond', interval '1 minute'"
+    " ) AS m (minute)"
+    " WHERE a.kind = 'abierta' AND m.minute + interval '1 minute' <= %(hasta)s"
+    " AND (SELECT 1 FROM market.quiet_minutes q"
+    "  WHERE q.market = a.market AND q.symbol = a.symbol AND q.minute = m.minute"
+    "  LIMIT 1) IS NULL"
+    " AND (SELECT 1 FROM market.candles c WHERE c.series = 'last'"
+    "  AND c.market = a.market AND c.symbol = a.symbol AND c.open_time = m.minute"
+    "  LIMIT 1) IS NULL"
+    " AND (SELECT 1 FROM market.data_quality_minute q"
+    "  WHERE q.market = a.market AND q.symbol = a.symbol AND q.channel = 'trade'"
+    "  AND q.minute_start = m.minute AND q.messages > 0 LIMIT 1) IS NULL"
+    " AND (SELECT 1 FROM market.ws_candles w WHERE w.market = a.market"
+    "  AND w.symbol = a.symbol AND w.open_time = m.minute AND w.traded LIMIT 1) IS NULL"
+    " AND (SELECT 1 FROM market.late_ws_candles w WHERE w.market = a.market"
+    "  AND w.symbol = a.symbol AND w.open_time = m.minute AND w.volume > 0 LIMIT 1) IS NULL"
+    " AND (SELECT 1 FROM market.trading_seen_late l WHERE l.market = a.market"
+    "  AND l.symbol = a.symbol AND l.minute_start = m.minute LIMIT 1) IS NULL"
+    " AND (SELECT 1 FROM unnest(%(markets)s::text[], %(symbols)s::text[],"
+    "  %(minutes)s::timestamptz[]) AS f (market, symbol, minute)"
+    "  WHERE f.market = a.market AND f.symbol = a.symbol AND f.minute = m.minute"
+    "  LIMIT 1) IS NULL"
+    " ORDER BY 1, 2, 3"
+)
+
+
+def por_acreditar(
+    conn: psycopg.Connection, desde: datetime, hasta: datetime, fuera: frozenset[Minuto]
+) -> list[Minuto]:
+    """The minutes from ``desde`` that ended by ``hasta``, covered at some moment, that nothing
+    explains (§7.6.4): without a REST candle, without a sign of a trade by any way, without their
+    credit, and not in ``fuera`` (those that no list will credit)."""
+    rows = conn.execute(
+        POR_ACREDITAR,
+        {
+            "desde": desde,
+            "hasta": hasta,
+            "markets": [k[0] for k in fuera],
+            "symbols": [k[1] for k in fuera],
+            "minutes": [k[2] for k in fuera],
+        },
+    ).fetchall()
+    return [(row[0], row[1], row[2]) for row in rows]
+
+
+def acreditar(conn: psycopg.Connection, prueba: Prueba) -> dict[str, str]:
+    """Write the minutes that a list credits, and what became of each one."""
+    found = conn.execute("SELECT market.record_quiet(%s)", (Jsonb(prueba.pedido()),)).fetchone()
+    said: dict[str, str] = found[0] if found is not None else {}
+    return said

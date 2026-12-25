@@ -120,6 +120,16 @@ async def tabla_vip(client: httpx.AsyncClient) -> tuple[str, bytes]:
     raise RuntimeError("too many redirects for the VIP page")
 
 
+async def sin_prisa(
+    rest: KucoinRestClient, reserva: float, route: str, params: Mapping[str, str] | None
+) -> RestResponse:
+    """The answer of a route, asked for once, when the budget has ``reserva`` free besides it."""
+    needed = reserva + ROUTES[route].weight
+    while rest.limiter.room() < needed:
+        await asyncio.sleep(HUECO)
+    return await rest.get(route, params=params, attempts=1)
+
+
 def observacion(recibidas: Sequence[Recibida]) -> str:
     """What ``market.record_fees`` takes: the answers as they came and the identity of each pair.
 
@@ -215,10 +225,7 @@ class Comisiones:
         log.info("fees_captured", at=self._ultima.isoformat(), size=len(given))
 
     async def _pedir(self, route: str, params: Mapping[str, str] | None) -> RestResponse:
-        needed = self._reserva + ROUTES[route].weight
-        while self._rest.limiter.room() < needed:
-            await asyncio.sleep(HUECO)
-        return await self._rest.get(route, params=params, attempts=1)
+        return await sin_prisa(self._rest, self._reserva, route, params)
 
 
 __all__ = [
@@ -231,6 +238,7 @@ __all__ = [
     "Registro",
     "RegistroDB",
     "observacion",
+    "sin_prisa",
     "tabla_vip",
     "toca",
 ]

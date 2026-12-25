@@ -270,6 +270,14 @@ jobs:
               --grupo recorrido_db
               && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
               --grupo recorrido
+          # 02 §7.6.4, F5-E3e: the minutes without trades, credited with a list
+          - nombre: los minutos sin operaciones
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo silencios
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo silencios_db
+              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo silencios
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

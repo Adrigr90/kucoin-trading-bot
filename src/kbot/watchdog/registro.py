@@ -282,8 +282,9 @@ class Registro:
         return tuple(x for x in found if x not in dichas)
 
     def infracciones(self) -> tuple[Linea, ...]:
-        """Those seen that did not end yet, in an action or withdrawn."""
-        finales = ("actuacion", "retirada")
+        """Those seen that did not end yet: in an action, or because the F4 saw it too. None is
+        withdrawn for what a later snapshot shows (02 §7.7.7)."""
+        finales = ("actuacion", "atendida")
         hechas = {x.datos.get("infraccion") for x in self.lineas() if x.clase in finales}
         return tuple(x for x in self.lineas() if x.clase == "infraccion" and x.huella not in hechas)
 

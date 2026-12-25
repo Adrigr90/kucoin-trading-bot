@@ -429,7 +429,7 @@ def test_an_infraction_is_pending_until_it_ends(tmp_path: Path) -> None:
     reg = Registro(tmp_path, reloj())
     una, dos, tres = (reg.anotar("infraccion", {"parada": x}).huella for x in "abc")
     reg.anotar("actuacion", {"actuacion": "a", "infraccion": una})
-    reg.anotar("retirada", {"infraccion": dos})
+    reg.anotar("atendida", {"infraccion": dos})
     for r in (reg, Registro(tmp_path, reloj())):
         found = [x.huella for x in r.infracciones()]
         check("PR11", found == [tres], f"pending: {found}")

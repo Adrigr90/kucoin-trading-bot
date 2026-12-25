@@ -327,17 +327,20 @@ def test_another_version_counts_since_it_is_received() -> None:
     assert before.acotados and before.rango == (D(20), D(20)), f"S44 | before: {before.falta}"
     assert not then.acotados, "S44 | since it is known, there is no bound"
     assert then.mundos[0].linea.posicion.res == D(20), "S44 | the line is still the first one"
-    same = replace(m, variantes=(m.variantes[0], replace(m.variantes[0], disponible_en=at(30))))
-    assert of_both(1, same).acotados, "S44 | a copy is not another version"
+    crossing = QUIET.operaciones[-1]
+    copy = Variante(crossing.tau, crossing.precio, 4, crossing.disponible_en)
+    same = of_both(1, replace(QUIET, variantes=(copy, replace(copy, disponible_en=at(95)))))
+    assert same.acotados, f"S44 | a copy is not another version: {same.falta}"
 
 
 def test_another_version_may_matter_only_in_one_of_the_worlds() -> None:
-    """What was observed sells at the target of 90 s. Without that operation, that its minute does
-    not confirm, the position goes on until the one of 200 s, and the stop is looked at then."""
+    """What was observed sells at the target of 90 s, and nothing of minute 3 competes with that.
+    Without that operation, that its minute does not confirm, the position goes on until the one of
+    200 s, and the stop is looked at then."""
     s = series({minute(1): discrepant(maximos=("101", "111"))})
     two = with_ops(QUIET, op(5, 200, "112"))
-    for tau, bound in ((40, True), (160, False)):
-        m = seen_twice(two, tau, "94" if not bound else "102", 165)
+    for tau, bound in ((40, True), (190, False)):
+        m = seen_twice(two, tau, "94" if not bound else "102", 195)
         found = worlds(m, s)
         assert found.acotados is bound, f"S44 | another one at {tau}: {found.falta}"
     assert worlds(two, s).acotados, "S44 | with one version of each"

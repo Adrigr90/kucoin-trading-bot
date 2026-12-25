@@ -112,13 +112,20 @@ def test_an_account_that_is_taken_is_no_failure(error: Exception) -> None:
     assert not a.dichas and not a.averias.espera("cuenta"), "PR10 | it is told, or it waits"
 
 
+def ends(a: Avisos, work: Any) -> bool:
+    """Whether what fails ends the session."""
+    try:
+        a.averias.intentar("x", 1.0, work)
+    except ConexionPerdida:
+        return True
+    return False
+
+
 def test_a_lost_connection_ends_the_session_whatever_it_was_doing() -> None:
     a = Avisos(RelojFalso())
-    with pytest.raises(ConexionPerdida):
-        a.averias.intentar("x", 1.0, broken(ConexionPerdida("lost")))
+    assert ends(a, broken(ConexionPerdida("lost"))), "PR1 | a session that is over goes on"
     a.perdida = True
-    with pytest.raises(ConexionPerdida):
-        a.averias.intentar("x", 1.0, broken(LOST))
+    assert ends(a, broken(LOST)), "PR1 | it goes on without a connection"
     assert not a.dichas, "PR1 | told by a connection that is lost"
 
     # and if it is lost while it is told
@@ -129,8 +136,7 @@ def test_a_lost_connection_ends_the_session_whatever_it_was_doing() -> None:
         raise ValueError("x")
 
     b.averias.perdida = lambda: b.falla is not None and bool(b.dichas or b.averias.hasta)
-    with pytest.raises(ConexionPerdida):
-        b.averias.intentar("x", 1.0, lose)
+    assert ends(b, lose), "PR1 | it goes on, with the connection lost as it told it"
 
 
 def test_an_alert_that_cannot_be_written_is_written_later() -> None:

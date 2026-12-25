@@ -222,6 +222,16 @@ jobs:
             orden: >-
               uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo lectura --parte 2/2
+          # 02 §7.7.11, F5-E6a: the loops of the processes (no database) and what they do
+          - nombre: procesos, los bucles 1/2
+            orden: uv run python -m tools.mutantes_capa --grupo bucles --parte 1/2
+          - nombre: procesos, los bucles 2/2
+            orden: uv run python -m tools.mutantes_capa --grupo bucles --parte 2/2
+          - nombre: procesos, las tareas
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo tareas
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo tareas_broker
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

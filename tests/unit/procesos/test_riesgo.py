@@ -353,7 +353,7 @@ def test_an_entry_alone_is_decided_as_soon_as_it_has_its_coverage() -> None:
 @pytest.mark.parametrize(("beat", "first"), [(0.0, 0.5), (20.0, 20.0), (float("inf"), 60.5)])
 def test_the_first_evaluation_waits_for_the_watchdog(beat: float, first: float) -> None:
     ends = hacer([Pedida("c1", 1.0)], 80.0, latido=beat)
-    began = ends.de("evaluar")[0][0]
+    began = next((a for a, _, _ in ends.de("evaluar")), float("inf"))
     assert first <= began <= first + 1, f"PR2 | the first evaluation at {began}"
     (closed,) = ends.pedidas
     assert closed.fin is not None and began < closed.fin[0] < began + 1, f"PR2 | {closed}"
@@ -373,6 +373,12 @@ def test_with_the_account_always_half_settled_it_looks_at_it_once_per_lap() -> N
     assert [round(a % LAP) for a, _, _ in ends.de("evaluar")] == [4, 3, 3, 3], "PR4 | the 3 s"
     assert ends.pedidas[0].fin is not None and ends.pedidas[0].fin[1] == "admision_vencida"
     assert len(ends.de("latir")) == 4, "PR11 | it beats: it does what it can"
+
+
+def test_after_one_half_settled_there_is_another_as_soon_as_the_account_is_whole() -> None:
+    ends = hacer([], medias_en=lambda t: t % LAP < 8)
+    made = [(int(a // LAP), round(a % LAP), half) for a, _, half in ends.de("evaluar") if a >= LAP]
+    assert made == [(n, at, at == 3) for n in (1, 2, 3) for at in (3, 8)], f"PR4 | {made}"
 
 
 def test_the_entries_that_wait_leave_time_for_the_rest() -> None:

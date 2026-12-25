@@ -296,7 +296,8 @@ def test_a_life_that_fails_does_not_stop_the_others() -> None:
     assert len([t for t in tries if t < 70]) == 2 and tries[1] - tries[0] >= 60, f"PR3 | {tries}"
     others = [a for a, _, v in done.de("paso") if v.clave == "a2"]
     assert max(b - a for a, b in itertools.pairwise(others)) < 1.5, "PR3 | the other one waits"
-    assert done.alertas == ["vida:a1:RuntimeError: a# does not come back at #.#"], done.alertas
+    told = ["vida:a1:RuntimeError: a# does not come back at #.#"]
+    assert done.alertas == told, f"PR10 | {done.alertas}"
     states = [(a, d) for a, _, d in done.de("latir")]
     assert {d for a, d in states if 6 < a < 60} == {"a_medias"}, "PR4 | whole, with a life behind"
     assert states[-1][1] == "completa", "PR4 | and it does not end"

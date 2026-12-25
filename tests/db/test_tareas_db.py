@@ -316,10 +316,14 @@ def test_a_difference_reaches_the_f4_and_is_not_told_again(sala: Sala) -> None:
     )
     conn.execute("SET session_replication_role = origin")
     check("PR1", not tareas.auditar(), "one evaluation is two")
+
+    def told() -> int:
+        return len(sala.last()["capa"]["motivos"]["auditoria"])
+
     accepted("PR1", "the evaluation that tells it", tareas.evaluar)
-    check("PR1", not sala.health()["invariants_ok"], "the F4 does not see the difference")
+    check("PR1", told() == 1 and not sala.health()["invariants_ok"], "the F4 does not see it")
     accepted("PR1", "the next one", tareas.evaluar)
-    check("PR1", sala.health()["invariants_ok"], "a difference is given twice")
+    check("PR1", told() == 0, "a difference is given twice")
 
 
 def test_without_a_set_it_is_told_once_in_each_session(sala: Sala) -> None:

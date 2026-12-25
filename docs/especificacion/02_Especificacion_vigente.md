@@ -3731,7 +3731,7 @@ Así, cada transacción con sus enlaces, y cada corrección con su enlace y su c
 - **La resolución de una incertidumbre sin cota** por el propietario (aceptar una rama o una cota, con su evidencia), y el funding de un $T_k$ sin mark pasadas 24 h: cada una, con su diseño. Hace falta antes de F5-E7, porque hasta entonces cada una deja la cuenta sin entradas, y un hueco del mark con una posición de Futures abierta es una de ellas: el mark no se recupera (§3.7).
 - Ninguna fuente que descarte el cruce en un minuto sin operaciones probable (§7.2.7).
 
-#### 7.2.12 El orden y el modo en vivo (F5-E2c) [diseño del 24 dic 2026, rama `fase-5-e2c`, **APROBADO en `843d473`**, quinta revisión, sin hallazgos (F5E2C-01 a F5E2C-07, cerradas); código del 24 dic 2026, pendiente de revisión. Enmienda de la salida precautoria de §7.2.5, de §7.2.6, de las alternativas y de F3 en §7.2.7, de lo que §7.2.10 dice del motor y de tres comprobaciones de la base (§7.5.7)]
+#### 7.2.12 El orden y el modo en vivo (F5-E2c) [diseño del 24 dic 2026, rama `fase-5-e2c`, **APROBADO en `843d473`**, quinta revisión, sin hallazgos (F5E2C-01 a F5E2C-07, cerradas); código del 24 dic 2026, **APROBADO en `84a24d8`**, 25 dic 2026, tercera revisión, sin hallazgos nuevos (F5E2C-08 a F5E2C-11, cerradas). Enmienda de la salida precautoria de §7.2.5, de §7.2.6, de las alternativas y de F3 en §7.2.7, de lo que §7.2.10 dice del motor y de tres comprobaciones de la base (§7.5.7)]
 
 **Por qué.** El motor y el modo en vivo aprobados se contrastaron con las reglas de la base (§7.5.7) en mundos al azar: unos minutos de libros, operaciones, marks y tasas, con las salidas cerca de un $T_k$. Han salido veinte defectos suyos. Los cinco primeros ya están en §7.5.15; el 9, el 10 y el 11 aparecieron al repetir la comparación tras la segunda revisión; el 12 y el 13 los encontró la tercera; el 14, el comprobador escrito para responderla; el 15, la cuarta; el 16, el 17 y el 18, la lista y los comprobadores con los que se respondió a esta; el 19, las pruebas del código; y el 20, los casos al azar con más mundos. Ninguno ha asentado nada, porque la Fase 5 no está instalada. Hay que corregirlos antes de la parte de F5-E5b que envía a la base lo que dice el motor, y antes de F5-E6.
 
@@ -5338,7 +5338,7 @@ De una evaluación, 53 ms son las sentencias en la base. **Son tiempos de un PC,
 
 **Lo que no hace la parte 1:** el puente (parte 2), lo que pide el bróker y los eventos (parte 3), y los procesos con su cadencia (F5-E6).
 
-#### 7.5.17 El código de F5-E5b, parte 2: el puente [24 dic 2026, rama `fase-5-e5b`, pendiente de su primera revisión]
+#### 7.5.17 El código de F5-E5b, parte 2: el puente [24 dic 2026, rama `fase-5-e5b-p2`, pendiente de su primera revisión]
 
 El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot.puente` y deja cada evaluación con `trading.record_bridge`. No consume ni asienta nada: eso es de la parte 3.
 
@@ -9370,3 +9370,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **F5E2C-08 (residual) y F5E2C-11, corregidos** (S24, S30 y S47). El signo se calcula dentro del contexto propio; las pruebas de contextos añaden el caso corto y los límites de exponentes. Los dos mutantes que escapaban tienen su prueba fija, y los que fallaban sin nombrar su regla ya la nombran |
 | 25 dic 2026 | **Código de F5-E5b, parte 3: el bróker (§7.5.18).** Consume lo autorizado, da los pasos de cada vida con el motor de §7.2.12, clasifica su resultado y la suelta, con el rol `kbot_broker`. Las pruebas cazan los 38 mutantes de sus dos grupos. Queda para la parte 4 la lectura reducida y la medida que fija `B_TRABAJO` |
 | 25 dic 2026 | **El progreso de un canal con dos huecos seguidos ya no retrocede** (§7.3.6 y §7.5.18; S17). Es un cambio pequeño en el motor aprobado de F5-E3, encontrado al preparar el bróker. No cambia ningún resultado con un solo hueco |
+| 25 dic 2026 | **Tercera revisión del código de F5-E2c (`84a24d8`): APROBADO.** F5E2C-08 y F5E2C-11 quedan cerrados, sin hallazgos nuevos. Con el diseño, cierra la enmienda del simulador. Integrada en `main`; no se instala antes de F5-E7. |

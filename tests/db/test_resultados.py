@@ -38,7 +38,7 @@ pytestmark = pytest.mark.db
 #   R4 the classification: precedence, range, what is retained, the order of seq;
 #   R5 the correction: one transition, its base, its request, its link (§7.2.8);
 #   R6 the lock, the isolation and all or nothing;
-#   R7 insert-only, and nobody executes the functions in F5-E2.
+#   R7 insert-only, and only svc-broker executes three of the functions (§7.5.11).
 
 Connect = Callable[..., psycopg.Connection]
 CONFLICT = "conflicto_idempotencia"
@@ -49,6 +49,9 @@ FUNCTIONS = (
     "trading.classify_result(bigint,uuid,integer,jsonb)",
     "trading.apply_correction(bigint,uuid,integer,integer,jsonb,jsonb)",
 )
+# svc-broker says what is known of a result, what it is worth and its corrections; the other two
+# are called by the functions of 0009 (§7.5.11).
+BROKER_EXECUTES = FUNCTIONS[2:]
 TABLES = ("sim_results", "sim_evidence", "sim_result_events", "sim_classifications")
 UNTIL = datetime(2026, 12, 1, 12, tzinfo=UTC)
 FINAL = Criterios(Criterio.CUMPLE, Criterio.CUMPLE, Criterio.NO_APLICA, Criterio.CUMPLE)
@@ -583,7 +586,7 @@ def test_a_correction_with_another_request_or_an_old_base_books_nothing(
     check("R1", again_two == first_two, f"a retry after a later correction: {again_two}")
 
 
-# Insert-only, and nobody executes --------------------------------------------------------
+# Insert-only, and only the broker executes ------------------------------------------------
 
 
 def test_the_tables_are_insert_only(admin: psycopg.Connection) -> None:
@@ -609,11 +612,12 @@ def test_the_tables_are_insert_only(admin: psycopg.Connection) -> None:
     check("R7", rows(admin, "sim_results", result) == 1 and paper > 0, "a row changed")
 
 
-def test_nobody_executes_the_functions_in_f5e2(admin: psycopg.Connection) -> None:
+def test_only_the_broker_executes_three_of_the_functions(admin: psycopg.Connection) -> None:
     for role in LOGIN_ROLES:
         for function in FUNCTIONS:
             can = call(admin, "SELECT has_function_privilege(%s, %s, 'EXECUTE')", role, function)
-            check("R7", not can, f"{role} executes {function}")
+            may = role == "kbot_broker" and function in BROKER_EXECUTES
+            check("R7", can == may, f"{role} and the EXECUTE of {function}: {can}")
         for table in TABLES:
             for privilege in ("INSERT", "UPDATE", "DELETE"):
                 can = call(

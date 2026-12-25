@@ -7,7 +7,7 @@ kept between two steps: each one starts from the evidence of the last.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -29,7 +29,6 @@ from tests.db.conftest import create_partitions
 from tests.db.test_alimento import after, batch_after, just_before, proof, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import SECOND, Desk, future_metadata, future_symbol
-from tests.db.test_asiento_db import desk as desk
 from tests.db.test_asiento_reglas_db import MINUTE
 from tests.db.test_componentes_db import Due
 from tests.db.test_puente_db import Puente
@@ -39,6 +38,16 @@ from tests.unit.puente.test_velas import BREAK, MEAN, TREND
 pytestmark = pytest.mark.db
 
 D = Decimal
+
+
+class Mesa(Desk):
+    """The desk of the others, that write as the administrator, and the broker with its role."""
+
+    def __init__(self, conn: psycopg.Connection, broker: psycopg.Connection) -> None:
+        super().__init__(conn)
+        self.broker = broker
+
+
 MODELO = Modelo(
     L=2 * SECOND,
     V=20 * SECOND,
@@ -49,12 +58,18 @@ MODELO = Modelo(
 )
 
 
+@pytest.fixture
+def desk(admin: psycopg.Connection, connect: Callable[..., psycopg.Connection]) -> Iterator[Mesa]:
+    with connect("kbot_broker") as broker:
+        yield Mesa(admin, broker)
+
+
 class Operativa:
     """An entry of 3 contracts, consumed, and the broker that follows its life."""
 
     def __init__(
         self,
-        desk: Desk,
+        desk: Mesa,
         direction: int = 1,
         stop: str = "95.1",
         senal: Callable[[str], tuple[Puente, SenalLeida]] | None = None,
@@ -139,7 +154,7 @@ class Operativa:
             check("R16", follower.resultado.consistente, f"{follower.resultado}")
             return dar(conn, at, self.service, follower, self.reservation)
 
-        return en_cuenta(self.desk.conn, self.desk.paper, "broker", work)
+        return en_cuenta(self.desk.broker, self.desk.paper, "broker", work)
 
     def until(self, what: str, groups: int = 1, tries: int = 12, **feed: Any) -> Hecho:
         """Steps, each with a new batch, until one books something."""
@@ -218,7 +233,7 @@ class Operativa:
         ).fetchall()
 
 
-def test_a_life_until_its_target(desk: Desk) -> None:
+def test_a_life_until_its_target(desk: Mesa) -> None:
     life = Operativa(desk)
     check("R16", vivas(desk.conn, desk.paper) == (life.reservation,), "the life is not alive")
     life.enter()
@@ -231,7 +246,7 @@ def test_a_life_until_its_target(desk: Desk) -> None:
     check("R16", life.step().grupos == 0, "something is booked again")
 
 
-def test_a_life_until_its_stop(desk: Desk) -> None:
+def test_a_life_until_its_stop(desk: Mesa) -> None:
     life = Operativa(desk)
     life.enter()
     life.feed("94", "95", ("94", "94.1"))
@@ -246,7 +261,7 @@ def test_a_life_until_its_stop(desk: Desk) -> None:
     check("R16", order == 1, "its crossing")
 
 
-def test_a_funding_between_the_entry_and_the_target(desk: Desk) -> None:
+def test_a_funding_between_the_entry_and_the_target(desk: Mesa) -> None:
     life = Operativa(desk)
     life.enter()
     due = second(desk.now()) + 2 * SECOND
@@ -258,7 +273,7 @@ def test_a_funding_between_the_entry_and_the_target(desk: Desk) -> None:
 
 
 @pytest.mark.parametrize("slots", ["valida", "libro_inconsistente"])
-def test_a_closed_life_is_classified_with_its_minutes_and_released(desk: Desk, slots: str) -> None:
+def test_a_closed_life_is_classified_with_its_minutes_and_released(desk: Mesa, slots: str) -> None:
     today = desk.now().date()
     create_partitions(desk.conn, today - timedelta(days=1), today + timedelta(days=1))
     life = Operativa(desk)
@@ -281,7 +296,7 @@ def test_a_closed_life_is_classified_with_its_minutes_and_released(desk: Desk, s
 
 
 def signalled(
-    desk: Desk, card: Ficha, levels: Mapping[str, float]
+    desk: Mesa, card: Ficha, levels: Mapping[str, float]
 ) -> Callable[[str], tuple[Puente, SenalLeida]]:
     """The signal of a long entry, written as svc-strategy does, and the bridge of its card."""
 
@@ -313,7 +328,7 @@ BANDS = {"inferior": 95.0, "superior": 110.0}
     ids=["none", "of its risk", "of its level", "passed"],
 )
 def test_the_start_of_a_life_is_the_one_of_its_card(
-    desk: Desk, card: Ficha, levels: dict[str, float], limit: str | None, cause: str | None
+    desk: Mesa, card: Ficha, levels: dict[str, float], limit: str | None, cause: str | None
 ) -> None:
     life = Operativa(desk, senal=signalled(desk, card, levels))
     life.enter()

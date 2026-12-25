@@ -746,8 +746,16 @@ REVOKE ALL ON FUNCTION trading.classify_result(int8, uuid, int4, jsonb) FROM PUB
 REVOKE ALL ON FUNCTION trading.apply_correction(int8, uuid, int4, int4, jsonb, jsonb)
     FROM PUBLIC;
 
--- kbot_fn_owner: exactly what the five functions need. Nobody executes them in F5-E2; F5-E5
--- and F5-E6 grant EXECUTE to svc-broker.
+-- svc-broker says what is known of a result, what it is worth and its corrections (§7.5.18).
+-- Here, because after their change of owner only the administrator could grant them. The other
+-- two are called by the functions of 0009.
+GRANT EXECUTE ON FUNCTION trading.add_evidence(int8, uuid, int4, text, text, timestamptz)
+    TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.classify_result(int8, uuid, int4, jsonb) TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.apply_correction(int8, uuid, int4, int4, jsonb, jsonb)
+    TO kbot_broker;
+
+-- kbot_fn_owner: exactly what the five functions need.
 GRANT SELECT, INSERT ON TABLE
     trading.sim_results, trading.sim_evidence, trading.sim_result_events,
     trading.sim_classifications

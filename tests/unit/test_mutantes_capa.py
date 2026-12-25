@@ -5,6 +5,9 @@ tests."""
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
+from functools import cache
 
 import pytest
 
@@ -13,17 +16,27 @@ from tools import mutantes_capa as tool
 ALL = tuple((group, m) for group, mutants in tool.GROUPS.items() for m in mutants)
 
 
+@cache
+def collected(where: str) -> tuple[str, ...]:
+    """The names of the tests of ``where``, with the cases of each one."""
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", where],
+        cwd=tool.REPO,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return tuple(line.split("::", 1)[1] for line in done.stdout.splitlines() if "::" in line)
+
+
 @pytest.mark.parametrize(("group", "mutant"), ALL, ids=[m.number for _, m in ALL])
 def test_each_mutant_changes_its_file(group: str, mutant: tool.Mutant) -> None:
     text = (tool.SRC / mutant.path).read_text(encoding="utf-8")
     assert text.count(mutant.old) == 1 and mutant.new != mutant.old, mutant.name
     assert re.fullmatch(r"R(?:[1-9]|1[0-5])", mutant.rule)
-    if group == "unidad":
-        assert not mutant.tests  # all of them: they take seconds
-        return
-    tests = (tool.REPO / tool.TESTS[group]).read_text(encoding="utf-8")
-    names = re.findall(r"^def (test_\w+)", tests, re.MULTILINE)
     for word in set(re.findall(r"\w+", mutant.tests)) - {"or", "and", "not"}:
+        names = collected(tool.TESTS[group])
         assert any(word in name for name in names), f"{word}: no test of {tool.TESTS[group]}"
 
 

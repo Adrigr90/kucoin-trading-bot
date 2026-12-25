@@ -511,15 +511,23 @@ class Recorder:
                 self._tasas.llegada(row.symbol, row.funding_time)
         # The rate of a T_k, as soon as KuCoin gives it (02 §7.6.3). A few at a time: a step
         # does not wait for all of them. Nor for the budget: what is not free, past what the
-        # candles of a minute may need, is left for a later step.
+        # candles of a minute may need, is left for a later step. It is looked at before each
+        # request, since the answer to the one before may have closed it, and each one is sent
+        # only once: the client would wait, and spend what is of the candles (F5E3D-01).
         known = {s.symbol for s in futures}
-        free = self._require_rest().limiter.room() - CANDLES_WEIGHT
-        most = max(0, min(SETTLED_PER_STEP, int(free // ROUTES["uta.v2.funding_history"].weight)))
-        for symbol, moment in self._tasas.pedir(now, known, most):
+        needed = CANDLES_WEIGHT + ROUTES["uta.v2.funding_history"].weight
+        for _ in range(SETTLED_PER_STEP):
+            if self._require_rest().limiter.room() < needed:
+                break
+            due = self._tasas.pedir(now, known, 1)
+            if not due:
+                break
+            symbol, moment = due[0]
             stamp = str(to_milliseconds(moment))
             data = await self._get(
                 "uta.v2.funding_history",
                 params={"symbol": symbol, "startAt": stamp, "endAt": stamp},
+                attempts=1,
             )
             rows = [r for r in settled_funding(data) or [] if r.funding_time == moment]
             if rows:

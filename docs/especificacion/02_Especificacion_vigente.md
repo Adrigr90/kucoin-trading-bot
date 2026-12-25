@@ -5404,7 +5404,7 @@ Las tres de $P_{ref}$ son del 25 dic, con la consulta corregida (F5E5B-03).
 
 En esas dos medidas del puente, $P_{ref}$ no se lee: va aparte. El registro de una evaluación ocupa 1 kB de mediana y 5 kB como mucho.
 
-### 7.6 Los datos que faltan en una vida: enmiendas antes de instalar la Fase 5 (F5-E3d, F5-E3e, F5-E2d y F5-E5c) [diseño del 25 dic 2026, rama `fase-5-enmiendas`. **DISEÑO APROBADO en `38e411b`**, cuarta revisión, sin hallazgos nuevos (F5DAT-01 a 06, cerrados). Código de F5-E3d (§7.6.2 y §7.6.3), pendiente de su primera revisión]
+### 7.6 Los datos que faltan en una vida: enmiendas antes de instalar la Fase 5 (F5-E3d, F5-E3e, F5-E2d y F5-E5c) [diseño del 25 dic 2026, rama `fase-5-enmiendas`. **DISEÑO APROBADO en `38e411b`**, cuarta revisión, sin hallazgos nuevos (F5DAT-01 a 06, cerrados). Código de F5-E3d (§7.6.2 y §7.6.3): primera revisión en `043c520`, APROBABLE CON CORRECCIONES, con F5E3D-01, corregido y pendiente de la segunda]
 
 #### 7.6.1 Por qué
 
@@ -5478,7 +5478,7 @@ La `0009` no está instalada, así que se amplía en vez de añadir otra. **F5-E
 - **Cuándo se pide:** desde 50 s después del $T_k$, cada 10 s, hasta que llegue. Se pide solo ese instante (`startAt` y `endAt` iguales al $T_k$).
 - **De qué contratos:** los del universo y los que siguen cubiertos fuera de él (§7.3.3).
 - **Cuándo se deja:** a los 30 minutos, o si el contrato deja de ser de esos. Queda el barrido.
-- **Cuántas a la vez:** cinco por paso del grabador como mucho, primero la que más lleva esperando, para no retrasar las velas. Las velas van delante en el presupuesto de peticiones, después estas y al final las listas de §7.6.4. Una tasa se pide solo si el presupuesto la deja pasar sin esperar y queda libre el peso de una vela de cada instrumento del universo (120 de los 1.000 de cada 30 s); si no, se queda para un paso siguiente.
+- **Cuántas a la vez:** cinco por paso del grabador como mucho, primero la que más lleva esperando, para no retrasar las velas. Las velas van delante en el presupuesto de peticiones, después estas y al final las listas de §7.6.4. Una tasa se pide solo si el presupuesto la deja pasar sin esperar y queda libre el peso de una vela de cada instrumento del universo (120 de los 1.000 de cada 30 s); si no, se queda para un paso siguiente. **Eso se mira antes de cada petición, y cada consulta es una sola petición** (F5E3D-01). Si KuCoin la rechaza, la espera vale para todos, como siempre, pero no se repite dentro del paso: el cliente esperaría, y el reintento gastaría lo que es de las velas. La tasa sigue pendiente y se vuelve a pedir en otro paso, con el mismo presupuesto libre.
 - **Qué se guarda:** la misma fila que guarda el barrido. Si el barrido la vuelve a traer, no cambia nada.
 
 **Por qué del historial y no de otra fuente.** Hay tres públicas. Medidas el 25 dic 2026 en dos $T_k$, el de las 05:00 UTC (los 6 contratos que liquidaban a esa hora) y el de las 08:00 (otros 6, de los más negociados), en segundos desde el $T_k$:
@@ -9592,3 +9592,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Cuarta revisión del diseño de los datos que faltan (`38e411b`): APROBADO.** F5DAT-06, cerrado, sin hallazgos nuevos. Sigue el código, por partes: F5-E3d, F5-E3e, F5-E2d y F5-E5c. |
 | 25 dic 2026 | **Las estadísticas de las tablas partidas (E4D-05), instaladas** en el servidor con `v0.2.19-estadisticas` y el permiso del propietario (`docs/operacion/estadisticas_2026-12-25.md`) |
 | 25 dic 2026 | **Código de F5-E3d: el grabador sin cortes a medianoche (§7.6.2 y §7.6.3),** pendiente de su primera revisión. El universo cambia en la misma conexión; cada sesión fija su final al abrirse, entre 22,5 y 23,5 h después; y la tasa liquidada de cada $T_k$ se pide en segundos, además del barrido de cada hora. Sin migración. No se instala antes de su aprobación |
+| 25 dic 2026 | **Primera revisión del código de F5-E3d (`043c520`): APROBABLE CON CORRECCIONES,** con un hallazgo. **F5E3D-01** (MEDIO): el presupuesto de una tasa se miraba una vez por paso, y si KuCoin la rechazaba, el cliente esperaba y la repetía, con lo que era de las velas. Ahora se mira antes de cada petición, y ninguna se repite dentro del paso. Conformes las reglas G1, G2 y G3 |

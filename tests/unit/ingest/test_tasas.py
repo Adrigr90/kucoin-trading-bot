@@ -21,6 +21,7 @@ from kbot.ingest.sinks import MemorySink
 from kbot.ingest.tasas import EVERY, FIRST, LIMIT, TasasEsperadas
 from kbot.kucoin.ratelimit import RestRateLimiter
 from kbot.kucoin.rest import KucoinRestClient
+from kbot.kucoin.routes import ROUTES
 from tests.unit.ingest.fake_kucoin import FakeKucoin
 from tests.unit.ingest.messages import trade
 
@@ -127,14 +128,19 @@ def test_each_rate_comes_with_the_first_question_after_it_appears(
 APPEARS = TK + 57 * SEC
 NAMES = [f"C{k}USDTM" for k in range(8)]
 Script = Callable[[Recorder, MemorySink, RestRateLimiter, datetime], None]
+Reply = Callable[[httpx.Response, datetime], httpx.Response]
 
 
 def record(
-    test_client: Factory, start: int, script: Script = lambda *_: None
+    test_client: Factory,
+    start: int,
+    script: Script = lambda *_: None,
+    reply: Reply = lambda answer, _: answer,
 ) -> tuple[MemorySink, list[tuple[str, datetime]]]:
     """A recorder from ``start`` seconds after the T_k to three minutes after it, a step every
     second, with what ``script`` does before each one. Returns what it stored, and what it
-    asked for out of the sweep. A step that waits for the budget fails."""
+    asked for out of the sweep, that ``reply`` may answer in another way. A step that waits for
+    the budget fails."""
     clock = [TK + start * SEC]
     asked: list[tuple[str, datetime]] = []
 
@@ -157,14 +163,15 @@ def record(
                     }
                 ]
             elif request.url.path.endswith("/market/funding-rate-history"):
-                if q["startAt"] == q["endAt"]:  # the sweep asks for a day
-                    asked.append((q["symbol"], now))
                 stamp = int(TK.timestamp() * 1000)
                 there = now >= APPEARS and int(q["startAt"]) <= stamp <= int(q["endAt"])
                 data = {
                     "symbol": q["symbol"],
                     "list": [{"fundingRate": "0.0001", "ts": stamp}] if there else [],
                 }
+                if q["startAt"] == q["endAt"]:  # the sweep asks for a day
+                    asked.append((q["symbol"], now))
+                    return reply(httpx.Response(200, json={"code": "200000", "data": data}), now)
             else:
                 return await super().handle_async_request(request)
             return httpx.Response(200, json={"code": "200000", "data": data})
@@ -234,6 +241,47 @@ def test_it_leaves_the_budget_to_the_candles(test_client: Factory, blocked: bool
         between = [at for _, at in asked if free - 30 * SEC <= at < free]
         assert not between, "G4 | it took what is of the candles"
     assert min(room for at, room in rooms if at >= free) >= CANDLES_WEIGHT
+    stored = Counter(f.symbol for f in sink.funding if f.kind == "liquidado")
+    assert stored == Counter(NAMES), "G4 | not each one once"
+
+
+@pytest.mark.parametrize("tight", [False, True])
+@pytest.mark.parametrize("answer", ["overload", "quota", "used"])
+def test_one_that_closes_the_budget_leaves_the_rest_for_later(
+    test_client: Factory, answer: str, tight: bool
+) -> None:
+    """F5E3D-01, with eight contracts due: the first question is refused, or its answer says that
+    the share of the IP is used. There is one attempt, no step waits (``record``), nobody asks
+    while the budget is closed, and what the candles need was never spent."""
+    used = {"gw-ratelimit-limit": "2000", "gw-ratelimit-reset": "20000"}
+    used["gw-ratelimit-remaining"] = "0" if answer == "quota" else "900"
+    rooms: list[float] = []
+
+    def script(_: Recorder, __: MemorySink, budget: RestRateLimiter, now: datetime) -> None:
+        if tight and now == TK + FIRST:  # only for the candles and one question
+            question = ROUTES["uta.v2.funding_history"].weight
+            spent = int(budget.room()) - CANDLES_WEIGHT - question
+            budget._spent.append((now.timestamp(), spent))
+        since = now.timestamp() - 30
+        rooms.append(budget.capacity - sum(w for at, w in budget._spent if at > since))
+
+    def reply(given: httpx.Response, now: datetime) -> httpx.Response:
+        if len(asked_at) > 0:
+            return given
+        asked_at.append(now)
+        if answer == "used":
+            return httpx.Response(200, content=given.content, headers=used)
+        refused = {"code": "429000", "msg": "refused"}
+        return httpx.Response(429, json=refused, headers=used if answer == "quota" else {})
+
+    asked_at: list[datetime] = []
+    sink, asked = record(test_client, -180, script, reply)
+    assert asked_at == [TK + FIRST], "G4 | the first question was not at its time"
+    # 5 s of an overload, or the 20 s of the headers and a margin; and what was spent weighs 30 s
+    closed = 30 if tight else 5 if answer == "overload" else 21
+    assert asked[1][1] - asked[0][1] == closed * SEC, "G4 | not as soon as there is budget again"
+    assert asked[1][0] != asked[0][0], "G4 | not the one waiting longest"
+    assert min(rooms) >= CANDLES_WEIGHT, "G4 | it took what is of the candles"
     stored = Counter(f.symbol for f in sink.funding if f.kind == "liquidado")
     assert stored == Counter(NAMES), "G4 | not each one once"
 

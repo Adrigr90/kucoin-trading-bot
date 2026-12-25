@@ -404,17 +404,40 @@ MUTANTS = [
     ),
     _m(
         SERVICE,
+        "G4 el paso no tiene un máximo de tasas",
+        "G4",
+        "        for _ in range(SETTLED_PER_STEP):\n",
+        "        for _ in known:\n",
+    ),
+    _m(
+        SERVICE,
         "G4 una tasa hace esperar al paso por el presupuesto",
         "G4",
-        "self._tasas.pedir(now, known, most):\n",
-        "self._tasas.pedir(now, known, SETTLED_PER_STEP):\n",
+        "            if self._require_rest().limiter.room() < needed:\n",
+        "            if self._require_rest().limiter.room() < 0:\n",
+    ),
+    _m(
+        SERVICE,
+        "G4 el presupuesto se mira una sola vez por paso",
+        "G4",
+        "        for _ in range(SETTLED_PER_STEP):\n"
+        "            if self._require_rest().limiter.room() < needed:\n",
+        "        for turn in range(SETTLED_PER_STEP):\n"
+        "            if turn == 0 and self._require_rest().limiter.room() < needed:\n",
+    ),
+    _m(
+        SERVICE,
+        "G4 una tasa rechazada se repite sin mirar lo que es de las velas",
+        "G4",
+        "                attempts=1,\n",
+        "",
     ),
     _m(
         SERVICE,
         "G4 las tasas gastan lo que es de las velas",
         "G4",
-        "limiter.room() - CANDLES_WEIGHT\n",
-        "limiter.room()\n",
+        "        needed = CANDLES_WEIGHT + ROUTES[",
+        "        needed = ROUTES[",
     ),
     _m(
         BUDGET,

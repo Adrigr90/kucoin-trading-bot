@@ -73,10 +73,13 @@ SELECT s.seq, s.state, s.state_sha256 FROM trading.risk_states s
 WHERE s.paper_account_id = %s ORDER BY s.seq DESC LIMIT 1
 """
 
+# Those that use the valuation wait while the account is half settled (§7.7.1), as in the base.
 ACCIONES: Final = """
 SELECT a.audit_id, a.kind, a.restored FROM trading.owner_actions a
 WHERE a.paper_account_id = %s
   AND NOT EXISTS (SELECT 1 FROM trading.owner_action_results r WHERE r.audit_id = a.audit_id)
+  AND (a.kind NOT IN ('reiniciar_pico', 'reanudar_tras_dd')
+    OR NOT trading.is_half_settled(a.paper_account_id))
 ORDER BY a.audit_id COLLATE "C"
 """
 
@@ -91,6 +94,7 @@ SELECT e.record::jsonb -> 'capa' -> 'motivos' FROM trading.risk_evaluations e
 WHERE e.paper_account_id = %s AND e.kind = 'evaluar' ORDER BY e.seq DESC LIMIT 1
 """
 
+A_MEDIAS: Final = "SELECT trading.is_half_settled(%s)"
 NUEVA: Final = "SELECT trading.account_is_new(%s)"
 PARADA: Final = "SELECT ops.set_halt(%s, 'parametros', %s, %s)"
 EVALUAR: Final = "SELECT trading.record_evaluation(%s, %s)"
@@ -579,6 +583,8 @@ def decidir_intencion(
             return Decidida(view, espera="sin_respuesta"), after
         if view["state"] not in ("cubierta", "lista"):
             return Decidida(view), after
+        if view["kind"] == "entrada" and _uno(conn, A_MEDIAS, cuenta):
+            return Decidida(view, espera="cuenta_a_medias"), after
 
         try:
             after = replace(after, vigente=_vigente(conn, servicio, memoria))

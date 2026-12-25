@@ -45,6 +45,12 @@ ALTER ROLE kbot_archive SET statement_timeout = '1h';
 ALTER ROLE kbot_retire SET statement_timeout = '1h';
 ALTER ROLE kbot_upload SET statement_timeout = '30s';
 
+-- The processes that take the account (02 §7.7.2): one that hangs with it lets it go, whatever
+-- its statements last. The longest step of the broker is some 24 s (§7.5.19).
+ALTER ROLE kbot_risk SET transaction_timeout = '20s';
+ALTER ROLE kbot_watchdog SET transaction_timeout = '20s';
+ALTER ROLE kbot_broker SET transaction_timeout = '90s';
+
 -- The project database. PUBLIC loses its default CONNECT and TEMPORARY rights, so no
 -- service can create objects even in a temporary schema.
 CREATE DATABASE kbot OWNER kbot_owner;

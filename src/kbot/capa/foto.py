@@ -222,6 +222,7 @@ def _leer(
     if not limits:
         raise SnapshotError("the base has no risk limits")
     (new,) = column("SELECT trading.account_is_new(%(cuenta)s)")
+    (half,) = column("SELECT trading.is_half_settled(%(cuenta)s)")
     watermark = column(WATERMARK)
     snapshot = build_snapshot(
         at=at,
@@ -240,7 +241,7 @@ def _leer(
             evaluation_id=proceso.evaluation_id,
             watchdog_heartbeat_at=proceso.latido_watchdog,
             stops_watermark_at=watermark[0] if watermark else None,
-            cuenta_a_medias=False,
+            cuenta_a_medias=half,
             limits_fingerprint=limits[0],
             failed_risk_events=tuple(column(FAILED)),
         ),

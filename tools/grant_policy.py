@@ -437,8 +437,68 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
     }
 )
+# Phase 5, stage F5-E6a (02 §7.7): what the processes keep. The same conditions: written only by
+# its functions, of kbot_fn_owner. Two tables are updated in place, and by nobody else.
+PROCESS_INSERT_ONLY = (
+    "ops.sessions",
+    "ops.startups",
+    "trading.account_rounds",
+    "trading.late_crossings",
+)
+PROCESS_UPDATED = {
+    "ops.heartbeats": ("run_id", "number", "beat_at", "state"),
+    "trading.life_steps": (
+        "batch_id",
+        "processed_until",
+        "exhausted",
+        "settled",
+        "recorded_at",
+    ),
+}
+PROCESS_TABLES = (*PROCESS_INSERT_ONLY, *PROCESS_UPDATED)
+IS_HALF_SETTLED = "trading.is_half_settled(bigint)"
+BEGIN_SESSION = "ops.begin_session(bigint,text)"
+BEAT = "ops.beat(bigint,text)"
+RECORD_STARTUP = "ops.record_startup(bigint,boolean,text)"
+RECORD_STEP = "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean)"
+SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
+AFTER_BOOKING = "trading.after_booking()"
+PROCESS_OWNED = (
+    "ops.calling_service()",
+    "ops.assert_session(bigint,text)",
+    IS_HALF_SETTLED,
+    "trading.open_round(bigint,text)",
+    BEGIN_SESSION,
+    BEAT,
+    RECORD_STARTUP,
+    AFTER_BOOKING,
+    RECORD_STEP,
+    "trading.late_crossing(bigint,timestamp with time zone,text,text,timestamp with time zone)",
+    SUPERVISE,
+)
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED)
+FUNCTION_OWNED |= {name: "migrations/versions/0010_procesos.sql" for name in PROCESS_OWNED}
+FUNCTION_OWNER_GRANTS |= frozenset(
+    {
+        *(
+            Grant(roles.FUNCTION_OWNER, privilege, TABLE, table)
+            for privilege in ("select", "insert")
+            for table in PROCESS_TABLES
+        ),
+        *(
+            Grant(roles.FUNCTION_OWNER, "update", COLUMN, f"{table}.{column}")
+            for table, columns in PROCESS_UPDATED.items()
+            for column in columns
+        ),
+        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in PROCESS_OWNED),
+    }
+)
 RISK_EXECUTABLE = frozenset(
     {
+        BEGIN_SESSION,
+        BEAT,
+        IS_HALF_SETTLED,
+        RECORD_STARTUP,
         LOCK_ACCOUNT,
         ACCOUNT_IS_NEW,
         RECORD_EVALUATION,
@@ -453,6 +513,10 @@ RISK_EXECUTABLE = frozenset(
 )
 BROKER_EXECUTABLE = frozenset(
     {
+        BEGIN_SESSION,
+        BEAT,
+        RECORD_STEP,
+        SUPERVISE,
         LOCK_ACCOUNT,
         REGISTER_INTENT,
         CONSUME,
@@ -468,10 +532,15 @@ BROKER_EXECUTABLE = frozenset(
         APPLY_CORRECTION,
     }
 )
-WATCHDOG_EXECUTABLE = frozenset({LOCK_ACCOUNT, SET_HALT})
+WATCHDOG_EXECUTABLE = frozenset({BEGIN_SESSION, BEAT, LOCK_ACCOUNT, SET_HALT})
 # What the services read (§7.5.11): the photo of the risk, and what the simulator needs. The
 # broker reads neither the outbox nor the states of the risk.
 SERVICE_READS = (
+    "ops.sessions",
+    "ops.heartbeats",
+    "trading.account_rounds",
+    "trading.life_steps",
+    "trading.late_crossings",
     "trading.paper_accounts",
     *LEDGER_WRITTEN,
     *SIM_TABLES,
@@ -488,6 +557,7 @@ SERVICE_READS = (
 RISK_READS = (
     *SERVICE_READS,
     *RISK_STATE_TABLES,
+    "ops.startups",
     "trading.signals",
     "market.minute_status",
 )
@@ -565,6 +635,7 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_risk", "execute", FUNCTION, name) for name in RISK_EXECUTABLE),
         *(Grant("kbot_watchdog", "execute", FUNCTION, name) for name in WATCHDOG_EXECUTABLE),
         Grant("kbot_broker", "usage", SCHEMA, "trading"),
+        Grant("kbot_broker", "usage", SCHEMA, "ops"),  # its session and its beats (§7.7)
         *(Grant("kbot_broker", "execute", FUNCTION, name) for name in BROKER_EXECUTABLE),
         *(
             Grant(role, "usage", SCHEMA, schema)
@@ -670,8 +741,8 @@ def section_9_conflict(grant: Grant) -> str | None:
             return f"kbot_archive only writes its archive tables, not {grant.target}"
     if schema in FORBIDDEN_SCHEMAS.get(grant.role, frozenset()):
         return f"§9: {grant.role} has nothing in {schema}"
-    if writes and grant.target in RISK_TABLES:
-        return f"only the functions of 02 §7.5 write {grant.target}, not {grant.role}"
+    if writes and grant.target in (*RISK_TABLES, *PROCESS_TABLES):
+        return f"only the functions of 02 §7.5 and §7.7 write {grant.target}, not {grant.role}"
     if writes and schema == "config":
         return "only kbot_owner writes config, through migrations (§6.1)"
     if writes and grant.target in APPROVAL_TABLES and grant.role != "kbot_risk":

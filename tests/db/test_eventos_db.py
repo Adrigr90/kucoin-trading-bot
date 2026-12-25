@@ -16,7 +16,7 @@ from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import BRIDGE, Desk, evaluation, future_symbol
 from tests.db.test_asiento_db import desk as desk
 from tests.db.test_resultados import call, check
-from tests.db.test_riesgo_db import consumer, emit, results
+from tests.db.test_riesgo_db import broker, consumer, emit, results
 
 pytestmark = pytest.mark.db
 
@@ -109,6 +109,7 @@ def test_the_broker_consumes_each_life_in_order_and_its_ways_out_first(desk: Des
     desk.allowed(entry)
     check("R16", pending() == ids(first, then, entry), f"{pending()}")
     latency = timedelta(microseconds=desk.latency)
+    broker(desk.conn, desk.paper)
     for intent_id in pending():
         view = consumo.consumir(desk.conn, desk.paper, intent_id, latency)
         again = consumo.consumir(desk.conn, desk.paper, intent_id, latency)

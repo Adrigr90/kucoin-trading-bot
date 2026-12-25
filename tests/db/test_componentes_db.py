@@ -355,7 +355,7 @@ def test_each_branch_is_booked_in_its_order(desk: Desk) -> None:
     trace = Trace(desk)
     before = desk.balance("cash_free"), linked(desk, trace.position)
     for order, quantity in itertools.product(ORDERS[:3], (1, 3)):
-        built = trace.branch(order, trace.one.at + SECOND, quantity, watermark=moment(trace.latest))
+        built = trace.branch(order, trace.one.at + SECOND, quantity)
         with rehearsed(desk, built[0], f"{order}, of {quantity}") as view:
             check_branch(trace, order, quantity, view, *before)
 
@@ -402,12 +402,6 @@ def check_branch(
         kinds == [None if row[1] == "funding_sin_efecto" else row[1] for row in want],
         f"{order}: what it answers: {view}",
     )
-    done = call(
-        desk.conn,
-        "SELECT max(processed_until) FROM trading.stop_watermarks WHERE paper_account_id = %s",
-        desk.paper,
-    )
-    check("R7", done == trace.latest, f"{order}: its watermark: {done}")
     more = linked(desk, trace.position) - before
     check("R7", more == states - 1, f"{order}: the events of its result: {more}")
 
@@ -745,7 +739,7 @@ def test_a_component_is_booked_once(desk: Desk) -> None:
     view = booked(desk, (data, left))
     before = rows(desk)
     # the answer was lost: it is sent again, when the simulator already knows more
-    later = data | {"evidence": desk.evidence(trace.position), "watermark": moment(desk.now())}
+    later = data | {"evidence": desk.evidence(trace.position)}
     for what, same in (("the same component", data), ("it, with more evidence", later)):
         again = accepted("R2", what, lambda d=same: sent(desk, d))
         check("R2", (again, rows(desk)) == (view, before), f"{what}: it writes: {again}")

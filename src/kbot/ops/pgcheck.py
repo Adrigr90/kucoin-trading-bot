@@ -25,11 +25,17 @@ import psycopg
 from kbot.db.roles import DATABASE, SERVICE_ROLES, SOCKET_DIR
 from kbot.ops import privileges
 
+# The services that take the account of the paper cannot keep it for longer (02 §7.7.2).
+TRANSACTION_TIMEOUTS = {"kbot_risk": "20s", "kbot_watchdog": "20s", "kbot_broker": "90s"}
 # Role attributes table of 02 §9: (login, connection limit, role settings).
 EXPECTED_ATTRIBUTES: dict[str, tuple[bool, int, list[str]]] = {
     "kbot_owner": (False, -1, []),
     "kbot_fn_owner": (False, -1, []),
     **{role: (True, 5, ["statement_timeout=30s"]) for role in SERVICE_ROLES},
+    **{
+        role: (True, 5, ["statement_timeout=30s", f"transaction_timeout={limit}"])
+        for role, limit in TRANSACTION_TIMEOUTS.items()
+    },
     "kbot_backup": (True, 2, ["statement_timeout=0"]),
     "kbot_archive": (True, 2, ["statement_timeout=1h"]),
     "kbot_retire": (True, 2, ["statement_timeout=1h"]),

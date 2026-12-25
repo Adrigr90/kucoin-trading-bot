@@ -37,9 +37,10 @@ REACHED = (
     "corte", "perdida", "interbloqueo", "sigue", "adopta", "sin_conjunto",
     "conjunto_irrecuperable", "diferencia", "entrada aprobada", "entrada rechazada",
     "entrada consumida", "cierre aprobada", "cierre consumida", "cobertura_imposible",
-    "consumida y pasada", "decidida a ciegas", "decidida tras un aviso",
+    "consumida y pasada", "decidida a ciegas", "decidida tras un aviso", "evaluada a medias",
+    "entrada que espera a la cuenta", "salida a medias", "el pico espera a la cuenta",
 )  # fmt: skip
-STEPS = 40
+STEPS = 48
 SHORT = 1  # the seconds that a reservation lives under the set «corta»
 RECORDS = (
     "trading.record_evaluation",
@@ -118,6 +119,7 @@ class Modelo:
     propuesta: str | None = None
     irrecuperable: bool = False  # the halt «parametros» is raised
     parada: bool = False
+    a_medias: bool = False  # something was booked after the last whole round of the broker
     anotado: bool = False  # the last evaluation without an intent has a reason of the layer
     sin_auditar: list[bool] = field(default_factory=list)  # whether each one was rewritten
     reescritas: int = 0
@@ -214,9 +216,12 @@ class Averias:
         differs = any(m.sin_auditar[:audited])
         if not ciega:
             del m.sin_auditar[:audited]
-        done = []
+        done, waiting = [], {}
         for audit_id, kind in sorted(m.acciones.items()):
-            if ciega:
+            if m.a_medias and kind == "reiniciar_pico":
+                waiting[audit_id] = kind  # it uses the valuation: until a whole round
+                self.seen["el pico espera a la cuenta"] += 1
+            elif ciega:
                 done.append((audit_id, False, "foto_invalida"))
             elif kind == "reiniciar_pico":
                 done.append((audit_id, True, "aplicada"))
@@ -227,7 +232,7 @@ class Averias:
             else:
                 m.parada = False
                 done.append((audit_id, True, "aplicada"))
-        m.acciones.clear()
+        m.acciones = waiting
         began = differs and not ciega and not m.parada
         m.parada |= began
         for i in m.intenciones:
@@ -241,12 +246,23 @@ class Averias:
                     m.caja += i.efectivo
                     self.seen[f"reserva {'+'.join(sorted(i.fin))}"] += 1
         blocks = {"parada_general"} if m.parada else set()
+        if m.a_medias and not ciega:
+            blocks.add("cuenta_a_medias")
+            self.seen["evaluada a medias"] += 1
         return Dicho(blocks | ({"foto_invalida"} if ciega else set()), done, differs)
 
     # the operations
 
+    def ronda(self) -> None:
+        """svc-broker takes every life to the last batch, and supervises them all until it."""
+        self.steps.append("round")
+        self.same("PR4", "whether the round is whole", self.mesa.supervised(), True)
+        self.m.a_medias = False
+
     def evalua(self) -> None:
         m, ciega = self.m, self.rng.random() < 0.2
+        if self.rng.random() < (0.2 if m.a_medias else 0.6):
+            self.ronda()
         tope = self.rng.choice((None, None, 1, 2))
         self.steps.append(f"evaluate{' blind' * ciega}{'' if tope is None else f' tope {tope}'}")
         changes: dict[str, Any] = {
@@ -256,7 +272,7 @@ class Averias:
         if tope is not None:
             changes["auditoria"] = auditar(self.mesa.conn, self.mesa.paper, LIMITS, tope=tope)
         rule = self.regla("R1")
-        found = self.pasa(lambda: self.mesa.evaluate(rule, **changes), ciega)
+        found = self.pasa(lambda: self.mesa.evaluate(rule, ronda=False, **changes), ciega)
         if found is None:
             return
         if not self.carga():
@@ -363,7 +379,10 @@ class Averias:
         waits = "sin_respuesta" if before == "registrada" and not i.tarde else None
         judged = before in ("cubierta", "lista") and reason is None
         if judged:
-            if not self.carga():
+            if i.clase == "entrada" and m.a_medias:
+                waits = "cuenta_a_medias"
+                self.seen["entrada que espera a la cuenta"] += 1
+            elif not self.carga():
                 waits = "conjunto_irrecuperable"
             elif m.vigente is None:
                 waits = "sin_conjunto"
@@ -386,6 +405,7 @@ class Averias:
         said = self.registra(found.resultado.evaluation.at, ciega, None)
         self.juzga(found.resultado.evaluation, said)
         self.seen["decidida tras un aviso"] += m.anotado
+        self.seen["salida a medias"] += m.a_medias
         i.estado = "decidida"
         self.resuelve(i, found, said)
         self.guardada()
@@ -472,7 +492,7 @@ class Averias:
         """The lot of an order: the whole entry at 100, or what the close has, at 101."""
         m = self.m
         self.steps.append(f"settle {self.n(i)}")
-        i.asentada = True
+        i.asentada = m.a_medias = True
         unit = D("0.1")  # the notional of a contract at 100
         if i.clase == "entrada":
             position, quantity = self.mesa.fills(i.datos, i.vista)
@@ -563,19 +583,22 @@ class Averias:
         """What may be done now, with its weight: what goes on with a life weighs more."""
         m = self.m
         found: list[tuple[Callable[[], None], int]] = [
-            (self.evalua, 6 if m.vigente else 12),
-            (self.reinicia, 2),
+            (self.evalua, 12 if m.a_medias or not m.vigente else 6),
+            # one that starts without the approval of its set in force has to wait for it
+            (self.reinicia, 6 if m.vigente and m.conocido and not m.aprobado else 2),
             # with a set in force a proposal that is refused stops nothing: it may stay
             (self.propone, 2 if m.vigente else 1 if m.propuesta in self.sets else 6),
-            (self.aprueba, 1 if m.aprobado else 6),
-            (self.actua, 4 if m.parada and not m.acciones else 1),
+            (self.aprueba, 1 if m.aprobado else 3),
+            (self.actua, 4 if (m.parada or m.a_medias) and not m.acciones else 1),
+            (self.ronda, 1),
         ]
         asked = ("registrada", "cubierta", "imposible", "lista")
         waiting = [i for i in m.intenciones if i.estado in asked]
         entries = [i for i in waiting if i.clase == "entrada"]
         if len(entries) < 2:
             busy = m.vida is not None or any(i.viva for i in m.intenciones)
-            found.append((self.senala, 2 if busy or entries else 10))
+            quiet = not busy and not entries
+            found.append((self.senala, 10 if quiet or m.a_medias else 2))
         for i in m.intenciones:
             if i in entries and i.estado == "registrada":
                 found.append((lambda i=i: self.cubierta(i), 8))
@@ -584,7 +607,7 @@ class Averias:
             if not again or i is m.intenciones[-1]:
                 found.append((lambda i=i: self.decide(i), 1 if again or not ready else 8))
             if i.resultado == "aprobada" and i.consumo is None:
-                found.append((lambda i=i: self.consume(i), 5))
+                found.append((lambda i=i: self.consume(i), 5 if i.clase == "entrada" else 9))
                 if i.caduca and i.caduca < self.mesa.now() + timedelta(seconds=5) and not i.fin:
                     found += [(self.espera, 5), (lambda i=i: self.pasada(i), 10)]
             if i.consumo == "consumida" and i.clase != "acercar_stop" and not i.asentada:
@@ -619,6 +642,8 @@ class Averias:
         self.same("R2", "the evaluations", mesa.count(), m.evaluaciones)
         self.paradas()
         self.same("R13", "the set in force", self.names.get(self.vigente()), m.vigente)
+        half = call(mesa.conn, "SELECT trading.is_half_settled(%s)", mesa.paper)
+        self.same("PR4", "whether the account is half settled", half, m.a_medias)
         for i in m.intenciones:
             intent = i.datos["intent_id"]
             view = call(mesa.conn, "SELECT trading.intent_view(%s)", intent)

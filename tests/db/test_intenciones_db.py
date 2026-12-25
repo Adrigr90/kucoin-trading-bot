@@ -41,7 +41,16 @@ from tests.db.test_alimento import (
 from tests.db.test_ledger import book as new_book
 from tests.db.test_resultados import accepted, call, check, refused
 from tests.db.test_resultados import request as result_request
-from tests.db.test_riesgo_db import LIFE_TABLES, Risk, canonical, effect, locked, one, sha
+from tests.db.test_riesgo_db import (
+    LIFE_TABLES,
+    Risk,
+    broker,
+    canonical,
+    effect,
+    locked,
+    one,
+    sha,
+)
 from tests.unit.ledger.escenarios import CAPITAL, Libro
 
 pytestmark = pytest.mark.db
@@ -66,7 +75,12 @@ FIND = "SELECT trading.find_intent(%s, %s, %s, %s)"
 
 def ttl_set(seconds: int) -> dict[str, Any]:
     body = canonical(
-        {"conjunto": "v1", "reservation_ttl_seconds": seconds, "tau_fresh_seconds": 30}
+        {
+            "conjunto": "v1",
+            "reservation_ttl_seconds": seconds,
+            "tau_exec_seconds": 12,
+            "tau_fresh_seconds": 30,
+        }
     )
     calibration, capture = canonical({"de": "v1"}), canonical({"comisiones": "v1"})
     return {
@@ -78,6 +92,12 @@ def ttl_set(seconds: int) -> dict[str, Any]:
         "calibration_sha256": sha(calibration),
         "captures": [{"name": "comisiones.json", "body": capture, "body_sha256": sha(capture)}],
     }
+
+
+def consume(conn: psycopg.Connection, paper: int, intent_id: str, latency: int | None) -> Any:
+    """As svc-broker, with its session."""
+    broker(conn, paper)
+    return call(conn, CONSUME, paper, intent_id, latency)
 
 
 def spot_symbol() -> str:
@@ -313,7 +333,7 @@ class Layer:
 
         def run() -> Any:
             with locked(conn, self.paper, "broker"):
-                return call(conn, CONSUME, self.paper, intent["intent_id"], self.latency)
+                return consume(conn, self.paper, intent["intent_id"], self.latency)
 
         view: dict[str, Any] = accepted("R4", "a consumption", run)
         return view
@@ -684,7 +704,7 @@ def test_a_rejected_entry_reserves_nothing(layer: Layer) -> None:
 
     def run() -> None:
         with locked(layer.conn, layer.paper, "broker"):
-            call(layer.conn, CONSUME, layer.paper, entry["intent_id"], LATENCY)
+            consume(layer.conn, layer.paper, entry["intent_id"], LATENCY)
 
     nothing_changes(layer, "R4", "the consumption of a rejected one", run, "no_consumible")
 
@@ -927,7 +947,7 @@ def test_the_instant_of_a_consumption_is_after_its_decision(brief: Layer) -> Non
     brief.allowed(entry)
     with locked(brief.conn, brief.paper, "broker"):
         after(brief.now() + timedelta(seconds=1))
-        view = call(brief.conn, CONSUME, brief.paper, entry["intent_id"], LATENCY)
+        view = consume(brief.conn, brief.paper, entry["intent_id"], LATENCY)
     check("R4", view["consumption"]["cause"] == "reserva_caducada", f"{view['consumption']}")
 
 
@@ -957,7 +977,7 @@ def test_a_consumption_is_repeated_only_with_its_latency(brief: Layer) -> None:
 
             def run(i: dict[str, Any] = intent, v: int | None = latency) -> Any:
                 with locked(brief.conn, brief.paper, "broker"):
-                    return call(brief.conn, CONSUME, brief.paper, i["intent_id"], v)
+                    return consume(brief.conn, brief.paper, i["intent_id"], v)
 
             nothing_changes(brief, "R4", f"{outcome}, again with {latency}", run, why)
         check("R4", brief.consume(intent) == first, f"{outcome}: a retry gives another answer")
@@ -1040,7 +1060,7 @@ def test_two_sessions_end_a_reservation_once(
         classes = {"consume": "broker", "expire": "barrido", "cancel": "riesgo"}
         with locked(layer.conn, layer.paper, classes[first]) as at:
             if first == "consume":
-                call(layer.conn, CONSUME, layer.paper, entry["intent_id"], LATENCY)
+                consume(layer.conn, layer.paper, entry["intent_id"], LATENCY)
                 after(layer.now() + timedelta(seconds=2))
                 thread, out = in_thread(lambda: layer.expire(reservation, other))
             else:
@@ -1323,7 +1343,7 @@ def test_a_close_of_dust_is_checked_again(layer: Layer) -> None:
 
     def run() -> Any:
         with locked(layer.conn, layer.paper, "broker"):
-            return call(layer.conn, CONSUME, layer.paper, first["intent_id"], LATENCY)
+            return consume(layer.conn, layer.paper, first["intent_id"], LATENCY)
 
     spot_metadata(layer, symbol, "0.01", "0.01", "400")
     nothing_changes(layer, "R7", "dust without a book", run, "sin_libro")
@@ -1383,7 +1403,7 @@ def test_nothing_is_dust_without_a_bid(
 
     def run(intent: dict[str, Any] = known) -> Any:
         with locked(layer.conn, layer.paper, "broker"):
-            return call(layer.conn, CONSUME, layer.paper, intent["intent_id"], LATENCY)
+            return consume(layer.conn, layer.paper, intent["intent_id"], LATENCY)
 
     nothing_changes(layer, "R7", "a decision without a bid", lambda: run(blind), "no_consumible")
     spot_metadata(layer, symbol, step, min_base, min_funds)
@@ -1557,6 +1577,7 @@ def test_the_services_work_with_their_own_roles(
         finally:
             layer.conn, layer.risk.conn = admin, admin
     with connect("kbot_broker") as conn:
+        broker(conn, layer.paper, admin)
         layer.consume(entry, conn)
         for cause in ("objetivo_pasado", "objetivo_no_representable"):
             intent = layer.close(position, "1", cause)

@@ -2496,7 +2496,15 @@ MUTANTS = (
     Mutant(
         "F5E5B-m18 una copia de una operación, como otra versión",
         "S44",
-        (Edit(MOTOR, "if len({(v.tau, v.precio) for v in group}) > 1", "if len(group) > 1"),),
+        (
+            Edit(
+                MOTOR,
+                "            said[v.tau, v.precio] = v\n",
+                "            said[v.tau, v.precio] = v\n"
+                "        else:\n"
+                "            said[v.tau, v.precio + len(said)] = v\n",
+            ),
+        ),
     ),
     Mutant(
         "F5E5B-m19 la otra versión de una operación de un hueco, sin cota",
@@ -2540,6 +2548,17 @@ MUTANTS = (
         (Edit(ALTERNATIVAS, "                and _floor(v.desde) <= minute <= v.hasta\n", ""),),
     ),
     Mutant(
+        "F5E5B-m26 una versión, desde la última vez que se recibe",
+        "S44",
+        (
+            Edit(
+                MOTOR,
+                "v.disponible_en < before.disponible_en",
+                "v.disponible_en > before.disponible_en",
+            ),
+        ),
+    ),
+    Mutant(
         "F5E6A-m01 la espera de los mundos no se dobla",
         "S46",
         (Edit(TRABAJO, "min(ESPERA * 2**pasos, TOPE)", "min(ESPERA, TOPE)"),),
@@ -2571,9 +2590,8 @@ MUTANTS = (
             Edit(
                 VIVO,
                 "        return Paso(estado, linea, libre, nuevos, None, found, alcance)\n",
-                "        return Paso(\n"
-                "            estado, linea, libre, () if aplazar else nuevos, None, found, alcance\n"
-                "        )\n",
+                "        booked = () if aplazar else nuevos\n"
+                "        return Paso(estado, linea, libre, booked, None, found, alcance)\n",
             ),
         ),
     ),

@@ -445,6 +445,45 @@ def test_the_false_witness_may_be_the_second_version() -> None:
     assert of_both(1, seen_twice(m, 6, "100", 17), 200, pl).acotados, "S44 | none of them does"
 
 
+def test_a_copy_of_a_version_says_nothing_else() -> None:
+    """F5E5B-11: the two versions of the operation 2 are received by 20, and both are of after the
+    crossing. Either of them again, later, changes nothing; a third one does."""
+    for direction, m in WITNESS.items():
+        pl = exit_at(direction, 20)
+        first, second = m.operaciones[1], _known(op(2, 12, "100"), 18)
+        two = tuple(Variante(o.tau, o.precio, 2, o.disponible_en) for o in (first, second))
+        for tau, price, bound in (
+            (12, "100", True),
+            (12, "100.00", True),
+            (15, "100", True),
+            (13, "100", False),
+        ):
+            again = Variante(at(tau), D(price), 2, at(25))
+            for order in ((*two, again), (again, *two)):
+                found = of_both(direction, replace(m, variantes=order), 200, pl)
+                assert found.acotados is bound, f"S44 | {direction}, {tau}, {price}: {found.falta}"
+                if bound:
+                    assert found.rango == (D(20), D(20)), f"S44 | {found.rango}"
+
+
+def test_a_copy_of_a_version_leaves_the_range_of_the_worlds() -> None:
+    """F5E5B-11, with a minute whose candle has a price that no operation says: the range is of
+    more than one world, and the copy, of after the exit is decided, does not take it away."""
+    m, pl = WITNESS[1], exit_at(1, 100)
+    crossing, first, last = m.operaciones
+    m = replace(m, operaciones=(_known(crossing, 150), first, _known(last, 200)))
+    seen = [
+        Variante(o.tau, o.precio, 2, o.disponible_en) for o in (first, _known(op(2, 12, "100"), 80))
+    ]
+    states = series({at(0): discrepant(("100", "100"), ("100", "111"))})
+    before, then = (
+        worlds(replace(m, variantes=(*seen, *more)), states, pl=pl)
+        for more in ((), (replace(seen[1], disponible_en=at(120)),))
+    )
+    assert before.acotados and before.rango == (D(20), D(-20)), f"S44 | {before.rango}"
+    assert (then.acotados, then.rango) == (True, before.rango), f"S44 | {then.falta}"
+
+
 def test_another_witness_keeps_what_the_decision_knew() -> None:
     m, pl = WITNESS[1], exit_at(1, 20)
     for tau, known, bound in ((16, 18, True), (16, 21, False), (9, 18, False)):

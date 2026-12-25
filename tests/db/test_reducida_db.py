@@ -647,6 +647,11 @@ LATE = [(0.5, 0, 1, "100", 2.5, 0), (10, 0, 5, "111", 30, 0), (155, 0, 9, "100",
             True,
             False,
         ),
+        # a copy of the second version, that also says it: it was known since the first time
+        (
+            [(15, 0, 6, "100", 17, 0), (12, 0, 6, "100", 18, 0), (12, 0, 6, "100", 135, 0)],
+            *[True] * 2,
+        ),
         # with another price that crosses nothing, and of a batch that is not there yet
         ([(15, 0, 6, "100", 17, 0), (15, 0, 6, "101", 135, 0)], True, False),
         ([(15, 0, 6, "100", 17, 0), (5, 0, 6, "100", 135, 0, 2)], True, True),

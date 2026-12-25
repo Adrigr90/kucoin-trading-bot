@@ -5338,7 +5338,7 @@ De una evaluación, 53 ms son las sentencias en la base. **Son tiempos de un PC,
 
 **Lo que no hace la parte 1:** el puente (parte 2), lo que pide el bróker y los eventos (parte 3), y los procesos con su cadencia (F5-E6).
 
-#### 7.5.17 El código de F5-E5b, parte 2: el puente [24 dic 2026, rama `fase-5-e5b-p2`, pendiente de su primera revisión]
+#### 7.5.17 El código de F5-E5b, parte 2: el puente [24 dic 2026, rama `fase-5-e5b-p2`. Primera revisión en `db2f37b`: APROBABLE CON CORRECCIONES, con F5E5B-03 y F5E5B-04, corregidos y pendientes de la segunda]
 
 El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot.puente` y deja cada evaluación con `trading.record_bridge`. No consume ni asienta nada: eso es de la parte 3.
 
@@ -5368,6 +5368,7 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 **Precisiones y cambios a lo aprobado:**
 - **`sin_resolver`, un final nuevo.** Una señal que sigue pendiente cuando su $D_s$ sale de las 73 h termina así. Sin él, un minuto que nunca se cierra dejaría su señal esperando para siempre, con su instrumento grabándose. **P2** queda así: toda señal leída termina, una sola vez, y nunca por un futuro no recibido. Una que ninguna evaluación válida llegó a ver dentro de su plazo no tiene resultado.
 - **$P_{ref}$ es más estricto que el último precio del supervisor** (§7.4.4). Sale del último lote conocido en $\rho_n$, y solo de una cobertura abierta. Un hueco del canal cuenta desde que se conoce hasta que todos sus minutos tienen su vela; después, solo valen las operaciones desde el final del minuto de la reconexión, porque una anterior pudo no ser la última. El supervisor sí conserva el precio de antes del hueco: vigila una posición que ya existe. Una entrada nueva no lo usa. Sin precio, el registro guarda el motivo: `sin_lote`, `sin_cobertura`, `hueco`, `sin_progreso`, `sin_operaciones` o `precio_invalido`.
+- **El progreso del mark en $P_{ref}$ sale de toda la cobertura (F5E5B-03).** Es la mayor hora de mercado recibida hasta entonces, no la del último mark recibido, y nada limita lo que un mark puede llegar tarde. La primera versión leía solo los de los cinco minutos anteriores al último: con uno muy atrasado podía dar un precio anterior al último liberado, o fechar mal su liberación. Ahora se lee, por un índice, el de mayor hora entre todos los recibidos hasta el primer instante que se mira, y todos los posteriores. Da lo mismo que el canal entero en cualquier instante desde ese.
 - **La señal pendiente mantiene el interés de su instrumento (§7.3.3).** El diseño ya preveía el motivo `senal`, pero nadie lo daba de alta: el alimento no se grababa hasta que existía la intención, y $P_{ref}$ no habría existido nunca para un instrumento sin posición. Ahora lo hace `record_bridge`, en su misma transacción: alta con `pendiente` y baja con el final. `bridge_signal_states.signal_id` es ahora una clave ajena de `trading.signals`, y un `pendiente` después del final se rechaza.
 - **El registro (§7.4.2) no repite las filas.** Guarda, por instrumento, la ventana, los minutos que faltaban, las observaciones que fijan el multiplicador y la huella de los `recorded_at` de los demás minutos. Como un minuto nombra su fila, reproducir toma exactamente esas; y si la huella no coincide, es un error. Con 30 días de minutos, nombrarlas una a una serían 43.200 por instrumento y evaluación.
 - **La ocupación tras un reinicio:** se toman todas las entradas de la cuenta que no se habían liberado en el corte de la última evaluación. $X$ sale del registro de la suya. La liberación es la hora del rechazo de la capa, de la decisión no consumible, del consumo `vencida`, del final de la reserva sin ejecución o, para una posición cerrada, el $t_{con}$ de su último lote.
@@ -5376,9 +5377,9 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 - **El contexto decimal es fijo:** la decisión corre siempre en el que tiene `svc-strategy`, sea cual sea el del llamante. Las fichas comparan sus números en coma flotante con sus parámetros decimales, y eso el contexto contable lo rechaza.
 - **Tras instalar una versión nueva,** `svc-strategy` vuelve a escribir las señales de los últimos días con su `code_commit`, en otra fila. Una que ya se decidió vuelve como `tarde`. Si las dos esperan, deciden en el mismo $X$: el combinador toma una y la otra queda `posicion_tomada`. Nunca hay dos entradas.
 
-**Un fallo encontrado en la copia caliente (§10.1), corregido aquí.** La huella de una tabla no admitía un número con decimales dentro de un `jsonb`, y los niveles de una señal lo son. La copia de la base habría fallado desde la primera señal de `svc-strategy`. En el servidor no ha pasado, porque ese servicio se instala en F5-E7 y `trading.signals` está vacía (comprobado el 24 dic). Ahora un número así entra en la huella con su texto exacto, sin límite de decimales. Las huellas que ya existen no cambian: con decimales no había ninguna.
+**Un fallo encontrado en la copia caliente (§10.1), corregido aquí.** La huella de una tabla no admitía un número con decimales dentro de un `jsonb`, y los niveles de una señal lo son. La copia de la base habría fallado desde la primera señal de `svc-strategy`. En el servidor no ha pasado, porque ese servicio se instala en F5-E7 y `trading.signals` está vacía (comprobado el 24 dic). Ahora un número así entra en la huella con sus dígitos exactos, sin límite de decimales, y **como número: nunca es igual a la cadena que lo escribe (F5E5B-04)**. Lo mismo un entero de más de $2^{53}-1$, que también fallaba. `1.50` y `1.5` son el mismo número. Las huellas que ya existen no cambian: un JSON sin esos números tiene el mismo texto que antes, y con ellos no había ninguna huella.
 
-**Los permisos que cambian (§7.5.11):** `kbot_risk` lee además `trading.signals` y `market.minute_status`. Sigue sin leer `config.strategy_versions`: las fichas y sus versiones se las da el proceso. **Dos índices nuevos** en `0009`, los dos para $P_{ref}$: `feed_coverage_par` y `feed_batches_perdidos`.
+**Los permisos que cambian (§7.5.11):** `kbot_risk` lee además `trading.signals` y `market.minute_status`. Sigue sin leer `config.strategy_versions`: las fichas y sus versiones se las da el proceso. **Tres índices nuevos** en `0009`, los tres para $P_{ref}$: `feed_coverage_par`, `feed_batches_perdidos` y `feed_marks_progreso`. El tercero es el único índice sobre una expresión (la hora de KuCoin es un texto y se ordena como número); `tools/sql_guard.py` solo admite esa.
 
 **Pruebas:**
 - `tests/db/test_puente_db.py`, los casos fijos; cada uno acaba reproduciendo todas sus evaluaciones desde su registro, y la solicitud sale igual (P8). Incluye señales de fichas reales escritas por el escritor de `svc-strategy` con su propio rol, y una cadena entera con la puerta y el bróker;
@@ -5386,7 +5387,7 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 - `tests/db/test_referencia_db.py`, $P_{ref}$ contra un oráculo escrito aparte;
 - `tests/unit/puente/test_velas.py`, P9, y `tests/unit/capa/test_necesidades.py`, qué se guarda y en qué orden se carga.
 
-**Mutantes:** los grupos `puente` y `referencia` de `tools/mutantes_capa.py`, y los de la biblioteca en `tools/mutantes_puente.py`. Medidos el 24 y el 25 dic 2026 en el PC de desarrollo: cazados los 54 del puente (y los 9 de su grupo `unidad`), los 45 de la referencia (30 con los mundos al azar; los otros 15, con los fijos escritos para ellos) y los 49 de la biblioteca, estos con sus pruebas fijas. Con las pruebas al azar solas, parte de los de la biblioteca pasa: son una comprobación añadida, no la que los tiene que cazar.
+**Mutantes:** los grupos `puente` y `referencia` de `tools/mutantes_capa.py`, y los de la biblioteca en `tools/mutantes_puente.py`. Medidos el 24 y el 25 dic 2026 en el PC de desarrollo: cazados los 54 del puente (y los 9 de su grupo `unidad`), los 47 de la referencia (con los mundos al azar o con los fijos escritos para ellos; los dos últimos, y tres que cambian de sitio, tras la primera revisión) y los 49 de la biblioteca, estos con sus pruebas fijas. Con las pruebas al azar solas, parte de los de la biblioteca pasa: son una comprobación añadida, no la que los tiene que cazar.
 
 **El coste,** en el PC, con PostgreSQL 18 en la misma máquina y datos inventados. El del servidor se mide al instalar (F5-E7).
 
@@ -5396,8 +5397,11 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 | `preparar` | 8 instrumentos y 854 evaluaciones con algo que mirar: hasta 2 señales en espera y 5 vidas | 9,7 ms | 760 ms | 1,0 s |
 | `evaluar_puente`, con la cuenta tomada | las mismas | 11 ms | 323 ms | 444 ms |
 | `evaluar_puente`, la primera | 8 señales nuevas a la vez | – | – | 619 ms |
-| $P_{ref}$ de un instrumento activo | 2 h de alimento de 20 instrumentos (749.600 operaciones), y él con 100 operaciones por segundo en los últimos 5 min; 200 lecturas | 98 ms | 138 ms | 247 ms |
-| $P_{ref}$ de los demás | lo mismo, con 5 operaciones por segundo | 14 ms | 20 ms | 48 ms |
+| $P_{ref}$ de un instrumento activo | 2 h de alimento de 20 instrumentos (749.600 operaciones), y él con 100 operaciones por segundo en los últimos 5 min; 200 lecturas | 56 ms | 79 ms | 135 ms |
+| $P_{ref}$ de los demás | lo mismo, con 5 operaciones por segundo | 7,8 ms | 10 ms | 21 ms |
+| $P_{ref}$ de uno callado | su última operación, al principio, y después 86.376 marks, los de un día; 200 lecturas | 11 ms | 15 ms | 25 ms |
+
+Las tres de $P_{ref}$ son del 25 dic, con la consulta corregida (F5E5B-03).
 
 En esas dos medidas del puente, $P_{ref}$ no se lee: va aparte. El registro de una evaluación ocupa 1 kB de mediana y 5 kB como mucho.
 
@@ -9435,3 +9439,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **El progreso de un canal con dos huecos seguidos ya no retrocede** (§7.3.6 y §7.5.18; S17). Es un cambio pequeño en el motor aprobado de F5-E3, encontrado al preparar el bróker. No cambia ningún resultado con un solo hueco |
 | 25 dic 2026 | **Código de F5-E5b, parte 4: lo que lee un paso (§7.5.19).** Un paso lee solo lo que pide la tabla de §7.2.12, punto 13, y da lo mismo. Las pruebas cazan los 29 mutantes de sus dos grupos. Con la medida en el servidor, `B_TRABAJO` baja de 50.000 a 5.000 sucesos |
 | 25 dic 2026 | **Tercera revisión del código de F5-E2c (`84a24d8`): APROBADO.** F5E2C-08 y F5E2C-11 quedan cerrados, sin hallazgos nuevos. Con el diseño, cierra la enmienda del simulador. Integrada en `main`; no se instala antes de F5-E7. |
+| 25 dic 2026 | **Primera revisión del código de F5-E5b, parte 2 (`db2f37b`): APROBABLE CON CORRECCIONES,** con dos hallazgos medios. **F5E5B-03:** $P_{ref}$ leía los marks de una ventana de recepción, y uno muy atrasado podía darle un precio anterior al último liberado; ahora su progreso sale de toda la cobertura. **F5E5B-04:** la huella de un `jsonb` no distinguía un número con decimales de la cadena que lo escribe; ahora sí. Corregidos en §7.5.17, pendientes de la segunda revisión |

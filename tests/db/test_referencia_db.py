@@ -193,6 +193,8 @@ def mundo(rng: random.Random, inicio: datetime, primero: int) -> Mundo:
         while tau < fin:
             tau += S if rng.random() < 0.97 else _secs(rng, 1, 90)
             llega = tau + _secs(rng, 0.05, rng.choice((0.3, 0.3, 5, 100)) if atasco else 0.4)
+            if atasco and rng.random() < 0.01:
+                llega += _secs(rng, 300, 900)  # nothing says how late a mark may come
             if (n := recibe(llega)) is not None:
                 m.marks.append((llega, (tau - EPOCA) // timedelta(milliseconds=1), n))
     # the proofs of life: the last reception of each second
@@ -596,6 +598,37 @@ FIJOS: Final[dict[str, tuple[dict[str, Any], dict[int, tuple[int, float, float] 
         },
         {20: "sin_cobertura", 35: "hueco", 70: (11, 65.9, 67.9)},
     ),
+    "an old mark that comes very late does not take the progress back (F5E5B-03)": (
+        {
+            "marcas": (10, 130, 502), "pruebas": (1, 111, 121, 500, 501.5),
+            "trades": [(1, 0, 100), (111, 110, 110)], "marks": [(121, 120), (500, 0)],
+        },
+        {130: (110, 110, 121), 502: (110, 110, 121)},
+    ),
+    "nor does it move a release, with a mark near the cut (F5E5B-03)": (
+        {
+            "marcas": (10, 130, 502, 602), "pruebas": (1, 111, 121, 500.5, 601.5),
+            "trades": [(1, 0, 100), (501, 110, 110)],
+            "marks": [(121, 120), (500, 0), (601, 600)],
+        },
+        {130: (100, 0, 121), 502: (110, 110, 501), 602: (110, 110, 501)},
+    ),
+    "the greatest mark comes with the operation, and many old ones after it": (
+        {
+            "marcas": (10, 130, 902), "pruebas": (1, 111, 500, 890, 901),
+            "trades": [(1, 0, 100), (111, 104, 110)],
+            "marks": [(111, 105), *((112 + 60 * k, k) for k in range(13))],
+        },
+        {130: (110, 104, 111), 902: (110, 104, 111)},
+    ),
+    "the greatest mark is the first reception of its coverage": (
+        {
+            "marcas": (10, 40, 700), "coberturas": ((1, 20), (30, None)),
+            "pruebas": (5, 30, 39, 690), "trades": [(31, 25, 9)],
+            "marks": [(6, 800), (30, 26), (650, 3)],
+        },
+        {40: (9, 25, 31), 700: (9, 25, 31)},
+    ),
 }  # fmt: skip
 
 
@@ -616,6 +649,20 @@ def test_a_fixed_world(base: psycopg.Connection, caso: str) -> None:
             else (int(precio.precio), *((x - t0) / S for x in (precio.tau, precio.t_lib)))
         )
         check("R12", dicho == buena, f"{caso}, at {marca_}: {dicho}, not {buena}")
+
+
+def test_the_greatest_mark_is_of_its_number_and_not_of_its_text(base: psycopg.Connection) -> None:
+    """The time of KuCoin is a text: one of a single digit is not later than one of thirteen."""
+    vaciar(base)
+    t0 = datetime.now(UTC).replace(hour=6, minute=0, second=0, microsecond=0)
+    m = fijo(
+        t0, (10, 130, 502), pruebas=(1, 111, 121, 501), trades=[(111, 110, 9)], marks=[(121, 120)]
+    )
+    m.marks.append((t0 + _t(400), 9, PRIMERO + 2))
+    escribir(base, m)
+    base.execute("SET LOCAL ROLE kbot_risk")
+    precio, motivo = _comparado(base, m, PRIMERO + 2, "a time of a digit")
+    check("R12", precio is not None, f"a time of a digit: {motivo}")
 
 
 def test_the_gaps_are_those_known_at_the_cut(base: psycopg.Connection) -> None:

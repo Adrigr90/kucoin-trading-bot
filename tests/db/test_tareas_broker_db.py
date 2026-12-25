@@ -120,11 +120,11 @@ def test_a_round_leaves_the_account_whole_and_its_watermark(turno: Turno) -> Non
             break
     check("PR1", all(life.lots() for life in lives), "the two entries are not settled")
     turno.ronda()
-    check("PR4", not turno.medias() and turno.estado() == "completa", "after a whole round")
     steps = [turno.paso_de(life) for life in lives]
     batches, untils = zip(*(s for s in steps if s is not None), strict=True)
     check("PR4", len(batches) == 2 and len(set(batches)) == 1, f"the same batch for all: {steps}")
     check("PR3", turno.marca() == min(untils), f"{turno.marca()}, and the steps {steps}")
+    check("PR4", not turno.medias() and turno.estado() == "completa", "after a whole round")
     check("PR1", not turno.averias.dichas, f"{turno.averias.dichas}")
 
 

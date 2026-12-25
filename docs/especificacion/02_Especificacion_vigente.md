@@ -114,7 +114,7 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 - **WebSocket UTA público:**
   - sin token [H], en `wss://x-push-spot.kucoin.com` y `wss://x-push-futures.kucoin.com` [H];
   - ping según `pingInterval` (18.000 ms el 6 de noviembre de 2026) [H]. La documentación da dos formatos de ping (`"type": "ping"` y `"op": "ping"`); **`{"id", "type": "ping"}` recibe su pong** [H, prueba de contrato de E1]. Falta comprobar que la conexión aguanta 24 h con ese formato [P: B31, en E5];
-  - la conexión se corta a las 24 h [H]; el cliente la reabre por su cuenta a las 23,5 h y registra el hueco;
+  - la conexión se corta a las 24 h [H]; el cliente la renueva por su cuenta antes, entre 22,5 y 23,5 h después de abrirla, y registra el hueco (F5-E3d, §7.6.2);
   - **pong:** KuCoin da los 3 s solo como ejemplo («such as 3 second») [H]. Con 3 s, en el servidor, la conexión de Spot se cortó 30 veces en sus primeras 7 horas y 59 en las 10,7 siguientes (17 y 18 nov 2026), 40 de ellas entre los segundos 20 y 40 de un minuto; la de Futures, 4 y 1 veces. Desde la corrección del grabador (18 nov 2026), **el cliente espera el pong 10 s**, y nunca menos que el `pingTimeout` del welcome si KuCoin lo envía [R, provisional]. Cada pong de más de 1 s queda en el diario con el tiempo hasta que KuCoin lo envió (su `ts`), el tiempo desde entonces y los mensajes recibidos antes que él, y un corte por falta de pong dice cuántos mensajes llegaron desde el ping. **Medido en el servidor** el 18 nov, en los 21 minutos tras instalar la corrección: ningún corte, frente a 2 en los 20 minutos anteriores; 12 pongs de Spot tardaron de 1,1 a 6,4 s (4 habrían sido cortes con 3 s) y ninguno de Futures. Observado: el pong se lee siempre unos 126 ms después de su `ts`, el resto de la espera queda entre el envío del ping y ese `ts`, y entre el ping y el pong llegan de 190 a 1.429 mensajes [H]. Se deduce, sin demostrarlo, que el retraso se produce antes de ese `ts`, en el camino de ida o en KuCoin: comparar relojes distintos no permite separarlo (RFC 7679 §3.7.1), aunque una vuelta tan estable indica que el pong no espera al leerse [I]. La espera de 10 s se sigue midiendo con más días [P];
   - **welcome:** KuCoin anunció el 25 ago 2026 que dirá `"data": "welcome"` en lugar de `"message": "welcome"` y traerá `pingTimeout`, y el 27 ago aplazó el cambio sin fecha nueva [H]. El cliente acepta las dos formas; cualquier otra corta la conexión;
   - **reconexión:** cualquier fallo de la conexión, también un rechazo del handshake (HTTP 400 el 17 nov 2026), es una desconexión que el cliente registra y de la que se recupera solo. Tras una sesión conectada o un primer intento fallido espera 5 s; cada intento fallido seguido duplica la espera máxima, hasta 60 s, y la elige al azar en su mitad superior; las duplicaciones dejan de contar en 30, así que una caída larga nunca desborda el cálculo (revisión GR-02). Nunca hay reintentos rápidos. Cada desconexión y cada reconexión quedan en el diario;
@@ -330,12 +330,12 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 
 **El grabador (`svc-ingest`, etapa E2)** [auditado el 8 nov 2026; segunda revisión: APROBABLE CON CORRECCIONES MENORES; tercera revisión, con un revisor nuevo que ejecutó las pruebas con PostgreSQL: APROBABLE CON CORRECCIONES, siete hallazgos MEDIOS; cuarta revisión: APROBABLE CON CORRECCIONES, seis de ellos resueltos, I-E2-04 parcial y un hallazgo nuevo, R4-E2-01; quinta revisión: APROBABLE CON CORRECCIONES, R4-E2-01 e I-E2-04 resueltos en profundidad y dos hallazgos MEDIOS en la evidencia tardía de los minutos; sexta revisión: APROBABLE CON CORRECCIONES, esos dos resueltos y tres hallazgos MEDIOS y uno BAJO más; séptima revisión: APROBABLE CON CORRECCIONES, tres de ellos resueltos y R6-E2-03 parcial; octava revisión: R6-E2-03 resuelto y un caso límite nuevo (N-E2-01, velas con la misma `P`), corregido; novena revisión: N-E2-01 resuelto, sin reaperturas ni defectos nuevos, y el revisor aprueba la corrección sin pedir otra ronda; corrección tras la primera noche en el servidor, 18 nov 2026: **APROBADA** en su quinta revisión (`2ffd88b`), con GR-01 a GR-08 cerrados]:
 - **Un núcleo sin reloj** (`kbot.ingest.core`) recibe los mensajes, los eventos de conexión y la hora, y devuelve lo que hay que guardar; una capa asíncrona (`kbot.ingest.service`) abre las dos conexiones públicas, llama al núcleo una vez por segundo y escribe en un hilo aparte, para que una escritura lenta nunca retrase los pings.
-- **El universo cambia a medianoche UTC:** el de mañana se evalúa a las 23:59 con los datos del día y rige desde las 00:00 (`evaluated_at` es el momento desde el que rige). Un instrumento que sale deja de grabarse a las 00:00 y sus velas REST pendientes se deciden igual; uno que entra empieza a las 00:00; si cambia el conjunto, se renuevan las suscripciones (hueco `rotacion_planificada` de unos segundos). Tras un reinicio dentro del día se reutiliza el universo en vigor, y entre las 23:59 y la medianoche, la evaluación ya guardada para esa medianoche; no se evalúa dos veces. **Si el grabador estuvo parado o suspendido a medianoche y no evaluó a las 23:59**, al volver evalúa el universo del día ya empezado, lo guarda con la hora real de la evaluación y lo aplica en ese momento, renovando las suscripciones; nunca aplica a un día un universo evaluado para otro ni finge que evaluó a las 23:59 (auditoría E2-04). Si los listados de KuCoin llegan incompletos, no se guarda nada, sigue en vigor el universo actual y la evaluación se repite a los 30 s; pasada la medianoche, la repetición es una evaluación tardía como la anterior [segunda revisión de E2]. El cierre del día cubre todos los instrumentos que estuvieron en el universo en algún momento del día.
+- **El universo cambia a medianoche UTC:** el de mañana se evalúa a las 23:59 con los datos del día y rige desde las 00:00 (`evaluated_at` es el momento desde el que rige). Un instrumento que sale deja de grabarse a las 00:00 y sus velas REST pendientes se deciden igual; uno que entra empieza a las 00:00; si cambia el conjunto, las suscripciones cambian **en la misma conexión** (F5-E3d, §7.6.2): los que siguen no pierden nada, y los que entran tienen un hueco desde las 00:00 hasta que KuCoin confirma las suyas. Hasta F5-E3d se cerraban y reabrían las dos conexiones, con un hueco `rotacion_planificada` de unos segundos en todos. Tras un reinicio dentro del día se reutiliza el universo en vigor, y entre las 23:59 y la medianoche, la evaluación ya guardada para esa medianoche; no se evalúa dos veces. **Si el grabador estuvo parado o suspendido a medianoche y no evaluó a las 23:59**, al volver evalúa el universo del día ya empezado, lo guarda con la hora real de la evaluación y lo aplica en ese momento, cambiando las suscripciones; nunca aplica a un día un universo evaluado para otro ni finge que evaluó a las 23:59 (auditoría E2-04). Si los listados de KuCoin llegan incompletos, no se guarda nada, sigue en vigor el universo actual y la evaluación se repite a los 30 s; pasada la medianoche, la repetición es una evaluación tardía como la anterior [segunda revisión de E2]. El cierre del día cubre todos los instrumentos que estuvieron en el universo en algún momento del día.
 - **Velas REST:** cada minuto se pide un rango por instrumento. **Una petición cubre como mucho 100 minutos objetivo, del primero al último**, aunque entre ellos esperen pocos; la ventana pedida tiene un minuto más por cada lado, así que nunca pasa de 102 velas, por debajo de las 200 de Futures (3.2). Una respuesta sin la vela de un minuto `pendiente_estabilizacion` o `ausencia_no_verificable` cuenta como intento: el minuto se vuelve a pedir una vez por minuto, como mucho 5 veces. **Una petición fallida no es una respuesta y no gasta intentos** (error de red, error de KuCoin o una respuesta con alguna fila ilegible, que se descarta entera): se repite tras 1, 2, 4 y 8 minutos y después cada 15, durante 48 h desde el minuto; pasado ese plazo, el minuto se cierra tal como esté. Un error de red nunca detiene el grabador [segunda revisión de E2]. **Una respuesta con dos velas distintas para un minuto tampoco es una respuesta para ese minuto:** no se elige ninguna, se anota (`rest_candle_conflict`) y el minuto se vuelve a pedir como tras un fallo; el resto de la respuesta vale y dos velas idénticas son una. KuCoin lo hizo con DOT-USDT a las 09:03 UTC del 18 nov 2026 y volvió a dar una sola vela a las 22:10 del día siguiente (§12.1, CD-19 y CD-20) [ronda del grabador del 20 nov 2026, **aprobada** en `687cd43`].
 - **Cierre del día, por instrumento:** desde las 00:00:15 UTC, en cuanto el núcleo ha cerrado todos sus minutos de ese día y ninguno espera su vela REST. Lo que escribe el cierre es terminal y nunca cambia. Por eso espera a que el núcleo cierre cada minuto que graba, también los de un instrumento retirado y uno que aún espera su prueba de vida: el relleno S3 es solo para los minutos que nadie grababa, y antes podía adelantarse a un minuto aún abierto, que luego chocaba con él al escribirse [cuarta revisión de E2, R4-E2-01]. Y un minuto cuya vela aún se puede recuperar mantiene abierto el día de su instrumento: las respuestas sin vela terminan en unos minutos, y un minuto sin respuesta espera como mucho 48 h. Los demás instrumentos cierran a su hora [segunda revisión de E2].
 - **Tras una parada** el grabador continúa donde dice la base de datos, como mucho un día atrás (los minutos más antiguos reciben su fila S3 al cerrar su día; el hueco registra toda la parada). Las velas REST de la parada se piden también (histórico recuperable, 3.7). **Al arrancar reanuda, solo desde la base, el trabajo pendiente de las últimas 48 h:** los minutos con flujo `trade` sin vela de last ni estado terminal, con su última vela del WebSocket (a tiempo o tardía), el tick en vigor al final del minuto y el trade tardío guardado, si lo hay, y los minutos de index que ni se rehicieron ni se dieron por perdidos (auditoría E2-01 y E2-02). Un minuto con su vela no se vuelve a pedir, y repetir el arranque no duplica nada. Lo que no está en la base no es un resultado: un minuto que se quedó sin vela tras 5 respuestas, si el día de su instrumento aún no se ha cerrado, se vuelve a pedir tras un arranque; una vez cerrado el día, nada cambia. **El arranque busca también en la base los días de los últimos 30 con minutos grabados sin estado terminal** y los cierra, con la vela que tengan si ya pasaron las 48 h; así ningún día queda abierto aunque la parada dure más de dos días [tercera revisión de E2].
 - **Índice desde Classic:** una petición trae hasta 400 valores por segundo [H, 7 nov 2026], así que se rehacen hasta 6 minutos por petición; se piden 2 minutos después del minuto, como mucho 30 peticiones por minuto y 3 intentos. Si Classic respondió sin el minuto completo, el minuto se da por perdido y queda en `exhausted_index_rebuilds`, así que ningún reinicio lo vuelve a pedir; si Classic nunca respondió, sigue pendiente para el siguiente arranque.
-- **Funding:** el previsto cada 10 minutos y el liquidado cada hora (últimas 24 h, sin duplicados). Instrumentos y tramos de riesgo, a diario y solo si cambian.
+- **Funding:** el previsto cada 10 minutos y el liquidado cada hora (últimas 24 h, sin duplicados). Además, desde F5-E3d, el liquidado de cada $T_k$ se pide desde 50 s después, cada 10 s, hasta que llega (§7.6.3). Instrumentos y tramos de riesgo, a diario y solo si cambian.
 - **La salud de la conexión hay que demostrarla, no suponerla:** una desconexión se registra desde el último mensaje recibido (la última prueba de vida), no desde que se detecta; y un vigilante comprueba cada segundo que el proceso avanza: si pasa más de 5 s sin ejecutarse (máquina suspendida, CPU agotada, una llamada bloqueada), ese tiempo es un hueco `proceso_detenido` y sus intervalos `desconectado`. Lo destapó la primera prueba en vivo (8 nov 2026): el PC se suspendió 17 minutos y, sin el vigilante, ese tiempo habría pasado por conexión sana. La suspensión se registra desde la última prueba de vida de cada conexión que estaba sana; **una conexión que ya estaba caída sigue caída** hasta que su propio stream confirme la reconexión [tercera revisión de E2].
 - **Nada se cierra sin prueba de vida posterior** [tercera revisión de E2]: con la conexión sana, un intervalo de profundidad o un minuto solo se cierra cuando llegó algún mensaje o un pong al menos el margen L después de su fin. Así una desconexión, fechada en la última prueba de vida, nunca cae sobre un resultado ya escrito como sano. Con la conexión caída se cierra hasta el momento actual. En una conexión tranquila la espera es como mucho de un ping (unos 18 s).
 - **La prueba de vida no demuestra que haya llegado todo** [cuarta revisión de E2]: KuCoin no documenta que envíe en orden de publicación ni que un pong salga después de todo lo publicado antes. La completitud por hora de publicación es, por tanto, provisional: lo que llega con su intervalo ya cerrado y contradice un resultado escrito se guarda como evidencia tardía y rebaja lo que ese resultado cuenta, sin cambiar sus filas (3.5). Nunca se descarta en silencio.
@@ -5404,6 +5404,270 @@ Las tres de $P_{ref}$ son del 25 dic, con la consulta corregida (F5E5B-03).
 
 En esas dos medidas del puente, $P_{ref}$ no se lee: va aparte. El registro de una evaluación ocupa 1 kB de mediana y 5 kB como mucho.
 
+### 7.6 Los datos que faltan en una vida: enmiendas antes de instalar la Fase 5 (F5-E3d, F5-E3e, F5-E2d y F5-E5c) [diseño del 25 dic 2026, rama `fase-5-enmiendas`. **DISEÑO APROBADO en `38e411b`**, cuarta revisión, sin hallazgos nuevos (F5DAT-01 a 06, cerrados). Código de F5-E3d (§7.6.2 y §7.6.3): primera revisión en `043c520`, APROBABLE CON CORRECCIONES, con F5E3D-01, corregido y pendiente de la segunda]
+
+#### 7.6.1 Por qué
+
+El simulador es prudente: si falta un dato, no supone nada. La posición espera, la cuenta se queda sin entradas o el resultado sale `no_verificable`. Con los datos reales del grabador, eso pasaría casi todos los días. Lo medido en el servidor, con los 20 contratos de Futures del universo de cada día:
+
+| Qué falta | Cuánto | Qué provoca hoy |
+|---|---|---|
+| la vela del mark de un minuto (18 a 24 dic, 201.600 minutos de contrato) | 1.771 (0,88 %), en 173 minutos de reloj distintos. Cada día faltó en alguno, entre 2 y 83 | una posición de Futures abierta en ese minuto acaba `no_verificable` |
+| la vela del mark del minuto de las 00:00 UTC (11 a 24 dic) | los 14 días, en los 20 contratos | lo mismo, en **toda** posición de Futures que pase la medianoche |
+| el valor del mark en el segundo de un $T_k$ | no está medido: el servidor guarda velas, no segundos. En el minuto de las 00:00 llegan entre 28 y 51 de los 60 | la posición espera para siempre, sin supervisión |
+| la tasa liquidada, en segundos (§7.2.12) | llega entre 151 s y 23 h después de su $T_k$ | una salida cerca de un $T_k$ deja la cuenta sin entradas ese tiempo |
+| la prueba de que en un minuto no hubo operaciones (18 a 24 dic) | 3.648 minutos `sin_operaciones_probable` en Futures y 6.338 en Spot, de 201.600 en cada uno | la cuenta queda sin entradas mientras la posición siga abierta |
+| la vela de last de un minuto de un hueco en el que no hubo operaciones | 30 minutos en 7 días, entre los dos mercados | la posición espera para siempre |
+
+**El corte de medianoche lo causa el propio grabador.** Al cambiar el universo cierra sus dos conexiones y las vuelve a abrir, también para los instrumentos que siguen. Entre el 20 y el 21 de diciembre, los cortes duraron entre 6,5 y 27,4 s. A esa hora coinciden un $T_k$, el cierre de las velas de 4 h y el de las diarias.
+
+**Tres de estos cambios descansan en un supuesto, no en una demostración** (F5DAT-01 y F5DAT-03). Cada uno tiene nombre, y la evidencia de un resultado dice cuáles usó y dónde (`supuestos`). Las estadísticas dan aparte cuántos resultados dependen de cada uno:
+
+| Supuesto | Qué se supone | Si es falso |
+|---|---|---|
+| `lista_sin_saltos` (§7.6.4) | una lista de operaciones que trae una de antes y otra de después del minuto trae también las de dentro | un minuto con operaciones se da por callado: un stop o un objetivo que se cruzó en él no se ejecuta, y el resultado puede salir `final_modelo` siendo otro |
+| `index_25` (§7.6.5) | en un minuto sin su vela, el mark no se separó del index más de un 25 % | una liquidación que ocurrió no se ve |
+| `index_5` (§7.6.5) | en un $T_k$ sin su mark, no se separó más de un 5 % | el funding asentado no es el peor, y queda más margen del debido: puede cambiar el importe **y también una liquidación posterior** |
+
+**Son cinco cambios, en cuatro entregas:**
+
+| Entrega | Cambios | Dónde |
+|---|---|---|
+| **F5-E3d** | el cambio de universo sin corte (§7.6.2) y la tasa en segundos (§7.6.3) | el grabador, sin migración |
+| **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y una tabla en la `0009` |
+| **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor |
+| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6) | la capa y la `0009` |
+
+La `0009` no está instalada, así que se amplía en vez de añadir otra. **F5-E3d no depende de las demás y mejora también los datos de la Fase 2:** se instala antes, con el permiso del propietario.
+
+#### 7.6.2 El cambio de universo, en la misma conexión (F5-E3d)
+
+**La regla: un instrumento que sigue no pierde nada cuando entra o sale otro.**
+
+- **Un stream tiene una lista querida y un conjunto confirmado.** `PublicStream.cambiar(lista)` sustituye la lista querida. La sesión en curso lleva el conjunto confirmado hasta ella: envía las bajas (`UNSUBSCRIBE`), espera su confirmación, y después las altas (`SUBSCRIBE`). Las bajas van primero para no pasar nunca de 100 temas por conexión.
+- **Se compara el estado, no se guardan órdenes.** Si llega otro cambio antes de acabar el anterior, la sesión sigue hasta la última lista. Sin conexión, solo cambia la lista, y la sesión siguiente abre con ella.
+- **El grabador y sus conexiones cambian de lista a la vez,** sin nada en medio. El paso del cambio sigue después con peticiones que tardan segundos. Si la conexión recibiera la lista al acabarlo, una que volviera entretanto diría que está conectada con la lista de antes, y acabaría el hueco de los que entran sin tener sus datos.
+- **Nada más cambia en la sesión:** los pings, el límite de mensajes y el plazo de confirmación son los de siempre. Una petición rechazada o sin confirmar a tiempo tira la conexión, como hoy, y la nueva abre con la lista querida.
+- **Una petición es de su sesión.** Lleva un identificador que no se repite entre sesiones, y lo pendiente se olvida con la conexión: una confirmación antigua no puede confirmar nada en la nueva.
+- **Un canal cuya baja ya se envió se ha perdido,** aunque vuelva a la lista antes de confirmarse. Se espera la baja, se pide el alta y tiene su hueco, desde que se envió la baja.
+- **El hueco empieza cuando se deja de recibir.** En el cambio diario, a las 00:00, que es cuando el instrumento entra. En cualquier otro cambio, en su hora real: la del alta de su interés o la de su baja enviada.
+- **Un estado nuevo, `suscrito`,** cuando el conjunto confirmado llega a la lista querida, con la hora de la última confirmación. Cierra el hueco de los que entran, que empieza a las 00:00. No toca a los que siguen.
+- **Los que siguen no se dan de baja y de alta.** Si solo cambia que un instrumento lleve el libro de 50 niveles, se añade o se quita ese canal y los demás continúan. Si cambia otro dato suyo, como el tick, se retira y se vuelve a dar de alta, como hoy, y su hueco acaba en el `suscrito` siguiente.
+- **Lo que llega de un instrumento que acaba de salir** se descarta sin contar como anomalía durante 60 s.
+- **Si un mercado se queda sin instrumentos,** su stream se cierra; si vuelve a tenerlos, se abre uno nuevo.
+
+**La renovación de cada conexión: una sola regla** (F5DAT-02). KuCoin cierra cada conexión a las 24 h y el límite propio es de 23,5 h. Hasta ahora la renovaba el corte de medianoche. Sin él, **al abrir cada sesión se fija su final: el último minuto 37 de una hora (Spot) o 52 (Futures) que cae dentro de sus primeras 23,5 h.**
+- **Dura siempre entre 22,5 y 23,5 h,** empiece a la hora que empiece. No hay hora fija del día, así que un arranque, un corte o un reintento no necesitan ningún caso aparte: abren una sesión, y ella trae su final.
+- **Por qué esos minutos.** Ningún $T_k$ (siempre a una hora en punto) ni cierre de una vela de 15 minutos o más cae a menos de 7 minutos de ellos, sea la hora que sea.
+- **La hora se adelanta cada día.** Una sesión abierta a las 02:37:02 se renueva a las 01:37. Son 1,04 renovaciones al día por conexión.
+- **El límite de 23,5 h queda como red,** y no se alcanza: el final siempre va antes.
+
+**Una renovación planificada tampoco espera sin motivo.** Hoy, antes de abrir la nueva conexión, se espera la respuesta de KuCoin al cierre de la vieja, que en el ensayo no llegó nunca, y después los 5 s de los reintentos. En una renovación planificada, la vieja se cierra en segundo plano y la nueva se abre enseguida. De la vieja no se vuelve a leer nada, así que sus mensajes no pueden mezclarse con los de la nueva. Su hueco en el máximo de conexiones del proceso se mantiene hasta que está cerrada, y la separación mínima entre aperturas sigue contando. Los reintentos tras un fallo siguen igual.
+
+**Ensayado con KuCoin** (25 dic 2026, 04:40 UTC, conexión pública de Futures, 16 contratos y 4 canales de cada uno). A los 25 s se cambiaron 4 contratos por otros 4 en la misma conexión. Las 96 peticiones se confirmaron, las del cambio en 0,39 s como mucho. **A los 12 contratos que siguieron no les faltó ningún segundo del mark** en los 56 s comprobados. Los que entraron dieron su primer mark entre 0,99 y 1,20 s después.
+
+**El grabador entero, en memoria, con KuCoin** (25 dic 2026, de 04:57 a 05:00 UTC, 20 instrumentos de cada mercado): dos cambios de universo seguidos. En el primero salieron 3 de cada mercado y otros 2 cambiaron de libro; en el segundo volvieron. No hubo ninguna desconexión, todos los canales de los que siguieron quedaron S1 en los dos minutos, y no se contó ninguna anomalía. El `suscrito` llegó 5,9 y 4,1 s después de cada cambio, porque el grabador estaba en medio de un paso con peticiones REST; esa demora solo alarga el hueco de los que entran.
+
+**Cuatro renovaciones seguidas con el cierre en segundo plano** (misma lista, 04:47 UTC): de 1,44 a 1,77 s entre la última lectura de la vieja y la última confirmación de la nueva, y uno o dos segundos del mark perdidos en cada una. Esperando la respuesta al cierre, con el plazo de 10 s de la biblioteca, fueron 11,5 s; el grabador usa 5 s.
+
+#### 7.6.3 La tasa liquidada, en segundos (F5-E3d)
+
+**Hoy** la tasa liquidada se recoge en un barrido, una vez por hora: por eso ha llegado entre 151 s y 23 h después. El barrido sigue como está; se añade una consulta propia para cada $T_k$.
+
+- **Qué $T_k$ se esperan:** los que anuncia la tasa prevista de cada contrato, que se lee cada 10 minutos y trae la hora de la próxima liquidación, y el anterior a ese, por si el grabador arrancó después de él. Si el calendario anunciado cambia, se esperan los dos: el que ya no se anuncia se deja a su hora, como cualquiera.
+- **Cuándo se pide:** desde 50 s después del $T_k$, cada 10 s, hasta que llegue. Se pide solo ese instante (`startAt` y `endAt` iguales al $T_k$).
+- **De qué contratos:** los del universo y los que siguen cubiertos fuera de él (§7.3.3).
+- **Cuándo se deja:** a los 30 minutos, o si el contrato deja de ser de esos. Queda el barrido.
+- **Cuántas a la vez:** cinco por paso del grabador como mucho, primero la que más lleva esperando, para no retrasar las velas. Las velas van delante en el presupuesto de peticiones, después estas y al final las listas de §7.6.4. Una tasa se pide solo si el presupuesto la deja pasar sin esperar y queda libre el peso de una vela de cada instrumento del universo (120 de los 1.000 de cada 30 s); si no, se queda para un paso siguiente. **Eso se mira antes de cada petición, y cada consulta es una sola petición** (F5E3D-01). Si KuCoin la rechaza, la espera vale para todos, como siempre, pero no se repite dentro del paso: el cliente esperaría, y el reintento gastaría lo que es de las velas. La tasa sigue pendiente y se vuelve a pedir en otro paso, con el mismo presupuesto libre.
+- **Qué se guarda:** la misma fila que guarda el barrido. Si el barrido la vuelve a traer, no cambia nada.
+
+**Por qué del historial y no de otra fuente.** Hay tres públicas. Medidas el 25 dic 2026 en dos $T_k$, el de las 05:00 UTC (los 6 contratos que liquidaban a esa hora) y el de las 08:00 (otros 6, de los más negociados), en segundos desde el $T_k$:
+
+| Fuente | A las 05:00 | A las 08:00 | ¿Sirve? |
+|---|---|---|---|
+| el historial de tasas (UTA) | de 57,3 a 58,3 s | de 57,8 a 59,9 s | sí: es la tasa liquidada |
+| la tasa vigente (UTA), cuando pasa al $T_k$ siguiente | de 1,3 a 3,0 s | de 0,6 a 2,4 s | la última vista antes del $T_k$ no siempre era la liquidada: distinta en 4 de los 12 |
+| `lastTimeFundingRate` del contrato (Classic) | de 1,2 a 1,6 s | 0,9 s | **no:** en 5 de los 12 no coincidió con la del historial |
+
+Son dos $T_k$ y 12 contratos: dicen a qué hora empezar a preguntar, no un plazo garantizado. Las horas y los límites de esta sección son convenciones. Por eso se insiste cada 10 s durante 30 minutos.
+
+#### 7.6.4 El minuto sin operaciones, acreditado (F5-E3e y F5-E2d)
+
+**La fuente es la lista pública de las últimas 100 operaciones** (`uta.v2.trades`, REST). No es la conexión por la que se reciben, ni la vela. La secuencia de cada operación no sirve: en KuCoin no es consecutiva, ni en Spot ni en Futures.
+
+**La acreditación (F5-E3e).** El minuto $m$ de un instrumento cubierto (§7.3.3) que se queda sin vela y sin operaciones recibidas, en S1 o en un hueco, queda **acreditado** si una lista:
+- tiene una operación anterior a $m$ y otra de $m + 60$ s o posterior;
+- no tiene ninguna entre las dos dentro del minuto.
+
+**Hace falta la posterior.** La lista puede llegar con retraso, así que «lo último es anterior a $m$» no dice nada.
+
+**No demuestra el silencio** (F5DAT-01). Si la historia tiene operaciones en $m-1$, $m+30$ y $m+60$ s y la lista omite la de en medio, el minuto se acredita y es falso. KuCoin no garantiza que no pase. Es el supuesto `lista_sin_saltos`, y se acepta con ese riesgo:
+- **para que un minuto se acredite en falso tienen que fallar a la vez** la lista, la vela de REST y, si no era un hueco, también la conexión;
+- **lo medido (abajo) está a favor, pero no lo demuestra:** las parejas de lista y operación no son observaciones independientes, y una operación que ninguna de las dos fuentes publicara no se vería.
+
+**Cuándo se pide:** la primera vez 30 s después del final del minuto; después, cada 60 s, hasta que haya una posterior o hasta que la más antigua de la lista ya no sea anterior a $m$. En ese caso no se puede acreditar y no se pide más.
+
+**Qué se guarda,** en dos tablas solo de inserción, que no se podan y entran en las copias:
+- **`market.quiet_lists`:** la respuesta entera, tal como llegó, con su instrumento, las horas de la petición y de la respuesta y su SHA-256. Solo la de las listas que acreditan algo. Son unos 14 KB, 2 KB comprimida (una medida de cada mercado, el 25 dic 2026);
+- **`market.quiet_minutes`:** el instrumento, el minuto, la lista, la identidad y la hora de las dos operaciones que lo rodean, la versión del intérprete, el último lote del alimento que se miró y la hora de registro. Una fila por minuto.
+
+**La base repite la comprobación** con la respuesta guardada, al registrar: las dos operaciones están en ella, rodean el minuto y no hay ninguna dentro. Y rechaza el registro si, hasta ese lote, el alimento o las velas tienen una operación en el minuto. Cualquiera puede repetirlo después con las mismas filas.
+
+**Si después aparece una operación de ese minuto,** la acreditación deja de valer. **No lo decide un registro aparte, sino el propio dato:** en un corte, un minuto está acreditado si su fila está registrada y ninguna operación del alimento (de un lote del corte) ni ninguna vela con volumen (registrada en él) cae en él.
+- **La hora en que se conoce la contradicción** es la de esa operación o esa vela. Repetir un corte anterior da lo mismo que dio; desde el primero que la conoce, el minuto vuelve a ser lo que era sin acreditar, con esa operación.
+- **La corrección sale una sola vez,** por el camino de siempre: la línea libre deja de hacer lo mismo que la asentada (§7.2.12, punto 7).
+- **Mientras la vida no se suelta, alerta el paso que la incorpora.** Para las ya soltadas está la tarea diaria de §7.6.6.
+
+**Lo que hace el motor (F5-E2d),** desde la hora de registro y nunca antes:
+- **en S1,** el minuto cumple: nada pudo dispararse en él, y no da ninguna alternativa. Hasta ese momento sigue siendo dudoso y la cuenta sigue sin entradas;
+- **en un hueco,** el minuto queda resuelto sin operaciones y el progreso sigue (§7.3.6). Cumple también en F2-V: lo que se sabe de él es lo mismo que con su vela;
+- **en una mirada del stop** (F5E2C-07) cuenta como un minuto cerrado: no falta ninguna operación.
+
+**Ensayado con KuCoin** (25 dic 2026; en Futures, 15 contratos durante 3 horas; en Spot, 2 horas y media, con pares callados a propósito). Se grabaron a la vez las operaciones de la conexión y una lista de cada instrumento cada 20 s:
+
+| | Futures | Spot |
+|---|---|---|
+| operaciones de la conexión | 60.393 | 54.985 |
+| de ellas, en alguna lista con el mismo precio, cantidad y lado | 60.132; las otras 261 cayeron entre dos listas de contratos muy activos | 54.689; las otras 296, igual |
+| operaciones que solo estaban en una lista | 0 | 0 |
+| **listas a las que les faltaba una operación y ya traían otra posterior** | **0** de 16,9 millones de parejas de lista y operación | **0** de 13,4 millones |
+| retraso de la lista en su extremo reciente | hasta 26,9 s | hasta 1,6 s |
+| minutos observados, y sin operaciones | 2.646 y 54 | 1.902 y 521 |
+| **minutos sin operaciones que alguna lista acreditó** | **54** | **518** |
+| **minutos con operaciones que alguna lista habría acreditado** | **0** | **0** |
+| espera desde el final del minuto (mediana, percentil 90 y máximo) | 85 s, 527 s y 685 s | 146 s, 1.514 s y 3.355 s |
+
+- **El retraso confirma que hace falta la posterior:** una lista de Futures llegó a ir 26,9 s por detrás, siempre por el final y nunca con un salto.
+- **La espera es la del propio mercado:** hasta que no hay otra operación, no hay prueba. En un par de Spot muy callado, la cuenta puede pasar cerca de una hora sin entradas.
+- **No es una garantía de KuCoin,** que no documenta que la lista no se salte ninguna. Por eso es un supuesto con nombre, se guarda la respuesta entera y una operación que aparezca después deshace la acreditación.
+
+**La vela plana de Spot no lo dice antes.** KuCoin publica en Spot una vela de volumen 0 para un minuto sin operaciones, pero solo la escribe cuando llega la operación siguiente: en los 45 pares callados que se miraron, la última vela era la del minuto de la última operación. Es la misma espera que con la lista, y en Futures no existe. Sí sirve de contraste: de los 9.305 minutos callados de Spot entre el 18 y el 24 de diciembre, 8.792 tienen hoy su vela plana, 513 ninguna y ninguno una con volumen.
+
+#### 7.6.5 El minuto sin mark y el $T_k$ sin mark (F5-E2d)
+
+**El mark que no llegó no se recupera, pero se puede acotar con el index.** El index de esos minutos sí existe: de los 1.771 sin vela del mark, los 1.771 tienen la suya, reconstruida con Classic a los dos minutos (mediana) y a los 17 como mucho.
+
+**Lo que se separan** (18 a 24 dic, 32 contratos, unos 200.000 minutos con las dos velas): el mínimo del mark frente al del index, y el máximo frente al máximo. En XBTUSDTM, un 0,58 % como mucho; en el peor contrato, JELLYJELLYUSDTM, un 3,83 %.
+
+**1. El descarte de la liquidación** (supuesto `index_25`). Un minuto sin la vela del mark S1 cumple en la ventana de la liquidación si se dan las dos cosas:
+- la vela del index de ese minuto está cerrada;
+- su extremo adverso, empeorado un **25 %**, no liquida la posición: ni con el menor margen que pueden dejarle los cobros pendientes (`Alcance.puede`, §7.2.12). Es el mínimo $\times\,0{,}75$ en un largo y el máximo $\times\,1{,}25$ en un corto.
+
+Si no, el minuto `falla`, como hoy. Los valores del mark que sí llegaron se procesan igual, uno a uno. El margen y la cantidad son los de cada momento del minuto: después de un cobro o de un cierre parcial se vuelve a mirar con lo que queda. **No equivale a haber visto los 60 valores:** la evidencia guarda la vela del index que se usó, con su hora de registro, y el supuesto.
+
+**Por qué un 25 %:** es más de seis veces la mayor separación medida, y no cuesta casi nada. La mayor medida no es una cota de los minutos que faltan: justo de esos no hay medida. Toda posición va a 1x (§6.3): la liquidación de un corto queda cerca del doble de su entrada, así que el descarte solo falla si el index ha subido más de un 50 %.
+
+**2. El funding de un $T_k$ sin su mark** (supuesto `index_5`). Se asienta con el peor valor que admite el index, y deja de esperar:
+- **cuándo se conoce el mark derivado:** cuando el canal del mark ya ha pasado de $T_k$ (ha llegado un valor posterior) sin dar el suyo, y están cerradas las velas del index de los dos minutos que lo tocan, el que acaba y el que empieza en $T_k$. Es la última de esas tres horas;
+- **cuándo se conoce el funding:** cuando se conocen el mark derivado **y la tasa**. Su $t_{con}$ sale de la última de las cuatro, como el de cualquier suceso con varios insumos;
+- **el valor:** con $a$ y $b$ el mínimo y el máximo del index en esos dos minutos, el intervalo es $[0{,}95\,a;\ 1{,}05\,b]$. Se asienta con $1{,}05\,b$ si la posición paga y con $0{,}95\,a$ si cobra: paga más o cobra menos, y queda con menos margen. Lo usan así todas las líneas, ramas y mundos de la vida;
+- **la evidencia** guarda las dos velas del index con su hora de registro, el intervalo, el valor usado y el supuesto.
+
+**El margen importa** (F5DAT-03). Con menos margen, una posición se liquida antes. Ejemplo del revisor: un corto de un contrato a 100, tasa del −1 % e index 100. Con 105, el extremo asentado, el margen queda en 98,95, y un mark posterior de 198,75 lo liquida. Con 95, no. Y si el mark de verdad hubiera sido 106, fuera del intervalo, también liquidaría uno de 198,705, que con 105 no liquida. Por eso:
+
+**Cuándo hay rango.** Solo si los dos extremos hacen lo mismo. La vida se repite entera otra vez, con el **mejor** extremo en todos los $T_k$ así:
+- **si las dos repeticiones tienen las mismas ejecuciones** (instantes, cantidades y precios), ninguna se liquida y acaban con el mismo estado residual, salvo los saldos que cambia ese funding, el $T_k$ es `parcial` en F2-V y el rango va del resultado de una al de la otra. **No se suman diferencias:** son dos resultados completos, con sus redondeos;
+- **por qué bastan los dos extremos:** el funding solo toca el margen, y el margen solo decide la liquidación. La repetición con el peor tiene en todo momento el menor margen de todas. Si con ella no hay liquidación, con ningún valor del intervalo la hay, y las ejecuciones son las mismas;
+- **si la repetición con el peor extremo se liquida y la otra no,** no hay cota: `falla`, `sin_cota` y la cuenta bloqueada. Si se liquidan las dos en el mismo suceso, también lo hace cualquier valor intermedio: `falla` sin bloquear;
+- **si la vida tiene además otra incertidumbre** (una componente con más de una rama distinta, o más de un mundo de sus minutos dudosos), no se publica rango: `falla` y `no_verificable`. Se calculan todas las ramas y todos los mundos con el peor extremo, y hacen falta **las dos cosas** para no bloquear (F5DAT-06):
+  - **que esos recorridos ya tengan cota por las reglas de siempre** (§7.2.6 y §7.2.12): todos con su resultado, con el estado residual que allí se exige, y ningún cálculo pendiente ni agotado. **Que ninguno se liquide no la da.** Ejemplo del revisor: dos contratos, un stop y un objetivo cuyo orden no se conoce y un libro que solo admite vender uno; sin ninguna liquidación, dos ramas acaban cerradas y dos con un contrato abierto. El peor de esos resultados no acota lo que queda por pasar;
+  - **que con el peor extremo ninguno se liquide.** Entonces cada uno hace lo mismo con cualquier mark del intervalo, y la cota que ya había vale para todos.
+
+  Si falta una de las dos, `sin_cota`, la cuenta bloqueada, y lo asentado es solo el registro del modelo.
+
+**Lo asentado es el peor resultado solo donde hay cota** (F5DAT-03). Donde los extremos hacen cosas distintas, no: una liquidación temprana deja de pagar los fundings que vienen después. Ejemplo del revisor: con un segundo $T_k$ de tasa −100 % y mark 100, el corto de antes acaba en −100 si se liquida pronto (extremo 105) y en −100,95 si aguanta (extremo 95). El extremo que empezó siendo el peor acaba mejor. Ahí lo asentado es el registro del modelo y nada más, y por eso la cuenta se bloquea (§7.2.12).
+
+**Si el mark de verdad llega después,** es una observación como otra cualquiera, desde su liberación:
+- lo asentado no se toca. La línea asentada conserva el extremo con el que se asentó, y la libre usa el mark de verdad;
+- la tabla de §7.2.12, punto 7, decide: `corregida` si el resultado es peor, que es lo que pasa cuando cae fuera del intervalo por el lado malo; `conservada` si es mejor; `sin_cota` si con él la vida hace otra cosa y no se pueden comparar;
+- la evidencia guarda el valor y si caía dentro del intervalo. Uno de fuera alerta: el supuesto ha fallado.
+
+**El coste del intervalo:** con una tasa del 0,01 %, los dos extremos se separan cerca de un 0,001 % del nocional más lo que se mueva el index en esos dos minutos. El 5 % es más que la mayor separación medida (3,83 %), pero no la multiplica como el 25 %: aquí un margen mayor sí cambia lo que se asienta. **Es una convención del modelo, no una cota demostrada.**
+
+#### 7.6.6 Lo que resuelve el propietario (F5-E5c; cierra lo pendiente de §7.2.11)
+
+Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepante` que cruza un nivel, y los datos que nunca llegan. Dos acciones, solo para `kbot_owner`, con un `audit_id` y un motivo escrito:
+
+**1. Resolver un resultado: levantar el bloqueo de uno sin cota.**
+
+**Es una renuncia, no una demostración** (F5DAT-04). El propietario acepta que la cuenta siga con lo asentado, aunque alguna continuación conocida siga abierta o acabe peor. No se exige que todas estén cerradas: una sin cota puede no cerrarse nunca, y es justo el caso que hay que poder resolver.
+- **Qué cambia:** ese resultado deja de bloquear la cuenta (`reconciled`, §6.10.2) y su vida se podrá soltar.
+- **Qué no cambia:** sigue `no_verificable` y fuera de las estadísticas, y no se asienta ningún evento. Lo asentado puede ser la rama favorable. La herramienta enseña antes de confirmar el peor final conocido y cuántas continuaciones siguen abiertas, y la fila guarda las dos cosas.
+
+**El propietario lo pide y el bróker lo aplica,** dentro de un paso suyo. Entre lo que ve la herramienta y lo que decide el propietario siempre pueden llegar lotes, así que un corte leído antes no sirve, por reciente que sea.
+
+1. **La petición.** `trading.ask_resolution(cuenta, resultado, revisión, motivo)` escribe la renuncia sobre una revisión concreta, con lo que se le enseñó. Exige que la posición esté **cerrada** en lo asentado y que la revisión sea la última, esté clasificada y diga `sin_cota`. Con la posición abierta no se puede: los stops siguen, y el propietario puede cerrarla (§7.2.2) y pedirlo después. No cambia nada por sí sola y caduca a los 5 minutos.
+2. **El punto de lectura.** El paso siguiente del bróker en esa vida toma la cuenta y, **con ella tomada,** lee el último lote publicado, como en todos sus pasos (§7.5.18). Ese es el corte de la resolución. Fija los lotes y, por su marca, todo lo demás que decide una vida: tasas, velas, estados, comprobaciones y acreditaciones registradas hasta ella.
+3. **El paso** procesa la vida hasta ese corte.
+4. **La aplicación.** En la misma transacción, `trading.apply_resolution(petición, corte)` comprueba que:
+   - la petición existe, no ha caducado y no tiene ya un final;
+   - la revisión pedida **sigue siendo la última después del paso.** Si no, su final es `rechazada`, y la herramienta enseña la nueva;
+   - la evidencia de la vida llega a ese corte sin haber agotado el trabajo;
+   - ninguna de esas otras tablas tiene ya a la vista una fila de su instrumento registrada después de la marca. Si la tiene, no hay final todavía: el paso siguiente la incluye.
+5. **Su final** es `aplicada`, con su corte, `rechazada` o `caducada`. Uno solo.
+
+- **Lo que se publica antes del punto de lectura entra en el paso.** Lo que se publica después es evidencia posterior, y tiene su camino.
+- **El bróker no puede resolver nada por su cuenta:** sin la petición no hay nada que aplicar. Con el bróker parado, la petición caduca y la cuenta sigue bloqueada.
+- **La herramienta espera el final y lo dice.** Repetir la petición con el mismo `audit_id` devuelve la que hay, con su final y su corte.
+
+**Después de resolver,** lo que llega tiene su camino:
+- **mientras la vida no se suelta,** el bróker la sigue procesando como a cualquiera. La resolución es de **una** revisión: si aparece otra, ya no vale. Si dice `sin_cota`, la cuenta se vuelve a bloquear; si trae una corrección, se asienta;
+- **no se suelta antes de 49 h** desde su cierre, que es cuando acaba el último plazo de las fuentes que se repiten (§7.3.13). `release_life` la admite entonces si la resolución es de la última revisión;
+- **una vez soltada, nada se revisa solo.** Es el final manual, y vale también para las vidas soltadas de la forma normal: su alimento ya no está retenido. Lo que se sabe después **se detecta y se avisa.**
+
+**Las objeciones a una vida soltada** (F5DAT-05). La última evidencia de una vida nombra cada dato supuesto o declarado que usó, con los valores con los que se usó. Eso no se poda. Cada uno tiene **un hecho que lo contradice,** y ningún otro cuenta: un mark que llega tarde y cae donde se suponía lo confirma.
+
+| Dependencia | Qué guarda la evidencia | Qué la contradice |
+|---|---|---|
+| `lista_sin_saltos` | el instrumento, el minuto y la fila de `quiet_minutes` | una operación del alimento o una vela con volumen en ese minuto |
+| `index_25` | el minuto, la vela del index y su intervalo, de $0{,}75$ por el mínimo a $1{,}25$ por el máximo | un mark de ese minuto fuera del intervalo |
+| `index_5` | el $T_k$, las dos velas del index y su intervalo | el mark de $T_k$ fuera del intervalo |
+| `minuto_vacio`, declarado | el minuto y la declaración | lo mismo que en `lista_sin_saltos` |
+| `tasa`, declarada | el $T_k$ y el valor declarado | una tasa liquidada de ese $T_k$ con otro valor |
+
+- **Quién lo mira:** el archivador, con su rol, en su paso diario y **antes de podar** (§7.3.12). Llama a `trading.object_results(día)`, SECURITY DEFINER, para cada día del alimento que sigue en la base. Las velas y las tasas no se podan, y se miran siempre.
+- **Un día no se poda sin haberlo mirado después de acabar.** `feed_drop_day` lo comprueba. Cada día se mira así más de diez veces antes de borrarse, y una tarea parada no pierde nada: tampoco se poda.
+- **Qué escribe,** en `trading.result_objections`, solo de inserción: el resultado, la dependencia, el hecho entero (su valor, su hora, su recepción y su lote) y la hora de registro. Así queda la prueba aunque después se pode el alimento. Su clave es (resultado, dependencia): repetir la tarea no escribe nada más.
+- **La alerta** es un evento de §7.5.10, en la misma transacción y con esa clave: una por objeción.
+- **La exclusión de las estadísticas no se escribe,** se deduce: un resultado con una objeción cuenta como `no_verificable`. No mueve dinero, no bloquea la cuenta ni reactiva la vida. Mientras quede su alimento, se puede repetir la vida a mano.
+- **Antes de soltarla,** los mismos hechos los ve el paso: comparan las dos líneas y alertan (§7.6.4 y §7.6.5).
+
+**2. `trading.declare_input(cuenta, posición, clase, instante, valor, motivo)`: declarar un dato que nunca llegó,** pasadas 24 h (§7.2.8). Dos clases:
+- **`minuto_vacio`:** un minuto de un hueco del last sin vela y sin acreditar. El motor lo da por resuelto sin operaciones;
+- **`tasa`:** la de un $T_k$ que KuCoin no publica. Con su valor.
+
+La función toma la cuenta con la clase `propietario` y comprueba que el dato sigue faltando y que han pasado las 24 h. Vale solo para esa posición, desde la hora en que se registra, y su ventana `falla` en F2-V: el resultado es `no_verificable`.
+
+**El dato de verdad manda siempre,** desde el primer corte que lo conoce. Lo declarado solo se usa en los cortes en los que falta. Si llega y con él la vida hace otra cosa, es el mismo caso que el mark de verdad de §7.6.5: `corregida`, `conservada` o `sin_cota`. El resultado sigue `no_verificable`, porque lo retenido nunca mejora.
+
+Las dos escriben en tablas de solo inserción, como el resto (`trading.result_resolutions`, con la petición y su final, y `trading.declared_inputs`). Repetir una con el mismo `audit_id` y la misma solicitud, comparada entera, devuelve lo que se hizo, también si la respuesta se perdió; con otra solicitud es `conflicto_idempotencia`.
+
+#### 7.6.7 Las reglas comprobables y las pruebas
+
+| Regla | Qué se comprueba | Dónde |
+|---|---|---|
+| **G1** | en un cambio de universo, los que siguen no tienen ningún hueco nuevo ni pierden mensajes; los que entran tienen uno que empieza a las 00:00 y acaba en `suscrito`. En los demás cambios (otra profundidad de libro, otro tick, un interés que empieza o acaba), el hueco empieza en su hora real. Con mensajes antes y después de cada confirmación, con la lista vacía y con una conexión que vuelve durante el paso del cambio | un servidor de prueba con el protocolo de KuCoin |
+| **G2** | el conjunto confirmado acaba siendo la última lista querida, con cualquier orden de cambios, confirmaciones, rechazos, cortes y reconexiones; nunca hay más de 100 temas; una confirmación de otra sesión no confirma nada, y un canal cuya baja se envió nunca se da por conservado | Hypothesis, sobre el mismo servidor |
+| **G3** | cada sesión acaba en su minuto, entre 22,5 y 23,5 h después de abrirse, y una sola vez, también si su minuto cae justo a las 23,5 h y vence a la vez el límite; un fallo sigue esperando su reintento; y las conexiones abiertas, contando las que se están cerrando, no pasan del máximo | Hypothesis con reloj simulado: varios días, arranques a cualquier hora, reinicios, cortes y reintentos cerca del límite |
+| **G4** | la tasa de cada $T_k$ se guarda en la primera consulta que la trae, con su hora, una vez; las consultas acaban; y ninguna vela espera por ellas. Con un calendario anunciado que cambia, un arranque después del cobro, un instrumento cubierto fuera del universo y el presupuesto de peticiones agotado | reloj simulado y respuestas grabadas |
+| **G5** | **con listas sin saltos,** aunque lleguen atrasadas, cortadas por los extremos o repetidas, ningún minuto con una operación se acredita, y los que se acreditan son los que ellas permiten. **Con un salto dentro del minuto se acredita en falso:** una prueba lo enseña, para que nadie lea G5 como una garantía. La base rechaza un registro que su propia respuesta guardada no sostiene, o que contradice el alimento o las velas de ese lote. Un corte anterior a la contradicción mantiene la acreditación y los siguientes no | Hypothesis: listas al azar de una historia conocida; y PostgreSQL |
+| **S48** | un minuto acreditado da lo mismo que el mismo minuto con una vela que no cruza nada, desde su registro; antes, lo mismo que sin acreditar. Una contradicción posterior lo deshace en su corte, con una corrección como mucho. Con huecos seguidos, miradas del stop y minutos que solo vigila una rama alternativa | mundos al azar del motor |
+| **S49** | el descarte de la liquidación con el index nunca acepta un minuto en el que algún mark a menos del 25 % del index liquidaría, también después de cobros y de cierres parciales | Hypothesis, contra `liquida` |
+| **S50** | en **vidas enteras** con uno o varios $T_k$ sin mark. **Donde se publica un rango o se da una cota,** el resultado con cualquier mark de los intervalos, también los de dentro, está en ella, y lo asentado no es mejor que ninguno, con los redondeos del ledger y los cierres parciales. **Donde los extremos hacen cosas distintas,** no hay rango, sale `sin_cota` y la cuenta se bloquea; ahí no se afirma nada de lo asentado, y la traza de la liquidación temprana con un funding posterior lo enseña. Con salidas parciales, objetivos, liquidaciones y otros $T_k$ alrededor, en todos sus órdenes. El funding no se conoce antes que ninguno de sus insumos, tampoco si la tasa es el último. El mark de verdad, dentro o fuera del intervalo, da `corregida`, `conservada` o `sin_cota` como la tabla. **Con otra incertidumbre en la misma vida,** no se quita ningún `sin_cota` que las reglas generales pongan, aunque nada se liquide: la traza de F5DAT-06 (ramas que acaban con 0, 0, 1 y 1 contratos), otras que acaban con órdenes o con liquidez distintas, una continuación sin su insumo y el trabajo agotado; y un caso que reúne todas las condiciones no se bloquea | Hypothesis, contra la repetición con cada mark |
+| **R18** | la base rechaza un funding sin mark si el corte ya conoce el de verdad, si falta una vela del index o la tasa, si su fecha es anterior a algún insumo o si el valor no es el del intervalo. Con el mark de verdad y el sustituto compitiendo en dos transacciones, se asienta uno solo, y con cualquier orden de llegada de los insumos | PostgreSQL |
+| **R19** | la resolución y el dato declarado: solo el propietario, solo cuando proceden, una vez, y sin asentar ni mejorar nada. **La cadena entera,** mirando lo retenido y el bloqueo después de cada paso: declarar, el paso que lo usa, sus asientos, el dato de verdad y su corrección; pedir la resolución, aplicarla, otra revisión, el bloqueo que vuelve y la suelta. **Las carreras:** un lote publicado antes y otro después del punto de lectura; el bróker esperando la cuenta; una tasa y una vela registradas sin un lote nuevo; otra revisión a la vez; una respuesta perdida, que devuelve la resolución que hay con su corte; un reinicio; y una petición que caduca con el bróker parado | PostgreSQL, con los roles `kbot_owner` y `kbot_broker` |
+| **R20** | cada dependencia de la tabla de §7.6.6, con su contradicción, antes de soltar la vida (el paso alerta y compara) y después (una objeción, una alerta y fuera de las estadísticas), también con el alimento ya podado. Un hecho que la confirma no hace nada. Repetir la tarea, o hacerla a la vez dos veces, no cambia nada; ninguna mueve dinero, bloquea ni reactiva; y un día sin mirar no se poda | PostgreSQL, con el rol del archivador |
+
+Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`, y después se mide en el servidor el minuto de las 00:00 de los tres primeros días.
+
+#### 7.6.8 Lo que no hacen estas enmiendas
+
+- **No evitan todos los cortes.** KuCoin corta conexiones y la red falla: en 14 días hubo 38 cortes así en Futures y 7 por falta de respuesta. Un corte sigue siendo un hueco, con su vela (§7.3.6), y el libro no se recupera.
+- **No abren la conexión nueva antes de cerrar la vieja.** Quitaría también el corte de la renovación diaria, a cambio de recibir todo dos veces durante unos segundos. Con la renovación a una hora tranquila no compensa.
+- **No demuestran que un minuto callado lo fuera, ni cuánto se separó el mark del index.** Son los tres supuestos de §7.6.1.
+- **No revisan una vida soltada.** Avisan de que uno de sus datos ya no se sostiene. Lo que llegue cuando su día ya no está en el alimento, y no sea una vela o una tasa, no se ve.
+- **No cambian qué es una vela S1 ni la clasificación de la Fase 2.** Un minuto acreditado sigue siendo `sin_operaciones_probable` en sus tablas; la prueba va aparte.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.
@@ -6963,7 +7227,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **E4D-04:** el resumen del consumo promedia las tasas de CPU entre muestras con el mismo peso; con intervalos de distinta duración, la media no es la del periodo (5 minutos al 0 % y 15 al 100 % dan 50 %, no 75 %). Con la cadencia de 5 minutos coinciden.
 - **Verificación del revisor:** los 386 archivos del ZIP y el diff de 19; 39 pruebas pasadas, con las propiedades y reproducciones propias, sin acceder al servidor ni a Oracle.
 
-**Las estadísticas de las tablas partidas (E4D-05)** [código APROBADO en `396c173`, 23 dic 2026, tras dos revisiones; nivel ligero; pendiente de instalar. Encontrado por Claude en producción]:
+**Las estadísticas de las tablas partidas (E4D-05)** [código APROBADO en `396c173`, 23 dic 2026, tras dos revisiones; nivel ligero. **Instalado el 25 dic 2026** (`v0.2.19-estadisticas`): `docs/operacion/estadisticas_2026-12-25.md`. Encontrado por Claude en producción]:
 - **Qué pasó:** tras el reinicio del servidor del 22 dic, a las 20:47 UTC, el grabador no arrancó en cinco intentos. Su primera consulta (`pending_candles`) tardaba unos 40 s, y su rol tiene un `statement_timeout` de 30 s. Volvió a las 21:02:38 UTC, tras un `ANALYZE` a mano de tres tablas, con el que la consulta tardó 3,5 s. Las operaciones y los libros de esos 15 minutos no se recuperan.
 - **Por qué:** el autovacuum analiza cada partición, pero nunca la tabla partida [H: documentación de PostgreSQL, «Routine Vacuuming»]. Ninguna de las 12 tablas partidas de `market` tenía estadísticas propias desde su creación, y con ellas ausentes el planificador ordenaba `market.candles` entera.
 - **Qué cambia:** `kbot-estadisticas.timer`, a las 05:20 UTC, lanza `python -m kbot.ops.estadisticas actualizar`:
@@ -9321,3 +9585,12 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Segunda revisión del código de F5-E5b, parte 2 (`bbe81b0`): APROBABLE CON CORRECCIONES.** F5E5B-03, cerrado. Queda un resto BAJO de F5E5B-04: la huella de un `jsonb` fallaba con un entero de más de 4.300 cifras, que Python no convierte. Ahora la longitud del texto decide antes de convertirlo. Corregido en §7.5.17, pendiente de la tercera revisión |
 | 25 dic 2026 | **Tercera revisión del código de F5-E5b, parte 2 (`4b7a83c`): APROBADO.** F5E5B-04 queda cerrado, también su resto, sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7. |
 | 25 dic 2026 | **El informe de cierre de la Fase 4** (`docs/informes/Informe_Fase4.md`): **APROBADO** en `38f937b`, segunda revisión. F4INF-01 (BAJO), cerrado: lo que se rechaza sin un dato son las entradas; los cierres que solo reducen conservan sus excepciones. **La Fase 4 queda cerrada.** $T_{max}$ se vuelve a medir antes de F5-E7. |
+| 25 dic 2026 | **Diseño de las enmiendas de los datos que faltan (§7.6: F5-E3d, F5-E3e, F5-E2d y F5-E5c),** pendiente de su primera revisión. Con lo medido en el servidor y con KuCoin: el cambio de universo de las 00:00 sin cortar la conexión, la tasa liquidada en segundos, la prueba de que un minuto no tuvo operaciones, el minuto y el $T_k$ sin mark, y lo que puede resolver el propietario |
+| 25 dic 2026 | **Primera revisión del diseño de los datos que faltan (`aab30b1`): APROBABLE CON CORRECCIONES DE DISEÑO,** con cuatro hallazgos medios. **F5DAT-01:** una lista de operaciones no demuestra un silencio; pasa a ser un supuesto con nombre, con su respuesta guardada. **F5DAT-02:** renovar cada conexión a una hora fija no cabía en 23,5 h; ahora cada sesión fija su final al abrirse. **F5DAT-03:** el funding sin mark puede cambiar una liquidación; el rango sale de dos repeticiones enteras y solo si hacen lo mismo. **F5DAT-04:** resolver un resultado es una renuncia, ligada a una revisión y a un corte completo, y lo que se sabe después de soltar una vida se detecta y se avisa. Corregidos en §7.6, pendientes de la segunda revisión. En el informe de las estadísticas, **E4D-07** (BAJO): la mejora del arranque sigue sin verificar |
+| 25 dic 2026 | **Segunda revisión del diseño de los datos que faltan (`71f254e`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5DAT-01 y F5DAT-02, cerrados. **F5DAT-03** (resto BAJO): lo asentado es el peor resultado solo donde hay cota. **F5DAT-04** (resto MEDIO): entre lo que ve la herramienta y la resolución podía publicarse un lote; ahora el propietario la pide y el bróker la aplica en un paso, con el corte leído con la cuenta tomada. **F5DAT-05** (MEDIO): las objeciones a una vida soltada no cubrían los dos supuestos del index; ahora cada supuesto tiene el hecho que lo contradice. Corregidos en §7.6, pendientes de la tercera revisión. El informe de las estadísticas, APROBADO (E4D-07 cerrado) |
+| 25 dic 2026 | **Tercera revisión del diseño de los datos que faltan (`8674f61`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5DAT-03, 04 y 05, cerrados, y conformes las dos precisiones de F5-E3d. **F5DAT-06** (MEDIO, nuevo): en una vida con un mark supuesto y otra incertidumbre, que ninguna rama se liquide no basta para dar una cota. Hace falta que la haya ya por las reglas generales (§7.2.6 y §7.2.12); la falta de liquidación solo la extiende a los demás marks del intervalo. S50 gana la traza del revisor y sus casos. |
+| 25 dic 2026 | **Cuarta revisión del diseño de los datos que faltan (`38e411b`): APROBADO.** F5DAT-06, cerrado, sin hallazgos nuevos. Sigue el código, por partes: F5-E3d, F5-E3e, F5-E2d y F5-E5c. |
+| 25 dic 2026 | **Las estadísticas de las tablas partidas (E4D-05), instaladas** en el servidor con `v0.2.19-estadisticas` y el permiso del propietario (`docs/operacion/estadisticas_2026-12-25.md`) |
+| 25 dic 2026 | **Código de F5-E3d: el grabador sin cortes a medianoche (§7.6.2 y §7.6.3),** pendiente de su primera revisión. El universo cambia en la misma conexión; cada sesión fija su final al abrirse, entre 22,5 y 23,5 h después; y la tasa liquidada de cada $T_k$ se pide en segundos, además del barrido de cada hora. Sin migración. No se instala antes de su aprobación |
+| 25 dic 2026 | **Primera revisión del código de F5-E3d (`043c520`): APROBABLE CON CORRECCIONES,** con un hallazgo. **F5E3D-01** (MEDIO): el presupuesto de una tasa se miraba una vez por paso, y si KuCoin la rechazaba, el cliente esperaba y la repetía, con lo que era de las velas. Ahora se mira antes de cada petición, y ninguna se repite dentro del paso. Conformes las reglas G1, G2 y G3 |
+| 25 dic 2026 | **Segunda revisión del código de F5-E3d (`3dffdf8`): APROBADO.** F5E3D-01, cerrado, sin hallazgos nuevos. Integrado en `main`. No está instalado: antes hay que ensayar un cambio de universo real con `--sink file`, y hace falta el permiso del propietario |

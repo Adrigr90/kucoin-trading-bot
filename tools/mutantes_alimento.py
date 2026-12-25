@@ -204,7 +204,8 @@ MUTANTS = [
         (
             Edit(
                 FEED,
-                "                if not ring:\n                    answers.append(",
+                "                if not ring or key in self._esperan:\n"
+                "                    answers.append(",
                 "                if not ring and key not in self._universo:\n"
                 "                    answers.append(",
             ),

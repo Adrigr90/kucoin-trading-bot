@@ -29,7 +29,7 @@ import re
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -168,15 +168,17 @@ class MessageBudget:
         self._sleep = sleep
         self._sent: deque[float] = deque()
 
+    def room(self) -> int:
+        """How many messages may go now, without waiting."""
+        now = self._clock()
+        while self._sent and now - self._sent[0] >= self._window:
+            self._sent.popleft()
+        return self._limit - len(self._sent)
+
     async def reserve(self) -> None:
-        while True:
-            now = self._clock()
-            while self._sent and now - self._sent[0] >= self._window:
-                self._sent.popleft()
-            if len(self._sent) < self._limit:
-                self._sent.append(now)
-                return
-            await self._sleep(self._window - (now - self._sent[0]))
+        while not self.room():
+            await self._sleep(self._window - (self._clock() - self._sent[0]))
+        self._sent.append(self._clock())
 
 
 class ConnectionPacer:
@@ -229,6 +231,15 @@ class SessionRotation(Exception):
     """The connection reached its planned lifetime and is reopened."""
 
 
+def renewal_after(opened: datetime, minute: int, max_session: float) -> datetime:
+    """When a session opened at ``opened`` is renewed: the last time that a clock says that
+    minute of an hour within its longest life (02 §7.6.2). So it lasts at most that, and at least
+    an hour less, whenever it began: a start, a cut or a retry needs no rule of its own."""
+    limit = opened + timedelta(seconds=max_session)
+    at = limit.replace(minute=minute, second=0, microsecond=0)
+    return at if at <= limit else at - timedelta(hours=1)
+
+
 def reconnect_delay(failures: int, *, base: float, cap: float, rng: random.Random) -> float:
     """Seconds to wait before the next connection attempt.
 
@@ -251,8 +262,13 @@ class PublicStream:
     ``on_state`` receives ``connected`` and ``disconnected`` with the time, so that the
     data layer can record every gap (02 §3.5 and §3.7). ``on_control`` receives the
     server's welcome, acknowledgements and pongs. KuCoin closes connections after 24 h, so
-    the stream reopens its connection itself before then. Every disconnection and every
-    reconnection goes to the log as well.
+    the stream reopens its connection itself before then, at the minute ``renewal`` of an hour
+    if it is given (``renewal_after``). Every disconnection and every reconnection goes to the
+    log as well.
+
+    ``change`` replaces the subscriptions without closing the connection (02 §7.6.2): the
+    session takes those confirmed to those wanted, first the ones that leave, and says
+    ``subscribed`` when they are the same. Those that stay notice nothing.
     """
 
     def __init__(
@@ -272,19 +288,16 @@ class PublicStream:
         reconnect_delay: float = RECONNECT_DELAY_SECONDS,
         max_reconnect_delay: float = MAX_RECONNECT_DELAY_SECONDS,
         max_session_seconds: float = MAX_SESSION_SECONDS,
+        renewal: int | None = None,
         rng: random.Random | None = None,
     ) -> None:
-        self._subscriptions = tuple(subscriptions)
-        if not self._subscriptions:
-            raise ValueError("a stream needs at least one subscription")
-        if len(self._subscriptions) > MAX_TOPICS_PER_CONNECTION:
-            raise ValueError(f"more than {MAX_TOPICS_PER_CONNECTION} topics on one connection")
-        for subscription in self._subscriptions:
-            if subscription.trade_type != trade_type:
-                raise ValueError("every subscription must use the stream's trade type")
-            subscription.message("SUBSCRIBE", "check")
+        self._subscriptions = _checked(subscriptions, trade_type)
+        # Whether the connection has confirmed the last list asked for, and nothing else.
+        self._settled = False
         if trade_type not in PUBLIC_ENDPOINTS:
             raise ValueError(f"unknown trade type: {trade_type!r}")
+        if renewal is not None and max_session_seconds < 3600:
+            raise ValueError("a session shorter than an hour may have no minute to end at")
         # The URL is fixed and the transport is not a parameter: nothing that builds a
         # stream can point it elsewhere.
         self._url = PUBLIC_ENDPOINTS[trade_type]
@@ -302,6 +315,9 @@ class PublicStream:
         self._reconnect_delay = reconnect_delay
         self._max_reconnect_delay = max_reconnect_delay
         self._max_session = max_session_seconds
+        self._renewal = renewal
+        # The connections of planned renewals that are still closing.
+        self._closing: set[asyncio.Task[None]] = set()
         self._rng = rng or random.SystemRandom()
         self._ids = itertools.count(1)
         # Wall time of the last message received in the current session: the last proof
@@ -310,7 +326,21 @@ class PublicStream:
         # Whether the current attempt got every subscription confirmed.
         self._connected = False
 
+    def change(self, subscriptions: Iterable[Subscription]) -> None:
+        """The subscriptions wanted from now on. The connection open goes to them by itself,
+        and one opened later starts with them; ``subscribed`` says when, also if they were
+        the same. A change asked for before the last one ends takes its place."""
+        self._subscriptions = _checked(subscriptions, self._trade_type)
+        self._settled = False
+
     async def run(self, stop: asyncio.Event) -> None:
+        try:
+            await self._run(stop)
+        finally:
+            if self._closing:  # bounded by the close timeout of each connection
+                await asyncio.wait(set(self._closing))
+
+    async def _run(self, stop: asyncio.Event) -> None:
         failures = 0  # attempts in a row that never got connected
         while not stop.is_set():
             self._connected = False
@@ -333,11 +363,17 @@ class PublicStream:
                 detail = f"{type(exc).__name__}: {exc}"
                 self._on_state("disconnected", down_since, detail)
                 failures = 0 if self._connected else failures + 1
-                delay = reconnect_delay(
-                    failures,
-                    base=self._reconnect_delay,
-                    cap=self._max_reconnect_delay,
-                    rng=self._rng,
+                # The wait is for failures: a planned renewal opens the next one at once.
+                planned = isinstance(exc, SessionRotation) and self._connected
+                delay = (
+                    0.0
+                    if planned
+                    else reconnect_delay(
+                        failures,
+                        base=self._reconnect_delay,
+                        cap=self._max_reconnect_delay,
+                        rng=self._rng,
+                    )
                 )
                 log.warning(
                     "ws_disconnected",
@@ -353,99 +389,146 @@ class PublicStream:
                     await asyncio.wait_for(stop.wait(), timeout=delay)
 
     async def _session(self, stop: asyncio.Event) -> None:
-        async with (
-            self._pacer.slot(),
-            _open_connection(
-                self._url,
-                open_timeout=15,
-                close_timeout=5,
-                ping_interval=None,
-                max_size=2**22,
-            ) as socket,
-        ):
-            opened_at = self._clock()
-            welcome = _decode(await asyncio.wait_for(socket.recv(), self._ack_timeout))
-            if not _is_welcome(welcome):
-                raise ProtocolViolation(f"unexpected first message: {str(welcome)[:200]}")
-            ping_interval = _ping_interval_seconds(welcome)
-            # Never shorter than what KuCoin says a pong may take, when it says it.
-            pong_timeout = max(self._pong_timeout, _ping_timeout_seconds(welcome) or 0.0)
-            self._last_alive = self._wall.now()
-            last_received = self._clock()
-            self._on_control(welcome, self._last_alive)
-            budget = MessageBudget(clock=self._clock, sleep=self._sleep)
-            pending_acks: set[str] = set()
-            for subscription in self._subscriptions:
-                message_id = f"s{next(self._ids)}"
-                await self._send(socket, budget, subscription.message("SUBSCRIBE", message_id))
-                pending_acks.add(message_id)
-            ack_deadline = self._clock() + self._ack_timeout
-            next_ping = self._clock() + ping_interval
-            pong_deadline: float | None = None
-            ping_sent: tuple[float, datetime] | None = None  # monotonic and wall time
-            # Messages read since the last ping: a pong arrives after everything KuCoin
-            # pushed before it on the same connection.
-            since_ping = 0
-            announced = False
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(self._pacer.slot())
+            socket = await stack.enter_async_context(
+                _open_connection(
+                    self._url,
+                    open_timeout=15,
+                    close_timeout=5,
+                    ping_interval=None,
+                    max_size=2**22,
+                )
+            )
+            try:
+                await self._talk(socket, stop)
+            except SessionRotation:
+                # KuCoin does not answer the closing: waiting for it would only make the gap
+                # of the renewal longer. Its slot is held until it is closed.
+                task = asyncio.create_task(_close(stack.pop_all(), self._trade_type))
+                self._closing.add(task)
+                task.add_done_callback(self._closing.discard)
+                raise
 
-            while not stop.is_set():
-                now = self._clock()
-                if now - opened_at >= self._max_session:
-                    raise SessionRotation(f"planned reconnection after {self._max_session:.0f} s")
-                if pending_acks and now >= ack_deadline:
-                    raise ProtocolViolation(f"no acknowledgement for {sorted(pending_acks)}")
-                if pong_deadline is not None and now >= pong_deadline:
-                    # Whether data kept arriving tells a late pong from a silent connection.
-                    raise ProtocolViolation(
-                        f"no pong in time ({pong_timeout:g} s; {since_ping} messages received"
-                        f" since the ping, the last {now - last_received:.1f} s before)"
-                    )
-                if pong_deadline is None and now >= next_ping:
-                    await self._send(socket, budget, {"id": f"p{next(self._ids)}", "type": "ping"})
-                    pong_deadline = now + pong_timeout
-                    next_ping = now + ping_interval
-                    ping_sent = (now, self._wall.now())
-                    since_ping = 0
-                deadlines = [next_ping if pong_deadline is None else pong_deadline]
-                if pending_acks:
-                    deadlines.append(ack_deadline)
-                # Capped so that ``stop`` takes effect within a second even on a quiet feed.
-                timeout = min(1.0, max(0.0, min(deadlines) - self._clock()))
-                try:
-                    raw = await asyncio.wait_for(socket.recv(), timeout=timeout)
-                except TimeoutError:
-                    continue
-                received_at = self._wall.now()
-                last_received = self._clock()
-                self._last_alive = received_at
-                message = _decode(raw)
-                if message.get("type") == "pong":
-                    if ping_sent is not None:
-                        waited = last_received - ping_sent[0]
-                        self._measure_pong(message, waited, ping_sent[1], since_ping)
-                    pong_deadline = None
-                    ping_sent = None
-                    self._on_control(message, received_at)
-                elif "result" in message:
-                    if message.get("result") is not True:
-                        raise ProtocolViolation(f"subscription refused: {message!r}")
-                    pending_acks.discard(str(message.get("id")))
-                    self._on_control(message, received_at)
-                elif "T" in message:
-                    self._on_message(message, received_at)
-                else:
-                    self._on_state("unexpected_message", received_at, str(message)[:200])
-                since_ping += 1
-                if not announced and not pending_acks:
-                    announced = True
-                    self._connected = True
-                    self._on_state("connected", received_at, self._url)
-                    log.info(
-                        "ws_connected",
-                        trade_type=self._trade_type,
-                        ping_interval_s=ping_interval,
-                        pong_timeout_s=pong_timeout,
-                    )
+    def _pending(self, confirmed: Mapping[Subscription, None]) -> tuple[str, list[Subscription]]:
+        """What is left to ask for, given what is ``confirmed``. What leaves goes first, so
+        that there are never more topics than those of the larger list."""
+        wanted = set(self._subscriptions)
+        leave = [s for s in confirmed if s not in wanted]
+        if leave:
+            return "UNSUBSCRIBE", leave
+        return "SUBSCRIBE", [s for s in self._subscriptions if s not in confirmed]
+
+    async def _talk(self, socket: Any, stop: asyncio.Event) -> None:
+        opened_at = self._clock()
+        welcome = _decode(await asyncio.wait_for(socket.recv(), self._ack_timeout))
+        if not _is_welcome(welcome):
+            raise ProtocolViolation(f"unexpected first message: {str(welcome)[:200]}")
+        ping_interval = _ping_interval_seconds(welcome)
+        # Never shorter than what KuCoin says a pong may take, when it says it.
+        pong_timeout = max(self._pong_timeout, _ping_timeout_seconds(welcome) or 0.0)
+        self._last_alive = self._wall.now()
+        renews_at = None
+        if self._renewal is not None:
+            renews_at = renewal_after(self._last_alive, self._renewal, self._max_session)
+        last_received = self._clock()
+        self._on_control(welcome, self._last_alive)
+        budget = MessageBudget(clock=self._clock, sleep=self._sleep)
+        confirmed: dict[Subscription, None] = {}  # in the order of their confirmation
+        asked: dict[str, tuple[str, Subscription]] = {}  # by the id of the message
+        self._settled = False
+        ack_deadline = math.inf
+        next_ping = self._clock() + ping_interval
+        pong_deadline: float | None = None
+        ping_sent: tuple[float, datetime] | None = None  # monotonic and wall time
+        # Messages read since the last ping: a pong arrives after everything KuCoin
+        # pushed before it on the same connection.
+        since_ping = 0
+
+        def settle(at: datetime) -> None:
+            """Say that the connection has what was asked for, once."""
+            if self._settled or asked or self._pending(confirmed)[1]:
+                return
+            self._settled = True
+            if self._connected:
+                self._on_state("subscribed", at, "")
+                log.info("ws_subscribed", trade_type=self._trade_type, topics=len(confirmed))
+                return
+            self._connected = True
+            self._on_state("connected", at, self._url)
+            log.info(
+                "ws_connected",
+                trade_type=self._trade_type,
+                ping_interval_s=ping_interval,
+                pong_timeout_s=pong_timeout,
+            )
+
+        while not stop.is_set():
+            if not self._settled and not asked:
+                # Only what may go at once: a wait here would stop the reading.
+                action, items = self._pending(confirmed)
+                for subscription in items[: budget.room()]:
+                    message_id = f"s{next(self._ids)}"
+                    await self._send(socket, budget, subscription.message(action, message_id))
+                    asked[message_id] = (action, subscription)
+                ack_deadline = self._clock() + self._ack_timeout
+                settle(self._wall.now())  # nothing to ask for: it had them already
+            now = self._clock()
+            if now - opened_at >= self._max_session:
+                raise SessionRotation(f"planned reconnection after {self._max_session:.0f} s")
+            if renews_at is not None and self._wall.now() >= renews_at:
+                raise SessionRotation(f"planned reconnection at {renews_at:%H:%M} UTC")
+            if asked and now >= ack_deadline:
+                raise ProtocolViolation(f"no acknowledgement for {sorted(asked)}")
+            if pong_deadline is not None and now >= pong_deadline:
+                # Whether data kept arriving tells a late pong from a silent connection.
+                raise ProtocolViolation(
+                    f"no pong in time ({pong_timeout:g} s; {since_ping} messages received"
+                    f" since the ping, the last {now - last_received:.1f} s before)"
+                )
+            if pong_deadline is None and now >= next_ping:
+                await self._send(socket, budget, {"id": f"p{next(self._ids)}", "type": "ping"})
+                pong_deadline = now + pong_timeout
+                next_ping = now + ping_interval
+                ping_sent = (now, self._wall.now())
+                since_ping = 0
+            deadlines = [next_ping if pong_deadline is None else pong_deadline]
+            if asked:
+                deadlines.append(ack_deadline)
+            # Capped so that ``stop`` and a change of the subscriptions take effect within a
+            # second even on a quiet feed.
+            timeout = min(1.0, max(0.0, min(deadlines) - self._clock()))
+            try:
+                raw = await asyncio.wait_for(socket.recv(), timeout=timeout)
+            except TimeoutError:
+                continue
+            received_at = self._wall.now()
+            last_received = self._clock()
+            self._last_alive = received_at
+            message = _decode(raw)
+            if message.get("type") == "pong":
+                if ping_sent is not None:
+                    waited = last_received - ping_sent[0]
+                    self._measure_pong(message, waited, ping_sent[1], since_ping)
+                pong_deadline = None
+                ping_sent = None
+                self._on_control(message, received_at)
+            elif "result" in message:
+                if message.get("result") is not True:
+                    raise ProtocolViolation(f"subscription refused: {message!r}")
+                action, subscription = asked.pop(str(message.get("id")), (None, None))
+                if subscription is not None:
+                    if action == "SUBSCRIBE":
+                        confirmed[subscription] = None
+                    else:
+                        del confirmed[subscription]
+                self._on_control(message, received_at)
+            elif "T" in message:
+                self._on_message(message, received_at)
+            else:
+                self._on_state("unexpected_message", received_at, str(message)[:200])
+            since_ping += 1
+            settle(received_at)
 
     def _measure_pong(
         self, pong: Mapping[str, Any], waited: float, sent_at: datetime, messages: int
@@ -473,6 +556,29 @@ class PublicStream:
         check_outgoing(message)
         await budget.reserve()
         await socket.send(_dumps(message))
+
+
+async def _close(stack: AsyncExitStack[bool | None], trade_type: str) -> None:
+    """Close a connection that a planned renewal left behind. Nothing depends on it: what
+    goes wrong is logged."""
+    try:
+        await stack.aclose()
+    except Exception as exc:
+        log.warning("ws_not_closed", trade_type=trade_type, error=f"{type(exc).__name__}: {exc}")
+
+
+def _checked(subscriptions: Iterable[Subscription], trade_type: str) -> tuple[Subscription, ...]:
+    """The list of a connection of ``trade_type``, each one once."""
+    result = tuple(dict.fromkeys(subscriptions))
+    if not result:
+        raise ValueError("a stream needs at least one subscription")
+    if len(result) > MAX_TOPICS_PER_CONNECTION:
+        raise ValueError(f"more than {MAX_TOPICS_PER_CONNECTION} topics on one connection")
+    for subscription in result:
+        if subscription.trade_type != trade_type:
+            raise ValueError("every subscription must use the stream's trade type")
+        subscription.message("SUBSCRIBE", "check")
+    return result
 
 
 def _dumps(message: Mapping[str, str]) -> str:

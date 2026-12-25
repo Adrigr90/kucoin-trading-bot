@@ -1760,7 +1760,9 @@ def test_a_signal_goes_on_to_its_end_with_the_gate_and_the_broker(
     p.pares_de[position] = par
     p.nacidas[position] = Vida(position, second, floor(opened, MIN), frozenset(), None)
     busy = senal(2)
-    card._trail[floor(p.now(), 5 * MIN) - 5 * MIN] = 97.0
+    # of the last closed candle, also if another one closes before the step
+    now = floor(p.now(), 5 * MIN)
+    card._trail |= {now - 5 * MIN: 97.0, now: 97.0}
     states, (closer,) = paso(busy)
     same("one while it is open", states, {busy.signal_id: "ocupado"})
     same("its stop", closer["kind"], "acercar_stop")

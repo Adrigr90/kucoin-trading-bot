@@ -2330,6 +2330,18 @@ MUTANTS = (
             ),
         ),
     ),
+    # F5-E5b (02 §7.5.18): a second gap in the minute in which the first one ended.
+    Mutant(
+        "F5E5B-m1 el progreso que retrocede con otro hueco",
+        "S17",
+        (
+            Edit(
+                MARCA,
+                "            suelo = reached if suelo is None else max(suelo, reached)\n",
+                "            suelo = reached\n",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

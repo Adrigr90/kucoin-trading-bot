@@ -162,16 +162,18 @@ def progreso(canal: Canal, t: datetime, L: timedelta, V: timedelta) -> datetime 
         if n == 0:
             return None
         base = min(t, canal.pruebas[n - 1] + V) - L
+        suelo = None  # what the gaps known leave as reached: it never goes back
         for hueco in canal.huecos:
             if hueco.d > t:
                 break  # not known yet: nothing changes
             frozen = min(hueco.d, hueco.a + V) - L
             end = hueco.resuelto_hasta(t, L)
+            reached = frozen if end is None else max(frozen, end)
+            suelo = reached if suelo is None else max(suelo, reached)
             if not hueco.resuelto(t, L):
-                return frozen if end is None else max(frozen, end)
-            # resolved: the proofs rule again, never below the end of the minute of r
-            base = max(base, frozen, end if end is not None else frozen)
-        return base
+                return suelo
+        # all resolved: the proofs rule again, never below the end of the minute of r
+        return base if suelo is None else max(base, suelo)
     seen = [tau for tau, disponible in canal.valores if disponible <= t]
     return max(seen) if seen else None
 

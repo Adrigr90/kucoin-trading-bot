@@ -13,7 +13,7 @@ from kbot.sim.marca import Canal, CanalPeriodico, CanalSucesos, Hueco, t_lib
 
 T0 = datetime(2026, 12, 25, 10, tzinfo=UTC)
 S = timedelta(seconds=1)
-L, V = 2 * S, 20 * S
+L = 2 * S
 pytestmark = pytest.mark.regla("R16")
 
 instants = st.integers(0, 600).map(lambda n: T0 + n * S / 2)
@@ -54,10 +54,15 @@ def channels(draw: st.DrawFn) -> tuple[Canal, ...]:
 
 
 @settings(max_examples=400, deadline=None)
-@given(channels(), st.lists(st.tuples(instants, st.integers(0, 60)), min_size=1, max_size=20))
+@given(
+    channels(),
+    st.lists(st.tuples(instants, st.integers(0, 60)), min_size=1, max_size=20),
+    st.sampled_from([(2, 20), (2, 3), (1, 60)]),
+)
 def test_the_releases_are_those_of_the_mark(
-    canales: tuple[Canal, ...], seen: list[tuple[datetime, int]]
+    canales: tuple[Canal, ...], seen: list[tuple[datetime, int]], times: tuple[int, int]
 ) -> None:
+    L, V = (n * S for n in times)
     liberar = Liberador(canales, L, V)
     for tau, n in seen:
         came = tau + n * S / 2

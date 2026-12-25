@@ -30,7 +30,7 @@ El detalle de cada revisión está en [`Trazabilidad_aceptacion.md`](Trazabilida
 | F4-A4 | El stop frente a la liquidación, reevaluado en cada evaluación | **Se cumple** en su parte de la Fase 4 | `test_reference_cases.py` (RC13), `test_gate_fault_model.py` (G13). La traza del gap queda para la Fase 5 |
 | F4-A5 | Riesgo y valoración, sin inventar y sin doble conteo | **Se cumple** | `test_reference_cases.py` (RC10, RC11 y RC12), `test_valuation_and_exposure.py` |
 | F4-A6 | Los límites del 2 % y del 10 % en su frontera, y sus efectos | **Se cumple** | `test_gate_and_states.py`, `test_gate_fault_model.py` |
-| F4-A7 | Cada motivo de rechazo, y rechazo ante cualquier dato que falte | **Se cumple** | `test_gate_and_states.py`, `test_gate_fault_model.py` |
+| F4-A7 | Cada motivo de rechazo, y rechazo de entradas cuando falta un dato necesario para autorizarlas | **Se cumple** | `test_gate_and_states.py`, `test_gate_fault_model.py` |
 | F4-A8 | El modelo de averías y sus mutantes | **Se cumple** | `test_gate_fault_model.py`, `tools/mutantes_riesgo.py` (sección 4) |
 | F4-A9 | Los parámetros de D22 y D30, con su informe | **Se cumple** | [`Informe_F4_parametros.md`](Informe_F4_parametros.md), `test_parametros_f4e4.py` y `tests/unit/test_calibra*.py` |
 | F4-A10 | Biblioteca sin base, sin red y sin reloj | **Se cumple** | `test_purity_and_properties.py` |

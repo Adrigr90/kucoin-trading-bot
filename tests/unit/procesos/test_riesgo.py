@@ -393,7 +393,7 @@ def test_the_entries_that_wait_leave_time_for_the_rest() -> None:
 def test_an_evaluation_that_fails_leaves_no_beat() -> None:
     ends = hacer([], falla=lambda que, t: que == "evaluar" and 14 < t < 31)
     assert [int(a // LAP) for a, _, _ in ends.de("latir")] == [0, 2, 3], "PR11 | the beats"
-    assert ends.alertas == ["cuenta:RuntimeError: evaluar fails at #.#"], f"{ends.alertas}"
+    assert ends.alertas == ["cuenta:RuntimeError: evaluar fails at #.#"], f"PR10 | {ends.alertas}"
 
 
 @pytest.mark.parametrize("jump", [-7200.0, -20.0, 20.0, 7200.0])

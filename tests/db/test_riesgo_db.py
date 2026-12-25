@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -25,6 +25,7 @@ from psycopg.types.json import Jsonb
 
 from kbot.core import jcs
 from kbot.db.roles import LOGIN_ROLES, OWNER
+from tests.db.test_alimento import batch_after, write
 from tests.db.test_ledger import book, new_paper
 from tests.db.test_resultados import accepted, call, check, refused
 from tests.unit.ledger.escenarios import SEQUENCES
@@ -64,6 +65,45 @@ def locked(conn: psycopg.Connection, paper: int, kind: str = "riesgo") -> Iterat
     """One transaction with the account taken; gives its instant."""
     with conn.transaction():
         yield call(conn, LOCK, paper, kind)
+
+
+def broker(conn: psycopg.Connection, paper: int, writer: psycopg.Connection | None = None) -> None:
+    """The session of svc-broker in this connection (§7.7.2), as if it had begun before anything
+    of the account. Written by hand: the tests have many accounts in a connection, and more than
+    one broker of an account, which ``ops.begin_session`` does not admit. With ``writer``, the
+    connection that writes it, if this one is of the service and may not: the number of this one is
+    then read from a real session of it, for another account."""
+    mine = f"broker-{paper}-"
+    if (call(conn, "SELECT current_setting('kbot.session.broker', true)") or "").startswith(mine):
+        return
+    if writer is None:
+        number = call(conn, "SELECT ops.this_connection()")
+    else:
+        other = f"broker-{uuid.uuid4().hex}"
+        call(conn, "SELECT ops.begin_session(%s, %s)", opened(writer), other)
+        number = call(writer, "SELECT connection FROM ops.sessions WHERE run_id = %s", other)
+    run = f"{mine}{number}"
+    (writer or conn).execute(
+        "INSERT INTO ops.sessions (run_id, service, paper_account_id, connection, backend_pid,"
+        " after_evaluation, after_beat, started_at)"
+        " VALUES (%s, 'svc-broker', %s, %s, %s, 0, 0, clock_timestamp()) ON CONFLICT DO NOTHING",
+        (run, paper, number, conn.info.backend_pid),
+    )
+    conn.execute("SELECT set_config('kbot.session.broker', %s, false)", (run,))
+
+
+def whole_round(conn: psycopg.Connection, paper: int) -> None:
+    """The account, no longer half settled (§7.7.1), as a complete round of svc-broker leaves it:
+    the actions of the owner on its valuation wait for one."""
+    if call(conn, "SELECT max(batch_id) FROM market.feed_batches") is None:
+        write(conn, batch_after(conn, datetime.now(UTC)))
+    conn.execute(
+        "INSERT INTO trading.account_rounds (paper_account_id, seq, half_settled, cause, batch_id)"
+        " SELECT %(paper)s, 1 + coalesce((SELECT max(seq) FROM trading.account_rounds"
+        " WHERE paper_account_id = %(paper)s), 0), false, 'ronda',"
+        " (SELECT max(batch_id) FROM market.feed_batches)",
+        {"paper": paper},
+    )
 
 
 def opened(conn: psycopg.Connection) -> int:
@@ -372,6 +412,7 @@ def result(audit: str, kind: str, applied: bool = True) -> dict[str, Any]:
 
 
 def test_every_pending_action_has_one_result(risk: Risk) -> None:
+    whole_round(risk.conn, risk.paper)
     b, a = (f"{x}-{uuid.uuid4().hex}" for x in "ba")
     act(risk.conn, risk.paper, audit_id=b, kind="reiniciar_pico")
     act(risk.conn, risk.paper, audit_id=a, kind="reanudar_parada")
@@ -1509,6 +1550,7 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
 def test_every_table_is_insert_only(risk: Risk) -> None:
     """With a row in each table; TRUNCATE inside a transaction that is always undone."""
     conn, to = risk.conn, consumer()
+    whole_round(conn, risk.paper)
     act(conn, risk.paper, audit_id=f"a-{uuid.uuid4().hex}", kind="reiniciar_pico")
     pending = call(
         conn, "SELECT audit_id FROM trading.owner_actions WHERE paper_account_id = %s", risk.paper

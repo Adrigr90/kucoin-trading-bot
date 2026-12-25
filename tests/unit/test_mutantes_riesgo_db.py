@@ -1,5 +1,6 @@
 """The mutants of the layer of the risk in PostgreSQL (tools/mutantes_riesgo_db.py): each
-changes the 0009 as it says, and nothing is measured outside the database of the tests."""
+changes the 0009 or the 0010 as it says, and nothing is measured outside the database of the
+tests."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import pytest
 
 from tools import mutantes_riesgo_db as tool
 
-SQL = tool.MIGRATION.read_text(encoding="utf-8")
+SQL = "".join(path.read_text(encoding="utf-8") for path in tool.MIGRATIONS)
 
 
 def _function(signature: str) -> str:
@@ -34,7 +35,7 @@ def test_each_mutant_changes_the_migration(mutant: tool.Mutant) -> None:
         assert set(mutant.drop) <= set(tool.TRIGGERS) and set(mutant.keys) <= set(tool.KEYS)
 
 
-def test_every_function_and_trigger_of_the_0009_is_known() -> None:
+def test_every_function_and_trigger_of_the_two_is_known() -> None:
     created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops)\.\w+)\(", SQL))
     assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
     assert set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)

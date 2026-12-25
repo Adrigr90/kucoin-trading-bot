@@ -427,6 +427,7 @@ def _the_layer_of_the_risk(conn: psycopg.Connection) -> None:
     service = riesgo.Risk(conn)
     service.run = RISK_NAME
     service.begin()
+    riesgo.whole_round(conn, service.paper)
     riesgo.act(conn, service.paper, audit_id=RISK_NAME, kind="reiniciar_pico")
     service.evaluate(
         text=riesgo.state_text(1, "a"),
@@ -499,7 +500,7 @@ def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
     )  # fmt: skip
     desk.send(asiento.COMPONENT, component)
     lot, book = desk.exit(order, position, 1, symbol)
-    view = desk.settle((lot | {"watermark": asiento.moment(desk.now())}, book))
+    view = desk.settle((lot, book))
     whole = desk.send(asiento.COMPONENT, component)
     # a position closed as dust, and a life released
     asset = asiento.spot_symbol()
@@ -532,7 +533,7 @@ def _the_lives_of_the_layer(conn: psycopg.Connection) -> None:
     desk.allowed(alive)
     LIVES.update(
         paper=desk.paper, position=position, dusty=dusty, done=done, reservation=reservation,
-        lot=lot | {"watermark": None}, view=view, funding=funding, paid=paid, bridge=evaluation,
+        lot=lot, view=view, funding=funding, paid=paid, bridge=evaluation,
         waiting=waiting["intent_id"], last=last["intent_id"], alive=desk.reservation(alive)[0],
         expired=expired, component=component, whole=whole,
     )  # fmt: skip

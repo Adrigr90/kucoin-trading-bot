@@ -105,7 +105,14 @@ def test_a_copy_of_the_current_head_has_the_installed_expectations() -> None:
     assert policy.login_roles == LOGIN_ROLES and policy.tolerated == {}
 
 
-def test_a_copy_of_0004_has_its_own_and_tolerates_only_the_later_roles() -> None:
+# those whose transactions have a limit since the 0010
+LIMITED = {
+    name: pgcheck.EXPECTED_ATTRIBUTES[name]
+    for name in ("kbot_risk", "kbot_watchdog", "kbot_broker")
+}
+
+
+def test_a_copy_of_0004_has_its_own_and_tolerates_only_what_is_installed() -> None:
     policy = politica.for_manifest({"versiones": {"alembic": ["0004"]}}, REPO)
     assert policy.roles_sql == SNAPSHOT / "roles.sql"
     assert policy.catalog_json == SNAPSHOT / "security_definer_catalog.json"
@@ -114,6 +121,7 @@ def test_a_copy_of_0004_has_its_own_and_tolerates_only_the_later_roles() -> None
     assert policy.tolerated == {
         RETIRE: pgcheck.EXPECTED_ATTRIBUTES[RETIRE],
         UPLOAD: pgcheck.EXPECTED_ATTRIBUTES[UPLOAD],
+        **LIMITED,
     }
     assert not any(role in (RETIRE, UPLOAD) for role, _, _, _ in policy.grants)
     signatures = {f["signature"] for f in json.loads(policy.catalog_json.read_text("utf-8"))}
@@ -122,13 +130,13 @@ def test_a_copy_of_0004_has_its_own_and_tolerates_only_the_later_roles() -> None
 
 
 def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
-    """A copy taken before F5-E1b: its roles are those of today, so nothing is tolerated, and
-    neither its matrix nor its catalog knows the ledger or kbot_fn_owner's grants."""
+    """A copy taken before F5-E1b: its roles are those of today, with or without the limits of
+    0010, and neither its matrix nor its catalog knows the ledger or kbot_fn_owner's grants."""
     snapshot = REPO / "sql" / "historico" / "0005"
     policy = politica.for_manifest({"versiones": {"alembic": ["0005"]}}, REPO)
     assert policy.roles_sql == snapshot / "roles.sql"
     assert policy.catalog_json == snapshot / "security_definer_catalog.json"
-    assert policy.login_roles == LOGIN_ROLES and policy.tolerated == {}
+    assert policy.login_roles == LOGIN_ROLES and policy.tolerated == LIMITED
     assert not any(role == "kbot_fn_owner" for role, _, _, _ in policy.grants)
     assert not any(target.startswith("ledger.") for _, _, _, target in policy.grants)
     signatures = {f["signature"] for f in json.loads(policy.catalog_json.read_text("utf-8"))}
@@ -144,7 +152,8 @@ def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
         {"versiones": {"alembic": []}},
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
-        {"versiones": {"alembic": ["0010"]}},
+        {"versiones": {"alembic": ["0009"]}},  # installed together with 0010
+        {"versiones": {"alembic": ["0011"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )
@@ -162,10 +171,11 @@ def test_a_snapshot_that_says_another_head_is_refused(tmp_path: Path) -> None:
         politica.for_head("0004", tmp_path)
 
 
-ROW = {
-    name: (name, *attrs[:2], True, False, attrs[2])
-    for name, attrs in pgcheck.EXPECTED_ATTRIBUTES.items()
-}
+def _found(attributes: politica.Attributes) -> dict[str, tuple[object, ...]]:
+    return {name: (name, *a[:2], True, False, a[2]) for name, a in attributes.items()}
+
+
+ROW = _found(pgcheck.EXPECTED_ATTRIBUTES)
 
 
 def _rows(*names: str, **changed: tuple[object, ...]) -> list[tuple[object, ...]]:
@@ -175,25 +185,36 @@ def _rows(*names: str, **changed: tuple[object, ...]) -> list[tuple[object, ...]
 def test_a_later_role_is_tolerated_only_with_its_own_attributes() -> None:
     policy = politica.for_head("0004", REPO)
     old = sorted(policy.attributes)
+    # Its own: a service has had a limit for its transactions since the 0010.
+    then = _found(policy.attributes)
+    assert then != {name: ROW[name] for name in old}
 
     def check(rows: list[tuple[object, ...]]) -> list[str]:
         return pgcheck.attribute_problems(rows, policy.attributes, policy.tolerated)
 
-    assert check(_rows(*old)) == []
+    assert check(_rows(*old, **then)) == []
+    assert check(_rows(*old, RETIRE, UPLOAD, **then)) == []
+    # or those installed now, that a newer copy of the global objects brings
     assert check(_rows(*old, RETIRE, UPLOAD)) == []
+    other = ("kbot_risk", True, 5, True, False, ["statement_timeout=30s", "transaction_timeout=1h"])
+    assert check(_rows(*old, kbot_risk=other)) == [
+        "kbot_risk: attributes (True, 5, ['statement_timeout=30s', 'transaction_timeout=1h']),"
+        " expected (True, 5, ['statement_timeout=30s'])"
+    ]
     altered = (UPLOAD, True, 9, True, False, ["statement_timeout=30s"])
-    assert check(_rows(*old, UPLOAD, kbot_upload=altered)) == [
+    assert check(_rows(*old, UPLOAD, kbot_upload=altered, **then)) == [
         f"{UPLOAD}: attributes (True, 9, ['statement_timeout=30s']),"
         f" expected {pgcheck.EXPECTED_ATTRIBUTES[UPLOAD]}"
     ]
     powerful = (UPLOAD, True, 2, True, True, ["statement_timeout=30s"])
-    assert check(_rows(*old, UPLOAD, kbot_upload=powerful)) == [
+    assert check(_rows(*old, UPLOAD, kbot_upload=powerful, **then)) == [
         f"{UPLOAD} has a superuser-like attribute"
     ]
-    assert check([*_rows(*old), ("kbot_other", True, 2, True, False, [])]) == [
+    assert check([*_rows(*old, **then), ("kbot_other", True, 2, True, False, [])]) == [
         "unexpected role: kbot_other"
     ]
-    assert check(_rows(*[n for n in old if n != "kbot_backup"])) == ["role missing: kbot_backup"]
+    without = [n for n in old if n != "kbot_backup"]
+    assert check(_rows(*without, **then)) == ["role missing: kbot_backup"]
     # The current head tolerates nothing: both later roles are required.
     assert pgcheck.attribute_problems(_rows(*old)) == [
         f"role missing: {RETIRE}",

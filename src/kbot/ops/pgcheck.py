@@ -25,11 +25,17 @@ import psycopg
 from kbot.db.roles import DATABASE, SERVICE_ROLES, SOCKET_DIR
 from kbot.ops import privileges
 
+# The services that take the account of the paper cannot keep it for longer (02 §7.7.2).
+TRANSACTION_TIMEOUTS = {"kbot_risk": "20s", "kbot_watchdog": "20s", "kbot_broker": "90s"}
 # Role attributes table of 02 §9: (login, connection limit, role settings).
 EXPECTED_ATTRIBUTES: dict[str, tuple[bool, int, list[str]]] = {
     "kbot_owner": (False, -1, []),
     "kbot_fn_owner": (False, -1, []),
     **{role: (True, 5, ["statement_timeout=30s"]) for role in SERVICE_ROLES},
+    **{
+        role: (True, 5, ["statement_timeout=30s", f"transaction_timeout={limit}"])
+        for role, limit in TRANSACTION_TIMEOUTS.items()
+    },
     "kbot_backup": (True, 2, ["statement_timeout=0"]),
     "kbot_archive": (True, 2, ["statement_timeout=1h"]),
     "kbot_retire": (True, 2, ["statement_timeout=1h"]),
@@ -86,8 +92,9 @@ def attribute_problems(
     tolerated: Mapping[str, tuple[bool, int, list[str]]] | None = None,
 ) -> list[str]:
     """Rows of ATTRIBUTES_QUERY against the table of 02 §9. The restore of a copy of an
-    older head passes that head's table, and the later roles as ``tolerated``: they may be
-    missing, but if present they have exactly their attributes (E4C4-31)."""
+    older head passes that head's table, and as ``tolerated`` what the installed code has
+    otherwise: a later role may be missing, but if present it has exactly its attributes, and
+    a role of the head has those of the head or the installed ones (E4C4-31)."""
     tolerated = tolerated or {}
     problems = []
     found = {}
@@ -100,7 +107,7 @@ def attribute_problems(
     for name, expected in expected_attributes.items():
         if name not in found:
             problems.append(f"role missing: {name}")
-        elif found[name] != expected:
+        elif found[name] not in (expected, tolerated.get(name)):
             problems.append(f"{name}: attributes {found[name]}, expected {expected}")
     for name in sorted(found.keys() - expected_attributes.keys()):
         if name not in tolerated:

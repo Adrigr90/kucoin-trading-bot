@@ -24,11 +24,17 @@ pytestmark = pytest.mark.db
 
 Connect = Callable[..., psycopg.Connection]
 
+# The services that take the account of the paper (02 §7.7.2).
+TRANSACTION_TIMEOUTS = {"kbot_risk": "20s", "kbot_watchdog": "20s", "kbot_broker": "90s"}
 # Role attributes table of spec 02 §9: (login, connection limit, role settings).
 EXPECTED_ATTRIBUTES = {
     "kbot_owner": (False, -1, []),
     "kbot_fn_owner": (False, -1, []),
     **{role: (True, 5, ["statement_timeout=30s"]) for role in SERVICE_ROLES},
+    **{
+        role: (True, 5, ["statement_timeout=30s", f"transaction_timeout={limit}"])
+        for role, limit in TRANSACTION_TIMEOUTS.items()
+    },
     "kbot_backup": (True, 2, ["statement_timeout=0"]),
     "kbot_archive": (True, 2, ["statement_timeout=1h"]),
     "kbot_retire": (True, 2, ["statement_timeout=1h"]),
@@ -68,6 +74,25 @@ def test_f1_a6a_each_session_sees_its_statement_timeout(connect: Connect, role: 
     expected = OTHER_TIMEOUTS.get(role, "30s")
     with connect(role) as conn:
         assert conn.execute("SHOW statement_timeout").fetchone() == (expected,)
+        limit = TRANSACTION_TIMEOUTS.get(role, "0")
+        assert conn.execute("SHOW transaction_timeout").fetchone() == (limit,)
+
+
+def test_a_transaction_that_hangs_lets_the_account_go(
+    admin: psycopg.Connection, connect: Connect
+) -> None:
+    """02 §7.7.2: the server ends its session, though each of its statements was short."""
+    with connect("kbot_risk") as conn:
+        conn.execute("SET transaction_timeout = '300ms'")  # as its role, but sooner
+        with (
+            pytest.raises((errors.TransactionTimeout, psycopg.OperationalError)),
+            conn.transaction(),
+        ):
+            conn.execute("SELECT pg_advisory_xact_lock(77001)")
+            for _ in range(50):
+                conn.execute("SELECT pg_sleep(0.05)")
+    held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 77001"
+    assert admin.execute(held).fetchone() == (0,)
 
 
 def test_f1_a6a_connection_limit_is_enforced(connect: Connect) -> None:

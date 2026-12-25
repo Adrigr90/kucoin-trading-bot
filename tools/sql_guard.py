@@ -49,7 +49,7 @@ LOGIN_ROLES = frozenset(roles.LOGIN_ROLES)
 PROJECT_ROLES = frozenset(roles.PROJECT_ROLES)
 
 ROLE_OPTIONS = frozenset({"canlogin", "password", "connectionlimit"})
-ROLE_SETTINGS = frozenset({"statement_timeout"})
+ROLE_SETTINGS = frozenset({"statement_timeout", "transaction_timeout"})
 GRANTABLE_SYSTEM_ROLES = {"pg_read_all_data": frozenset({roles.BACKUP})}
 DATABASE_PRIVILEGES = frozenset({"connect"})
 SCHEMA_PRIVILEGES = grant_policy.SCHEMA_PRIVILEGES
@@ -211,6 +211,13 @@ DYNAMIC_TEMPLATES = frozenset(
         "DROP TABLE market.%I",
     }
 )
+
+
+def _schema_table(name: str) -> tuple[str, str]:
+    schema, table = name.split(".", 1)
+    return schema, table
+
+
 # Static statements of those functions: reads, and their own bookkeeping rows.
 DEFINER_INSERTS = frozenset(
     {
@@ -238,6 +245,9 @@ DEFINER_INSERTS = frozenset(
         *(tuple(name.split(".", 1)) for name in grant_policy.RISK_TABLES),
     }
 )
+# F5-E6a (02 §7.7): what the processes keep; and the only two tables with an UPDATE.
+DEFINER_INSERTS |= frozenset(_schema_table(name) for name in grant_policy.PROCESS_TABLES)
+DEFINER_UPDATES = frozenset(_schema_table(name) for name in grant_policy.PROCESS_UPDATED)
 # The advisory locks a SECURITY DEFINER function may take, always of transaction: exclusive,
 # and shared since E4c-4b (the lock of the external copy and the one of the day copies).
 ADVISORY_LOCKS = frozenset({"pg_advisory_xact_lock", "pg_advisory_xact_lock_shared"})
@@ -256,11 +266,6 @@ class TriggerSpec:
     events: int
     row: bool
     deferred: bool = False  # a CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED
-
-
-def _schema_table(name: str) -> tuple[str, str]:
-    schema, table = name.split(".", 1)
-    return schema, table
 
 
 # E4c-4b: the trigger that keeps the row elegible_para_exclusion_backup for the generations
@@ -313,6 +318,26 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
         )
         for name in grant_policy.RISK_TABLES
     },
+    # F5-E6a (02 §7.7): what the processes keep, but the two rows that are updated in place;
+    # and what is booked, which leaves the account half settled in its own transaction.
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_solo_insercion"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, UPDATE | DELETE, row=True
+        )
+        for name in grant_policy.PROCESS_INSERT_ONLY
+    },
+    **{
+        (*_schema_table(name), f"{_schema_table(name)[1]}_sin_vaciado"): TriggerSpec(
+            grant_policy.FORBID_CHANGE, BEFORE, TRUNCATE, row=False
+        )
+        for name in grant_policy.PROCESS_INSERT_ONLY
+    },
+    ("ledger", "events", "events_a_medias"): TriggerSpec(
+        grant_policy.AFTER_BOOKING, AFTER, INSERT, row=True
+    ),
+    ("trading", "lots", "lots_a_medias"): TriggerSpec(
+        grant_policy.AFTER_BOOKING, AFTER, INSERT, row=True
+    ),
     # F5-E3b (02 §7.3.4): the feed is insert-only, and each batch is whole: its rows enter
     # before its row, which counts and bounds them.
     **{
@@ -1467,7 +1492,8 @@ def _dynamic_statement(expr: Any) -> list[str]:
 
 
 def _static_statement(expr: Any) -> list[str]:
-    """Reads, and the function's own bookkeeping rows, inserted with VALUES."""
+    """Reads, and the function's own bookkeeping rows, inserted with VALUES; and the UPDATE of
+    the tables of DEFINER_UPDATES, always with its WHERE (F5-E6a)."""
     query = _expression_text(expr)
     try:
         statements = parse_sql(query) if query else ()
@@ -1486,6 +1512,13 @@ def _static_statement(expr: Any) -> list[str]:
             isinstance(stmt, pg.InsertStmt)
             and (stmt.relation.schemaname, stmt.relation.relname) in DEFINER_INSERTS
             and not (stmt.onConflictClause or stmt.withClause or stmt.returningClause)
+        ):
+            continue
+        if (
+            isinstance(stmt, pg.UpdateStmt)
+            and (stmt.relation.schemaname, stmt.relation.relname) in DEFINER_UPDATES
+            and stmt.whereClause is not None
+            and not (stmt.fromClause or stmt.withClause or stmt.returningClause)
         ):
             continue
         problems.append(f"statement not allowed in a SECURITY DEFINER function: {query!r}")

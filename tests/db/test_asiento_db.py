@@ -43,6 +43,7 @@ from tests.db.test_intenciones_db import (
     LONG,
     Connect,
     Layer,
+    consume,
     moment,
     replace_id,
     seen,
@@ -71,6 +72,9 @@ TIER = {"level": 1, "min_risk_limit": "0", "max_risk_limit": "1000", "maintain_m
 TABLE = {"table_id": "t-1", "tiers": [TIER]}
 TIERS = canonical(TABLE)
 SETTLE = "SELECT trading.settle_lot(%s, %s)"
+STEP = "SELECT trading.record_step(%s, %s, %s, %s, %s)"
+SUPERVISE = "SELECT trading.supervise(%s, %s, %s)"
+BATCH = "SELECT batch_id, hasta FROM market.feed_batches ORDER BY batch_id DESC"
 CROSSING = "SELECT trading.record_crossing(%s, %s)"
 FUNDING = "SELECT trading.book_funding(%s, %s)"
 COMPONENT = "SELECT trading.settle_component(%s, %s)"
@@ -396,6 +400,34 @@ class Desk(Layer):
         built, _, position = self.entered(symbol or future_symbol(), direction)
         self.settle(built)
         return position
+
+    def batch(self) -> tuple[int, datetime]:
+        """An empty batch, the last one of the recorder, and until when it is."""
+        b = batch_after(self.conn, self.now())
+        after(b.hasta)
+        write(self.conn, b)
+        found = one(self.conn, f"{BATCH} LIMIT 1")
+        return found[0], found[1]
+
+    def supervised(self, given: tuple[int, datetime] | None = None) -> bool:
+        """A whole round of svc-broker (§7.7.5) in which nothing had to be booked: each life that
+        is not released reaches the batch, and all of them are supervised until its end."""
+        last = self.conn.execute(f"{BATCH} LIMIT 1").fetchone()
+        batch, end = given or last or self.batch()
+        after(end)
+        with locked(self.conn, self.paper, "broker"):
+            lives = self.conn.execute(
+                "SELECT r.reservation_id::text FROM trading.risk_reservations r"
+                " JOIN trading.consumptions c USING (intent_id)"
+                " WHERE r.paper_account_id = %s AND c.outcome = 'consumida' AND NOT EXISTS ("
+                "  SELECT 1 FROM trading.life_releases l"
+                "  WHERE l.reservation_id = r.reservation_id)",
+                (self.paper,),
+            ).fetchall()
+            for (life,) in lives:
+                call(self.conn, STEP, self.paper, life, batch, end, False)
+            whole = call(self.conn, SUPERVISE, self.paper, batch, end)
+        return bool(whole)
 
     def back(self, position: str, by: timedelta = timedelta(minutes=5)) -> None:
         """Takes the entry of a position to some time before: what happens after it can be
@@ -747,7 +779,7 @@ def test_a_lot_is_booked_once(desk: Desk) -> None:
         desk.conn, "SELECT symbol FROM trading.paper_positions WHERE position_id = %s", position
     )), "99")  # fmt: skip
     before = rows(desk)
-    again = built[0] | {"evidence": desk.evidence(position), "watermark": moment(desk.now())}
+    again = built[0] | {"evidence": desk.evidence(position)}
     got = accepted("R2", "the same lot", lambda: desk.send(SETTLE, again))
     check("R2", got == view, f"another answer: {got}")
     check("R2", rows(desk) == before, "a repeated lot writes")
@@ -1062,25 +1094,6 @@ def test_the_dust_of_spot(desk: Desk) -> None:
     deny(desk, changed(built[0], "order.asset", "OTRO"), "the dust of another asset", "libro")
     desk.settle(built)
     check("R7", desk.balance(f"dust:{asset}") == 0, "dust is left")
-
-
-def test_the_watermark_never_goes_back(desk: Desk) -> None:
-    symbol = future_symbol()
-    built, _, position = desk.entered(symbol)
-    t = desk.now()
-    desk.settle((built[0] | {"watermark": moment(t)}, built[1]))
-    order = desk.closing(position, "2")
-    back = desk.exit(order, position, 1, symbol)
-    deny(desk, back[0] | {"watermark": moment(t - C)}, "a watermark that goes back", "marca")
-    desk.settle((back[0] | {"watermark": moment(t)}, back[1]))
-    last = desk.exit(order, position, 1, symbol)
-    desk.settle((last[0] | {"watermark": moment(t + C)}, last[1]))
-    marks = desk.conn.execute(
-        "SELECT seq, processed_until FROM trading.stop_watermarks"
-        " WHERE paper_account_id = %s ORDER BY seq",
-        (desk.paper,),
-    ).fetchall()
-    check("R7", marks == [(1, t), (2, t + C)], f"the watermarks: {marks}")
 
 
 # R7: the funding --------------------------------------------------------------------------
@@ -1524,7 +1537,7 @@ def test_the_effects_of_a_life_are_applied_in_order(desk: Desk) -> None:
 
     def early() -> None:
         with locked(desk.conn, desk.paper, "broker"):
-            call(desk.conn, "SELECT trading.consume(%s, %s, 0)", desk.paper, then["intent_id"])
+            consume(desk.conn, desk.paper, then["intent_id"], 0)
 
     untouched(desk, "R12", "an effect before the previous one", early, "orden_de_la_vida")
     desk.consume(first)
@@ -1747,7 +1760,7 @@ def settled_life(desk: Desk) -> None:
     conn, symbol = desk.conn, future_symbol()
     future_metadata(desk, symbol)
     built, reservation, position = desk.entered(symbol)
-    desk.settle((built[0] | {"watermark": moment(desk.now())}, built[1]))
+    desk.settle(built)
     due = Settled(desk, symbol)
     data, book = due.request(position, "0.03012", due.write_rate(), due.write_mark())
     desk.send(FUNDING, data)
@@ -1774,6 +1787,7 @@ def settled_life(desk: Desk) -> None:
     desk.settle(desk.exit(str(stop), position, 2, symbol))
     classified(desk, position)
     desk.send(RELEASE, reservation)
+    desk.supervised()
     body = canonical({"data": uuid.uuid4().hex})
     fees = {
         "source": "trade_fees",

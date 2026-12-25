@@ -1,10 +1,10 @@
 """Mutation testing of the layer of the risk in PostgreSQL (02 §7.5.13; F5-E5a).
 
-Each mutant changes what the ``0009`` installed in the database of the tests (one of its
-functions, by one or more replacements, or drops some of its triggers or of its keys that the
-commit checks), runs the tests of its group with the plugin ``tools/mutantes_causas.py``, and
-puts back what it changed, also when the run fails or is stopped; then it checks that every
-definition it touched is the original again.
+Each mutant changes what the ``0009`` or the ``0010`` installed in the database of the tests
+(one of its functions, by one or more replacements, or drops some of its triggers or of its keys
+that the commit checks), runs the tests of its group with the plugin
+``tools/mutantes_causas.py``, and puts back what it changed, also when the run fails or is
+stopped; then it checks that every definition it touched is the original again.
 
 A run is classified as in ``tools/mutantes_resultados_db.py``: a mutant is caught only when
 every cause of every failure is an ``AssertionError`` that names rules R and the rule of the
@@ -19,7 +19,9 @@ The groups: ``estado`` (part 1, ``tests/db/test_riesgo_db.py``), ``vidas`` (part
 ``tests/db/test_intenciones_db.py``) and, of part 3, ``asiento``
 (``tests/db/test_asiento_db.py``), ``reglas`` (``tests/db/test_asiento_reglas_db.py``),
 ``componentes`` (``tests/db/test_componentes_db.py``) and ``sucesos``
-(``tests/db/test_sucesos_db.py``); ``--parte i/n`` measures one of n parts of a group.
+(``tests/db/test_sucesos_db.py``); and ``procesos``, of the ``0010`` and of what the ``0009``
+does with it (F5-E6a, ``tests/db/test_procesos_db.py``), each of whose mutants runs only the
+tests that it names. ``--parte i/n`` measures one of n parts of a group.
 
 It runs only against a database said to be the one of the tests: ``KBOT_TEST_DB=1`` and the
 host given with ``--destino``; it never takes a host by default. Usage, in the CI (never while
@@ -46,6 +48,7 @@ import psycopg
 
 from tools import mutantes_riesgo as base
 from tools.grant_policy import (
+    PROCESS_INSERT_ONLY,
     RISK_BOOKING_TABLES,
     RISK_FEE_TABLES,
     RISK_LIFE_TABLES,
@@ -58,7 +61,9 @@ from tools.mutantes_resultados_db import Run, classify
 from tools.sql_guard import DEFERRED_KEYS
 
 REPO = Path(__file__).resolve().parents[1]
-MIGRATION = REPO / "migrations" / "versions" / "0009_riesgo.sql"
+MIGRATIONS = tuple(
+    REPO / "migrations" / "versions" / f"{name}.sql" for name in ("0009_riesgo", "0010_procesos")
+)
 TESTS = {
     "estado": "tests/db/test_riesgo_db.py",
     "vidas": "tests/db/test_intenciones_db.py",
@@ -66,6 +71,7 @@ TESTS = {
     "reglas": "tests/db/test_asiento_reglas_db.py",
     "componentes": "tests/db/test_componentes_db.py",
     "sucesos": "tests/db/test_sucesos_db.py",
+    "procesos": "tests/db/test_procesos_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -130,6 +136,18 @@ LOT_VIEW = "trading.lot_view(uuid, text)"
 POSITION_STOP = "trading.check_position_stop()"
 CONSUMED_ALIVE = "trading.check_consumed_alive()"
 RELEASED = "trading.check_released()"
+CALLING = "ops.calling_service()"
+ASSERT_SESSION = "ops.assert_session(int8, text)"
+THIS_CONNECTION = "ops.this_connection()"
+IS_HALF = "trading.is_half_settled(int8)"
+OPEN_ROUND = "trading.open_round(int8, text)"
+BEGIN_SESSION = "ops.begin_session(int8, text)"
+BEAT = "ops.beat(int8, text)"
+STARTUP = "ops.record_startup(int8, bool, text)"
+AFTER_BOOKING = "trading.after_booking()"
+STEP = "trading.record_step(int8, uuid, int8, timestamptz, bool)"
+LATE = "trading.late_crossing(int8, timestamptz, text, text, timestamptz)"
+SUPERVISE = "trading.supervise(int8, int8, timestamptz)"
 FUNCTIONS = (
     ASSERT_CLASS,
     LOCK,
@@ -194,6 +212,18 @@ FUNCTIONS = (
     POSITION_STOP,
     CONSUMED_ALIVE,
     RELEASED,
+    CALLING,
+    THIS_CONNECTION,
+    ASSERT_SESSION,
+    IS_HALF,
+    OPEN_ROUND,
+    BEGIN_SESSION,
+    BEAT,
+    STARTUP,
+    AFTER_BOOKING,
+    STEP,
+    LATE,
+    SUPERVISE,
 )
 
 
@@ -208,6 +238,9 @@ LIFE_TRUNCATE_TRIGGERS = _named(RISK_LIFE_TABLES, "sin_vaciado")
 _BOOKING = (*RISK_BOOKING_TABLES, *RISK_FEE_TABLES)
 BOOKING_ROW_TRIGGERS = _named(_BOOKING, "solo_insercion")
 BOOKING_TRUNCATE_TRIGGERS = _named(_BOOKING, "sin_vaciado")
+PROCESS_ROW_TRIGGERS = _named(PROCESS_INSERT_ONLY, "solo_insercion")
+PROCESS_TRUNCATE_TRIGGERS = _named(PROCESS_INSERT_ONLY, "sin_vaciado")
+BOOKED = {"ledger.events": "events_a_medias", "trading.lots": "lots_a_medias"}
 DEFERRED = (
     "risk_reservations_exclusion",
     "paper_positions_exclusion",
@@ -227,6 +260,9 @@ TRIGGERS = (
     *BOOKING_ROW_TRIGGERS,
     *BOOKING_TRUNCATE_TRIGGERS,
     *DEFERRED,
+    *PROCESS_ROW_TRIGGERS,
+    *PROCESS_TRUNCATE_TRIGGERS,
+    *BOOKED.values(),
 )
 
 # the foreign keys of the events of a component that the commit checks, by the table they refer
@@ -246,11 +282,12 @@ Changes = tuple[tuple[str, str], ...]
 class Mutant:
     number: str
     name: str
-    rule: str  # the rule R of the tests that must catch it
+    rule: str  # the rule R, or PR, of the tests that must catch it
     function: str | None = None  # a function changed by these replacements, each found once,
     changes: Changes = ()
     drop: tuple[str, ...] = ()  # or triggers dropped
     keys: tuple[str, ...] = ()  # and keys or rules dropped, by their name in KEYS
+    only: str = ""  # the tests of its group that run, as in -k: all, if none are said
 
 
 def _one(number: str, name: str, rule: str, function: str, old: str, new: str) -> Mutant:
@@ -1423,22 +1460,6 @@ ASIENTO_MUTANTS = (
         ";",
     ),
     _one(
-        "A04",
-        "la marca vuelve atrás",
-        "R7",
-        WATERMARK,
-        "    IF p_until < v_until THEN",
-        "    IF false THEN",
-    ),
-    _one(
-        "A05",
-        "la marca se escribe aunque no avance",
-        "R7",
-        WATERMARK,
-        "    IF p_until > v_until OR v_until IS NULL THEN",
-        "    IF true THEN",
-    ),
-    _one(
         "A06",
         "se sueltan primero las reservas más antiguas",
         "R7",
@@ -1556,7 +1577,7 @@ ASIENTO_MUTANTS = (
         "la identidad de lo asentado con lo que crece",
         "R2",
         REQUEST_HASH,
-        "(p_request - 'evidence' - 'watermark')::text",
+        "(p_request - 'evidence')::text",
         "p_request::text",
     ),
     _one(
@@ -2703,14 +2724,6 @@ COMPONENT_MUTANTS = (
         "trading.add_to_result(p_paper_account, v_position, '{}', p_request -> 'evidence')",
     ),
     _one(
-        "D35",
-        "una componente que no mueve la marca",
-        "R7",
-        COMPONENT,
-        "        p_paper_account, (p_request ->> 'watermark')::timestamptz\n",
-        "        p_paper_account, NULL\n",
-    ),
-    _one(
         "D36",
         "la respuesta de una componente, en otro orden",
         "R2",
@@ -3345,6 +3358,616 @@ EVENT_MUTANTS = (
         "'^mark:'",
     ),
 )
+# F5-E6a: the 0010, and what the 0009 does with it
+PROCESS_MUTANTS = (
+    Mutant(
+        "Y01",
+        "dos copias de un servicio",
+        "PR2",
+        BEGIN_SESSION,
+        (("pg_try_advisory_lock(", "pg_try_advisory_lock_shared("),),
+        only="a_session_is",
+    ),
+    Mutant(
+        "Y02",
+        "la sesión de otra conexión",
+        "PR2",
+        ASSERT_SESSION,
+        (("\n      AND s.connection = v_connection;", ";"),),
+        only="a_session_is",
+    ),
+    Mutant(
+        "Y03",
+        "la sesión de una conexión que acabó, con su número de proceso",
+        "PR2",
+        ASSERT_SESSION,
+        (("s.connection = v_connection", "s.backend_pid = pg_backend_pid()"),),
+        only="a_session_is",
+    ),
+    Mutant(
+        "Y127",
+        "el último número que se dio, y no el de esta conexión",
+        "PR2",
+        THIS_CONNECTION,
+        (
+            (
+                "RETURN currval('ops.sessions_connection_seq');",
+                "RETURN (SELECT last_value FROM ops.sessions_connection_seq);",
+            ),
+        ),
+        only="a_session_is",
+    ),
+    Mutant(
+        "Y04",
+        "la sesión de otra cuenta",
+        "PR2",
+        ASSERT_SESSION,
+        ((" AND s.paper_account_id = p_paper_account\n", "\n"),),
+        only="a_session_is",
+    ),
+    Mutant(
+        "Y05",
+        "una sesión que empieza antes que las evaluaciones",
+        "PR2",
+        BEGIN_SESSION,
+        (("SELECT max(e.seq)", "SELECT min(e.seq)"),),
+        only="a_session_is",
+    ),
+    Mutant(
+        "Y06",
+        "una sesión que empieza tras su propio latido",
+        "PR11",
+        BEGIN_SESSION,
+        (("h.service = 'svc-watchdog'", "h.service = v_service"),),
+        only="the_beats",
+    ),
+    Mutant(
+        "Y07",
+        "una sesión del bróker con la cuenta al día",
+        "PR4",
+        BEGIN_SESSION,
+        (("v_done := trading.open_round(p_paper_account, 'sesion');", "v_done := true;"),),
+        only="a_session_of_the_broker",
+    ),
+    Mutant(
+        "Y08",
+        "una cuenta sin ninguna ronda, al día",
+        "PR4",
+        IS_HALF,
+        (("), true);", "), false);"),),
+        only="a_session_of_the_broker",
+    ),
+    Mutant(
+        "Y09",
+        "una fila de más por asiento",
+        "PR4",
+        OPEN_ROUND,
+        (("    IF v_half THEN\n", "    IF false THEN\n"),),
+        only="whatever_is_booked",
+    ),
+    Mutant(
+        "Y10",
+        "los latidos empiezan de nuevo",
+        "PR11",
+        BEAT,
+        (("number = h.number + 1", "number = 1"),),
+        only="the_beats",
+    ),
+    Mutant(
+        "Y11",
+        "un latido sin su hora",
+        "PR11",
+        BEAT,
+        (("beat_at = clock_timestamp(), ", ""),),
+        only="the_beats",
+    ),
+    Mutant(
+        "Y12",
+        "un latido de todos los servicios",
+        "PR11",
+        BEAT,
+        ((" AND h.service = v_service;\n    IF NOT FOUND", ";\n    IF NOT FOUND"),),
+        only="the_beats",
+    ),
+    Mutant(
+        "Y13",
+        "un arranque escrito cada vez",
+        "PR2",
+        STARTUP,
+        (("v_last.ready IS NOT DISTINCT FROM p_ready AND v_last.checks = p_checks", "false"),),
+        only="a_start",
+    ),
+    Mutant(
+        "Y14",
+        "un arranque completo que se rehace",
+        "PR2",
+        STARTUP,
+        (("    IF v_last.ready THEN\n", "    IF false THEN\n"),),
+        only="a_start",
+    ),
+    Mutant(
+        "Y15",
+        "un lote que no deja la cuenta a medias",
+        "PR4",
+        AFTER_BOOKING,
+        (("v_done := trading.open_round(NEW.paper_account_id, 'lote');", "v_done := true;"),),
+        only="whatever_is_booked",
+    ),
+    Mutant(
+        "Y16",
+        "un asiento que no la deja a medias",
+        "PR4",
+        AFTER_BOOKING,
+        (("v_done := trading.open_round(NEW.paper_account_id, 'evento');", "v_done := true;"),),
+        only="whatever_is_booked",
+    ),
+    Mutant(
+        "Y17",
+        "la reserva de una entrada la deja a medias",
+        "PR4",
+        AFTER_BOOKING,
+        (("ELSIF NEW.kind NOT IN ('reserva', 'liberacion') THEN", "ELSE"),),
+        only="whatever_is_booked",
+    ),
+    Mutant(
+        "Y18",
+        "un paso al día después de un asiento",
+        "PR4",
+        AFTER_BOOKING,
+        (("    SET settled = false\n", "    SET settled = true\n"),),
+        only="whatever_is_booked or a_round_is_whole",
+    ),
+    Mutant(
+        "Y19",
+        "un paso que vuelve a un lote anterior",
+        "PR3",
+        STEP,
+        (("    IF p_batch < v_last.batch_id THEN\n", "    IF false THEN\n"),),
+        only="never_goes_back",
+    ),
+    Mutant(
+        "Y20",
+        "un paso más allá de su lote",
+        "PR3",
+        STEP,
+        (("v_until > v_end OR ", ""),),
+        only="never_goes_back",
+    ),
+    Mutant(
+        "Y21",
+        "un paso que retrocede",
+        "PR3",
+        STEP,
+        ((" OR v_until < v_last.processed_until\n", "\n"),),
+        only="never_goes_back",
+    ),
+    Mutant(
+        "Y22",
+        "un paso que olvida hasta dónde llegó",
+        "PR3",
+        STEP,
+        (("\n        OR (v_until IS NULL AND v_last.processed_until IS NOT NULL)", ""),),
+        only="never_goes_back",
+    ),
+    Mutant(
+        "Y23",
+        "un paso agotado que mueve la marca",
+        "PR3",
+        STEP,
+        (("CASE WHEN p_exhausted THEN v_last.processed_until ELSE p_until END", "p_until"),),
+        only="never_goes_back",
+    ),
+    Mutant(
+        "Y24",
+        "un paso que no pone la vida al día",
+        "PR4",
+        STEP,
+        (("settled = true, recorded_at", "recorded_at"),),
+        only="whatever_is_booked or a_round_is_whole",
+    ),
+    Mutant(
+        "Y25",
+        "un paso agotado que no se dice",
+        "PR4",
+        STEP,
+        (("exhausted = p_exhausted,", "exhausted = false,"),),
+        only="a_round_is_whole",
+    ),
+    Mutant(
+        "Y26",
+        "un paso de una vida ya suelta",
+        "PR4",
+        STEP,
+        (
+            (
+                "\n"
+                "      AND NOT EXISTS (\n"
+                "          SELECT 1 FROM trading.life_releases l WHERE l.reservation_id ="
+                " r.reservation_id\n"
+                "      );",
+                ";",
+            ),
+        ),
+        only="a_released_life",
+    ),
+    Mutant(
+        "Y27",
+        "un paso de la vida de otra cuenta",
+        "PR3",
+        STEP,
+        ((" AND r.paper_account_id = p_paper_account\n", "\n"),),
+        only="never_goes_back",
+    ),
+    Mutant(
+        "Y28",
+        "un paso de una entrada sin consumir",
+        "PR3",
+        STEP,
+        (("    JOIN trading.consumptions", "    LEFT JOIN trading.consumptions"),),
+        only="never_goes_back",
+    ),
+    Mutant(
+        "Y29",
+        "un cruce en la misma marca, a tiempo",
+        "PR12",
+        LATE,
+        (("(p_crossed <= v_watermark)", "(p_crossed < v_watermark)"),),
+        only="behind_the_watermark or compared_with",
+    ),
+    Mutant(
+        "Y30",
+        "un cruce tardío sin su parada",
+        "PR12",
+        LATE,
+        (("'cruce_tardio', true,", "'cruce_tardio', false,"),),
+        only="behind_the_watermark or compared_with",
+    ),
+    Mutant(
+        "Y31",
+        "la parada, solo hasta el descubrimiento",
+        "PR12",
+        LATE,
+        (("v_target := p_at + v_tau * interval '1 second';", "v_target := p_at;"),),
+        only="behind_the_watermark",
+    ),
+    Mutant(
+        "Y32",
+        "un intervalo sin protección que no hubo",
+        "PR12",
+        LATE,
+        (("v_since := p_crossed + v_tau * interval '1 second';", "v_since := p_crossed;"),),
+        only="behind_the_watermark",
+    ),
+    Mutant(
+        "Y33",
+        "sin las entradas autorizadas en el intervalo",
+        "PR12",
+        LATE,
+        (("e.evaluated_at BETWEEN v_since AND p_at OR ", ""),),
+        only="behind_the_watermark",
+    ),
+    Mutant(
+        "Y34",
+        "sin las entradas consumidas en el intervalo",
+        "PR12",
+        LATE,
+        ((" OR c.consumed_at BETWEEN v_since AND p_at", ""),),
+        only="behind_the_watermark",
+    ),
+    Mutant(
+        "Y35",
+        "la marca, más allá de una vida",
+        "PR3",
+        SUPERVISE,
+        (("    WHERE t.until < p_until\n", "    WHERE false\n"),),
+        only="never_beyond or a_round_is_whole",
+    ),
+    Mutant(
+        "Y36",
+        "la marca, más allá de una entrada sin su paso",
+        "PR3",
+        SUPERVISE,
+        (("greatest(s.processed_until, c.consumed_at)", "s.processed_until"),),
+        only="a_round_is_whole",
+    ),
+    Mutant(
+        "Y37",
+        "la marca no mira las órdenes sin su lote",
+        "PR3",
+        SUPERVISE,
+        (
+            (
+                "            NOT EXISTS (\n"
+                "                SELECT 1 FROM trading.reservation_ends e\n"
+                "                WHERE e.reservation_id = r.reservation_id\n"
+                "            ) OR (",
+                "            (",
+            ),
+        ),
+        only="a_round_is_whole",
+    ),
+    Mutant(
+        "Y38",
+        "la marca no mira las posiciones abiertas",
+        "PR3",
+        SUPERVISE,
+        ((") = 'abierta'\n", ") = 'ninguna'\n"),),
+        only="never_beyond or a_round_is_whole",
+    ),
+    Mutant(
+        "Y39",
+        "una vida cerrada que detiene la marca",
+        "PR4",
+        SUPERVISE,
+        ((") = 'abierta'\n", ") IS NOT NULL\n"),),
+        only="a_released_life",
+    ),
+    Mutant(
+        "Y40",
+        "la marca, más allá de su lote",
+        "PR3",
+        SUPERVISE,
+        ((" OR p_until > v_end THEN", " THEN"),),
+        only="never_beyond",
+    ),
+    Mutant(
+        "Y41",
+        "la marca, hasta ningún instante",
+        "PR3",
+        SUPERVISE,
+        ((" OR p_until IS NULL OR", " OR"),),
+        only="never_beyond",
+    ),
+    Mutant(
+        "Y42",
+        "la parada por un cruce tardío se quita antes",
+        "PR12",
+        SUPERVISE,
+        (("    IF p_until >= (\n", "    IF p_until IS DISTINCT FROM (\n"),),
+        only="behind_the_watermark",
+    ),
+    Mutant(
+        "Y43",
+        "la parada, hasta el primer objetivo",
+        "PR12",
+        SUPERVISE,
+        (("SELECT max(l.target_at)", "SELECT min(l.target_at)"),),
+        only="behind_the_watermark",
+    ),
+    Mutant(
+        "Y44",
+        "una ronda con vidas en lotes distintos",
+        "PR4",
+        SUPERVISE,
+        (("s.batch_id <> p_batch OR ", ""),),
+        only="a_round_is_whole",
+    ),
+    Mutant(
+        "Y45",
+        "una ronda con un paso agotado",
+        "PR4",
+        SUPERVISE,
+        (("s.exhausted OR ", ""),),
+        only="a_round_is_whole",
+    ),
+    Mutant(
+        "Y46",
+        "una ronda con un asiento posterior a su paso",
+        "PR4",
+        SUPERVISE,
+        ((" OR NOT s.settled\n", "\n"),),
+        only="a_round_is_whole",
+    ),
+    Mutant(
+        "Y47",
+        "una vida suelta que no deja cerrar la ronda",
+        "PR4",
+        SUPERVISE,
+        (
+            (
+                "\n"
+                "          AND NOT EXISTS (\n"
+                "              SELECT 1 FROM trading.life_releases l WHERE l.reservation_id ="
+                " r.reservation_id\n"
+                "          )",
+                "",
+            ),
+        ),
+        only="a_released_life",
+    ),
+    Mutant(
+        "Y48",
+        "una vida nacida tras el lote no deja cerrarla",
+        "PR4",
+        SUPERVISE,
+        (("ELSE c.consumed_at < v_end OR EXISTS (", "ELSE true OR EXISTS ("),),
+        only="a_round_is_whole or born_after",
+    ),
+    Mutant(
+        "Y49",
+        "una vida sin su paso, al día",
+        "PR4",
+        SUPERVISE,
+        (("ELSE c.consumed_at < v_end OR EXISTS (", "ELSE EXISTS ("),),
+        only="a_round_is_whole",
+    ),
+    Mutant(
+        "Y50",
+        "una vida nacida tras el lote y ya asentada, al día",
+        "PR4",
+        SUPERVISE,
+        (
+            (
+                "ELSE c.consumed_at < v_end OR EXISTS (",
+                "ELSE c.consumed_at < v_end OR false AND EXISTS (",
+            ),
+        ),
+        only="born_after",
+    ),
+    Mutant(
+        "Y51",
+        "una fila de más por ronda",
+        "PR4",
+        SUPERVISE,
+        (("        IF v_half IS DISTINCT FROM false THEN\n", "        IF true THEN\n"),),
+        only="whatever_is_booked",
+    ),
+    Mutant(
+        "Y52",
+        "una entrada de antes de la sesión, consumida",
+        "PR2",
+        CONSUME,
+        (("            WHEN v_before THEN 'sesion_anterior'\n", ""),),
+        only="before_the_session",
+    ),
+    Mutant(
+        "Y53",
+        "la última evaluación antes de la sesión, posterior",
+        "PR2",
+        CONSUME,
+        (("e.seq <= s.after_evaluation", "e.seq < s.after_evaluation"),),
+        only="before_the_session",
+    ),
+    Mutant(
+        "Y54",
+        "una entrada consumida con la parada puesta",
+        "PR7",
+        CONSUME,
+        (("            WHEN v_halted THEN 'parada'\n", ""),),
+        only="a_halt_stops",
+    ),
+    Mutant(
+        "Y55",
+        "la parada del watchdog no detiene lo autorizado",
+        "PR7",
+        CONSUME,
+        (("f.kind IN ('watchdog', ", "f.kind IN ("),),
+        only="a_halt_stops",
+    ),
+    Mutant(
+        "Y56",
+        "la pausa del propietario no detiene lo autorizado",
+        "PR7",
+        CONSUME,
+        (
+            (
+                ", 'pausa_propietario')\n              AND NOT EXISTS (",
+                ")\n              AND NOT EXISTS (",
+            ),
+        ),
+        only="a_halt_stops",
+    ),
+    Mutant(
+        "Y57",
+        "el cruce tardío no detiene lo autorizado",
+        "PR7",
+        CONSUME,
+        (("'watchdog', 'cruce_tardio', ", "'watchdog', "),),
+        only="a_halt_stops",
+    ),
+    Mutant(
+        "Y58",
+        "una parada quitada que sigue",
+        "PR7",
+        CONSUME,
+        (
+            (
+                "                    AND g.seq > f.seq\n",
+                "                    AND g.seq > f.seq AND false\n",
+            ),
+        ),
+        only="a_halt_stops",
+    ),
+    Mutant(
+        "Y59",
+        "el cruce de un stop no mira la marca",
+        "PR12",
+        WRITE_CROSSING,
+        (
+            (
+                "    v_late := trading.late_crossing(\n"
+                "        p_paper_account, p_at, v_position, 'stop:' || v_stop, v_triggered\n"
+                "    );\n",
+                "",
+            ),
+        ),
+        only="compared_with",
+    ),
+    Mutant(
+        "Y60",
+        "el cruce de un objetivo no mira la marca",
+        "PR12",
+        WRITE_LOT,
+        (("IF v_kind IN ('limitada', 'liquidacion') THEN", "IF v_kind IN ('liquidacion') THEN"),),
+        only="compared_with",
+    ),
+    Mutant(
+        "Y61",
+        "una liquidación no mira la marca",
+        "PR12",
+        WRITE_LOT,
+        (("IF v_kind IN ('limitada', 'liquidacion') THEN", "IF v_kind IN ('limitada') THEN"),),
+        only="compared_with",
+    ),
+    Mutant(
+        "Y62",
+        "una salida propia, como un cruce",
+        "PR12",
+        WRITE_LOT,
+        (
+            (
+                "IF v_kind IN ('limitada', 'liquidacion') THEN",
+                "IF v_kind IN ('limitada', 'liquidacion', 'propia') THEN",
+            ),
+        ),
+        only="compared_with",
+    ),
+    Mutant(
+        "Y63",
+        "una acción sobre la valoración con la cuenta a medias",
+        "PR4",
+        WRITE,
+        (
+            (
+                "\n"
+                "      AND (a.kind NOT IN ('reiniciar_pico', 'reanudar_tras_dd')\n"
+                "          OR NOT trading.is_half_settled(p_paper_account))",
+                "",
+            ),
+        ),
+        only="between_two",
+    ),
+    Mutant(
+        "Y64",
+        "se cambian las filas de los procesos",
+        "PR2",
+        drop=PROCESS_ROW_TRIGGERS,
+        only="not_rewritten",
+    ),
+    Mutant(
+        "Y65",
+        "se vacían las tablas de los procesos",
+        "PR2",
+        drop=PROCESS_TRUNCATE_TRIGGERS,
+        only="not_rewritten",
+    ),
+    Mutant(
+        "Y66",
+        "la marca vuelve atrás",
+        "PR3",
+        WATERMARK,
+        (("    IF p_until < v_until THEN", "    IF false THEN"),),
+        only="never_beyond",
+    ),
+    Mutant(
+        "Y67",
+        "la marca se escribe aunque no avance",
+        "PR3",
+        WATERMARK,
+        (("    IF p_until > v_until OR v_until IS NULL THEN", "    IF true THEN"),),
+        only="never_beyond",
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
@@ -3352,6 +3975,7 @@ GROUPS = {
     "reglas": RULE_MUTANTS,
     "componentes": COMPONENT_MUTANTS,
     "sucesos": EVENT_MUTANTS,
+    "procesos": PROCESS_MUTANTS,
 }
 
 
@@ -3361,9 +3985,15 @@ def _triggers(conn: Any) -> Named:
         " FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
         " JOIN pg_namespace n ON n.oid = c.relnamespace"
         " WHERE n.nspname || '.' || c.relname = ANY(%s) AND t.tgname = ANY(%s)",
-        (list(RISK_TABLES), list(TRIGGERS)),
+        ([*RISK_TABLES, *PROCESS_INSERT_ONLY, *BOOKED], list(TRIGGERS)),
     ).fetchall()
-    return {str(name): (str(table), str(definition)) for name, table, definition in rows}
+    # ``ops.events`` and ``ledger.events`` have triggers of the same name: of what is booked,
+    # only its own
+    return {
+        str(name): (str(table), str(definition))
+        for name, table, definition in rows
+        if table != "ledger.events" or name == BOOKED[table]
+    }
 
 
 def _keys(conn: Any) -> Named:
@@ -3439,7 +4069,7 @@ def _restore(conn: Any, original: State) -> None:
         raise RuntimeError("la base no ha vuelto a su definición original")
 
 
-def _run(destino: str, tests: str = TESTS["estado"]) -> Run:
+def _run(destino: str, only: str = "", tests: str = TESTS["estado"]) -> Run:
     """pytest on the tests of a group, against ``destino``, with the plugin of the causes."""
     handle, name = tempfile.mkstemp(prefix="kbot-causas-", suffix=".jsonl")
     os.close(handle)
@@ -3453,7 +4083,7 @@ def _run(destino: str, tests: str = TESTS["estado"]) -> Run:
     )
     try:
         done = subprocess.run(
-            [*PYTEST, "-p", base.PLUGIN, tests],
+            [*PYTEST, "-p", base.PLUGIN, tests, *(["-k", only] if only else [])],
             cwd=REPO,
             capture_output=True,
             text=True,
@@ -3470,7 +4100,7 @@ def _run(destino: str, tests: str = TESTS["estado"]) -> Run:
 def measure(
     destino: str,
     mutants: tuple[Mutant, ...] = MUTANTS,
-    run: Callable[[str], Run] = _run,
+    run: Callable[..., Run] = _run,
     connect: Callable[[str], Any] = _connect,
 ) -> list[tuple[str, str]]:
     plain = classify(run(destino), "R0")  # no failure is expected, so no rule
@@ -3487,7 +4117,8 @@ def measure(
         for mutant in mutants:
             try:
                 _apply(conn, mutant)
-                found = classify(run(destino), mutant.rule)
+                chosen = (mutant.only,) if mutant.only else ()
+                found = classify(run(destino, *chosen), mutant.rule)
             finally:
                 _restore(conn, original)
             label = f"{mutant.number} ({mutant.name}, {mutant.rule})"

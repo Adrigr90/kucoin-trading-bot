@@ -59,7 +59,7 @@ TRIGGERS = (
     *(f"{table}_sin_vaciado" for table in TABLES),
     "sim_result_events_dueno",
 )
-RULES_R = re.compile(r"^(R\d+(?:, R\d+)*) \| (.*)")
+RULES_R = re.compile(r"^(P?R\d+(?:, P?R\d+)*) \| (.*)")
 
 # what the base looks like to the tool: the six functions, and each trigger with its table
 State = tuple[tuple[str, ...], dict[str, tuple[str, str]]]
@@ -304,7 +304,7 @@ def _run(destino: str) -> Run:
 
 
 def classify(run: Run, rule: str) -> base.Measure:
-    """The classification of ``tools/mutantes_riesgo.py``, with the rules R."""
+    """The classification of ``tools/mutantes_riesgo.py``, with the rules R, and PR."""
     saved = base.RULES
     base.RULES = RULES_R
     try:

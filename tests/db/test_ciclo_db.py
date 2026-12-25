@@ -48,7 +48,7 @@ from tests.db.test_intenciones_db import LONG
 from tests.db.test_ledger import book as new_book
 from tests.db.test_mercado_db import Feed, millis
 from tests.db.test_resultados import accepted, call, check
-from tests.db.test_riesgo_db import act, locked, one
+from tests.db.test_riesgo_db import act, one
 from tests.unit.capa.contextos import contexto
 from tests.unit.capa.test_captura import CONTRACT, capture
 from tests.unit.capa.test_parametros import COMMIT, Carpeta, sha
@@ -115,7 +115,9 @@ def market(feed: Feed) -> None:
     plaza.tiers(now, now, "0.004", "0.005", "0.006")
     plaza.fees(now, now, "0.0006")
     plaza.candles(now.replace(second=0, microsecond=0) - MINUTO, now, count=60)
-    following = now.replace(hour=now.hour // 8 * 8, minute=0, second=0, microsecond=0) + EIGHT
+    # its next funding is six hours away or more, and the last one an hour ago, whatever the hour of
+    # the run: a position that a test opens, or puts some minutes back, never meets one
+    following = now.replace(minute=0, second=0, microsecond=0) + EIGHT - HORA
     past = [following - n * EIGHT for n in range(6, 0, -1)]
     plaza.announced(past[0] - HORA, now, past[0], "0.0001")
     for at in past:
@@ -145,8 +147,7 @@ class Mesa(Desk):
         self.set = self.propose(self.version)
         self.memoria = Memoria.nueva(self.paper)
         self.run = str(uuid.uuid4())
-        with locked(admin, self.paper, "broker") as at:
-            call(admin, "SELECT trading.advance_watermark(%s, %s)", self.paper, at)
+        self.supervised()
 
     def propose(self, version: str, approved: bool = True, **changes: Any) -> Conjunto:
         """A set of this instrument in the configuration; the approvals keep the earlier ones."""
@@ -187,7 +188,10 @@ class Mesa(Desk):
         )
         return dataclasses.replace(found, **changes)
 
-    def evaluate(self, rule: str = "R1", **changes: Any) -> Any:
+    def evaluate(self, rule: str = "R1", ronda: bool = True, **changes: Any) -> Any:
+        """After a round of the broker, as with it alive, unless ``ronda`` says otherwise."""
+        if ronda:
+            self.supervised()
         result, self.memoria = accepted(
             rule,
             "an evaluation",

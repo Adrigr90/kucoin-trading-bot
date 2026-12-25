@@ -32,7 +32,6 @@ from tests.db.test_asiento_db import (
     as_dust,
     dust_of,
     future_symbol,
-    moment,
     spot_symbol,
 )
 from tests.db.test_ledger import book as new_book
@@ -447,13 +446,14 @@ def test_the_watermark_is_the_last_one(desk: Desk) -> None:
     same("none yet", whole(desk).snapshot.health.stops_watermark_at, None)
     built, _, position = desk.entered(symbol)
     known(desk, symbol)
-    first = desk.now()
-    desk.settle((built[0] | {"watermark": moment(first)}, built[1]))
-    same("the first", whole(desk).snapshot.health.stops_watermark_at, first)
-    lot = desk.exit(desk.closing(position, "1"), position, 1, symbol)
-    last = desk.now()
-    desk.settle((lot[0] | {"watermark": moment(last)}, lot[1]))
-    same("the last", whole(desk).snapshot.health.stops_watermark_at, last)
+    desk.settle(built)
+    first = desk.batch()
+    desk.supervised(first)
+    same("the first", whole(desk).snapshot.health.stops_watermark_at, first[1])
+    desk.settle(desk.exit(desk.closing(position, "1"), position, 1, symbol))
+    last = desk.batch()
+    desk.supervised(last)
+    same("the last", whole(desk).snapshot.health.stops_watermark_at, last[1])
 
 
 def test_a_failed_event_of_risk_blocks_its_instrument(desk: Desk) -> None:

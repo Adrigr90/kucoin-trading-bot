@@ -317,6 +317,109 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "el pico sube con la cuenta a medias",
+        "G18",
+        (
+            Edit(
+                STATES,
+                'and not state["unreliable"] and not suspended:\n        new_peak',
+                'and not state["unreliable"]:\n        new_peak',
+            ),
+        ),
+    ),
+    Mutant(
+        "E0 sale de una cuenta a medias",
+        "G18",
+        (
+            Edit(
+                STATES,
+                'if state["e0_exact"] is None and not state["unreliable"] and not suspended:\n',
+                'if state["e0_exact"] is None and not state["unreliable"]:\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "limite_diario empieza con la cuenta a medias",
+        "G18",
+        (Edit(STATES, "        and not suspended\n        and loss >=", "        and loss >="),),
+    ),
+    Mutant(
+        "halt_dd empieza con la cuenta a medias",
+        "G18",
+        (Edit(STATES, "        and not suspended\n        and dd >=", "        and dd >="),),
+    ),
+    Mutant(
+        "una cuenta a medias solo bloquea",
+        "G18",
+        (
+            Edit(
+                STATES,
+                "    suspended = _suspended(foto, params)\n",
+                "    suspended = _suspended(foto, params)\n"
+                '    halved = [b for b in suspended if b == "cuenta_a_medias"]\n'
+                "    suspended = tuple(b for b in suspended if b not in halved)\n",
+            ),
+            Edit(
+                STATES,
+                "RiskState(**state)), *suspended}\n",
+                "RiskState(**state)), *suspended, *halved}\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "los stops sin supervisar solo bloquean",
+        "G18",
+        (
+            Edit(
+                STATES,
+                "    suspended = _suspended(foto, params)\n",
+                "    suspended = _suspended(foto, params)\n"
+                '    unwatched = [b for b in suspended if b == "stops_sin_supervisar"]\n'
+                "    suspended = tuple(b for b in suspended if b not in unwatched)\n",
+            ),
+            Edit(
+                STATES,
+                "RiskState(**state)), *suspended}\n",
+                "RiskState(**state)), *suspended, *unwatched}\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "un déficit espera a la cuenta entera",
+        "G16",
+        (
+            Edit(
+                STATES,
+                "    if (not foto.health.invariants_ok or foto.account.deficit > 0) and state[\n",
+                "    if not suspended and (\n"
+                "        not foto.health.invariants_ok or foto.account.deficit > 0\n"
+                "    ) and state[\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "el pico se reinicia con la cuenta a medias",
+        "G18",
+        (
+            Edit(
+                STATES,
+                '            return result(False, "estado_no_fiable")\n        if suspended:\n',
+                '            return result(False, "estado_no_fiable")\n        if False:\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "se reanuda tras HALT_DD con la cuenta a medias",
+        "G18",
+        (
+            Edit(
+                STATES,
+                '            return result(False, "sin_halt_dd")\n        if suspended:\n',
+                '            return result(False, "sin_halt_dd")\n        if False:\n',
+            ),
+        ),
+    ),
 )
 
 RULES = re.compile(r"^(G\d+(?:, G\d+)*) \| (.*)")

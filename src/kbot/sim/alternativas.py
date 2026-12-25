@@ -38,6 +38,10 @@ connection receives for five things, and there is nothing else that one more can
    and for the books. If the connection was never silent for more than ``V`` while it could come,
    one more proof changes nothing; if it was, there is no bound (``_callada``).
 
+**An operation that came with two versions** can change the first four with each of them, and the
+first one received is no more certain than the others: there is no bound if one of them could
+(``_sin_variantes``). The fifth not: its receptions are facts, whatever it said.
+
 **A joint world** takes one version of each doubtful minute of the windows of its own line, and is
 simulated whole: nothing is added to a line that did not happen in it. ``mundos`` visits them in
 the order of the minutes, from the observed one: each version of a minute is another line, with
@@ -67,7 +71,7 @@ from __future__ import annotations
 import bisect
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from kbot.core.decimal import accounting
@@ -115,6 +119,7 @@ _MAX_MUNDOS = 4096
 # A price that crosses the target strictly, for a minute without operations: the fill of a
 # target is at its own price, so any crossing price gives the same execution.
 _PASO = Decimal("1E-18")
+_NUNCA = datetime.max.replace(tzinfo=UTC)
 # An operation that was not received has no sequence of the channel: each one supposed in a world
 # has its own, below those of the channel.
 _SECUENCIA = -1
@@ -520,6 +525,31 @@ def _contexto(
     )
 
 
+def _lecturas(mercado: Mercado, tiempos: Tiempos) -> tuple[Mercado, ...]:
+    """The market, for what a decision knew to have happened (``visto_last``), when operations
+    came with two versions: as it is, with the least that all the versions say, and with all that
+    any of them says (F5E5B-10). What the three say of a crossing, every choice of versions says."""
+    versiones: dict[int, list[Operacion]] = {}
+    for v in mercado.variantes:
+        r = _liberacion(v.tau, v.disponible_en, mercado, tiempos)
+        op = Operacion(v.tau, v.precio, v.secuencia, v.disponible_en, r or _NUNCA)
+        versiones.setdefault(v.secuencia, []).append(op)
+    minimo = [
+        replace(min(ops, key=lambda o: o.tau), t_lib=max(o.t_lib for o in ops))
+        for ops in versiones.values()
+    ]
+    todas = [o for ops in versiones.values() for o in ops]
+    firmes = [o for o in mercado.operaciones if o.secuencia not in versiones]
+    otras = tuple(o for o in mercado.sin_confirmar if o.secuencia not in versiones)
+    return (
+        mercado,
+        *(
+            replace(mercado, operaciones=(*firmes, *ops), sin_confirmar=otras)
+            for ops in (minimo, todas)
+        ),
+    )
+
+
 def _siguiente(ctx: _Contexto, desde: datetime, used: frozenset[str]):
     """``siguiente_intento`` from ``desde``: the same for every ``desde`` with the same books and
     proofs after it."""
@@ -563,8 +593,16 @@ def _vistas(
     t_act = plan.t_d + ctx.tiempos.lam + ctx.tiempos.c + ctx.tiempos.lam
     vela = cruce_objetivo_velas(ctx.velas, t_act, ctx.linea.posicion.direccion, plan.objetivo)
     con = m if op is None else replace(m, operaciones=(*m.operaciones, op))
-    vistos = [visto_last(x, con, ctx.hasta) for x in (cruce, vela) if x is not None]
-    return tuple(tuple(v <= t for t in decisiones) for v in vistos)
+    cruces = [x for x in (cruce, vela) if x is not None]
+    return tuple(_sabido(x, con, ctx.hasta, decisiones) for x in cruces)
+
+
+def _sabido(
+    cruce: Operacion | VelaLast, mercado: Mercado, hasta: datetime, decisiones: Sequence[datetime]
+) -> tuple[bool, ...]:
+    """Which of the decisions knew that a crossing of the last had happened (``visto_last``)."""
+    visto = visto_last(cruce, mercado, hasta)
+    return tuple(visto <= t for t in decisiones)
 
 
 def _firma(ctx: _Contexto, op: Operacion | None) -> tuple:
@@ -863,7 +901,9 @@ def _sin_variantes(caso: _Caso, mundo: Mundo) -> None:
     one received is only the one that was seen first: none of them is known to be true. So there
     is no bound if one of them, whichever, reaches a level of an order in one of its windows; nor
     if one is of the time between the last one received at a look of the stop and that look,
-    itself included: the last one could be another. The rest change nothing."""
+    itself included: the last one could be another; nor if a decision of the exit knew of the
+    crossing of the target, or not, by which of them is true (``_sin_testigo``, F5E5B-10). The
+    rest change nothing: there is nothing else that the engine takes from an operation."""
     linea, direccion = mundo.linea, mundo.linea.posicion.direccion
     vigilado = [v.hasta for v in mundo.tabla if v.motivo == "stop" and v.uso is Uso.DESCARTE]
     for v in caso.variantes:
@@ -887,6 +927,50 @@ def _sin_variantes(caso: _Caso, mundo: Mundo) -> None:
                     f"stop, {minute:%H:%M}: the last one at a look has two versions",
                     (minute, "stop"),
                 )
+    if caso.plan.objetivo is not None and mundo.mercado.variantes:
+        _sin_testigo(caso, mundo)
+
+
+def _sin_testigo(caso: _Caso, mundo: Mundo) -> None:
+    """Whether what a decision of the exit knew of a crossing of the target, that puts one before
+    the other (§7.2.6), depends on which version of an operation is true (F5E5B-10). An operation
+    says that the last had reached its instant, whatever its price: it needs to cross nothing nor
+    to be the last one of a look. Only for a crossing in a window of the target: out of them it
+    competes with nothing.
+
+    The world of an operation that was not received stands for all those of its signature, that
+    knew the same with the market as it is. It is the earliest of them, so what it decides comes
+    first: what it knew with the least that the versions say, the others knew too. If another one
+    knew more by some version, the target goes first, and that order is among those of its own."""
+    plan, m, tiempos, hasta = caso.plan, mundo.mercado, caso.tiempos, caso.hasta
+    direccion = mundo.linea.posicion.direccion
+    t_act = plan.t_d + tiempos.lam + tiempos.c + tiempos.lam
+    ops, velas = fuentes(m, hasta, tiempos.L)
+    cruces = [
+        (x.tau if isinstance(x, Operacion) else x.minuto, x)
+        for x in (
+            cruce_objetivo(ops, t_act, direccion, plan.objetivo),
+            cruce_objetivo_velas(velas, t_act, direccion, plan.objetivo),
+        )
+        if x is not None
+    ]
+    decisiones = _decisiones(mundo.linea, plan, tiempos, caso.q, hasta)
+    lecturas = _lecturas(m, tiempos)
+    for tau, cruce in cruces:
+        minute = _floor(tau)
+        if (
+            any(
+                v.serie is Serie.LAST
+                and v.motivo == "objetivo"
+                and _floor(v.desde) <= minute <= v.hasta
+                for v in mundo.tabla
+            )
+            and len({_sabido(cruce, x, hasta, decisiones) for x in lecturas}) > 1
+        ):
+            raise _SinCota(
+                f"objetivo, {minute:%H:%M}: what a decision knew of it has two versions",
+                (minute, "objetivo"),
+            )
 
 
 def _confirmada(estado: MinutoLast, precio: Decimal) -> bool:

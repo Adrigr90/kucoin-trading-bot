@@ -101,6 +101,15 @@ UNICA: Final = """
         AND (a.recibido, a.orden) < (t.recibido, t.orden)
   )
 """
+# One that came with one version only: what it says is certain (F5E5B-10).
+SOLA: Final = """
+  AND NOT EXISTS (
+      SELECT 1 FROM market.feed_trades a
+      WHERE a.market = t.market AND a.symbol = t.symbol AND a.sequence = t.sequence
+        AND a.batch_id <= %(lote)s AND a.recibido >= %(cobertura)s
+        AND (a.kucoin_time, a.price) <> (t.kucoin_time, t.price)
+  )
+"""
 # Of the operations, those that cross an order, those of some minutes or spans of time, and those
 # said to happen more than five minutes after their reception, that no span of receptions would
 # find. One that is not a positive number comes too, to fail the reading.
@@ -127,7 +136,7 @@ SELECT t.kucoin_time, t.recibido
 FROM market.feed_trades t
 WHERE t.market = %(market)s AND t.symbol = %(symbol)s AND t.batch_id <= %(lote)s
   AND t.recibido BETWEEN %(desde)s AND %(hasta)s AND t.kucoin_time::numeric >= %(suelo)s
-{UNICA}
+{SOLA}
 ORDER BY t.recibido
 LIMIT 1
 """  # noqa: S608 - only the constant above

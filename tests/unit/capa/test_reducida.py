@@ -19,7 +19,15 @@ from kbot.capa.reducida import Cruces, Tramos, reducir
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
 from kbot.sim.libros import LibroRecibido, ultimo_libro
-from kbot.sim.motor import Mercado, Plan, Variante, contradichas, simular
+from kbot.sim.motor import (
+    Mercado,
+    MotorError,
+    Plan,
+    SalidaPlan,
+    Variante,
+    contradichas,
+    simular,
+)
 from kbot.sim.ordenes import Operacion
 from kbot.sim.posicion import Posicion
 from kbot.sim.resultado import Series
@@ -68,10 +76,15 @@ class Memoria:
         return [v for v in self.m.variantes if v.secuencia in self.halladas]
 
     def tramo(self, tau: datetime, recibida: datetime) -> Iterable[Operacion]:
-        return [o for o in self.m.operaciones if o.tau >= tau and o.disponible_en <= recibida]
+        def within(o: Operacion | Variante) -> bool:
+            return o.tau >= tau and o.disponible_en <= recibida
+
+        self.halladas |= {v.secuencia for v in self.m.variantes if within(v)}
+        return [o for o in self.m.operaciones if within(o)]
 
     def primera(self, tau: datetime) -> datetime | None:
-        after = [o for o in self.m.operaciones if o.tau >= tau]
+        two = {v.secuencia for v in self.m.variantes}
+        after = [o for o in self.m.operaciones if o.tau >= tau and o.secuencia not in two]
         return min(after, key=lambda o: o.disponible_en).t_lib if after else None
 
     def ultima(self, at: datetime, fuera: Collection[datetime]) -> datetime | None:
@@ -177,6 +190,38 @@ def con_variantes(rng: random.Random, plan: Plan, m: Mercado, d: int) -> Mercado
     return replace(m, variantes=contradichas(out))
 
 
+def con_testigos(rng: random.Random, plan: Plan, m: Mercado, d: int) -> tuple[Plan, Mercado]:
+    """The target is crossed, by an operation that comes late or by a candle, and an exit is
+    decided near; what says that it had been crossed are operations with two versions, and perhaps
+    one without them (F5E5B-10)."""
+    fin = [v.minuto + MIN for v in m.velas]
+    x = rng.choice(fin) if fin and rng.random() < 0.6 else T0 + rng.uniform(5, 280) * S
+    ops = [replace(o, precio=Decimal(100)) if o.tau < x + 60 * S else o for o in m.operaciones]
+    if x not in fin:
+        came = x + rng.choice((3, 30, 60, 60)) * S
+        ops.append(Operacion(x, plan.objetivo + d, 0, came, came))
+    if rng.random() < 0.7:  # few others say it
+        ops = [o for o in ops if not x < o.tau <= x + 20 * S]
+    other: dict[datetime, tuple[datetime, datetime]] = {}
+    for k in range(rng.choice((1, 1, 2, 3))):
+        tau = x + (rng.choice((0, 0, 0.5, 2, -1)) + (k + 1) * 0.000001) * S
+        came = tau + rng.choice((0.5, 2, 2, 4)) * S
+        ops.append(Operacion(tau, Decimal(100), 0, came, came))
+        if rng.random() < 0.8:
+            again = x + (rng.choice((0, 0.7, 2, -1, -1, -5)) + (k + 1) * 0.00001) * S
+            other[tau] = again, max(again, came) + rng.choice((0, 0.5, 3, 60)) * S
+    ops = [replace(o, secuencia=k) for k, o in enumerate(sorted(ops, key=lambda o: o.tau), 1)]
+    out: list[Variante] = []
+    for o in ops:
+        if o.tau in other and o.precio == 100:
+            tau, known = other[o.tau]
+            out += [Variante(o.tau, o.precio, o.secuencia, o.disponible_en)]
+            out += [Variante(tau, o.precio, o.secuencia, known)]
+    at = x + rng.choice((1, 2.2, 3, 5, 10, 20)) * S
+    plan = replace(plan, salidas=(SalidaPlan("fin", at, "tiempo", Decimal(1000)),))
+    return plan, replace(m, operaciones=tuple(ops), variantes=contradichas(out))
+
+
 def _mundo(rng: random.Random, dudas: float = 0.6) -> tuple[Any, ...]:
     p, plan, m, tiempos = apretado(rng, con_todo(rng, rng.random() < 0.2))
     if m.operaciones and rng.random() < 0.3:
@@ -244,6 +289,27 @@ def test_the_other_versions_take_the_same_bounds_away() -> None:
     assert seen["cruza"] > 5 and seen["mira"] > 5 and seen["fuera"] > 5, f"{seen}"
 
 
+def test_the_witnesses_with_two_versions_take_the_same_bounds_away() -> None:
+    """F5E5B-10: all that says that the target had been crossed when an exit was decided, up to
+    one that says it whatever the others say."""
+    seen: Counter[str] = Counter()
+    for n in range(casos(300)):
+        rng = random.Random(77_000 + n)
+        p, plan, m, tiempos = apretado(rng, con_todo(rng, rng.random() < 0.5))
+        plan, m = con_testigos(rng, plan, m, p.direccion)
+        hasta = min(plan.salidas[0].t_d + rng.choice((1, 20, 90)) * S, T0 + 340 * S)
+        red = leida(m, p, plan, tiempos, hasta)
+        completa(m, red, p, plan, tiempos, hasta)
+        whole, less = (
+            mundos(p, plan, x, tiempos, Q, hasta, 24, b_trabajo=TRABAJO) for x in (m, red)
+        )
+        igual(whole, less, f"{77_000 + n}, the worlds")
+        why = whole.falta or ("cota" if whole.acotados and m.variantes else "")
+        seen["sabe" if "what a decision knew" in why else why] += 1
+        seen["fuera"] += len(m.conocido(hasta).operaciones) - len(red.operaciones)
+    assert seen["sabe"] > 5 and seen["cota"] > 5 and seen["fuera"] > 5, f"{seen}"
+
+
 @pytest.mark.parametrize("parte", range(4))
 def test_the_live_steps_are_the_same(parte: int) -> None:
     steps = 0
@@ -258,12 +324,15 @@ def test_the_live_steps_are_the_same(parte: int) -> None:
             hasta = T0 + round(at, 3) * S
             known = {t: s for t, s in doubts.items() if t + 2 * MIN <= hasta}
             series = Series(known, {}) if known else None
-            a, b = (
-                live.iniciar(caso, x, hasta, series)
-                if state is None
-                else live.avanzar(state, caso, x, hasta, series)
-                for x in (m.conocido(hasta), leida(m, p, plan, tiempos, hasta, known))
-            )
+            try:
+                a, b = (
+                    live.iniciar(caso, x, hasta, series)
+                    if state is None
+                    else live.avanzar(state, caso, x, hasta, series)
+                    for x in (m.conocido(hasta), leida(m, p, plan, tiempos, hasta, known))
+                )
+            except MotorError as error:
+                raise AssertionError(f"{seed} at {at:.3f}, the step: {error}") from error
             igual(a, b, f"{seed} at {at:.3f}, the step")
             state = a.vivo
             steps += 1

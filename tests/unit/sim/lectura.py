@@ -61,7 +61,8 @@ def reducir(
 
 def _operaciones(m, plan, d, t_con0: datetime, tiempos, hasta, dudas, sin: str) -> list[Operacion]:
     """Those that cross a level of an order; for each, and for each candle that crosses the
-    target, its witness: the first released of those not before it; those of each doubtful minute
+    target, its witness: the first released of those not before it, up to one with a single
+    version (F5E5B-10); those of each doubtful minute
     and the first released after it, the witness of what a world supposes there; and the last one
     received at each look of the stop."""
     levels = [plan.stop, *(n.nivel for n in plan.stops if n.desde <= hasta)]
@@ -74,12 +75,21 @@ def _operaciones(m, plan, d, t_con0: datetime, tiempos, hasta, dudas, sin: str) 
         o for o in ops if objetivo(o.precio) or any(stop_atravesado(d, s, o.precio) for s in levels)
     }
 
-    def testigo(after: list[Operacion]) -> set[Operacion]:
-        return {min(after, key=lambda x: (x.t_lib, *_orden(x)))} if after else set()
+    two = {v.secuencia for v in m.variantes}
+
+    def testigo(after: list[Operacion], own: Operacion | None = None) -> set[Operacion]:
+        """The first released and, while they came with two versions, the next ones, up to the
+        crossing itself, ``own``: if it came with two, there is no bound."""
+        out = set()
+        for o in sorted(after, key=lambda x: (x.t_lib, *_orden(x))):
+            out.add(o)
+            if o.secuencia not in two or o == own:
+                break
+        return out
 
     if sin != "testigos":
         for o in list(keep):
-            keep |= testigo([x for x in ops if _orden(x) >= _orden(o)])
+            keep |= testigo([x for x in ops if _orden(x) >= _orden(o)], o)
         for v in m.velas:
             if objetivo(v.alto if d == 1 else v.bajo):
                 keep |= testigo([x for x in ops if x.tau >= v.minuto + MIN])

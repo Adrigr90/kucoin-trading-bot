@@ -62,11 +62,11 @@ class Fuente(Protocol):
         """All the versions of those found until now that came with more than one."""
 
     def tramo(self, tau: datetime, recibida: datetime) -> Iterable[Operacion]:
-        """Those of ``tau`` or later received by that instant."""
+        """Those of ``tau`` or later received by that instant, by any of their versions."""
 
     def primera(self, tau: datetime) -> datetime | None:
-        """An instant by which one of ``tau`` or later was released, if any was; None if none
-        came."""
+        """An instant by which one of ``tau`` or later that came with one version only was
+        released, if any was; None if none came."""
 
     def ultima(self, at: datetime, fuera: Collection[datetime]) -> datetime | None:
         """The time of one released by ``at``, the later the better, and of none of the minutes
@@ -125,7 +125,8 @@ def _operaciones(
     of each doubtful minute and of each candle that crosses the target; and the last one released
     at each look of the stop. And whatever came later that says to be of between that last one and
     its look: it may be another version of one of before, and then the last one is in doubt
-    (F5E5B-09)."""
+    (F5E5B-09). A witness with two versions may say two things (F5E5B-10): all of them are read up
+    to one with a single version, that says the same whatever the others say."""
     # The stop does not look at one of a minute that a gap leaves to its candle, unless it was
     # released before the gap was known.
     de_vela = minutos_vela(base, hasta, tiempos.L) or {}
@@ -141,9 +142,7 @@ def _operaciones(
     ends = [minute + MINUTO for minute in dudas]
     ends += [v.minuto + MINUTO for v in base.velas if _cruza(v, plan, direccion)]
     for end in ends:
-        released = fuente.primera(end)
-        if released is not None:
-            spans.append((end, released))
+        spans.append((end, fuente.primera(end) or hasta))
     found = {(o.tau, o.secuencia): o for o in kept}
     for tau, until in _juntos(spans):
         for o in fuente.tramo(tau, until):

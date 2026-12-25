@@ -21,7 +21,8 @@ The groups: ``estado`` (part 1, ``tests/db/test_riesgo_db.py``), ``vidas`` (part
 ``componentes`` (``tests/db/test_componentes_db.py``) and ``sucesos``
 (``tests/db/test_sucesos_db.py``); and ``procesos``, of the ``0010`` and of what the ``0009``
 does with it (F5-E6a, ``tests/db/test_procesos_db.py``), each of whose mutants runs only the
-tests that it names. ``--parte i/n`` measures one of n parts of a group.
+tests that it names, like those of ``recorrido`` (``tests/db/test_recorrido_db.py``).
+``--parte i/n`` measures one of n parts of a group.
 
 It runs only against a database said to be the one of the tests: ``KBOT_TEST_DB=1`` and the
 host given with ``--destino``; it never takes a host by default. Usage, in the CI (never while
@@ -74,6 +75,7 @@ TESTS = {
     "procesos": "tests/db/test_procesos_db.py",
     "actuaciones": "tests/db/test_actuaciones_db.py",
     "comisiones": "tests/db/test_comisiones_db.py",
+    "recorrido": "tests/db/test_recorrido_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -151,6 +153,11 @@ AFTER_BOOKING = "trading.after_booking()"
 STEP = "trading.record_step(int8, uuid, int8, timestamptz, bool)"
 LATE = "trading.late_crossing(int8, timestamptz, text, text, timestamptz)"
 SUPERVISE = "trading.supervise(int8, int8, timestamptz)"
+NOTE = "trading.note_crossing(int8, timestamptz, text, text, text, timestamptz, bool)"
+PATH = "trading.path_result(timestamptz, timestamptz, int4, timestamptz[], timestamptz)"
+JUDGE = "trading.judge_step(uuid, int8)"
+TIMES = "trading.record_times(int8, uuid, int8, jsonb)"
+CONFIRM = "trading.confirm_step(int8, uuid, int8, timestamptz)"
 APPLIED = "ops.applied_action(int8)"
 REPEATED = "ops.assert_repeated(text, text, jsonb)"
 MOVE = "ops.move_action(text, text, text, uuid, timestamptz)"
@@ -237,6 +244,11 @@ FUNCTIONS = (
     AFTER_BOOKING,
     STEP,
     LATE,
+    NOTE,
+    PATH,
+    JUDGE,
+    TIMES,
+    CONFIRM,
     SUPERVISE,
     APPLIED,
     REPEATED,
@@ -264,6 +276,9 @@ BOOKING_ROW_TRIGGERS = _named(_BOOKING, "solo_insercion")
 BOOKING_TRUNCATE_TRIGGERS = _named(_BOOKING, "sin_vaciado")
 PROCESS_ROW_TRIGGERS = _named(PROCESS_INSERT_ONLY, "solo_insercion")
 PROCESS_TRUNCATE_TRIGGERS = _named(PROCESS_INSERT_ONLY, "sin_vaciado")
+_PATH = ("trading.crossings", "trading.step_times", "trading.step_confirmations")
+PATH_ROW_TRIGGERS = _named(_PATH, "solo_insercion")
+PATH_TRUNCATE_TRIGGERS = _named(_PATH, "sin_vaciado")
 BOOKED = {"ledger.events": "events_a_medias", "trading.lots": "lots_a_medias"}
 DEFERRED = (
     "risk_reservations_exclusion",
@@ -4543,6 +4558,223 @@ FEE_MUTANTS = (
         (("\n        WHERE f.source = 'captura_diaria'", ""),),
     ),
 )
+# How long a crossing took (02 §7.7.10)
+PATH_MUTANTS = (
+    Mutant(
+        "Y130",
+        "unas horas que retroceden prueban igual",
+        "PR12",
+        PATH,
+        (
+            (
+                "IF p_times IS DISTINCT FROM ARRAY(SELECT t.at FROM unnest(p_times) AS t (at)"
+                " ORDER BY t.at) THEN",
+                "IF false THEN",
+            ),
+        ),
+        only="proves_only or goes_back",
+    ),
+    Mutant(
+        "Y131",
+        "el exceso, desde el principio del minuto",
+        "PR12",
+        PATH,
+        (("v_written > p_until + v_tau", "v_written > p_crossed + v_tau"),),
+        only="proves_only or within_the_minute",
+    ),
+    Mutant(
+        "Y132",
+        "escrito justo en el plazo, por exceso",
+        "PR12",
+        PATH,
+        (("v_written > p_until", "v_written >= p_until"),),
+        only="proves_only",
+    ),
+    Mutant(
+        "Y133",
+        "el cumplimiento, desde el final del minuto",
+        "PR12",
+        PATH,
+        (("p_confirmed <= p_crossed", "p_confirmed <= p_until"),),
+        only="proves_only",
+    ),
+    Mutant(
+        "Y134",
+        "una confirmación anterior a lo escrito",
+        "PR12",
+        PATH,
+        (("p_confirmed >= v_written AND ", ""),),
+        only="proves_only",
+    ),
+    Mutant(
+        "Y135",
+        "el exceso espera a la confirmación",
+        "PR12",
+        JUDGE,
+        (("WHEN v_confirmed IS NULL THEN 'exceso'", "WHEN v_confirmed IS NULL THEN 'nada'"),),
+        only="excess_is_told",
+    ),
+    Mutant(
+        "Y136",
+        "la confirmación repite el exceso",
+        "PR12",
+        JUDGE,
+        (("THEN 'exceso' ELSE 'indeterminado' END;", "THEN 'exceso' ELSE 'exceso' END;"),),
+        only="excess_is_told",
+    ),
+    Mutant(
+        "Y137",
+        "un paso responde de los cruces de otro",
+        "PR12",
+        JUDGE,
+        (
+            (
+                "\n          AND c.transaction = v_step.transaction"
+                " AND c.written_at = v_step.toma_at",
+                "",
+            ),
+        ),
+        only="excess_is_told",
+    ),
+    Mutant(
+        "Y138",
+        "los tiempos de un paso ya acabado",
+        "PR12",
+        TIMES,
+        ((" AND s.recorded_at = v_at", ""),),
+        only="times_are_of_a_step",
+    ),
+    Mutant(
+        "Y139",
+        "los tiempos de un paso de otro lote",
+        "PR12",
+        TIMES,
+        (("      AND s.batch_id = p_batch AND", "      AND"),),
+        only="times_are_of_a_step",
+    ),
+    Mutant(
+        "Y140",
+        "escrito, a la hora en que se tomó la cuenta",
+        "PR12",
+        TIMES,
+        (("clock_timestamp(), p_times", "v_at, p_times"),),
+        only="times_are_of_a_step",
+    ),
+    Mutant(
+        "Y141",
+        "la hora de otra sesión, por medida",
+        "PR12",
+        CONFIRM,
+        (("IF p_at IS NOT NULL AND v_step.run_id IS DISTINCT FROM v_run THEN", "IF false THEN"),),
+        only="only_its_session",
+    ),
+    Mutant(
+        "Y142",
+        "una cota, por medida",
+        "PR12",
+        CONFIRM,
+        (("WHEN p_at IS NULL THEN 'acotada'", "WHEN p_at IS NULL THEN 'medida'"),),
+        only="only_its_session or excess_is_told",
+    ),
+    Mutant(
+        "Y143",
+        "confirmado antes de confirmarse",
+        "PR12",
+        CONFIRM,
+        (("IF v_step.transaction = ", "IF false AND v_step.transaction = "),),
+        only="written_once",
+    ),
+    Mutant(
+        "Y144",
+        "repetir la confirmación es un error",
+        "PR12",
+        CONFIRM,
+        (("    IF FOUND THEN\n        RETURN v_kind;\n    END IF;\n", ""),),
+        only="written_once",
+    ),
+    Mutant(
+        "Y145",
+        "la hora de guardarlo, por la de su COMMIT",
+        "PR12",
+        CONFIRM,
+        (("coalesce(p_at, clock_timestamp())", "clock_timestamp()"),),
+        only="written_once or keeps_its_hour",
+    ),
+    Mutant(
+        "Y146",
+        "el paso de otra cuenta",
+        "PR12",
+        CONFIRM,
+        (("\n      AND t.paper_account_id = p_paper_account;", ";"),),
+        only="only_its_session",
+    ),
+    Mutant(
+        "Y147",
+        "una vela, por un instante",
+        "PR12",
+        NOTE,
+        (("CASE WHEN p_candle THEN", "CASE WHEN false THEN"),),
+        only="candle_is_a_minute or within_the_minute",
+    ),
+    Mutant(
+        "Y148",
+        "el objetivo de una vela, a la mitad de su minuto",
+        "PR12",
+        WRITE_LOT,
+        (
+            (
+                "v_crossed := CASE WHEN v_candle THEN date_trunc('minute', v_economic)"
+                " ELSE v_economic END;",
+                "v_crossed := v_economic;",
+            ),
+        ),
+        only="candle_is_a_minute",
+    ),
+    Mutant(
+        "Y149",
+        "el lote de un stop no se mide",
+        "PR12",
+        WRITE_LOT,
+        (
+            (
+                "    IF v_class = 'stop' THEN\n        SELECT c.triggered_at,",
+                "    IF false THEN\n        SELECT c.triggered_at,",
+            ),
+        ),
+        only="two_paths and stop",
+    ),
+    Mutant(
+        "Y150",
+        "el cruce de un stop no se mide",
+        "PR12",
+        WRITE_CROSSING,
+        (
+            (
+                "    v_late := trading.note_crossing(\n"
+                "        p_paper_account, p_at, v_position, 'stop:' || v_stop, 'orden',"
+                " v_triggered,\n"
+                "        p_crossing ->> 'observation' LIKE 'vela:%'\n"
+                "    );\n",
+                "",
+            ),
+        ),
+        only="excess_is_told",
+    ),
+    Mutant(
+        "Y151",
+        "se cambian las filas de la medida",
+        "PR12",
+        drop=PATH_ROW_TRIGGERS,
+        only="is_not_rewritten",
+    ),
+    Mutant(
+        "Y152",
+        "se vacían las tablas de la medida",
+        "PR12",
+        drop=PATH_TRUNCATE_TRIGGERS,
+        only="is_not_rewritten",
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
@@ -4553,6 +4785,7 @@ GROUPS = {
     "procesos": PROCESS_MUTANTS,
     "actuaciones": ACTION_MUTANTS,
     "comisiones": FEE_MUTANTS,
+    "recorrido": PATH_MUTANTS,
 }
 
 

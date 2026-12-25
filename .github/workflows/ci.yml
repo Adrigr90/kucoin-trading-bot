@@ -262,6 +262,14 @@ jobs:
               uv run python -m tools.mutantes_capa --grupo resumen
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo resumen_db
+          # 02 §7.7.10, F5-E6b: how long a crossing takes until it is settled
+          - nombre: las medidas
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo recorrido
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo recorrido_db
+              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo recorrido
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

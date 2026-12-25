@@ -101,6 +101,9 @@ class Mundo:
         if booked:
             self.medias = True  # in the transaction of the step, that is of this batch
 
+    def confirmar(self) -> None:
+        self.hacer("confirmar")
+
     def supervisar(self, lote: Corte) -> bool:
         now = self.hacer("supervisar", lote)
         live = [v for v in self.vidas if v.nace <= now < v.suelta]
@@ -164,8 +167,9 @@ def revisar(mundo: Mundo) -> None:
             assert [d for _, d in marks] == [plan.lote], f"PR3 | {start}: the mark {marks}"
             assert all(b <= marks[0][0] for _, b, _ in steps), f"PR3 | {start}: before a step"
             assert len(beats) == 1 and beats[0] >= marks[0][0], f"PR11 | {start}: {beats}"
-    # its cadence
-    for (a, _, _), (b, _, _) in itertools.pairwise(plans):
+    # its cadence: a round begins with what the one before left without confirming
+    looks = {b: a for a, b, _ in mundo.de("confirmar")}
+    for a, b in itertools.pairwise([looks.get(a, a) for a, _, _ in plans]):
         last = next(y for x, y, q, _ in mundo.hechos if q == "latir" and a <= x < b)
         until = max(a + 1, last + min(last - a, 3))
         assert b >= until - 1e-6, f"PR4 | a round at {a}, and the next at {b}, before {until}"
@@ -174,8 +178,22 @@ def revisar(mundo: Mundo) -> None:
     for t, wait in mundo.reloj.esperas:
         assert wait <= 0.25, f"PR10 | a wait of {wait} at {t}"
     _consumo(mundo)
+    _confirmaciones(mundo)
     sweeps = [a for a, _, _ in mundo.de("barrer")]
     assert all(b - a >= 60 for a, b in itertools.pairwise(sweeps)), f"PR10 | {sweeps}"
+
+
+def _confirmaciones(mundo: Mundo) -> None:
+    """At the beginning of a round and after each step, at once; and if it fails, after a second."""
+    again, before, since = 0.0, "", 0.0
+    for a, b, que, _ in mundo.hechos:
+        if que == "confirmar":
+            assert a >= again, f"PR12 | a confirmation at {a}, before its time"
+            again = b + 1.0 if mundo.falla(que, a) else 0.0
+        else:
+            left = before == "paso" or (que == "plan" and before != "confirmar")
+            assert not left or since < again, f"PR12 | {que} at {a}, and nobody confirms {before}"
+        before, since = que, b
 
 
 def _consumo(mundo: Mundo) -> None:
@@ -244,6 +262,9 @@ def azar(seed: int) -> tuple[Mundo, float]:
         dura,
         rnd.choice([0.0, 0.0, 5.0]),
     )
+    if rnd.random() < 0.3:
+        broken = rnd.uniform(0, hasta)
+        mundo.falla = lambda que, t: que == "confirmar" and broken <= t < broken + 5
     return mundo, hasta
 
 
@@ -259,7 +280,7 @@ def test_in_any_world(block: int) -> None:
             raise AssertionError(f"{error} (seed {seed})") from error
         reached.update(d for _, _, d in mundo.de("latir"))
         reached.update(a.split(":")[0] for a in mundo.alertas)
-    want = {"completa", "a_medias", "sin_lote", "vida", "consumo"}
+    want = {"completa", "a_medias", "sin_lote", "vida", "consumo", "confirmar"}
     assert set(reached) == want, f"PR4 | what the worlds reach: {reached}"
 
 

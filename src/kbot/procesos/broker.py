@@ -57,6 +57,9 @@ class Tareas(Protocol):
     def paso(self, vida: str, lote: Corte) -> None:
         """``Agotada`` if what is settled does not fit; any other error, nothing is written."""
 
+    def confirmar(self) -> None:
+        """That the steps so far are committed, for the measure of how long they took."""
+
     def supervisar(self, lote: Corte) -> bool:
         """Whether the round is whole."""
 
@@ -84,6 +87,7 @@ class Bucle:
             self.pausa(began)
 
     def ronda(self) -> None:
+        self.confirmar()  # before anything else, those that another session left
         plan = self.averias.intentar("ronda", REINTENTO_S, self.tareas.plan)
         whole = None
         if plan is not None:
@@ -113,6 +117,11 @@ class Bucle:
 
     def _paso(self, vida: str, lote: Corte) -> None:
         self.averias.intentar(_vida(vida), REINTENTO_VIDA_S, lambda: self.tareas.paso(vida, lote))
+        self.confirmar()
+
+    def confirmar(self) -> None:
+        if not self.averias.espera("confirmar"):
+            self.averias.intentar("confirmar", REINTENTO_S, self.tareas.confirmar)
 
     def consumir(self) -> None:
         for intent in self.averias.intentar("consumo", REINTENTO_S, self.tareas.pendientes) or ():

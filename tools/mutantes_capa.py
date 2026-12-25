@@ -19,7 +19,10 @@ that needs the database also names the ones that must catch it, and only those r
 * ``vigilante`` and ``registro``, without a database: the loop of the watchdog with its cases, and
   its register on the disk (§7.7.7 and §7.7.8);
 * ``actuaciones`` and ``tareas_watchdog``: what the watchdog sees in the base, how ``svc-risk``
-  takes its actions in, and what it tells.
+  takes its actions in, and what it tells;
+* ``comisiones`` and ``resumen``, without a database, and ``resumen_db``: the daily capture and the
+  daily summary (§7.7.9);
+* ``recorrido``, without a database, and ``recorrido_db``: how long a crossing took (§7.7.10).
 
 It edits the files of the checkout and restores them: never while something else runs on it. The
 groups that need a database run only against one said to be the one of the tests:
@@ -70,11 +73,23 @@ TESTS = {
     "comisiones": "tests/unit/ingest/test_comisiones.py",
     "resumen": "tests/unit/watchdog/test_resumen.py",
     "resumen_db": "tests/db/test_resumen_db.py",
+    "recorrido": "tests/unit/test_medir_recorrido.py",
+    "recorrido_db": "tests/db/test_recorrido_db.py",
 }
-SIN_BASE = ("unidad", "reducida", "bucles", "vigilante", "registro", "comisiones", "resumen")
+SIN_BASE = (
+    "unidad",
+    "reducida",
+    "bucles",
+    "vigilante",
+    "registro",
+    "comisiones",
+    "resumen",
+    "recorrido",
+)
 CUENTA = "capa/cuenta.py"
 COMISIONES_PY = "ingest/comisiones.py"
 RESUMEN_PY = "watchdog/resumen.py"
+MEDIR_PY = "../../tools/medir_recorrido.py"
 SERVICE_PY = "ingest/service.py"
 LIBRO = "capa/libro.py"
 FOTO = "capa/foto.py"
@@ -4101,8 +4116,8 @@ TAREAS_DEL_BROKER = (
       TAREAS_BROKER, "until = min([lote.hasta, *(row[5] for row in lives if row[1])])",
       "until = lote.hasta", "leaves_the_account_whole"),
     M("PR-61", "cada paso con su propio lote", "PR4",
-      TAREAS_BROKER, "return after, broker.dar(conn, at, self.servicio, after, vida, lote)",
-      "return after, broker.dar(conn, at, self.servicio, after, vida)", "began_with"),
+      TAREAS_BROKER, "done = broker.dar(conn, at, self.servicio, after, vida, lote)",
+      "done = broker.dar(conn, at, self.servicio, after, vida)", "began_with"),
     M("PR-62", "una vida agotada no se dice", "PR3",
       TAREAS_BROKER, "        if done.agotada is not None:\n", "        if False:\n",
       "work_left"),
@@ -4383,6 +4398,30 @@ VIGILANTE = (
         PROCESO,
         "except ACABADA as error:\n            bucle.perdida(error)",
         "except psycopg.OperationalError as error:\n            bucle.perdida(error)",
+    ),
+    M(
+        "PR-22",
+        "un paso no se confirma hasta la ronda siguiente",
+        "PR12",
+        BUCLE_BROKER,
+        "lambda: self.tareas.paso(vida, lote))\n        self.confirmar()\n",
+        "lambda: self.tareas.paso(vida, lote))\n",
+    ),
+    M(
+        "PR-23",
+        "la ronda empieza sin lo que dejó la anterior",
+        "PR12",
+        BUCLE_BROKER,
+        "        self.confirmar()  # before anything else, those that another session left\n",
+        "",
+    ),
+    M(
+        "PR-24",
+        "una confirmación que falla se repite sin parar",
+        "PR12",
+        BUCLE_BROKER,
+        '        if not self.averias.espera("confirmar"):\n',
+        "        if True:\n",
     ),
 )
 REGISTRO_LOCAL = (
@@ -5266,6 +5305,246 @@ RESUMEN_DB = (
     ),
 )
 
+# How long a crossing took (02 §7.7.10)
+RECORRIDO = (
+    M(
+        "MR-01",
+        "unas horas que retroceden prueban igual",
+        "PR12",
+        MEDIR_PY,
+        '    if step is None or not step.en_orden:\n        return "indeterminado"\n',
+        '    if step is None:\n        return "indeterminado"\n',
+        "",
+    ),
+    M(
+        "MR-02",
+        "el exceso, desde el principio del minuto",
+        "PR12",
+        MEDIR_PY,
+        "step.escrito > camino.cruce_hasta + camino.plazo",
+        "step.escrito > camino.cruce + camino.plazo",
+        "",
+    ),
+    M(
+        "MR-03",
+        "escrito justo en el plazo, por exceso",
+        "PR12",
+        MEDIR_PY,
+        "step.escrito > camino.cruce_hasta",
+        "step.escrito >= camino.cruce_hasta",
+        "",
+    ),
+    M(
+        "MR-04",
+        "el cumplimiento, desde el final del minuto",
+        "PR12",
+        MEDIR_PY,
+        "ended <= camino.cruce + camino.plazo",
+        "ended <= camino.cruce_hasta + camino.plazo",
+        "",
+    ),
+    M(
+        "MR-05",
+        "una confirmación anterior a lo escrito",
+        "PR12",
+        MEDIR_PY,
+        "step.escrito <= ended <= camino",
+        "ended <= camino",
+        "",
+    ),
+    M(
+        "MR-06",
+        "una vela tiene la recepción de un instante",
+        "PR12",
+        MEDIR_PY,
+        "    if camino.cruce == camino.cruce_hasta:\n",
+        "    if True:\n",
+        "",
+    ),
+    M(
+        "MR-07",
+        "la publicación, sin la mirada que no vio el lote",
+        "PR12",
+        MEDIR_PY,
+        "since = step.publicado if step.no_visto is None else max(step.publicado, step.no_visto)",
+        "since = step.publicado",
+        "",
+    ),
+    M(
+        "MR-08",
+        "la publicación, sin la hora del lote",
+        "PR12",
+        MEDIR_PY,
+        "else max(step.publicado, step.no_visto)",
+        "else step.no_visto",
+        "",
+    ),
+    M(
+        "MR-09",
+        "unas cotas al revés, por buenas",
+        "PR12",
+        MEDIR_PY,
+        "return None if since > step.visto else (since - released, step.visto - released)",
+        "return (since - released, step.visto - released)",
+        "",
+    ),
+    M(
+        "MR-10",
+        "una confirmación acotada, por medida",
+        "PR12",
+        MEDIR_PY,
+        'if p.clase == "medida" and p.confirmado is not None and',
+        "if p.confirmado is not None and",
+        "",
+    ),
+    M(
+        "MR-11",
+        "un paso con el reloj atrasado entra en los percentiles",
+        "PR12",
+        MEDIR_PY,
+        "    good = [p for p in pasos if p.en_orden]\n",
+        "    good = list(pasos)\n",
+        "",
+    ),
+    M(
+        "MR-12",
+        "el percentil, un puesto por debajo",
+        "PR12",
+        MEDIR_PY,
+        "found[max(0, -(-q * len(found) // 100) - 1)]",
+        "found[max(0, q * len(found) // 100 - 1)]",
+        "",
+    ),
+    M(
+        "MR-13",
+        "una salida abierta, por conforme",
+        "PR12",
+        MEDIR_PY,
+        '"conformes": sum(c.conforme is True for _, c in checked)',
+        '"conformes": sum(c.conforme is not False for _, c in checked)',
+        "",
+    ),
+    M(
+        "MR-14",
+        "un cruce sin sus tiempos no se cuenta",
+        "PR12",
+        MEDIR_PY,
+        '"sin_tiempos": sum(c.paso is None for c in caminos)',
+        '"sin_tiempos": 0',
+        "",
+    ),
+)
+RECORRIDO_DB = (
+    M(
+        "RR-01",
+        "la mirada que no vio un lote que ya estaba",
+        "PR12",
+        TAREAS_BROKER,
+        "unseen = before is not None and before[0] < batch",
+        "unseen = before is not None",
+        "batch_is_seen",
+    ),
+    M(
+        "RR-02",
+        "un lote se ve por primera vez en cada mirada",
+        "PR12",
+        TAREAS_BROKER,
+        "if self.visto is None or self.visto.lote != batch:",
+        "if True:",
+        "batch_is_seen",
+    ),
+    M(
+        "RR-03",
+        "un lote se ve cuando se pide la cuenta",
+        "PR12",
+        TAREAS_BROKER,
+        "        if seen is None or seen.lote != lote.lote:\n",
+        "        if True:\n",
+        "two_paths",
+    ),
+    M(
+        "RR-04",
+        "la hora de después del COMMIT no se guarda",
+        "PR12",
+        TAREAS_BROKER,
+        "self.hechos[vida, lote.lote] = self._confirmado()",
+        "self.hechos[vida, lote.lote] = None",
+        "two_paths",
+    ),
+    M(
+        "RR-05",
+        "una confirmación que falla pierde su hora",
+        "PR12",
+        TAREAS_BROKER,
+        "            self._confirma(*step, self.hechos[step])\n            del self.hechos[step]\n",
+        "            self._confirma(*step, self.hechos.pop(step))\n",
+        "keeps_its_hour",
+    ),
+    M(
+        "RR-06",
+        "una sesión acota sus propios pasos",
+        "PR12",
+        TAREAS_BROKER,
+        "AND t.run_id <> %s AND NOT EXISTS",
+        "AND %s <> '' AND NOT EXISTS",
+        "nobody_confirmed",
+    ),
+    M(
+        "RR-07",
+        "lo que otra sesión dejó, sin confirmar",
+        "PR12",
+        TAREAS_BROKER,
+        "        if not self.acotados:\n",
+        "        if False:\n",
+        "nobody_confirmed",
+    ),
+    M(
+        "RR-08",
+        "sin esa hora, el paso falla",
+        "PR12",
+        TAREAS_BROKER,
+        "        except psycopg.Error:\n            return None\n        return at\n",
+        "        except psycopg.Error:\n            raise\n        return at\n",
+        "nobody_could_read",
+    ),
+    M(
+        "RR-09",
+        "la recepción de un stop, por su liberación",
+        "PR12",
+        BROKER_PY,
+        'send.recibe(f"stop:{disparo.tramo + 1}", disparo.disponible_en)',
+        'send.recibe(f"stop:{disparo.tramo + 1}", disparo.instante)',
+        "two_paths and stop",
+    ),
+    M(
+        "RR-10",
+        "la recepción de un objetivo, por la de otra operación",
+        "PR12",
+        BROKER_PY,
+        'if f"op:{o.secuencia}" == trigger)',
+        "if o.secuencia)",
+        "two_paths and target",
+    ),
+    M(
+        "RR-11",
+        "el motor acaba cuando empieza",
+        "PR12",
+        BROKER_PY,
+        "ended = _pedir(conn, AHORA) if booked or disparo is not None else None",
+        "ended = at if booked or disparo is not None else None",
+        "two_paths",
+    ),
+    M(
+        "RR-12",
+        "un paso que solo cruza no guarda sus tiempos",
+        "PR12",
+        BROKER_PY,
+        "ended = _pedir(conn, AHORA) if booked or disparo is not None else None",
+        "ended = _pedir(conn, AHORA) if booked else None",
+        "two_paths and stop",
+    ),
+)
+
 GROUPS = {
     "unidad": (*UNIDAD, *NECESITA, *ESTADOS),
     "capa": CAPA,
@@ -5289,6 +5568,8 @@ GROUPS = {
     "comisiones": COMISIONES,
     "resumen": RESUMEN,
     "resumen_db": RESUMEN_DB,
+    "recorrido": RECORRIDO,
+    "recorrido_db": RECORRIDO_DB,
 }
 
 

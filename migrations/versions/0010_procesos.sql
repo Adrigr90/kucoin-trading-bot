@@ -133,6 +133,61 @@ CREATE TABLE ops.telegram_outbox (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- What the real path of an exit is measured from (§7.7.10): each crossing, and each lot that
+-- settles one, with the deadline in force when it was written. A stop has both: the crossing gives
+-- its order, and its lot comes in a later step. The crossing seen on a candle was at some instant
+-- of its minute: crossed_until is the last it can be. transaction is the one that wrote it, which
+-- says whose step it is.
+CREATE TABLE trading.crossings (
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL,
+    name text NOT NULL CHECK (name <> ''),
+    milestone text NOT NULL CHECK (milestone IN ('orden', 'asiento')),
+    crossed_at timestamptz NOT NULL,
+    crossed_until timestamptz NOT NULL CHECK (crossed_until >= crossed_at),
+    written_at timestamptz NOT NULL,
+    tau_exec_seconds int4 NOT NULL CHECK (tau_exec_seconds >= 0),
+    transaction int8 NOT NULL,
+    PRIMARY KEY (paper_account_id, position_id, name),
+    FOREIGN KEY (paper_account_id, position_id)
+        REFERENCES trading.paper_positions (paper_account_id, position_id)
+);
+
+-- When each thing of a step happened (§7.7.10), by the clock of this database, written with the
+-- step. Nothing says that they are in order: the clock may be set back, and then they prove
+-- nothing.
+CREATE TABLE trading.step_times (
+    reservation_id uuid NOT NULL,
+    batch_id int8 NOT NULL REFERENCES market.feed_batches (batch_id),
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL,
+    run_id text NOT NULL REFERENCES ops.sessions (run_id),
+    transaction int8 NOT NULL,
+    no_visto_at timestamptz,
+    visto_at timestamptz NOT NULL,
+    pide_at timestamptz NOT NULL,
+    toma_at timestamptz NOT NULL,
+    calculado_at timestamptz NOT NULL,
+    escrito_at timestamptz NOT NULL,
+    recibidos text NOT NULL,  -- when what made each crossing was received, by its name
+    PRIMARY KEY (reservation_id, batch_id),
+    FOREIGN KEY (paper_account_id, position_id, reservation_id)
+        REFERENCES trading.risk_reservations (paper_account_id, position_id, reservation_id)
+);
+
+-- When a step was already committed (§7.7.10), written after it: medida is the hour that its own
+-- process read when its COMMIT returned, and acotada the one of whoever found it without any.
+CREATE TABLE trading.step_confirmations (
+    reservation_id uuid NOT NULL,
+    batch_id int8 NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('medida', 'acotada')),
+    run_id text NOT NULL REFERENCES ops.sessions (run_id),
+    confirmado_at timestamptz NOT NULL,
+    PRIMARY KEY (reservation_id, batch_id),
+    FOREIGN KEY (reservation_id, batch_id)
+        REFERENCES trading.step_times (reservation_id, batch_id)
+);
+
 CREATE TRIGGER sessions_solo_insercion
     BEFORE UPDATE OR DELETE ON ops.sessions
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
@@ -174,6 +229,24 @@ CREATE TRIGGER telegram_outbox_solo_insercion
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER telegram_outbox_sin_vaciado
     BEFORE TRUNCATE ON ops.telegram_outbox
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER crossings_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.crossings
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER crossings_sin_vaciado
+    BEFORE TRUNCATE ON trading.crossings
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER step_times_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.step_times
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER step_times_sin_vaciado
+    BEFORE TRUNCATE ON trading.step_times
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER step_confirmations_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.step_confirmations
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER step_confirmations_sin_vaciado
+    BEFORE TRUNCATE ON trading.step_confirmations
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 
 -- The service of the role that calls (as in trading.assert_class): nobody speaks for another.
@@ -610,6 +683,216 @@ BEGIN
         false
     );
     RETURN true;
+END
+$$;
+
+-- A crossing, or the lot that settles one, for the measure of its path (§7.7.10), with the
+-- deadline of the parameters in force. Of a candle only its minute is known. Nobody executes it.
+CREATE FUNCTION trading.note_crossing(
+    p_paper_account int8, p_at timestamptz, p_position text, p_name text, p_milestone text,
+    p_crossed timestamptz, p_candle bool
+)
+    RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    INSERT INTO trading.crossings (
+        paper_account_id, position_id, name, milestone, crossed_at, crossed_until, written_at,
+        tau_exec_seconds, transaction
+    )
+    SELECT p_paper_account, p_position, p_name, p_milestone, p_crossed,
+        CASE WHEN p_candle THEN date_trunc('minute', p_crossed) + interval '1 minute'
+            ELSE p_crossed END,
+        p_at, (s.body::jsonb ->> 'tau_exec_seconds')::int4, pg_current_xact_id()::text::int8
+    FROM trading.parameter_sets s
+    WHERE s.paper_account_id = p_paper_account
+    ORDER BY s.seq DESC
+    LIMIT 1;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'sin_parametros: the crossing % of % has no deadline', p_name, p_position;
+    END IF;
+    RETURN true;
+END
+$$;
+
+-- What the times of a path prove against its deadline (§7.7.10): exceso if its step was still
+-- not committed when it passed, cumplimiento if it was already committed before, and
+-- indeterminado otherwise: between the two, without its confirmation, or with a clock that went
+-- back, of which nobody knows which hours are right. p_times are those of the step in their
+-- order, the last of them written just before its COMMIT.
+CREATE FUNCTION trading.path_result(
+    p_crossed timestamptz, p_until timestamptz, p_tau int4, p_times timestamptz[],
+    p_confirmed timestamptz
+)
+    RETURNS text
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_written timestamptz := p_times[cardinality(p_times)];
+    v_tau interval := p_tau * interval '1 second';
+BEGIN
+    IF p_times IS DISTINCT FROM ARRAY(SELECT t.at FROM unnest(p_times) AS t (at) ORDER BY t.at) THEN
+        RETURN 'indeterminado';
+    END IF;
+    RETURN CASE
+        WHEN v_written > p_until + v_tau THEN 'exceso'
+        WHEN p_confirmed >= v_written AND p_confirmed <= p_crossed + v_tau THEN 'cumplimiento'
+        ELSE 'indeterminado'
+    END;
+END
+$$;
+
+-- The alerts of the paths of a step (§7.7.10): that of an excess goes with the step itself, so it
+-- is not lost with the process; that of what cannot be told, with its confirmation. Nobody
+-- executes it.
+CREATE FUNCTION trading.judge_step(p_reservation uuid, p_batch int8) RETURNS int4
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_step trading.step_times%ROWTYPE;
+    v_confirmed timestamptz;
+    v_path record;
+    v_alert uuid;
+    v_told int4 := 0;
+BEGIN
+    SELECT * INTO v_step
+    FROM trading.step_times t
+    WHERE t.reservation_id = p_reservation AND t.batch_id = p_batch;
+    SELECT c.confirmado_at INTO v_confirmed
+    FROM trading.step_confirmations c
+    WHERE c.reservation_id = p_reservation AND c.batch_id = p_batch;
+    FOR v_path IN
+        SELECT c.*, p.market, p.symbol, p.correlation_id,
+            trading.path_result(
+                c.crossed_at, c.crossed_until, c.tau_exec_seconds,
+                ARRAY[v_step.visto_at, v_step.pide_at, v_step.toma_at, v_step.calculado_at,
+                    v_step.escrito_at],
+                v_confirmed
+            ) AS result
+        FROM trading.crossings c
+        JOIN trading.paper_positions p
+            ON p.paper_account_id = c.paper_account_id AND p.position_id = c.position_id
+        WHERE c.paper_account_id = v_step.paper_account_id
+          AND c.position_id = v_step.position_id
+          AND c.transaction = v_step.transaction AND c.written_at = v_step.toma_at
+        ORDER BY c.name COLLATE "C"
+    LOOP
+        CONTINUE WHEN v_path.result IS DISTINCT FROM
+            CASE WHEN v_confirmed IS NULL THEN 'exceso' ELSE 'indeterminado' END;
+        v_alert := ops.emit_event(
+            v_step.paper_account_id, v_path.market, v_path.symbol, 'alerta', 'alertas',
+            'recorrido:' || v_path.result || ':' || v_path.position_id || ':' || v_path.name,
+            v_path.correlation_id, NULL,
+            jsonb_build_object(
+                'confirmado', v_confirmed, 'cruce', v_path.crossed_at,
+                'cruce_hasta', v_path.crossed_until, 'escrito', v_step.escrito_at,
+                'gravedad', CASE v_path.result WHEN 'exceso' THEN 'critica' ELSE 'aviso' END,
+                'hito', v_path.milestone, 'motivo', 'recorrido_' || v_path.result,
+                'plazo_s', v_path.tau_exec_seconds, 'position_id', v_path.position_id,
+                'suceso', v_path.name
+            )::text,
+            false
+        );
+        v_told := v_told + 1;
+    END LOOP;
+    RETURN v_told;
+END
+$$;
+
+-- The times of a step that wrote a crossing or booked something (§7.7.10), in its own
+-- transaction and as its last statement: the hour that it reads here is before its COMMIT. If
+-- there is a step, there are its times.
+CREATE FUNCTION trading.record_times(p_paper_account int8, p_reservation uuid, p_batch int8, p_times jsonb)
+    RETURNS int4
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz := trading.assert_lock(p_paper_account, ARRAY['broker']);
+    v_run text := ops.assert_session(p_paper_account, 'svc-broker');
+    v_position text;
+BEGIN
+    SELECT s.position_id INTO v_position
+    FROM trading.life_steps s
+    WHERE s.reservation_id = p_reservation AND s.paper_account_id = p_paper_account
+      AND s.batch_id = p_batch AND s.recorded_at = v_at;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'sin_paso: % gives no step up to the batch % at %', p_reservation, p_batch,
+            v_at;
+    END IF;
+    INSERT INTO trading.step_times (
+        reservation_id, batch_id, paper_account_id, position_id, run_id, transaction,
+        no_visto_at, visto_at, pide_at, toma_at, calculado_at, escrito_at, recibidos
+    )
+    VALUES (
+        p_reservation, p_batch, p_paper_account, v_position, v_run,
+        pg_current_xact_id()::text::int8, (p_times ->> 'no_visto')::timestamptz,
+        (p_times ->> 'visto')::timestamptz, (p_times ->> 'pide')::timestamptz, v_at,
+        (p_times ->> 'calculado')::timestamptz, clock_timestamp(), p_times ->> 'recibidos'
+    );
+    RETURN trading.judge_step(p_reservation, p_batch);
+END
+$$;
+
+-- That a step was committed by p_at, the hour that its own process read when its COMMIT
+-- returned; or, without it, by now (§7.7.10): it only bounds, and says nothing of how long it
+-- took. Once: to repeat it gives back the one there is.
+CREATE FUNCTION trading.confirm_step(p_paper_account int8, p_reservation uuid, p_batch int8, p_at timestamptz)
+    RETURNS text
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_run text := ops.assert_session(p_paper_account, 'svc-broker');
+    v_step trading.step_times%ROWTYPE;
+    v_kind text;
+    v_told int4;
+BEGIN
+    SELECT * INTO v_step
+    FROM trading.step_times t
+    WHERE t.reservation_id = p_reservation AND t.batch_id = p_batch
+      AND t.paper_account_id = p_paper_account;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'sin_paso: % has no times up to the batch %', p_reservation, p_batch;
+    END IF;
+    IF v_step.transaction = pg_current_xact_id()::text::int8 THEN
+        RAISE EXCEPTION 'sin_confirmar: the step of % is of this same transaction', p_reservation;
+    END IF;
+    SELECT c.kind INTO v_kind
+    FROM trading.step_confirmations c
+    WHERE c.reservation_id = p_reservation AND c.batch_id = p_batch;
+    IF FOUND THEN
+        RETURN v_kind;
+    END IF;
+    IF p_at IS NOT NULL AND v_step.run_id IS DISTINCT FROM v_run THEN
+        RAISE EXCEPTION 'sesion_ajena: the step of % is of %, and only it knows when it ended',
+            p_reservation, v_step.run_id;
+    END IF;
+    v_kind := CASE WHEN p_at IS NULL THEN 'acotada' ELSE 'medida' END;
+    INSERT INTO trading.step_confirmations (
+        reservation_id, batch_id, kind, run_id, confirmado_at
+    )
+    VALUES (p_reservation, p_batch, v_kind, v_run, coalesce(p_at, clock_timestamp()));
+    v_told := trading.judge_step(p_reservation, p_batch);
+    RETURN v_kind;
 END
 $$;
 
@@ -1077,6 +1360,13 @@ REVOKE ALL ON FUNCTION trading.after_booking() FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.late_crossing(int8, timestamptz, text, text, timestamptz)
     FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.note_crossing(int8, timestamptz, text, text, text, timestamptz, bool)
+    FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.path_result(timestamptz, timestamptz, int4, timestamptz[], timestamptz)
+    FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.judge_step(uuid, int8) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.record_times(int8, uuid, int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.confirm_step(int8, uuid, int8, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.supervise(int8, int8, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.applied_action(int8) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.assert_repeated(text, text, jsonb) FROM PUBLIC;
@@ -1092,7 +1382,8 @@ REVOKE ALL ON FUNCTION market.last_fees() FROM PUBLIC;
 -- kbot_fn_owner: exactly what the functions need.
 GRANT SELECT, INSERT ON TABLE
     ops.sessions, ops.heartbeats, ops.startups, trading.account_rounds, trading.life_steps,
-    trading.late_crossings, ops.watchdog_actions, ops.watchdog_action_states, ops.telegram_outbox
+    trading.late_crossings, ops.watchdog_actions, ops.watchdog_action_states, ops.telegram_outbox,
+    trading.crossings, trading.step_times, trading.step_confirmations
     TO kbot_fn_owner;
 GRANT UPDATE (run_id, number, beat_at, state) ON TABLE ops.heartbeats TO kbot_fn_owner;
 GRANT EXECUTE ON FUNCTION ops.this_connection() TO kbot_fn_owner;
@@ -1110,10 +1401,13 @@ GRANT EXECUTE ON FUNCTION ops.raise_alert(int8, text, text, text, text)
 GRANT EXECUTE ON FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool)
     TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.supervise(int8, int8, timestamptz) TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.record_times(int8, uuid, int8, jsonb) TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.confirm_step(int8, uuid, int8, timestamptz) TO kbot_broker;
 GRANT SELECT ON TABLE
     ops.sessions, ops.heartbeats, trading.account_rounds, trading.life_steps,
     trading.late_crossings
     TO kbot_risk, kbot_broker;
+GRANT SELECT ON TABLE trading.step_times, trading.step_confirmations TO kbot_broker;
 GRANT SELECT ON TABLE ops.startups TO kbot_risk;
 GRANT SELECT ON TABLE ops.watchdog_actions, ops.watchdog_action_states TO kbot_risk;
 GRANT EXECUTE ON FUNCTION ops.watchdog_conflict(int8, text, text) TO kbot_risk;
@@ -1173,6 +1467,23 @@ SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.late_crossing(int8, timestamptz, text, text, timestamptz)
     OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.note_crossing(int8, timestamptz, text, text, text, timestamptz, bool)
+    OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.path_result(timestamptz, timestamptz, int4, timestamptz[], timestamptz)
+    OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.judge_step(uuid, int8) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.record_times(int8, uuid, int8, jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.confirm_step(int8, uuid, int8, timestamptz) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.supervise(int8, int8, timestamptz) OWNER TO kbot_fn_owner;

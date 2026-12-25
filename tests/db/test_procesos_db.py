@@ -818,8 +818,18 @@ def test_every_crossing_is_compared_with_the_watermark(
     if exit is not None:
         desk.settle(exit)
         check("PR12", not desk.halted(), "an exit is a crossing")
+        count = "SELECT count(*) FROM trading.crossings WHERE position_id = %s"
+        check("PR12", call(desk.conn, count, position) == 0, "the path of an exit is measured")
         return
-    name = crossed(end if behind else end + timedelta(microseconds=1))
+    at = end if behind else end + timedelta(microseconds=1)
+    name = crossed(at)
+    kept = desk.conn.execute(
+        "SELECT name, milestone, crossed_at, crossed_until FROM trading.crossings"
+        " WHERE position_id = %s",
+        (position,),
+    ).fetchall()
+    want = [(name, "orden" if how == "stop" else "asiento", at, at)]
+    check("PR12", kept == want, f"what is kept to measure the path of {how}: {kept}")
     check("PR12", desk.halted() is behind, f"a crossing of {how}")
     said = desk.alert(position, name)
     check("PR12", (said is not None) is behind, f"the alert of {how}: {said}")

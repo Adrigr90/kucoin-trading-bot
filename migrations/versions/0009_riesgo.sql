@@ -3353,6 +3353,10 @@ BEGIN
     v_late := trading.late_crossing(
         p_paper_account, p_at, v_position, 'stop:' || v_stop, v_triggered
     );
+    v_late := trading.note_crossing(
+        p_paper_account, p_at, v_position, 'stop:' || v_stop, 'orden', v_triggered,
+        p_crossing ->> 'observation' LIKE 'vela:%'
+    );
     RETURN v_order;
 END
 $$;
@@ -3549,6 +3553,7 @@ DECLARE
     v_open numeric;
     v_status text;
     v_done bool;
+    v_crossed timestamptz;
     v_emitted uuid;
 BEGIN
     IF EXISTS (
@@ -3799,6 +3804,21 @@ BEGIN
         v_done := trading.late_crossing(
             p_paper_account, p_at, v_order.position_id, concat_ws(':', v_order_id, v_trigger),
             v_economic
+        );
+    END IF;
+    -- what the lot settles, for the measure of its path (§7.7.10)
+    IF v_class = 'stop' THEN
+        SELECT c.triggered_at, c.observation LIKE 'vela:%' INTO v_crossed, v_candle
+        FROM trading.stop_crossings c
+        WHERE c.paper_account_id = p_paper_account AND c.position_id = v_order.position_id
+          AND c.position_id || ':' || c.stop_seq = v_order.origin;
+    ELSIF v_kind IS DISTINCT FROM 'propia' THEN
+        v_crossed := CASE WHEN v_candle THEN date_trunc('minute', v_economic) ELSE v_economic END;
+    END IF;
+    IF v_crossed IS NOT NULL THEN
+        v_done := trading.note_crossing(
+            p_paper_account, p_at, v_order.position_id, concat_ws(':', v_order_id, v_trigger),
+            'asiento', v_crossed, v_candle
         );
     END IF;
 

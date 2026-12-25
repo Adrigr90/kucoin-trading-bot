@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
@@ -49,7 +49,7 @@ from kbot.sim.clasificador import Criterio, Criterios, Rama, clasificar
 from kbot.sim.libros import LibroRecibido, ultimo_libro
 from kbot.sim.lote import Futuros, Spot
 from kbot.sim.motor import Asentado, Parte
-from kbot.sim.ordenes import Disparo, DisparoEntrada, DisparoVela
+from kbot.sim.ordenes import Disparo, DisparoEntrada, DisparoVela, VelaLast
 from kbot.sim.posicion import Cancelacion, FundingTk, Limitada, MarkLiquidacion, SalidaMercado
 from kbot.sim.resultado import Evaluacion
 from kbot.sim.trabajo import Agotados, SinTrabajo
@@ -70,6 +70,7 @@ FROM trading.life_steps s
 WHERE s.reservation_id = %s
 """
 
+AHORA: Final = "SELECT clock_timestamp()"
 ENTRADA: Final = "entrada"  # the name of what the engine books first
 
 # What a life starts with (§7.4.6): its target or its close, from the exact mean of its entry.
@@ -98,6 +99,10 @@ class Hecho:
     liberada: bool = False
     asentada: datetime | None = None  # up to where all of it is settled
     agotada: str | None = None  # it ran out of work in what is settled, and wrote nothing
+    # when the engine ended, and when the data of each crossing was received (§7.7.10): only of a
+    # step that writes a crossing or books something
+    calculado: datetime | None = None
+    recibidos: dict[str, str] = field(default_factory=dict)
 
 
 def _iso(moment: datetime) -> str:
@@ -108,13 +113,17 @@ def _us(span: timedelta) -> int:
     return span // MICRO
 
 
+def _vela(vela: VelaLast) -> str:
+    return f"vela:{vela.minuto.astimezone(UTC):%Y%m%dT%H%M%S%fZ}"
+
+
 def cruce(vida: Vida, disparo: Disparo | DisparoVela | DisparoEntrada) -> dict[str, Any]:
     """The request of a crossing. It is released when the supervisor knows it: that is the
     instant whose stop in force it crosses."""
     if isinstance(disparo, DisparoEntrada):
         seen = "entrada"
     elif isinstance(disparo, DisparoVela):
-        seen = f"vela:{disparo.vela.minuto.astimezone(UTC):%Y%m%dT%H%M%S%fZ}"
+        seen = _vela(disparo.vela)
     else:
         seen = f"op:{disparo.operacion.secuencia}"
     return {
@@ -159,6 +168,7 @@ class _Envio:
         self.cuenta = seguidor.cuenta
         self.libro = seguidor.libro
         self.revision = vida.revision
+        self.recibidos: dict[str, str] = {}
         self.componentes = [
             "+".join(sorted(name for name, _, _ in f.sucesos))
             for f in vida.fijado
@@ -277,9 +287,11 @@ class _Envio:
         more: dict[str, Any] = {}
         if isinstance(s, Limitada):
             order, trigger, kind = s.orden, s.disparador, "limitada"
+            self.recibe(f"{order}:{trigger}", self._visto(trigger))
         elif isinstance(s, MarkLiquidacion):
             order, trigger = str(uuid.uuid5(ESPACIO, f"liquidacion:{held}")), s.id
             kind = "liquidacion"
+            self.recibe(f"{order}:{trigger}", self.alimento.marks.get(s.instante))
             more["order"] = {"class": kind, "position_id": held, "asset": None}
         elif isinstance(s, SalidaMercado):
             order, trigger, kind = s.orden, self._disparador(s.instante), "propia"
@@ -287,6 +299,20 @@ class _Envio:
             raise CasoInvalido(f"{held}: {s.id} books no lot")
         events = self._eventos(p.eventos)
         return self._cuerpo(order, trigger, kind, (s.instante, p.t_lib, t_con), events) | more
+
+    def _visto(self, trigger: str) -> datetime | None:
+        """When what crossed a target was received: its operation, or the candle of its minute."""
+        market = self.alimento.mercado
+        if trigger.startswith("op:"):
+            seen = (o.disponible_en for o in market.operaciones if f"op:{o.secuencia}" == trigger)
+        else:
+            seen = (v.disponible_en for v in market.velas if _vela(v) == trigger)
+        return next(seen, None)
+
+    def recibe(self, crossing: str, at: datetime | None) -> None:
+        """For the measure only: without its hour the step goes on the same."""
+        if at is not None:
+            self.recibidos[crossing] = _iso(at)
 
     def _libro(self, at: datetime) -> LibroRecibido | None:
         """The book that an execution at ``at`` takes: the last one received by then, which is
@@ -512,6 +538,9 @@ def _paso(
         paso = play(vida)
     send = _Envio(conn, vida, feed, seguidor, paso)
     booked = [a for a in paso.asentados if a.efecto or a.suceso == ENTRADA]
+    ended = _pedir(conn, AHORA) if booked or disparo is not None else None
+    if disparo is not None:
+        send.recibe(f"stop:{disparo.tramo + 1}", disparo.disponible_en)
     # What the engine processed. It never goes back: what comes late of before it does not undo it
     reached = paso.linea.procesado_hasta
     if settled is not None and (reached is None or reached < settled):
@@ -524,7 +553,11 @@ def _paso(
         if booked:
             send.entrar(booked[0], servicio.arranque)
         if len(booked) > 1:
-            return Hecho(vida.reserva, until.hasta, paso, 1, send.revision, asentada=settled)
+            return Hecho(
+                *(vida.reserva, until.hasta, paso, 1, send.revision),
+                asentada=settled,
+                calculado=ended,
+            )
     else:
         for asentado in booked:
             send.asentar(asentado)
@@ -545,6 +578,8 @@ def _paso(
         disparo is not None,
         released,
         reached,
+        calculado=ended,
+        recibidos=send.recibidos,
     )
 
 

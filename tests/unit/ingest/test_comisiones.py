@@ -203,6 +203,12 @@ def test_what_it_keeps_is_what_came(test_client: Factory) -> None:
     check(found == identidades(files), f"other pairs: {found}")
     check(set(found) == {("SPOT", "BTC-USDT"), ("FUTURES", "XBTUSDTM")}, f"its pairs: {found}")
     check(files[VIP_TABLE] == PAGE.encode(), "the page, changed")
+    index = json.loads(files[INDEX])["respuestas"]
+    check({one["archivo"] for one in index} == set(files) - {INDEX}, f"its index: {index}")
+    for one in index:
+        at = datetime.fromisoformat(one.get("recibido", "1970-01-01T00:00:00+00:00"))
+        check(DUE <= at <= DUE + timedelta(minutes=1), f"received at {at}: {one}")
+        check(hashlib.sha256(files[one["archivo"]]).hexdigest() == one["sha256"], f"{one}")
 
 
 def received(age: int, path: str, name: str) -> Recibida:
@@ -335,13 +341,13 @@ def test_whatever_fails_each_day_has_its_capture(
     check(min(world.rooms, default=CANDLES_WEIGHT) >= CANDLES_WEIGHT, "the part of the candles")
 
 
-def replies(*targets: str) -> httpx.AsyncClient:
+def replies(*targets: str, status: int = 200) -> httpx.AsyncClient:
     left = list(targets)
 
     def answer_page(_request: httpx.Request) -> httpx.Response:
         if left:
             return httpx.Response(302, headers={"location": left.pop(0)})
-        return httpx.Response(200, content=b"table")
+        return httpx.Response(status, content=b"table")
 
     return httpx.AsyncClient(transport=httpx.MockTransport(answer_page))
 
@@ -371,6 +377,19 @@ def test_the_page_never_leaves_its_host(targets: tuple[str, ...], good: bool) ->
     check(good, f"followed: {targets}")
     host = httpx.URL(FEE_PAGE).host
     check(content == b"table" and httpx.URL(url).host == host, f"from {url}")
+
+
+@pytest.mark.parametrize("status", [403, 404, 500, 503])
+def test_a_page_of_an_error_is_no_table(status: int) -> None:
+    async def go() -> None:
+        async with replies("/en/a", status=status) as web:
+            await tabla_vip(web)
+
+    try:
+        asyncio.run(go())
+    except httpx.HTTPStatusError:
+        return
+    check(False, f"the page of a {status}, taken for the table")
 
 
 @pytest.mark.parametrize("ends", [False, True])

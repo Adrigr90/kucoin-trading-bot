@@ -5847,7 +5847,8 @@ Tres servicios de systemd que llaman a la biblioteca de §7.5: `svc-risk`, `svc-
 | **F5-E6a, parte 1** | la base: la migración `0010`, lo que cambia de la `0009`, y lo que la foto lee de los procesos |
 | **F5-E6a, parte 2** | `svc-risk`, `svc-broker`, el arranque y la recuperación |
 | **F5-E6b, parte 1** | `svc-watchdog` y su registro local, sus actuaciones y las alertas |
-| **F5-E6b, parte 2** | el resumen diario, la captura de comisiones y las medidas |
+| **F5-E6b, parte 2** | la captura diaria de comisiones y el resumen diario |
+| **F5-E6b, parte 3** | las medidas |
 
 Cada parte lleva su revisión de código. La instalación es F5-E7. La migración es la `0010`; `0007` y `0009` no están instaladas, así que lo que cambia de ellas se cambia en su sitio.
 
@@ -5935,6 +5936,17 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 13. **Una infracción anotada sin su foto** no la puede repetir nadie: pasa a `sin_evidencia`, con esa línea como origen.
 14. **`python -m kbot.watchdog alerta UNIDAD`** es lo que lanza `kbot-alerta@.service`. No toca la ronda: un fallo de otro servicio no deja nada por perdido.
 15. **Cada alerta se entrega por separado.** Una que la base no admite no corta las demás de la misma tanda, que gastarían sus intentos sin haberse mirado. La cola la vuelve a dar, y a los ocho intentos la da por fallida, con su aviso. El watchdog no tiene `finish_event`: sus eventos solo acaban con `deliver_alert`.
+
+**Y lo que precisa el código de F5-E6b, parte 2:**
+1. **`kbot_ingest` sigue sin nada en el esquema `trading`** (§9). El diseño le concedía `trading.record_fees`. En su lugar tiene dos funciones de `market`: `market.record_fees`, que llama a la otra y pone siempre la fuente `captura_diaria`, y `market.last_fees`, que dice cuándo se recibió la última. No puede guardar a nombre de otra fuente ni leer las capturas.
+2. **Son cuatro peticiones y no una por par.** Tres respuestas de KuCoin traen todos los pares: «Get All Tickers» y los instrumentos de Spot, y los contratos activos. La cuarta es la página de la tabla VIP, que no va a la API ni gasta presupuesto.
+3. **Una captura entra entera o no entra.** Si falla una respuesta, o no trae pares de los dos mercados, se queda la anterior y se repite a los 30 min. Sus 36 h cuentan desde la respuesta más antigua.
+4. **No quita nada a las velas.** Cada petición espera a que quede libre lo que pueden necesitar las velas de un minuto, como la de las tasas (F5E3D-01), y se envía una sola vez. Un intento tiene 10 min [R].
+5. **Un reinicio no la repite:** al arrancar pregunta a la base por la última. Si a las 04:20 el grabador estaba parado, la hace al volver.
+6. **La alerta salta a las 25 h, no a las 24 h** [R]. La captura es cada 24 h: con 24 h habría una alerta todos los días. A las 25 h han fallado dos intentos y quedan 11 h de comisiones. Sin ninguna captura, salta a la hora de empezar la sesión del watchdog. Hay una por cada captura que falta, no por cada mirada.
+7. **El resumen pide cada dato aparte.** Uno que falla sale como «no disponible», con su motivo, y no se lleva a los demás. Sin base también hay resumen, con la huella del registro. Si falta algo, el programa acaba con 1, y systemd lo da por fallido.
+8. **El equity, las posiciones, las paradas y lo que espera al propietario son del momento del resumen;** lo que se cuenta es del día UTC que acabó. Lleva también el mayor hueco entre evaluaciones y la última captura de comisiones.
+9. **`kbot_watchdog` lee además `trading.bridge_evaluations`,** para contar las evaluaciones del puente, hechas y perdidas.
 
 #### 7.7.2 Lo común
 
@@ -6150,9 +6162,9 @@ Con eso:
 **El resumen,** a las 00:20 UTC (`kbot-resumen.timer`, con el rol `kbot_watchdog`, solo lectura): un texto en `/var/lib/kbot-watchdog/resumen/AAAA-MM-DD.txt` y en el diario. Lleva el estado y el equity, las posiciones, las paradas puestas, las evaluaciones hechas y perdidas, las alertas del día por tipo, lo que espera al propietario (eventos `fallido`, resultados sin cota, paradas suyas), la mayor edad de la marca, los reinicios y la última huella del registro. Un dato que no se puede leer sale como «no disponible», nunca como 0.
 
 **La captura diaria de comisiones la hace `svc-ingest`,** no un servicio más. El presupuesto REST de la máquina es uno solo y lo tiene tomado el grabador mientras vive (E1), así que otro proceso no podría pedir nada.
-- A las 04:20 UTC, y cada 30 min hasta conseguirla, pide las respuestas de §6.11.7 y las guarda con `trading.record_fees`, que se concede a `kbot_ingest`.
+- A las 04:20 UTC, y cada 30 min hasta conseguirla, pide las respuestas de §6.11.7 y las guarda con `market.record_fees`, que llama a `trading.record_fees` (§7.7.1).
 - **Un fallo suyo no toca la grabación:** es una tarea aislada, como la de las tasas (§7.6.3), con su límite de tiempo.
-- A las 24 h sin captura hay una alerta. A las 36 h los pares se quedan sin comisión, y no hay entradas (§7.5.9).
+- A las 25 h sin captura hay una alerta (§7.7.1). A las 36 h los pares se quedan sin comisión, y no hay entradas (§7.5.9).
 
 #### 7.7.10 Las medidas (F5-A16)
 
@@ -6226,6 +6238,8 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | **PR10** | con la base y la cuenta disponibles, cada solicitud se mira con la cadencia y las prioridades de §7.7.4; ninguna entrada se autoriza ni se consume después de su plazo; y ninguna queda sin final cuando el servicio puede avanzar |
 | **PR11** | si el proceso pudo ver algo que no dejó escrito, no hay latido que habilite entradas sin una parada en la base antes |
 | **PR12** | todo recorrido real sale como cumplimiento demostrado, exceso demostrado o indeterminado, sin afirmar nunca más de lo que dicen sus cotas, y los dos últimos dan una alerta. Con un atraso conocido no se autoriza ninguna entrada desde $\tau + \tau_{ejec}$; con un cruce descubierto tarde, ninguna desde que se escribe hasta que la marca alcanza su objetivo, y el intervalo anterior queda declarado si el plazo ya había pasado, y solo entonces |
+| **PR13** | cada día hay una captura de comisiones, aunque fallen las respuestas, la base o el proceso, en cuanto deja de fallar; nada de lo que le pase toca la grabación ni el presupuesto de las velas; y el propietario lo sabe antes de que caduquen |
+| **PR14** | el resumen dice lo que hay en la base y en el registro, del día que toca; lo que no se puede leer sale como «no disponible», nunca como 0 ni sin su línea, y no se lleva lo demás |
 
 **Casos fijos,** además de los mundos al azar:
 - una sola entrada con la cobertura 1 s después: se autoriza y se consume antes de su plazo. Con la cobertura después del plazo, no;
@@ -6271,7 +6285,20 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/db/test_procesos_vivos.py` | los tres servicios como procesos del sistema: una pérdida que solo vio el watchdog acaba en el estado de la F4 |
 
 - **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (28), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 131, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
-- **Falta, con F5-E6b, parte 2:** PR12 y el resumen.
+
+**Lo que añade el código de F5-E6b, parte 2:**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/ingest/test_comisiones.py` | la tarea con un reloj simulado y averías y reinicios al azar: una captura al día, lo que guarda, el presupuesto, la página que redirige y el grabador, que sigue pase lo que pase (PR13) |
+| `tests/db/test_comisiones_db.py` | las dos funciones con el rol del grabador, y que no tiene nada más de `trading` |
+| `tests/db/test_tareas_watchdog_db.py` | la alerta de la captura que falta, y cuándo |
+| `tests/unit/watchdog/test_resumen.py` | cada dato, los bordes del día y cada combinación al azar de lecturas que fallan (PR14) |
+| `tests/db/test_resumen_db.py` | el programa entero, como lo lanza systemd y con el rol del watchdog, contra una cuenta con posiciones, paradas, conflictos y eventos fallidos; compara cada dato con lo que hay en la base |
+
+- **Mutantes:** los grupos `comisiones` (17), `resumen` (15) y `resumen_db` (11), y cinco más en `tareas_watchdog`, de `tools/mutantes_capa.py`; y `comisiones` (2) de `tools/mutantes_riesgo_db.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 50, cada uno con su regla. En la primera medida, ocho se escapaban o caían por otra causa, y faltaban pruebas de los bordes del día, de la lista cortada, del fichero a medias y de la captura de otra fuente.
+- **Medido con KuCoin el 25 dic 2026:** una captura son 1.696 pares y 3,39 MB, que en la base ocupan 466 KB, y tarda 2,3 s desde el PC. La página de la tabla VIP se lee desde el servidor.
+- **Falta, con F5-E6b, parte 3:** PR12.
 
 #### 7.7.12 Qué no hace F5-E6
 
@@ -6332,7 +6359,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | Rol | Puede | No puede |
 |---|---|---|
 | `kbot_owner` | DDL, `risk_limits` (solo migraciones) | Ningún servicio lo usa |
-| `kbot_ingest` | `market.*` | `trading`, `news`, `config` |
+| `kbot_ingest` | `market.*`; las comisiones, solo con las dos funciones de `market` (§7.7.1) | `trading`, `news`, `config` |
 | `kbot_news` | `news.*`, `ai.*` | Nada en `trading` |
 | `kbot_strategy` | Leer mercado y noticias confirmadas; insertar señales e intenciones | Aprobar |
 | `kbot_risk` | **Único** que inserta reservas de riesgo y órdenes aprobadas | Ejecutar; cambiar límites |
@@ -10228,4 +10255,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Código de F5-E6a, parte 1: la base de los procesos** (§7.7). La migración `0010` y lo que cambia de la `0009`: las sesiones, los latidos y los arranques, la cuenta a medias, el último paso de cada vida, la marca de supervisión y el cruce tardío; y la foto y las acciones del propietario, con la cuenta a medias. Lo que precisa del diseño está en §7.7.1. `transaction_timeout` por rol (§9). Pendiente de su revisión |
 | 25 dic 2026 | **Primera revisión del código de F5-E6a, parte 1 (`d9c4371`): APROBABLE CON CORRECCIONES.** Un hallazgo, **F5E6A-01** (MEDIO): la sesión se ataba al número de proceso y a la hora de arranque del servidor, y PostgreSQL reutiliza ese número sin reiniciarse. Una conexión nueva con el número de una anterior podía presentarse con su sesión, latir y consumir una entrada autorizada antes de empezar. Ahora la ata un número que la base da a cada conexión y no repite. Corregido en §7.7.1 (punto 4) y §7.7.2, pendiente de la segunda revisión |
 | 25 dic 2026 | **Código de F5-E6a, parte 2: `svc-risk` y `svc-broker`** (§7.7). Sus vueltas, su arranque y la recuperación, en `kbot.procesos`; la configuración con versión y las unidades de systemd; los mundos que no caben esperan (§7.2.12); y `ops.raise_alert`, lo que un servicio avisa por su cuenta. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
-| 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva el resumen, las comisiones y las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
+| 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva las comisiones y el resumen, y la parte 3, las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
+| 25 dic 2026 | **Código de F5-E6b, parte 2: las comisiones y el resumen** (§7.7.9). La captura diaria, como tarea aislada del grabador; sus dos funciones en `market`, para que siga sin nada en `trading`; la alerta a las 25 h y no a las 24 h; y `python -m kbot.watchdog resumen`, con su temporizador. Reglas nuevas PR13 y PR14. Lo que precisa del diseño está en §7.7.1. Pendiente de su revisión |

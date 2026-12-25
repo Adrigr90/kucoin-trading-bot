@@ -2342,6 +2342,50 @@ MUTANTS = (
             ),
         ),
     ),
+    # A minute whose received operations are not checked, or have two versions (F5E5B-05).
+    Mutant(
+        "F5E5B-m2 un minuto que espera su comprobación, completo",
+        "S15",
+        (Edit(VENTANAS, '    "pendiente": Minuto.ESPERA,\n', '    "pendiente": Minuto.CUMPLE,\n'),),
+    ),
+    Mutant(
+        "F5E5B-m3 un minuto que se quedó sin comprobar, completo",
+        "S15",
+        (Edit(VENTANAS, '    "ausente": Minuto.FALLA,\n', '    "ausente": Minuto.CUMPLE,\n'),),
+    ),
+    Mutant(
+        "F5E5B-m4 dos versiones de una operación, completo",
+        "S15",
+        (
+            Edit(
+                VENTANAS,
+                '    "contradictoria": Minuto.ALTERNATIVA,',
+                '    "contradictoria": Minuto.CUMPLE,',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m5 un discrepante sin comprobar que ya falla",
+        "S15",
+        (
+            Edit(
+                VENTANAS,
+                'if minuto.estado == "discrepante" and minuto.contraste != "pendiente":',
+                'if minuto.estado == "discrepante":',
+            ),
+        ),
+    ),
+    Mutant(
+        "F5E5B-m6 dos versiones de una operación, con cota",
+        "S44",
+        (
+            Edit(
+                ALTERNATIVAS,
+                '    if precios and caso.series.last[minute].contraste == "contradictoria":',
+                "    if precios and minute is None:",
+            ),
+        ),
+    ),
 )
 
 RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")

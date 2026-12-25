@@ -925,6 +925,10 @@ def _de_ventana(
                 cruza = bool(alcanzados(value))
                 out.append(Version(minute, motivo, cruza, frozenset({nueva}), quitada))
         return out
+    lejos = None if pair is None else max(pair) if maximo else min(pair)
+    precios = alcanzados(lejos)
+    if precios and caso.series.last[minute].contraste == "contradictoria":
+        raise _SinCota(f"{motivo}, {minute:%H:%M}: two versions of an operation", (minute, motivo))
     if ventana.uso is Uso.CRUCE:
         if pair is None:
             return []  # the operation that a version supposes in it
@@ -952,8 +956,6 @@ def _de_ventana(
                     out += _supuestas(caso, sin, minute, motivo, price, quitar)
         return out
     # One that was not received, up to the farthest extreme of the two versions.
-    lejos = None if pair is None else max(pair) if maximo else min(pair)
-    precios = alcanzados(lejos)
     if not simuladas:
         return [Version(minute, motivo, True)] if precios else []
     return [

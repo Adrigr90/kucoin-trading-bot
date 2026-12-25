@@ -18,6 +18,7 @@ from kbot.sim.ventanas import (
     Uso,
     VentanasError,
     f2v,
+    minuto_entero,
     minuto_last,
     minuto_mark,
     ventana_cruce,
@@ -111,6 +112,31 @@ def test_a_minute_without_trades_is_never_a_certainty() -> None:
         minuto_last(MinutoLast("discrepante", "datos"), Dimension.MINIMO)
     with rechaza("S15", VentanasError):
         minuto_last(MinutoLast("abierta", "otro"), Dimension.MINIMO)
+
+
+@pytest.mark.parametrize("estado", ["cerrada_cruzada", "cerrada_rest", "discrepante"])
+@pytest.mark.parametrize(
+    ("contraste", "expected"),
+    [
+        ("pendiente", Minuto.ESPERA),
+        ("ausente", Minuto.FALLA),
+        ("contradictoria", Minuto.ALTERNATIVA),
+    ],
+)
+def test_a_minute_whose_operations_are_not_checked_is_never_complete(
+    estado: str, contraste: str, expected: Minuto
+) -> None:
+    """F5E5B-05: nothing says that they are all there, however its candle closed."""
+    minuto = MinutoLast(estado, "datos", ("94", "94"), ("106", "106"), contraste)
+    for dimension in Dimension:
+        assert minuto_last(minuto, dimension) is expected, f"S15 | {contraste} of a {estado}"
+    look = Minuto.ESPERA if contraste == "pendiente" else Minuto.FALLA
+    assert minuto_entero(minuto) is look, f"S15 | {contraste} in a look, of a {estado}"
+
+
+def test_an_unknown_check_is_refused() -> None:
+    with rechaza("S15", VentanasError):
+        minuto_last(MinutoLast("cerrada_rest", "datos", contraste="otra"), Dimension.MINIMO)
 
 
 @pytest.mark.parametrize(

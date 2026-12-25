@@ -41,6 +41,9 @@ from kbot.sim.resultado import Series
 from kbot.sim.ventanas import MinutoLast, MinutoMark
 
 DISCREPANTE: Final = CandleState.DISCREPANTE.value
+# The recorder tries the check of a minute for two days (``CHECK_HORIZON``, §7.3.13). One that has
+# not come an hour later never will.
+SIN_CONTRASTE: Final = timedelta(hours=49)
 
 # From when the feed of an interest is there, and whether it has the book of 50 levels. It is the
 # same choice as that of ``trading.book_in_force``.
@@ -109,16 +112,25 @@ LEFT JOIN LATERAL (
     FROM (
         SELECT o.published_at, o.low, o.high FROM market.ws_candles o
         WHERE o.market = c.market AND o.symbol = c.symbol AND o.open_time = c.open_time
+          AND o.recorded_at <= %(hasta)s
         UNION ALL
         SELECT l.published_at, l.low, l.high FROM market.late_ws_candles l
         WHERE l.market = c.market AND l.symbol = c.symbol AND l.open_time = c.open_time
-          AND l.latest
+          AND l.latest AND l.recorded_at <= %(hasta)s
     ) v
     ORDER BY v.published_at DESC
     LIMIT 1
 ) w ON true
 WHERE c.series = 'last' AND c.market = %(market)s AND c.symbol = %(symbol)s
   AND c.open_time BETWEEN %(primero)s AND %(ultimo)s AND c.recorded_at <= %(hasta)s
+"""
+# The check of the operations of a minute against its REST candle (§7.3.13), a late observation: it
+# counts from when it was known.
+CONTRASTES: Final = """
+SELECT k.minute, k.resultado, k.motivos, k.feed_low, k.feed_high
+FROM market.feed_rest_checks k
+WHERE k.market = %(market)s AND k.symbol = %(symbol)s
+  AND k.minute BETWEEN %(primero)s AND %(ultimo)s AND k.conocido <= %(hasta)s
 """
 # A minute of the mark: its own candle, and the state of its flow, which is written first.
 PROPIAS: Final = """
@@ -267,16 +279,21 @@ def leer(
         when = liberar(tau, disponible)
         return when if when is not None and when <= hasta else None
 
-    operaciones: dict[tuple[datetime, int], Operacion] = {}
+    # One sequence is one operation, as for the recorder (F5E3C2-15), and the engine names it by
+    # it: of its versions, with another time or another price, the first one received; and until
+    # that one is released there is none.
+    operaciones: list[Operacion] = []
+    seen: set[int] = set()
     for time, price, sequence, recibido in lectura.rows(OPERACIONES, desde=desde):
-        tau = _instante(time, True)
-        key = tau, int(sequence)
-        if key in operaciones:
+        number = int(sequence)
+        if number in seen:
             continue
+        seen.add(number)
+        tau = _instante(time, True)
         when = liberada(tau, recibido)
         if when is not None:
             amount = _numero(price, f"an operation of {par[1]} at {tau}")
-            operaciones[key] = Operacion(tau, amount, key[1], recibido, when)
+            operaciones.append(Operacion(tau, amount, number, recibido, when))
     marks = []
     received: dict[datetime, datetime] = {}
     for (tau, value), recibido in values.items():
@@ -297,7 +314,7 @@ def leer(
         due = lectura.row(VENCIMIENTOS, desde=desde)
         tks = tuple(due[0]) if due is not None else ()
     mercado = Mercado(
-        operaciones=tuple(operaciones[k] for k in sorted(operaciones)),
+        operaciones=tuple(sorted(operaciones, key=lambda o: (o.tau, o.secuencia))),
         marks=tuple(sorted(marks, key=lambda m: m.tau)),
         libros=books,
         pruebas_libro=pruebas,
@@ -321,29 +338,58 @@ def _velas(lectura: Lectura, gaps: Sequence[Hueco], L: timedelta) -> tuple[VelaL
     return tuple(VelaLast(m, high, low, recorded, recorded) for m, high, low, recorded in rows)
 
 
-def series(lectura: Lectura, desde: datetime) -> Series:
-    """The state of each minute, of the last and of the mark, from that of ``desde``. Those of the
-    last follow the rules of its reader (``minute_statuses``): a candle that came late can make a
-    closed minute ``discrepante``."""
+def _de_hueco(gaps: Sequence[Hueco], L: timedelta) -> Callable[[datetime], bool]:
+    """Whether a minute is of a gap: its source is its candle, and nothing is checked against it."""
+    spans = [gap.minutos(L) for gap in gaps]
+    return lambda minute: any(a <= minute and (b is None or minute <= b) for a, b in spans)
+
+
+def _discrepancia(extremos: Sequence[tuple[Any, Any]]) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
+    """The nearest and the farthest of each extreme, among those of its versions (low, high)."""
+    bajos, altos = zip(*extremos, strict=True)
+    return (min(bajos), max(bajos)), (min(altos), max(altos))
+
+
+def series(lectura: Lectura, desde: datetime, L: timedelta) -> Series:
+    """The state of each minute, of the last and of the mark, from that of ``desde``, as it was
+    known at the mark of the cut: they give worlds and corrections, so a later row does not exist
+    yet, whatever it is (F5E5B-06).
+
+    Those of the last follow the rules of its reader (``minute_statuses``): a candle that came
+    late can make a closed minute ``discrepante``. So does the check of its operations against its
+    candle (F5E5B-05): one that ``discrepa`` has not all of them, even with the same extremes. And
+    until the check comes, nothing says that they are all there."""
     given = lectura.given
     primero, hasta = desde.replace(second=0, microsecond=0), given["hasta"]
     span = {"primero": primero, "ultimo": hasta}
     counts: dict[datetime, tuple[str, str]] = {}
     day = primero.replace(hour=0, minute=0)
     while day <= hasta:
-        counts |= minute_statuses(lectura.conn, given["market"], given["symbol"], day)
+        counts |= minute_statuses(lectura.conn, given["market"], given["symbol"], day, hasta)
         day += timedelta(days=1)
+    checks = {minute: said for minute, *said in lectura.rows(CONTRASTES, **span)}
+    # also the gap that ends when the first minute begins, that is of the gap too
+    de_hueco = _de_hueco(huecos(lectura, primero - timedelta.resolution, L), L)
     last = {}
     for minute, state, low, high, other_low, other_high in lectura.rows(ULTIMOS, **span):
         terminal, counted = counts.pop(minute, (None, state))
         counted = DISCREPANTE if DISCREPANTE in (state, counted) else state
-        pair = counted == DISCREPANTE and other_low is not None
-        last[minute] = MinutoLast(
-            counted,
-            terminal,
-            (low, other_low) if pair else None,
-            (high, other_high) if pair else None,
-        )
+        versions = [(low, high)]
+        if other_low is not None:
+            versions.append((other_low, other_high))
+        left = None  # what the check leaves open
+        if minute in checks:
+            result, reasons, feed_low, feed_high = checks[minute]
+            if result == "discrepa":
+                counted = DISCREPANTE
+                if feed_low is not None:
+                    versions.append((feed_low, feed_high))
+                left = "contradictoria" if reasons.startswith("contradictoria") else None
+        elif not de_hueco(minute):
+            left = "ausente" if hasta >= minute + SIN_CONTRASTE else "pendiente"
+        # one without the other version still has its extremes: what is missing is up to them
+        lows, highs = _discrepancia(versions) if counted == DISCREPANTE else (None, None)
+        last[minute] = MinutoLast(counted, terminal, lows, highs, left)
     for minute, (terminal, _) in counts.items():
         if primero <= minute <= hasta:
             last[minute] = MinutoLast(None, terminal)

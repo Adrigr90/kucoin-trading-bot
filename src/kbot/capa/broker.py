@@ -422,7 +422,7 @@ def dar(
         return done
     times = vida.caso.tiempos
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V)
-    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d)
+    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
 

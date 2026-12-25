@@ -16,14 +16,17 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from kbot.capa.alimento import Corte, Lectura
 from kbot.capa.arranque import arranque
 from kbot.capa.broker import Hecho, Servicio, dar, soltar
 from kbot.capa.caso import CasoInvalido, Modelo, Vida, muertas, vivas
 from kbot.capa.cuenta import en_cuenta
 from kbot.capa.libro import Seguidor
-from kbot.capa.repeticion import DatoInvalido, SinCobertura
+from kbot.capa.repeticion import DatoInvalido, SinCobertura, series
+from kbot.ingest import alimento_db
 from kbot.market.depth import slot_start
 from kbot.puente.senales import SenalLeida
+from kbot.sim.resultado import Series
 from kbot.strategies.ficha import Ficha
 from kbot.strategies.rules import Signal
 from tests.db.conftest import create_partitions
@@ -44,6 +47,8 @@ D = Decimal
 
 class Mesa(Desk):
     """The desk of the others, that write as the administrator, and the broker with its role."""
+
+    ring = MINUTE  # what the recorder held of an instrument: the minute of the entry is whole
 
     def __init__(
         self, conn: psycopg.Connection, broker: psycopg.Connection, ttl: int = LONG
@@ -111,10 +116,13 @@ class Operativa:
         senal: Callable[[str], tuple[Puente, SenalLeida]] | None = None,
         spot: bool = False,
         first: Mapping[str, Any] | None = None,
+        early: bool = False,
     ) -> None:
         self.desk, self.direction = desk, direction
         self.market = "SPOT" if spot else "FUTURES"
         self.symbol = spot_symbol() if spot else future_symbol()
+        if early:
+            self.at_a_new_minute()
         self.born = desk.now()
         past = self.born - 10 * MINUTE
         if spot:
@@ -156,6 +164,29 @@ class Operativa:
         self.reservation, self.position = desk.reservation(entry)
         self.limit = "110" if direction == 1 else "90"
         self.service = Servicio(desk.paper, MODELO, start)
+
+    def at_a_new_minute(self) -> None:
+        """What follows is in one minute, in which the connection says something every second, as
+        it does: after a silence, one operation more could change what is released."""
+        conn, minute = self.desk.conn, self.desk.now().replace(second=0, microsecond=0)
+        silence = call(
+            conn,
+            "SELECT max(x.gap) FROM (SELECT segundo, segundo - lag(segundo) OVER (ORDER BY segundo)"
+            " AS gap FROM market.feed_proofs WHERE market = %s AND segundo >= %s) x"
+            " WHERE x.segundo >= %s",
+            *(self.market, minute - MINUTE, minute),
+        )
+        if self.desk.now().second >= 20 or (silence is not None and silence > 10 * SECOND):
+            after(minute + MINUTE)
+        b = batch_after(conn, self.desk.now())
+        last = call(conn, "SELECT max(segundo) FROM market.feed_proofs WHERE market = %s",
+                    self.market)  # fmt: skip
+        t = max(last or b.hasta, b.hasta - MINUTE) + SECOND * 1.5
+        while t < b.hasta:
+            b.proofs.append(proof(t, self.market))
+            t += SECOND
+        write(conn, b)
+        after(b.hasta)
 
     def contract(self, past: datetime) -> None:
         """A contract with its tiers and its next funding, hours away."""
@@ -209,11 +240,16 @@ class Operativa:
         after(b.hasta)
         return t
 
-    def step(self) -> Hecho:
+    def step(self, look: Callable[[psycopg.Connection, Hecho], None] | None = None) -> Hecho:
+        """A step, and with ``look``, that sees what it wrote before it is confirmed."""
+
         def work(conn: psycopg.Connection, at: datetime) -> Hecho:
             follower = Seguidor(self.desk.paper).al_dia(conn)
             check("R16", follower.resultado.consistente, f"{follower.resultado}")
-            return dar(conn, at, self.service, follower, self.reservation)
+            done = dar(conn, at, self.service, follower, self.reservation)
+            if look is not None:
+                look(conn, done)
+            return done
 
         try:
             return en_cuenta(self.desk.broker, self.desk.paper, "broker", work)
@@ -234,15 +270,37 @@ class Operativa:
         self.feed(**self.quiet)
         return self.until("the entry", **self.quiet)
 
-    def minutes(self) -> None:
-        """The recorder closes all the minutes of the life. What follows is in the last of them:
-        the window of a closing goes 10 s beyond it, and a cut in the next minute would need
-        that one too."""
+    def candle(self, minute: datetime, unseen: int = 0) -> tuple[Any, ...]:
+        """What KuCoin says of a minute: the prices of its operations and their volume, that
+        counts the two sides of each, with some that never arrived, of prices already seen."""
+        prices = [
+            row[0]
+            for row in self.desk.conn.execute(
+                "SELECT price::numeric FROM market.feed_trades WHERE market = %s AND symbol = %s"
+                " AND div(kucoin_time::numeric, 60000000000) = extract(epoch FROM %s) / 60"
+                " ORDER BY kucoin_time::numeric, sequence::numeric",
+                (self.market, self.symbol, minute),
+            ).fetchall()
+        ] or [D(100)]
+        said = call(
+            self.desk.conn,
+            "SELECT count(DISTINCT sequence) FROM market.feed_trades WHERE market = %s"
+            " AND symbol = %s AND div(kucoin_time::numeric, 60000000000)"
+            " = extract(epoch FROM %s) / 60",
+            *(self.market, self.symbol, minute),
+        )
+        volume = 2 * (int(str(said)) + unseen)
+        return prices[0], max(prices), min(prices), prices[-1], volume
+
+    def minutes(self, unseen: int = 0, checked: bool = True) -> datetime:
+        """The recorder closes all the minutes of the life, and checks their operations. What
+        follows is in the last of them: the window of a closing goes 10 s beyond it, and a cut in
+        the next minute would need that one too. ``unseen`` is of the first."""
         now = self.desk.now()
         if now.second >= 35:
             after(now.replace(second=0, microsecond=0) + MINUTE)
             now = self.desk.now()
-        minute = self.born.replace(second=0, microsecond=0)
+        first = minute = self.born.replace(second=0, microsecond=0)
         create_partitions(self.desk.conn, minute.date(), now.date())
         while minute <= now:
             for channel in ("trade", "mark-price"):
@@ -255,9 +313,9 @@ class Operativa:
             self.desk.conn.execute(
                 "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
                 " close, volume, turnover, ws_volume, ws_turnover, state, evidence, flow_channel,"
-                " flow_state) VALUES ('last', 'FUTURES', %s, %s, 100, 111, 99, 100, 4, 400, 4, 400,"
+                " flow_state) VALUES ('last', 'FUTURES', %s, %s, %s, %s, %s, %s, %s, 400, 4, 400,"
                 " 'cerrada_cruzada', 'vela_cruzada_consistente', 'trade', 'S1')",
-                (self.symbol, minute),
+                (self.symbol, minute, *self.candle(minute, unseen if minute == first else 0)),
             )
             self.desk.conn.execute(
                 "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
@@ -267,6 +325,21 @@ class Operativa:
                 (self.symbol, minute),
             )
             minute += MINUTE
+        if checked:
+            self.checks()
+        return first
+
+    def checks(self) -> list[tuple[str, tuple[str, ...]]]:
+        """The recorder checks the operations of each minute with its candle, after its batch."""
+        self.feed()
+        found = []
+        for vela in alimento_db.por_contrastar(self.desk.conn, self.born - MINUTE, frozenset(), 99):
+            if vela.symbol == self.symbol:
+                done = alimento_db.leer_comprobacion(self.desk.conn, vela)
+                check("R16", done is not None and done.resultado is not None, f"no check: {done}")
+                alimento_db.escribir_comprobacion(self.desk.conn, done)
+                found.append((done.resultado.resultado, done.resultado.motivos))
+        return found
 
     def slots(self, state: str = "valida", good: Collection[datetime] = ()) -> None:
         """And the 10 s intervals of its books, all of them in that state but the good ones."""
@@ -622,6 +695,255 @@ def test_the_entry_answers_for_the_interval_when_it_took_its_book_and_no_other(d
     end = life.step()
     check("R16", end.liberada, f"{end}")
     check("R16", [j[4] for j in life.judged()] == ["cumple"], f"{taken}: {life.judged()}")
+
+
+# What a step knows of the closed minutes: all of it, and only from when it was known.
+
+
+def said(life: Operativa, conn: psycopg.Connection | None = None) -> tuple[Any, ...]:
+    """What the steps of a life left written: its corrections, its groups and its last evidence,
+    with the mark of the batch it is of."""
+    conn = conn or life.desk.conn
+    events = conn.execute(
+        "SELECT e.kind, s.revision, s.correction_sha256 FROM ledger.events e"
+        " JOIN trading.sim_result_events s USING (event_id) WHERE e.position_id = %s"
+        " ORDER BY s.revision, e.kind, e.dedupe_key",
+        (life.position,),
+    ).fetchall()
+    evidence = conn.execute(
+        "SELECT e.revision, e.evidence::jsonb, e.available_until FROM trading.sim_evidence e"
+        " JOIN trading.sim_results r USING (result_id) WHERE r.position_id = %s"
+        " ORDER BY e.revision DESC LIMIT 1",
+        (life.position,),
+    ).fetchone()
+    return events, evidence
+
+
+class Undone(Exception):
+    """A step that is not confirmed."""
+
+
+def rehearsed(life: Operativa) -> tuple[Any, ...]:
+    """A step that is undone: what it did, and what it had written."""
+    out: list[Any] = []
+
+    def look(conn: psycopg.Connection, done: Hecho) -> None:
+        out.extend((done.grupos, done.revision, done.cruce, done.liberada, said(life, conn)))
+        raise Undone
+
+    with pytest.raises(Undone):
+        life.step(look)
+    return tuple(out)
+
+
+def test_an_operation_that_did_not_arrive_may_have_crossed_the_stop_first(
+    desk: Mesa, connect: Callable[..., psycopg.Connection]
+) -> None:
+    """F5E5B-05: the operations received cross the target and then the stop, and their book sells
+    at 90. The candle has one more, and the same prices: it may have crossed the stop before."""
+    beyond: dict[str, Any] = {"mark": "95", "book": ("90", "90.1")}
+    life = Operativa(desk, early=True)
+    life.enter()
+    life.feed("111", "110", ("90", "90.1"))
+    life.until("the target", price="111", mark="110", book=("90", "90.1"))
+    life.feed("94", **beyond)
+    life.step()
+    known = said(life)
+    life.minutes(unseen=1, checked=False)
+    life.slots()
+    life.feed(**beyond)
+    waits = life.step()
+    check("R16", not waits.liberada and not life.judged(), f"without its check: {waits}")
+    check("R16", said(life) == known, f"corrected before its check: {said(life)}")
+    found = life.checks()
+    check("R16", found == [("discrepa", ("volumen",))], f"the same prices, and more: {found}")
+    before = rehearsed(life)
+    check("R16", before[-1] == known, f"known before it was: {before}")
+    life.feed(**beyond)
+    end = life.step()
+    told, (events, evidence) = life.judged(), said(life)
+    want = ("parcial", "parcial", "no_aplica", "cumple", "acotada")
+    check("R16", [j[1:] for j in told] == [want], f"it is not complete: {told}")
+    check("R16", evidence[1]["final"]["rango"] == ["29.622", "-30.342"], f"{evidence}")
+    check("R16", [e[0] for e in events].count("correccion") == 1, f"what is kept: {events}")
+    check("R16", end.liberada and evidence[1]["retenido"] == "-30.342", f"{end}, {evidence}")
+    with connect("kbot_broker") as desk.broker:
+        life.feed(**beyond)
+        life.step()
+    check("R16", (life.judged(), said(life)) == (told, (events, evidence)), "corrected again")
+
+
+def test_two_versions_of_an_operation_leave_no_bound(desk: Mesa) -> None:
+    """F5E5B-05: nothing says which of the two is true, and one of them crosses the stop. Until
+    that is known the first one received counts, and the other, a microsecond later, is not
+    another operation."""
+    life = Operativa(desk, early=True)
+    life.enter()
+    t = life.feed(**life.quiet)
+    life.step()
+    b = batch_after(desk.conn, desk.now())
+    same = call(
+        desk.conn,
+        "SELECT sequence FROM market.feed_trades WHERE symbol = %s AND recibido = %s",
+        *(life.symbol, t),
+    )
+    ms = int(t.timestamp() * 1000)
+    b.trades = [(just_before(b), "FUTURES", life.symbol, f"{ms}001000", same, "94", "1", "buy")]
+    b.proofs = [proof(just_before(b))]
+    write(desk.conn, b)
+    after(b.hasta)
+    quiet = life.step()
+    life.feed(**life.quiet)
+    later = life.step()
+    check("R16", not quiet.cruce and not later.cruce, f"it crosses the stop: {quiet}, {later}")
+    life.until("the target", price="111", mark="110")
+    life.minutes(checked=False)
+    life.slots()
+    found = life.checks()
+    check("R16", found[0][0] == "discrepa" and found[0][1][0] == "contradictoria", f"{found}")
+    life.feed(mark="110")
+    end = life.step()
+    evidence = said(life)[1]
+    check("R16", [j[2] for j in life.judged()] == ["falla"], f"{life.judged()}")
+    check("R16", not end.liberada and evidence[1]["bloqueada"], f"a bound: {evidence}")
+
+
+@pytest.mark.parametrize("late", ["terminal", "candle"])
+def test_what_is_known_later_does_not_exist_yet(
+    desk: Mesa, connect: Callable[..., psycopg.Connection], late: str
+) -> None:
+    """F5E5B-06: the state of a minute gives worlds, and worlds give corrections. So a step reads
+    it as it was at the mark of its batch, however late it is attended; and a later one, once."""
+    life = Operativa(desk, early=True)
+    life.enter()
+    minute = life.born.replace(second=0, microsecond=0)
+    row = (life.symbol, minute)
+    if late == "candle":
+        life.minutes()
+        desk.conn.execute(
+            "INSERT INTO market.minute_status (market, symbol, minute_start, status, candle_state,"
+            " flow_channel, flow_state, candle_series) VALUES ('FUTURES', %s, %s, 'datos',"
+            " 'cerrada_cruzada', 'trade', 'S1', 'last')",
+            row,
+        )
+    else:
+        create_partitions(desk.conn, minute.date(), minute.date())
+        desk.conn.execute(
+            "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+            " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+            " VALUES ('FUTURES', %s, 'trade', %s, 'S1', 60, 0, 0, 0)",
+            row,
+        )
+    life.feed(**life.quiet)
+    before = rehearsed(life)
+    if late == "candle":  # KuCoin sent it before the REST one; it crosses the stop
+        desk.conn.execute(
+            "INSERT INTO market.late_ws_candles (market, symbol, open_time, published_at, open,"
+            " high, low, close, volume, turnover, received_at, latest) VALUES ('FUTURES', %s, %s,"
+            " %s, 100, 100, 94, 100, 9, 900, %s, true)",
+            (*row, minute + MINUTE, desk.now()),
+        )
+    else:
+        desk.conn.execute(
+            "INSERT INTO market.minute_status (market, symbol, minute_start, status, candle_state,"
+            " flow_channel, flow_state) VALUES ('FUTURES', %s, %s, 'sin_operaciones_probable',"
+            " 'ausencia_sin_trades_probable', 'trade', 'S1')",
+            row,
+        )
+    check("R16", rehearsed(life) == before, "the same batch says another thing")
+    life.step()
+    check("R16", said(life) == before[-1], f"what is written: {said(life)}")
+    with connect("kbot_broker") as desk.broker:
+        life.step()
+        check("R16", said(life) == before[-1], "the same batch, after a restart")
+        life.feed(**life.quiet)
+        life.step()
+        known = said(life)
+        blocked = (before[-1][1][1]["bloqueada"], known[1][1]["bloqueada"])
+        check("R16", blocked == (False, True), f"a later batch knows it: {known}")
+        life.feed(**life.quiet)
+        life.step()
+        check("R16", said(life) == known, f"known twice: {said(life)}")
+
+
+def test_the_states_of_the_minutes_stay_as_they_were(desk: Mesa) -> None:
+    """F5E5B-06: what was read of the minutes at an instant is read again of that instant, after
+    all that came later: terminal states, trades and candles of the WebSocket, that decide their
+    state again, and extremes that go farther."""
+    conn, symbol = desk.conn, future_symbol()
+    future_metadata(desk, symbol, desk.now() - timedelta(hours=1))
+    start = desk.now().replace(second=0, microsecond=0) - 10 * MINUTE
+    create_partitions(conn, start.date(), desk.now().date())
+    whole, probable, silent, *flats = (start + n * MINUTE for n in range(5))
+    for minute in (whole, probable, silent, *flats):
+        conn.execute(
+            "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+            " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+            " VALUES ('FUTURES', %s, 'trade', %s, 'S1', %s, 0, 0, 0)",
+            (symbol, minute, 60 if minute == whole else 0),
+        )
+    status = (
+        "INSERT INTO market.minute_status (market, symbol, minute_start, status, candle_state,"
+        " flow_channel, flow_state, candle_series) VALUES ('FUTURES', %s, %s, %s, %s, 'trade',"
+        " 'S1', %s)"
+    )
+    candle = (
+        "INSERT INTO market.late_ws_candles (market, symbol, open_time, published_at, open, high,"
+        " low, close, volume, turnover, received_at, latest) VALUES ('FUTURES', %s, %s, %s, 100,"
+        " 101, %s, 100, 8, 800, now(), %s)"
+    )
+    rest = (
+        "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
+        " close, volume, turnover, ws_volume, ws_turnover, state, evidence, flow_channel,"
+        " flow_state) VALUES ('last', 'FUTURES', %s, %s, 100, %s, %s, 100, %s, %s, %s, %s,"
+        " 'cerrada_cruzada', 'vela_cruzada_consistente', 'trade', 'S1')"
+    )
+    flat = (  # a late one that says no trade, as that of REST: the minute is decided again
+        "INSERT INTO market.late_ws_candles (market, symbol, open_time, published_at, open, high,"
+        " low, close, volume, turnover, received_at, latest) VALUES ('FUTURES', %s, %s, %s, 100,"
+        " 100, 100, 100, 0, 0, now(), true)"
+    )
+    trade = (
+        "INSERT INTO market.trading_seen_late (market, symbol, minute_start, received_at)"
+        " VALUES ('FUTURES', %s, %s, now())"
+    )
+    none = ("sin_operaciones_probable", "ausencia_sin_trades_probable", None)
+    writes: list[tuple[str, tuple[Any, ...], bool]] = [  # and whether they change something
+        (rest, (symbol, whole, 101, 99, 8, 800, 8, 800), True),
+        (status, (symbol, whole, "datos", "cerrada_cruzada", "last"), True),
+        (candle, (symbol, whole, whole + 61 * SECOND, 99, True), False),
+        (candle, (symbol, whole, whole + 62 * SECOND, 94, True), True),
+        (candle, (symbol, whole, whole + 63 * SECOND, 90, True), True),
+        (status, (symbol, probable, *none), True),
+        (trade, (symbol, probable), True),
+        (status, (symbol, silent, *none), True),
+        (candle, (symbol, silent, silent + 50 * SECOND, 99, False), True),
+    ]
+    for minute in flats:
+        writes += [
+            (rest, (symbol, minute, 100, 100, 0, 0, 0, 0), True),
+            (status, (symbol, minute, "datos", "cerrada_cruzada", "last"), True),
+            (flat, (symbol, minute, minute + 61 * SECOND), False),
+        ]
+    writes += [  # and what shows, later, that there were some
+        (trade, (symbol, flats[0]), True),
+        (candle, (symbol, flats[1], flats[1] + 50 * SECOND, 99, False), True),
+    ]
+    lote = int(str(call(conn, "SELECT max(batch_id) FROM market.feed_batches")))
+
+    def look(at: datetime) -> Series:
+        return series(Lectura(conn, Corte(lote, at), ("FUTURES", symbol)), start, 2 * SECOND)
+
+    seen = [(desk.now(), look(desk.now()))]
+    for sql, params, changes in writes:
+        conn.execute(sql, params)
+        at = desk.now()
+        found = look(at)
+        check("R16", (found != seen[-1][1]) == changes, f"{params}: {found}")
+        seen.append((at, found))
+    for at, found in seen:
+        again = look(at)
+        check("R16", again == found, f"at {at} it said {found}, and now it says {again}")
 
 
 def signalled(

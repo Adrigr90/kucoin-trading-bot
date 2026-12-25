@@ -126,12 +126,18 @@ def ventana_cruce(
 @dataclass(frozen=True, slots=True)
 class MinutoLast:
     """What is known of a minute of the last: the state of its candle, its terminal state if
-    it has one, and for a ``discrepante``, the extreme in each version."""
+    it has one, and for a ``discrepante``, the extreme in each version. And what the check of its
+    received operations against its candle leaves open (§7.3.13): nothing, or
+
+    * ``pendiente``: it has not come, and the minute waits for it;
+    * ``ausente``: it will not come any more, and nothing says that no operation is missing;
+    * ``contradictoria``: two versions of one operation, and nothing says which is the true one."""
 
     estado: str | None
     terminal: str | None
     minimos: tuple[str | Decimal, str | Decimal] | None = None
     maximos: tuple[str | Decimal, str | Decimal] | None = None
+    contraste: str | None = None
 
 
 def _precio(text: str | Decimal) -> Decimal:
@@ -147,7 +153,18 @@ def _precio(text: str | Decimal) -> Decimal:
     return value
 
 
+_CONTRASTE = {
+    "pendiente": Minuto.ESPERA,
+    "ausente": Minuto.FALLA,
+    "contradictoria": Minuto.ALTERNATIVA,  # and without a bound, if it reaches a level
+}
+
+
 def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
+    if minuto.contraste is not None:
+        if minuto.contraste not in _CONTRASTE:
+            raise VentanasError(f"unknown check {minuto.contraste!r}")
+        return _CONTRASTE[minuto.contraste]
     if minuto.estado in ("cerrada_rest", "cerrada_cruzada"):
         return Minuto.CUMPLE
     if minuto.estado == "discrepante":
@@ -168,7 +185,7 @@ def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
 def minuto_entero(minuto: MinutoLast) -> Minuto:
     """A minute of a look (F5E2C-07): only a closed candle says that no operation is missing. In a
     ``discrepante`` one there may be one more, whatever its extremes."""
-    if minuto.estado == "discrepante":
+    if minuto.estado == "discrepante" and minuto.contraste != "pendiente":
         return Minuto.FALLA
     state = minuto_last(minuto, Dimension.MINIMO)
     return Minuto.FALLA if state is Minuto.ALTERNATIVA else state

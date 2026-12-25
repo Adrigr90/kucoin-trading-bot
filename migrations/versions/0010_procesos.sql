@@ -1099,7 +1099,8 @@ GRANT EXECUTE ON FUNCTION ops.unseen_breaches(int8, text[], timestamptz) TO kbot
 GRANT EXECUTE ON FUNCTION ops.watchdog_act(int8, text, text) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION ops.deliver_alert(uuid, int4) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION market.record_fees(jsonb), market.last_fees() TO kbot_ingest;
--- the photo of the account, that svc-watchdog evaluates by itself (§7.7.7)
+-- the photo of the account, that svc-watchdog evaluates by itself (§7.7.7), and what the daily
+-- summary counts (§7.7.9)
 GRANT USAGE ON SCHEMA ledger, market TO kbot_watchdog;
 GRANT SELECT ON TABLE
     ledger.accounts, ledger.closures, ledger.events, ledger.journal, ledger.postings,
@@ -1107,8 +1108,8 @@ GRANT SELECT ON TABLE
     market.feed_marks, market.feed_trades, market.funding_rates, market.instruments,
     market.risk_tiers, ops.event_resolutions, ops.event_results, ops.events, ops.halt_flags,
     ops.heartbeats, ops.sessions, ops.watchdog_action_states, ops.watchdog_actions,
-    trading.close_reservation_moves, trading.close_reservations, trading.consumptions,
-    trading.fee_observation_pairs, trading.fee_observations, trading.life_releases,
+    trading.bridge_evaluations, trading.close_reservation_moves, trading.close_reservations,
+    trading.consumptions, trading.fee_observation_pairs, trading.fee_observations, trading.life_releases,
     trading.paper_accounts, trading.paper_positions, trading.parameter_captures,
     trading.parameter_sets, trading.position_states, trading.position_stops,
     trading.reservation_ends, trading.risk_evaluations, trading.risk_reservations,

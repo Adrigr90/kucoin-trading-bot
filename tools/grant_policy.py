@@ -625,6 +625,7 @@ WATCHDOG_READS = (
     "ops.sessions",
     "ops.watchdog_action_states",
     "ops.watchdog_actions",
+    "trading.bridge_evaluations",
     "trading.close_reservation_moves",
     "trading.close_reservations",
     "trading.consumptions",

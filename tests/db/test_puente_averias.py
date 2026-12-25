@@ -44,6 +44,7 @@ from kbot.strategies.frames import candle_span, step_of
 from kbot.strategies.recorded import CandleRow, Observation, minutes_from_rows
 from kbot.strategies.rules import Check, Signal, Trail, context_open
 from tests.db.test_alimento import Connect
+from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_puente_db import CAL, MIN, Puente, S, floor, repite, rule, same
 from tests.db.test_resultados import check
 from tests.unit.capa.contextos import CONTEXTOS, contexto

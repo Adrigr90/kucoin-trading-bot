@@ -65,6 +65,7 @@ from kbot.strategies.recorded import CandleRow, Observation, minutes_from_rows
 from kbot.strategies.rules import Signal
 from kbot.strategies.service import postgres, signal_row
 from tests.db.test_alimento import Connect, after, batch_after, just_before, proof
+from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_ciclo_db import Mesa, deep_book
 from tests.db.test_ledger import book as new_book
 from tests.db.test_mercado_db import Plaza

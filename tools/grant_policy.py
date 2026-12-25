@@ -432,6 +432,8 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.funding_rates"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_trades"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.candles"),
+        # the instrument of a signal, which is fed while it is pending (§7.3.3)
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "trading.signals"),
         *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in RISK_OWNED),
     }
 )
@@ -479,7 +481,13 @@ SERVICE_READS = (
     "market.candles",
     "market.funding_rates",
 )
-RISK_READS = (*SERVICE_READS, *RISK_STATE_TABLES)
+# The bridge, which svc-risk runs, reads the signals and the state of each minute (§7.4.2).
+RISK_READS = (
+    *SERVICE_READS,
+    *RISK_STATE_TABLES,
+    "trading.signals",
+    "market.minute_status",
+)
 BROKER_READS = SERVICE_READS
 # The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it

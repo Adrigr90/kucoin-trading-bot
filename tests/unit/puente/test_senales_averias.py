@@ -12,12 +12,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from itertools import pairwise
+from unittest import mock
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from kbot.puente import senales as modulo
 from kbot.puente.calendario import Calendario
-from kbot.puente.recorrido import EstadoMinuto, recorrer
+from kbot.puente.recorrido import recorrer
 from kbot.puente.senales import (
     EstadoPuente,
     Lado,
@@ -27,8 +29,9 @@ from kbot.puente.senales import (
     Version,
     evaluar,
 )
+from kbot.puente.velas import EstadoMinuto, Velas, segun, ventana
 from kbot.strategies.recorded import CandleRow
-from tests.unit.puente.datos import MARKET, OBS, SYMBOL, Prueba, at, fila, senal
+from tests.unit.puente.datos import MARKET, SYMBOL, Prueba, at, fila, senal, velas
 
 CAL = Calendario()
 INST = (MARKET, SYMBOL)
@@ -52,6 +55,7 @@ class Mundo:
     referencia: Referencia | None
     liberacion: timedelta  # after X, when a position is closed
     aviso: timedelta  # after the liberation, when the bridge knows it
+    vigencia: timedelta  # how long a signal is looked at
 
 
 @st.composite
@@ -93,6 +97,7 @@ def mundos(draw) -> Mundo:
         Referencia(D(price), at(5), at(5, 1)) if price is not None else None,
         SEC * draw(st.integers(0, 120)),
         SEC * draw(st.integers(0, 60)),
+        draw(st.sampled_from([modulo.VIGENCIA, SEC * 90, SEC * 200])),
     )
 
 
@@ -107,8 +112,8 @@ def _lectura(w: Mundo, e: datetime, rho: datetime, abiertas: dict, reverse: bool
         for clave, x in abiertas.items()
         if x + w.liberacion + w.aviso <= rho
     }
-    signals = seen(w.senales)
-    lado = Lado(seen(w.filas), seen(w.estados), OBS, w.referencia, known)
+    signals = tuple(s for s in seen(w.senales) if s.senal.at >= corte - w.vigencia)
+    lado = Lado(velas(seen(w.filas), seen(w.estados), corte), w.referencia, known)
     return Lectura(e, rho, tuple(reversed(signals)) if reverse else signals, {INST: lado})
 
 
@@ -116,7 +121,8 @@ def play(w: Mundo, reverse: bool = False):
     estado, out, abiertas = EstadoPuente(), [], {}
     for e, rho in w.evaluaciones:
         lectura = _lectura(w, e, rho, abiertas, reverse)
-        result = evaluar(estado, lectura, FICHAS, CAL)
+        with mock.patch.object(modulo, "VIGENCIA", w.vigencia):
+            result = evaluar(estado, lectura, FICHAS, CAL)
         for entrada in result.entradas:
             abiertas[entrada.clave] = entrada_x(result, entrada.intent.signal_id)
         out.append((lectura, result))
@@ -132,6 +138,7 @@ def entrada_x(result, signal_id: str) -> datetime:
 @given(mundos())
 def test_the_signal_side_keeps_its_rules_under_faults(w: Mundo) -> None:
     run = play(w)
+    everything = velas([x for x, _ in w.filas], [x for x, _ in w.estados], at(30))
     valid = {r.registro.e for _, r in run if r.registro.valida}
     seen: dict[str, object] = {}
     taken: list[tuple[datetime, datetime]] = []
@@ -143,13 +150,14 @@ def test_the_signal_side_keeps_its_rules_under_faults(w: Mundo) -> None:
             assert r.signal_id not in seen, f"P2 | {r.signal_id} ends twice"
             seen[r.signal_id] = r
             leida = next(s for s, _ in w.senales if s.signal_id == r.signal_id)
+            if r.estado == "sin_resolver":
+                assert leida.senal.at < CAL.corte(e) - w.vigencia, "P2 | only after its window"
+                assert r.d is None and r.decision is None, "P2 | and without a decision"
+                continue
             full = recorrer(
                 FICHAS[(leida.version.family, "h", "c")],
                 leida.senal,
-                [x for x, _ in w.filas],
-                [x for x, _ in w.estados],
-                OBS,
-                at(30),
+                everything,
             )
             assert full.decision is not None and (full.decision.outcome, full.decision.at) == (
                 r.decision.outcome,
@@ -161,6 +169,11 @@ def test_the_signal_side_keeps_its_rules_under_faults(w: Mundo) -> None:
                 assert CAL.juicio(r.d) < e and CAL.juicio(r.d) in valid, "P1 | tarde"
             elif r.estado == "no_evaluada":
                 assert CAL.juicio(r.d) < e and CAL.juicio(r.d) not in valid, "P1 | no_evaluada"
+        if result.registro.valida:
+            waiting = [s.senal.at for s in result.estado.pendientes.values()]
+            assert all(at >= CAL.corte(e) - w.vigencia for at in waiting), (
+                "P2 | nobody waits after its window"
+            )
         for entrada in result.entradas:
             (r,) = [x for x in result.resultados if x.signal_id == entrada.intent.signal_id]
             assert r.estado == "decidida", "P1 | only a decision judged in time gives an intent"
@@ -181,22 +194,19 @@ def test_replaying_from_the_record_gives_the_same() -> None:
     ref = Referencia(D("100.5"), at(7), at(7, 1))
     corte = CAL.corte(at(7, 30))
     visible = Lado(
-        tuple(r for r in rows if r.recorded_at <= corte),
-        tuple(s for s in states if s.recorded_at <= corte),
-        OBS,
+        velas(
+            [r for r in rows if r.recorded_at <= corte],
+            [s for s in states if s.recorded_at <= corte],
+            corte,
+        ),
         ref,
     )
     first = evaluar(
         EstadoPuente(), Lectura(at(7, 30), at(7, 31), (leida,), {INST: visible}), FICHAS, CAL
     )
-    used = {m for m, _ in first.registro.usadas[INST]}
-    kept = {m for m, _ in first.registro.estados[INST]}
-    replayed = Lado(
-        tuple(r for r in visible.filas if r.open_time in used),
-        tuple(s for s in visible.estados if s.minute in kept),
-        OBS,
-        ref,
-    )
+    seen, gone = first.registro.vistas[INST], first.registro.faltan.get(INST, ())
+    empty = Velas(MARKET, SYMBOL, ventana(senal()), ())
+    replayed = Lado(segun(empty, seen, gone, rows, states, corte), ref)
     again = evaluar(
         EstadoPuente(), Lectura(at(7, 30), at(7, 31), (leida,), {INST: replayed}), FICHAS, CAL
     )

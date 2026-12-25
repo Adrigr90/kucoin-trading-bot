@@ -1889,8 +1889,9 @@ MUTANTS = (
         (
             Edit(
                 ALTERNATIVAS,
+                "    for k, mirada in enumerate(linea.miradas):\n"
                 "        if not vigilado or mirada.instante > max(vigilado):\n",
-                "        if True:\n",
+                "    for k, mirada in enumerate(linea.miradas):\n        if True:\n",
             ),
         ),
     ),

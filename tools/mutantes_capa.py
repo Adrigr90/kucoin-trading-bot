@@ -135,6 +135,7 @@ MOTOR_PY = "sim/motor.py"
 MARCA_PY = "sim/marca.py"
 VENTANAS_PY = "sim/ventanas.py"
 RESULTADO_PY = "sim/resultado.py"
+VIVO_PY = "sim/vivo.py"
 STORE_PY = "market/store.py"
 COMUN_PY = "procesos/comun.py"
 BUCLE_BROKER = "procesos/broker.py"
@@ -6969,6 +6970,24 @@ INDEX = (
         "for s in (p.suceso for p in self.partes)",
         "comes_back or no_step",
     ),
+    M(
+        "MX-29",
+        "se supone el mark que el corte ya tiene",
+        "S50",
+        VIVO_PY,
+        "mercado = _sin_los_llegados(mercado, hasta, fijado)",
+        "pass",
+        "nothing_is_supposed",
+    ),
+    M(
+        "MX-30",
+        "lo asentado se olvida cuando llega el de verdad",
+        "S50",
+        VIVO_PY,
+        "if s.t_k not in came or id_cobro(s.t_k) in used",
+        "if s.t_k not in came",
+        "nothing_is_supposed",
+    ),
 )
 # R16 and R18: a funding settled without its mark (§7.6.5 and §7.6.6)
 INDEX_DB = (
@@ -7052,6 +7071,15 @@ INDEX_DB = (
         'said |= {"velas": candles, "valor": d.valor}',
         'said |= {"velas": candles}',
         "until_its_end",
+    ),
+    M(
+        "MY-10",
+        "el paso manda un supuesto que la base rechaza",
+        "R18",
+        VIVO_PY,
+        "mercado = _sin_los_llegados(mercado, hasta, fijado)",
+        "pass",
+        "does_not_see_yet",
     ),
 )
 GROUPS = {

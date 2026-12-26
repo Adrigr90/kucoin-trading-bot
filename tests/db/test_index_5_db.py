@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from typing import Any
@@ -214,8 +215,9 @@ def test_only_one_of_the_two_is_booked(
 class SinMark(Operativa):
     """A life with a T_k in its next minute, whose mark does not come."""
 
-    def __init__(self, desk: Mesa, early: bool = False) -> None:
+    def __init__(self, desk: Mesa, early: bool = False, c: timedelta = MODELO.c) -> None:
         super().__init__(desk, early=early)
+        self.service = replace(self.service, modelo=replace(MODELO, c=c))
         self.enter()
 
     def comes(self, at: datetime) -> None:
@@ -270,6 +272,7 @@ def lives(connect: Connect, conectados: None) -> Iterator[dict[str, SinMark]]:
         first = SinMark(Mesa(admin, broker), early=True)
         names = ("tasa", "index", "canal", "dos", "pronto", "100", "120")
         made = {"fin": first} | {name: SinMark(Mesa(admin, broker)) for name in names}
+        made["margen"] = SinMark(Mesa(admin, broker), c=2 * SECOND)
         at = next_minute(first.desk, 2)
         for life in made.values():
             life.desk.announce(life.symbol, at, at - MINUTE)
@@ -320,6 +323,23 @@ def test_the_first_mark_after_it_says_that_the_channel_went_past(lives: dict[str
     life.until("the two fundings", groups=2, **life.quiet)
     check("R18", SUPPOSED[0] in life.booked(), f"{life.booked()}")
     since_the_first(life, "with two")
+
+
+def test_a_true_mark_that_the_engine_does_not_see_yet(lives: dict[str, SinMark]) -> None:
+    """The cut has it, and the engine sees it ``c`` later: until then nothing is booked, because
+    the base would refuse the one supposed from the index."""
+    life = lives["margen"]
+    life.settled.write_rate()
+    life.candles()
+    quiet(life.desk.now() + 8 * SECOND, life)  # what supposes it is seen before the true one
+    life.feed(mark="100", tau=life.due)
+    try:
+        done = life.step()
+    except AssertionError as error:
+        raise AssertionError(f"R18 | with the true mark in the cut: {error}") from error
+    check("R18", done.grupos == 0 and life.booked() == [], f"{done}, {life.booked()}")
+    life.until("the funding", **life.quiet)
+    check("R18", life.booked() == [(None, D("100"), D("0.03"))], f"{life.booked()}")
 
 
 def test_a_supposed_funding_that_competes_with_the_target(lives: dict[str, SinMark]) -> None:

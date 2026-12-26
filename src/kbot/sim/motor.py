@@ -448,6 +448,11 @@ def _stamp(moment: datetime) -> str:
     return moment.strftime("%Y%m%dT%H%M%S%fZ")
 
 
+def id_cobro(t_k: datetime) -> str:
+    """The name of the settlement of a T_k."""
+    return f"funding:{_stamp(t_k)}"
+
+
 def _entrada(
     posicion: Posicion, plan: Plan, mercado: Mercado, t_x: datetime, V: timedelta
 ) -> tuple[Lote, str | None]:
@@ -793,7 +798,7 @@ def _cobros(
     for t_k in sorted({*mercado.tks, *(f.t_k for f in mercado.funding)}):
         if t_k <= t_x0 or t_k > hasta:
             continue  # before the first execution, or not due yet
-        sid, rate, mark = f"funding:{_stamp(t_k)}", rates.get(t_k), by_tau.get(t_k)
+        sid, rate, mark = id_cobro(t_k), rates.get(t_k), by_tau.get(t_k)
         tasa = rate.tasa if rate is not None else None
         around, passed = index.get(t_k), _visto_mark(marks, t_k)
         if mark is None or sid in fijos.supuestos:

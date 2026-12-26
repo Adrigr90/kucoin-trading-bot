@@ -48,7 +48,16 @@ from kbot.sim.clasificador import Criterio
 from kbot.sim.correccion import correccion, corregible, delta, retenido
 from kbot.sim.libros import libros_vigentes
 from kbot.sim.lote import Futuros
-from kbot.sim.motor import Asentado, Fijado, Mercado, MotorError, Plan, Simulacion, simular
+from kbot.sim.motor import (
+    Asentado,
+    Fijado,
+    Mercado,
+    MotorError,
+    Plan,
+    Simulacion,
+    id_cobro,
+    simular,
+)
 from kbot.sim.posicion import Posicion, contable
 from kbot.sim.resultado import Evaluacion, Series, evaluar
 from kbot.sim.tiempos import Tiempos
@@ -145,6 +154,16 @@ def _hechos(linea: Simulacion) -> tuple[object, ...]:
     )
 
 
+def _sin_los_llegados(mercado: Mercado, hasta: datetime, fijado: tuple[Fijado, ...]) -> Mercado:
+    """Without what the index leaves of a T_k whose mark has come by ``hasta``: it is seen at
+    ``c`` later, and meanwhile nothing is supposed in its place, because the cut has the true one
+    (02 §7.6.6, R18). What was booked with it stays."""
+    came = {m.tau for m in mercado.marks if m.t_lib <= hasta}
+    used = {name for f in fijado for name, _ in f.supuestos}
+    kept = tuple(s for s in mercado.sin_mark if s.t_k not in came or id_cobro(s.t_k) in used)
+    return replace(mercado, sin_mark=kept)
+
+
 def _asentada(
     caso: Caso, mercado: Mercado, hasta: datetime, fijado: tuple[Fijado, ...]
 ) -> Simulacion:
@@ -189,6 +208,7 @@ def _evaluar(
     c = caso
     visto = hasta - c.tiempos.c
     fijado = vivo.fijado if vivo is not None else ()
+    mercado = _sin_los_llegados(mercado, hasta, fijado)
     linea = _asentada(c, mercado, hasta, fijado)
     # Without the state of the minutes (``series``), only what was observed.
     alcance: Alcance = "aplazados" if aplazar else "completos"

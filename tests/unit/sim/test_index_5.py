@@ -473,6 +473,34 @@ def test_the_true_mark_of_an_open_position_blocks_until_it_closes() -> None:
     assert seen == [(True, "sin_cota"), (True, None), (False, "conservada")], f"S50 | {seen}"
 
 
+def test_nothing_is_supposed_once_the_cut_has_the_true_mark() -> None:
+    """The engine sees at ``c`` later what a cut has: a true mark that comes in between is not used
+    yet, and the index neither (R18). What was booked with it before stays."""
+    tiempos = replace(TIEMPOS, c=10 * S)
+    who = Caso(position(direction=-1), CORTO, tiempos, Q, 24, "r-p")
+    m = corto()  # supposed from 125 on, and booked at 135
+    late = tuple(sorted((*m.marks, ValorMark(at(60), D("100"), at(133))), key=lambda x: x.tau))
+    came, none = replace(m, marks=late), Series({}, {})
+
+    def used(m: Mercado, *cuts: int) -> list[Any]:
+        paso = iniciar(who, m, at(130), none)
+        for hasta in cuts:
+            given = paso.vivo, who, m, at(hasta), none
+            paso = _tagged("S50", lambda g=given: avanzar(*g))
+        return [value for f in paso.vivo.fijado for _, value in f.supuestos]
+
+    assert used(m, 136) == [D("105")], "S50 | not supposed without the true one"
+    assert used(came, 136) == [], "S50 | supposed, and the cut had the true one"
+    assert used(came, 136, 150) == [], "S50 | supposed, and it had seen the true one"
+    again = replace(came, marks=tuple(x for x in late if x.tau != at(60)))
+    first = avanzar(iniciar(who, again, at(130), none).vivo, who, again, at(136), none)
+    then = replace(
+        m, marks=tuple(replace(x, t_lib=at(140)) if x.tau == at(60) else x for x in late)
+    )
+    stays = _tagged("S50", lambda: avanzar(first.vivo, who, then, at(145), none))
+    assert stays.vivo.fijado == first.vivo.fijado, "S50 | what is booked changed"
+
+
 def test_what_lacked_its_mark_without_an_effect_comes_back_with_the_index() -> None:
     """The short is liquidated half a second after its T_k, of rate 0, and in the order booked the
     funding finds it closed. When the index comes, there is still nothing to suppose there."""

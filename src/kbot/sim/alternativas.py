@@ -64,6 +64,13 @@ There is a bound if every world has a result, with the same complete residual st
 none whose supposition acts leaves the position open (F5E2A-20). Without a bound: ``falla`` and
 the account blocked (``kbot.sim.vivo``), and what is followed is what was observed.
 
+**The T_k without their mark** (02 §7.6.5). All of the above is played with the worst end of the
+interval that the index leaves to each. If there is one world, with one line and nothing that
+competes, it is played again with the best ends (``_con_index``): with the same executions, and
+nobody liquidated, the range goes from one to the other. If only one of them is liquidated, or they
+do anything else apart, there is no bound. With another uncertainty there is no range, and the bound
+of before stays only if nobody is liquidated with the worst ends.
+
 **The work.** All the worlds of a result, with the branches inside them, share one limit of events
 played (``kbot.sim.trabajo``). If it runs out, there is no bound, and none of the worlds already
 played is used: no range and no worse line come from a part of them. If it does not even reach the
@@ -108,8 +115,15 @@ from kbot.sim.ordenes import (
     siguiente_intento,
     stop_atravesado,
 )
-from kbot.sim.posicion import Posicion, SalidaMercado, SucesoEconomico, estado_residual
-from kbot.sim.resultado import Series, rango, ventanas
+from kbot.sim.posicion import (
+    FundingTk,
+    Posicion,
+    SalidaMercado,
+    SucesoEconomico,
+    contable,
+    estado_residual,
+)
+from kbot.sim.resultado import Series, rango, sin_mark, ventanas
 from kbot.sim.tiempos import Tiempos
 from kbot.sim.trabajo import B_TRABAJO, SinTrabajo, Trabajo
 from kbot.sim.ventanas import Dimension, Minuto, MinutoLast, Serie, Uso, Ventana, minuto_last
@@ -165,6 +179,8 @@ class Mundos:
     acotados: bool
     dudosos: frozenset[Clave] = frozenset()  # what is in doubt in some world
     falta: str | None = None  # why there is no bound
+    # The one of the best end of every T_k without its mark, if it gives a range (§7.6.5).
+    mejor: Mundo | None = None
 
     @property
     def peor(self) -> Mundo:
@@ -172,15 +188,20 @@ class Mundos:
         return min(self.mundos, key=lambda m: m.linea.posicion.res)
 
     @property
+    def todos(self) -> tuple[Mundo, ...]:
+        """All that its range and its bound rest on."""
+        return self.mundos if self.mejor is None else (*self.mundos, self.mejor)
+
+    @property
     def rango(self) -> tuple[Decimal, Decimal]:
         """[best, worst] of the ends of all of them: each is a complete line."""
-        ends = [rango(m.linea) for m in self.mundos]
+        ends = [rango(m.linea) for m in self.todos]
         return max(best for best, _ in ends), min(worst for _, worst in ends)
 
     @property
     def soporte(self) -> frozenset[str]:
         """The books that the bound and the range rest on (F3)."""
-        return frozenset(b for m in self.mundos for b in m.linea.soporte)
+        return frozenset(b for m in self.todos for b in m.linea.soporte)
 
 
 class _SinCota(Exception):
@@ -1285,13 +1306,59 @@ def mundos(
         _entera(caso, raiz)
         _sin_variantes(caso, raiz)
         visitar(raiz, None, None)
+        mejor = _con_index(caso, hechos, vigentes)
     except _SinCota as error:
         if error.clave is not None:
             dudosos.add(error.clave)
         return Mundos((raiz,), False, frozenset(dudosos), str(error))
     except SinTrabajo as error:
         return Mundos((raiz,), False, frozenset(dudosos), str(error))
-    return Mundos(tuple(hechos), True, frozenset(dudosos))
+    return Mundos(tuple(hechos), True, frozenset(dudosos), mejor=mejor)
+
+
+def _con_index(caso: _Caso, hechos: Sequence[Mundo], vigentes: frozenset[str]) -> Mundo | None:
+    """The life with the best end of each T_k without its mark (02 §7.6.5), or None if they give
+    no range: there is none, there is another uncertainty in the life, or both ends liquidate at
+    the same mark. Without a bound, ``_SinCota``.
+
+    A funding only touches the margin, and the margin only decides the liquidation. With the worst
+    ends there is always the least margin: if nobody is liquidated then, nobody is with any mark
+    within the intervals, and all of them execute the same."""
+    if not any(sin_mark(m.linea) for m in hechos):
+        return None
+    if len(hechos) == 1 and _unica(hechos[0].linea):
+        peor = hechos[0].linea
+        mejor = caso.mundo((), replace(hechos[0].mercado, mejor_index=True))
+        if _unica(mejor.linea):
+            iguales = _ejecuta(peor, vigentes) == _ejecuta(mejor.linea, vigentes)
+            if iguales and not peor.liquidada:
+                return mejor
+            if iguales:
+                return None  # any mark within the interval liquidates there too
+            raise _SinCota("the two ends of a T_k without its mark do not do the same")
+    if any(m.linea.liquidada for m in hechos):
+        raise _SinCota("a T_k without its mark, and something else, before a liquidation")
+    return None
+
+
+def _unica(linea: Simulacion) -> bool:
+    """Whether it is all that can come of its life: nothing competes in it or in any order it does
+    the same, and there is no other line (that of a precautionary exit)."""
+    alone = not linea.otras and not linea.sin_cota
+    return alone and all(r.igual for r in linea.resoluciones)
+
+
+def _ejecuta(linea: Simulacion, vigentes: frozenset[str]) -> tuple[object, ...]:
+    """All that a line does to the position but the amount of its fundings, what it waits for, and
+    the state that it leaves but the margin."""
+    done = tuple(
+        (p.suceso.id, p.suceso.instante, *(contable(e, p.suceso.instante) for e in p.eventos))
+        for a in linea.asentados
+        for p in a.partes
+        if p.efecto and not isinstance(p.suceso, FundingTk)
+    )
+    residual = estado_residual(linea.posicion, vigentes, salvo_margen=True)
+    return done, linea.suspenso, linea.pendiente, residual
 
 
 def _difiere(caso: _Caso, clave: Clave, suyas: Sequence[Ventana]) -> bool:

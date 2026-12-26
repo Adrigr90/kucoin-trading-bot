@@ -1,0 +1,51 @@
+# kbot: the summary of the day that has ended, for the owner (02 §7.7.9; stage F5-E6). A text in
+# /var/lib/kbot-watchdog/resumen and in the journal. It only reads. It ends with an error if there
+# is something that it could not read, and that goes to the register of the watchdog.
+[Unit]
+Description=kbot daily summary
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+OnFailure=kbot-alerta@%N.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=15min
+User=kbot_watchdog
+Group=kbot_watchdog
+SupplementaryGroups=kbot
+WorkingDirectory=/opt/kbot
+StateDirectory=kbot-watchdog kbot-watchdog/registro kbot-watchdog/resumen
+StateDirectoryMode=0700
+# KBOT_CUENTA, the paper account.
+EnvironmentFile=/etc/kbot/procesos.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.watchdog resumen --cuenta ${KBOT_CUENTA}
+MemoryMax=512M
+TasksMax=64
+
+# Isolation (02 §2: ProtectSystem=strict, MemoryMax=).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# No network (§7.7.2).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

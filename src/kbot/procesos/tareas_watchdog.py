@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
 import psycopg
@@ -22,6 +22,10 @@ log = structlog.get_logger("kbot.procesos")
 
 PARADO: Final = timedelta(seconds=60)  # [R] as long as the F4 waits for a beat of the watchdog
 ALERTAS: Final = 20  # of one look at the queue
+# Without a capture of the fees (§7.7.9): it is taken every 24 h and tried every 30 min, so by then
+# two tries have failed, and the fees of before are still good for 11 h.
+SIN_CAPTURA: Final = timedelta(hours=25)
+PRIMERA_CAPTURA: Final = timedelta(hours=1)  # of the session, if there has never been one
 
 # The beats of the others, and the last batch of the recorder. Of before the session nothing is
 # told: while the base was down nobody could beat.
@@ -35,6 +39,10 @@ SELECT coalesce(b.batch_id, 0), b.recorded_at, n.now FROM (SELECT clock_timestam
 LEFT JOIN LATERAL (
     SELECT f.batch_id, f.recorded_at FROM market.feed_batches f ORDER BY f.batch_id DESC LIMIT 1
 ) b ON true
+"""
+CAPTURA: Final = """
+SELECT max(f.received_at), clock_timestamp() FROM trading.fee_observations f
+WHERE f.source = 'captura_diaria'
 """
 RECLAMAR: Final = "SELECT ops.claim_events('alertas', %s, %s)"
 ENTREGAR: Final = "SELECT ops.deliver_alert(%s, %s)"
@@ -75,6 +83,12 @@ class TareasWatchdog:
         for batch, last, now in self.conn.execute(LOTE).fetchall():
             if self._viejo(last, now):
                 self._parado(f"sin_lotes:{batch}", {"servicio": "svc-ingest", "desde": last})
+        for last, now in self.conn.execute(CAPTURA).fetchall():
+            limit = self.sesion.inicio + PRIMERA_CAPTURA if last is None else last + SIN_CAPTURA
+            if now >= limit:
+                said = {"gravedad": "critica", "motivo": "sin_comisiones", "desde": last}
+                since = "nunca" if last is None else last.astimezone(UTC).isoformat()
+                self.sesion.alertar(f"sin_comisiones:{since}", said)
 
     def _viejo(self, last: datetime | None, now: datetime) -> bool:
         since = self.sesion.inicio if last is None else max(last, self.sesion.inicio)

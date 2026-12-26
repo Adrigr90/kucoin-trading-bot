@@ -24,6 +24,7 @@ import psycopg
 import structlog
 
 from kbot.db.roles import DATABASE, SOCKET_DIR
+from kbot.ingest.comisiones import RegistroDB
 from kbot.ingest.rows import RowSink
 from kbot.ingest.service import Recorder
 from kbot.ingest.sinks import DatabaseSink, FileSink, Sink
@@ -70,7 +71,7 @@ async def _main(arguments: argparse.Namespace) -> int:
     dsn = os.environ.get("KBOT_INGEST_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_ingest")
     with psycopg.connect(dsn, autocommit=True) as conn:
         sink = DatabaseSink(conn)
-        await Recorder(sink).run(stop)
+        await Recorder(sink, comisiones=RegistroDB(dsn)).run(stop)
     return 0
 
 

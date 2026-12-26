@@ -16,15 +16,17 @@ def lines(name: str) -> list[str]:
     return [line for line in text.splitlines() if line and not line.startswith("#")]
 
 
-@pytest.mark.parametrize("name", [*SERVICES, "kbot-alerta@"])
+@pytest.mark.parametrize("name", [*SERVICES, "kbot-alerta@", "kbot-resumen"])
 def test_they_have_no_network_and_nothing_to_write_but_their_state(name: str) -> None:
     found = lines(name)
     for line in ("PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "IPAddressDeny=any",
                  "ProtectSystem=strict", "CapabilityBoundingSet=", "UMask=0077"):  # fmt: skip
         assert line in found, f"{name}: {line}"
     state = [line for line in found if line.startswith(("StateDirectory=", "ReadWritePaths="))]
-    register = ["StateDirectory=kbot-watchdog kbot-watchdog/registro"]
-    assert state == (register if name in ("svc-watchdog", "kbot-alerta@") else []), name
+    register = "StateDirectory=kbot-watchdog kbot-watchdog/registro"
+    own = {"svc-watchdog": [register], "kbot-alerta@": [register]}
+    own["kbot-resumen"] = [f"{register} kbot-watchdog/resumen"]
+    assert state == own.get(name, []), name
 
 
 @pytest.mark.parametrize("name", SERVICES)
@@ -46,3 +48,13 @@ def test_the_alert_is_of_the_watchdog_and_calls_nobody() -> None:
     assert not any(
         line.startswith(("OnFailure=", "Restart=", "EnvironmentFile=")) for line in found
     )
+
+
+def test_the_summary_is_of_each_day_and_its_failure_is_told() -> None:
+    found = lines("kbot-resumen")
+    assert "User=kbot_watchdog" in found and "Type=oneshot" in found
+    order = "/opt/kbot/.venv/bin/python -m kbot.watchdog resumen --cuenta ${KBOT_CUENTA}"
+    assert f"ExecStart={order}" in found
+    assert "OnFailure=kbot-alerta@%N.service" in found
+    timer = (UNITS / "kbot-resumen.timer").read_text(encoding="utf-8").splitlines()
+    assert "OnCalendar=*-*-* 00:20:00 UTC" in timer and "Persistent=true" in timer

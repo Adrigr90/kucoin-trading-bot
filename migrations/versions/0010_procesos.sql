@@ -1030,6 +1030,38 @@ BEGIN
 END
 $$;
 
+-- The daily capture of the fees (§7.7.9), by svc-ingest: it has the only REST budget of the
+-- machine, and no right on the schema trading (§9). These two functions are all it has of it.
+CREATE FUNCTION market.record_fees(p_observation jsonb) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = market, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    RETURN trading.record_fees(
+        p_observation || jsonb_build_object('source', 'captura_diaria')
+    );
+END
+$$;
+
+-- When the last capture of svc-ingest was received (§7.7.9): NULL without any.
+CREATE FUNCTION market.last_fees() RETURNS timestamptz
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = market, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    RETURN (
+        SELECT max(f.received_at) FROM trading.fee_observations f
+        WHERE f.source = 'captura_diaria'
+    );
+END
+$$;
+
 -- In the tables themselves and not in the functions that write them (§7.7.1): whoever books
 -- something of a life, today or later, leaves the account half settled.
 CREATE TRIGGER events_a_medias
@@ -1061,6 +1093,8 @@ REVOKE ALL ON FUNCTION ops.watchdog_act(int8, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.watchdog_conflict(int8, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.resolve_watchdog(int8, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.deliver_alert(uuid, int4) FROM PUBLIC;
+REVOKE ALL ON FUNCTION market.record_fees(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION market.last_fees() FROM PUBLIC;
 
 -- kbot_fn_owner: exactly what the functions need.
 GRANT SELECT, INSERT ON TABLE
@@ -1093,7 +1127,9 @@ GRANT EXECUTE ON FUNCTION ops.watchdog_conflict(int8, text, text) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION ops.unseen_breaches(int8, text[], timestamptz) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION ops.watchdog_act(int8, text, text) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION ops.deliver_alert(uuid, int4) TO kbot_watchdog;
--- the photo of the account, that svc-watchdog evaluates by itself (§7.7.7)
+GRANT EXECUTE ON FUNCTION market.record_fees(jsonb), market.last_fees() TO kbot_ingest;
+-- the photo of the account, that svc-watchdog evaluates by itself (§7.7.7), and what the daily
+-- summary counts (§7.7.9)
 GRANT USAGE ON SCHEMA ledger, market TO kbot_watchdog;
 GRANT SELECT ON TABLE
     ledger.accounts, ledger.closures, ledger.events, ledger.journal, ledger.postings,
@@ -1101,8 +1137,8 @@ GRANT SELECT ON TABLE
     market.feed_marks, market.feed_trades, market.funding_rates, market.instruments,
     market.risk_tiers, ops.event_resolutions, ops.event_results, ops.events, ops.halt_flags,
     ops.heartbeats, ops.sessions, ops.watchdog_action_states, ops.watchdog_actions,
-    trading.close_reservation_moves, trading.close_reservations, trading.consumptions,
-    trading.fee_observation_pairs, trading.fee_observations, trading.life_releases,
+    trading.bridge_evaluations, trading.close_reservation_moves, trading.close_reservations,
+    trading.consumptions, trading.fee_observation_pairs, trading.fee_observations, trading.life_releases,
     trading.paper_accounts, trading.paper_positions, trading.parameter_captures,
     trading.parameter_sets, trading.position_states, trading.position_stops,
     trading.reservation_ends, trading.risk_evaluations, trading.risk_reservations,
@@ -1172,4 +1208,10 @@ GRANT EXECUTE ON FUNCTION ops.resolve_watchdog(int8, text, text) TO kbot_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION ops.deliver_alert(uuid, int4) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION market.record_fees(jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION market.last_fees() OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;

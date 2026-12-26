@@ -22,13 +22,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
 from kbot.capa import captura
 from kbot.capa.captura import INDEX, CapturaNoValida, Respuesta, decimal, vip0_taker_rates
 from kbot.risk.params import PairFee, SpotFeeTable
-
-FEE_PAGE: Final = "https://www.kucoin.com/support/48142946141635"
 
 
 def files(folder: Path) -> dict[str, bytes]:

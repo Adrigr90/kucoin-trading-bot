@@ -4,9 +4,9 @@ checks that the tests catch each one by its rule.
 
 The classification is the one of ``tools/mutantes_riesgo_db.py``: every cause of every failing
 test must be an ``AssertionError`` whose message starts with ``R<n> | ``, or ``PR<n> | `` in the
-processes, or the ``G5``, ``S48`` or ``S49`` of the data that are missing (§7.6.7); any other cause
-measures nothing. The mutants go in groups, each with its tests; one
-that needs the database also names the ones that must catch it, and only those run.
+processes, or the ``G5``, ``S48`` to ``S50`` or ``R18`` of the data that are missing (§7.6.7); any
+other cause measures nothing. The mutants go in groups, each with its tests; one that needs the
+database also names the ones that must catch it, and only those run.
 
 * ``unidad``: without a database;
 * ``capa``, ``foto``, ``mercado`` and ``ciclo``: the tests over PostgreSQL;
@@ -85,6 +85,7 @@ TESTS = {
     " tests/unit/sim/test_liberador.py tests/unit/sim/test_ventanas.py",
     "acreditados_db": "tests/db/test_acreditados_db.py",
     "index": "tests/unit/sim/test_index_5.py",
+    "index_db": "tests/db/test_index_5_db.py",
 }
 SIN_BASE = (
     "unidad",
@@ -3078,8 +3079,8 @@ BROKER = (
         "el mark del funding con otra hora de llegada",
         "R16",
         BROKER_PY,
-        '"available_at": _iso(self.alimento.marks[s.instante]),',
-        '"available_at": _iso(s.instante),',
+        '"available_at": _iso(self.alimento.marks[t_k]),',
+        '"available_at": _iso(t_k),',
         "funding",
     ),
     M(
@@ -3682,6 +3683,33 @@ REDUCIDA = (
         REDUCIDA_PY,
         "        spans.append((end, fuente.primera(end) or hasta))\n",
         "        spans.append((end, fuente.primera(end) or end))\n",
+    ),
+    M(
+        "U19",
+        "el alcance de los marks no cuenta lo que se supone",
+        "R17",
+        REDUCIDA_PY,
+        "    for around in base.sin_mark:\n",
+        "    for around in ():\n",
+        "",
+    ),
+    M(
+        "U20",
+        "el alcance cuenta el extremo que menos mueve",
+        "R17",
+        REDUCIDA_PY,
+        "high = around.intervalo()[1]",
+        "high = around.intervalo()[0]",
+        "",
+    ),
+    M(
+        "U21",
+        "el alcance no cuenta el mark de verdad",
+        "R17",
+        REDUCIDA_PY,
+        "max(high, values.get(around.t_k, high))",
+        "high",
+        "",
     ),
 )
 # R17: and over the base
@@ -6942,6 +6970,90 @@ INDEX = (
         "comes_back or no_step",
     ),
 )
+# R16 and R18: a funding settled without its mark (§7.6.5 and §7.6.6)
+INDEX_DB = (
+    M(
+        "MY-01",
+        "las dos velas son la misma",
+        "R16",
+        REPETICION_PY,
+        "(found[t_k - MINUTO], found[t_k])",
+        "(found[t_k], found[t_k])",
+        "waits_for_all",
+    ),
+    M(
+        "MY-02",
+        "el paso siguiente no sabe con qué se asentó",
+        "R16",
+        CASO_PY,
+        '"supuestos": [[name, value] for name, value in fijo.supuestos]',
+        '"supuestos": []',
+        "true_mark_comes",
+    ),
+    M(
+        "MY-03",
+        "la evidencia no dice con qué se asentó",
+        "R18",
+        CASO_PY,
+        '"supuestos": [[name, value] for name, value in fijo.supuestos]',
+        '"supuestos": [[name, "100"] for name, _ in fijo.supuestos]',
+        "until_its_end",
+    ),
+    M(
+        "MY-04",
+        "el canal pasa con el último mark, y no con el primero",
+        "R18",
+        BROKER_PY,
+        "passed = min((m for m in market.marks if m.tau > s.instante)",
+        "passed = max((m for m in market.marks if m.tau > s.instante)",
+        "first_mark_after_it",
+    ),
+    M(
+        "MY-05",
+        "lo supuesto se conoce sin esperar a las velas",
+        "R16",
+        BROKER_PY,
+        "_iso(max(recorded, received))",
+        "_iso(received)",
+        "waits_for_all",
+    ),
+    M(
+        "MY-06",
+        "lo supuesto se libera sin esperar al canal",
+        "R16",
+        BROKER_PY,
+        "_iso(max(recorded, passed.t_lib))",
+        "_iso(recorded)",
+        "waits_for_all",
+    ),
+    M(
+        "MY-07",
+        "un cobro supuesto se pide como si su mark hubiera llegado",
+        "R16",
+        BROKER_PY,
+        '            "supposed": "index_5",\n',
+        "",
+        "waits_for_all",
+    ),
+    M(
+        "MY-08",
+        "la evidencia no guarda las dos velas",
+        "R18",
+        CIERRE_PY,
+        'said |= {"velas": candles, "valor": d.valor}',
+        'said |= {"valor": d.valor}',
+        "until_its_end",
+    ),
+    M(
+        "MY-09",
+        "la evidencia no guarda el valor asentado",
+        "R18",
+        CIERRE_PY,
+        'said |= {"velas": candles, "valor": d.valor}',
+        'said |= {"velas": candles}',
+        "until_its_end",
+    ),
+)
 GROUPS = {
     "unidad": (*UNIDAD, *NECESITA, *ESTADOS),
     "capa": CAPA,
@@ -6972,6 +7084,7 @@ GROUPS = {
     "acreditados": ACREDITADOS,
     "acreditados_db": ACREDITADOS_DB,
     "index": INDEX,
+    "index_db": INDEX_DB,
 }
 
 

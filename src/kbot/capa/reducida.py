@@ -169,6 +169,11 @@ def _marks(
     tks = sorted(t for t in known if t_x < t <= hasta)
     rates = {f.t_k: f.tasa for f in base.funding}
     values = {m.tau: m.valor for m in marks[start:]}
+    # Of a mark that did not come, or that came after its T_k was settled without it (02 §7.6.5),
+    # the end that moves the margin the most, whether the position pays or is paid.
+    for around in base.sin_mark:
+        high = around.intervalo()[1]
+        values[around.t_k] = max(high, values.get(around.t_k, high))
     reach = alcance(
         entrada, plan.r_mod, [FundingTk("", t, rates.get(t), values.get(t)) for t in tks]
     )

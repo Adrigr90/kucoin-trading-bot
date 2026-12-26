@@ -227,6 +227,7 @@ def grupo(asentado: Asentado) -> dict[str, Any]:
         "t_con": fijo.t_con.isoformat(),
         "sucesos": [[name, at.isoformat(), effect] for name, at, effect in fijo.sucesos],
         "claves": [e.key for e in fijo.eventos],
+        "supuestos": [[name, value] for name, value in fijo.supuestos],
     }
 
 
@@ -235,6 +236,7 @@ def _fijado(said: Mapping[str, Any], events: Mapping[str, Event]) -> Fijado:
         tuple((name, datetime.fromisoformat(at), effect) for name, at, effect in said["sucesos"]),
         datetime.fromisoformat(said["t_con"]),
         tuple(events[key] for key in said["claves"]),
+        tuple((name, Decimal(value)) for name, value in said["supuestos"]),
     )
 
 

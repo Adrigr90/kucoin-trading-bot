@@ -78,6 +78,7 @@ TESTS = {
     "comisiones": "tests/db/test_comisiones_db.py",
     "recorrido": "tests/db/test_recorrido_db.py",
     "silencios": "tests/db/test_silencios_db.py",
+    "supuestos": "tests/db/test_index_5_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -123,7 +124,8 @@ REQUEST_HASH = "trading.request_hash(jsonb)"
 WRITE_LOT = "trading.write_lot(int8, timestamptz, uuid, jsonb)"
 SETTLE = "trading.settle_lot(int8, jsonb)"
 FUNDING_VIEW = "trading.funding_view(int8, text, timestamptz)"
-WRITE_FUNDING = "trading.write_funding(int8, timestamptz, uuid, jsonb)"
+SUPPOSED = "trading.supposed_mark(text, timestamptz, bool, int8, timestamptz)"
+WRITE_FUNDING = "trading.write_funding(int8, timestamptz, uuid, jsonb, int8)"
 FUNDING = "trading.book_funding(int8, jsonb)"
 CHECK_EVENT = "trading.check_component_event(uuid, int4)"
 COMPONENT_VIEW = "trading.component_view(uuid)"
@@ -217,6 +219,7 @@ FUNCTIONS = (
     WRITE_LOT,
     SETTLE,
     FUNDING_VIEW,
+    SUPPOSED,
     WRITE_FUNDING,
     FUNDING,
     CHECK_EVENT,
@@ -5207,6 +5210,189 @@ QUIET_MUTANTS = (
         only="by_its_function",
     ),
 )
+# R18: the mark of a T_k that never came (§7.6.5)
+SUPPOSED_MUTANTS = (
+    Mutant(
+        "Y210",
+        "un paso sin su lote",
+        "R18",
+        SUPPOSED,
+        (
+            (
+                "    IF NOT FOUND THEN\n        RAISE EXCEPTION 'insumo_ausente: there is no batch",
+                "    IF false THEN\n        RAISE EXCEPTION 'insumo_ausente: there is no batch",
+            ),
+        ),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y211",
+        "se supone un mark que el corte ya tiene",
+        "R18",
+        SUPPOSED,
+        (
+            (
+                "    IF EXISTS (\n        SELECT 1 FROM market.feed_marks m",
+                "    IF false AND EXISTS (\n        SELECT 1 FROM market.feed_marks m",
+            ),
+        ),
+        only="true_mark_is",
+    ),
+    Mutant(
+        "Y212",
+        "un mark posterior al corte cuenta",
+        "R18",
+        SUPPOSED,
+        (
+            (
+                "m.kucoin_time = div(v_ms, 1)::text\n          AND m.batch_id <= p_batch",
+                "m.kucoin_time = div(v_ms, 1)::text",
+            ),
+        ),
+        only="true_mark_is",
+    ),
+    Mutant(
+        "Y213",
+        "una vela registrada después del corte",
+        "R18",
+        SUPPOSED,
+        ((" AND c.recorded_at <= v_until", ""),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y214",
+        "basta una de las dos velas",
+        "R18",
+        SUPPOSED,
+        (("v_candles <> 2", "v_candles < 1"),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y215",
+        "no hace falta que el canal haya pasado",
+        "R18",
+        SUPPOSED,
+        (("    IF p_passed IS NULL OR NOT EXISTS (", "    IF false AND NOT EXISTS ("),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y216",
+        "sirve un mark de antes del cobro",
+        "R18",
+        SUPPOSED,
+        (("m.kucoin_time::numeric > v_ms", "m.kucoin_time::numeric <> v_ms"),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y217",
+        "sirve un mark recibido después del corte",
+        "R18",
+        SUPPOSED,
+        (("m.recibido = p_passed AND m.batch_id <= p_batch", "m.recibido = p_passed"),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y218",
+        "se paga con el mejor extremo",
+        "R18",
+        SUPPOSED,
+        (("CASE WHEN p_pays THEN", "CASE WHEN NOT p_pays THEN"),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y219",
+        "un margen menor por arriba",
+        "R18",
+        SUPPOSED,
+        (("v_high * 1.05", "v_high * 1.04"),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y220",
+        "un margen menor por abajo",
+        "R18",
+        SUPPOSED,
+        (("v_low * 0.95", "v_low * 0.96"),),
+        only="supposed_from and kind1",
+    ),
+    Mutant(
+        "Y221",
+        "se conoce sin esperar a que el canal pase",
+        "R18",
+        SUPPOSED,
+        (("greatest(v_recorded, p_passed)", "v_recorded"),),
+        only="true_mark_is",
+    ),
+    Mutant(
+        "Y222",
+        "se conoce sin esperar a las velas",
+        "R18",
+        SUPPOSED,
+        (("greatest(v_recorded, p_passed)", "p_passed"),),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y223",
+        "el valor supuesto no se compara",
+        "R18",
+        WRITE_FUNDING,
+        (
+            (
+                "(v_mark ->> 'value')::numeric IS DISTINCT FROM (v_supposed ->> 'value')::numeric",
+                "false",
+            ),
+        ),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y224",
+        "la hora de lo supuesto no se compara",
+        "R18",
+        WRITE_FUNDING,
+        (
+            (
+                "            OR (v_mark ->> 'available_at')::timestamptz\n"
+                "                IS DISTINCT FROM (v_supposed ->> 'available_at')::timestamptz\n",
+                "",
+            ),
+        ),
+        only="supposed_from and kind0",
+    ),
+    Mutant(
+        "Y225",
+        "con una tasa de cero también paga",
+        "R18",
+        WRITE_FUNDING,
+        (
+            (
+                "(v_rate ->> 'value')::numeric > 0, p_batch",
+                "(v_rate ->> 'value')::numeric >= 0, p_batch",
+            ),
+        ),
+        only="supposed_from and kind3",
+    ),
+    Mutant(
+        "Y226",
+        "quién paga no depende del lado",
+        "R18",
+        WRITE_FUNDING,
+        (
+            (
+                "            v_position.direction * (v_rate ->> 'value')::numeric > 0",
+                "            (v_rate ->> 'value')::numeric > 0",
+            ),
+        ),
+        only="supposed_from and kind1",
+    ),
+    Mutant(
+        "Y227",
+        "lo asentado no dice que se supuso",
+        "R18",
+        WRITE_FUNDING,
+        (("v_mark ->> 'supposed', v_confirmation", "NULL, v_confirmation"),),
+        only="supposed_from and kind0",
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
@@ -5219,6 +5405,7 @@ GROUPS = {
     "comisiones": FEE_MUTANTS,
     "recorrido": PATH_MUTANTS,
     "silencios": QUIET_MUTANTS,
+    "supuestos": SUPPOSED_MUTANTS,
 }
 
 

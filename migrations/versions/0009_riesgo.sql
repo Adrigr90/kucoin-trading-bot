@@ -537,6 +537,7 @@ CREATE TABLE trading.funding_bookings (
     mark numeric NOT NULL CHECK (mark > 0),
     mark_available_at timestamptz NOT NULL,
     mark_released_at timestamptz NOT NULL,
+    supposed text CHECK (supposed = 'index_5'),  -- a mark that never came (§7.6.5)
     confirmation_us int8 NOT NULL CHECK (confirmation_us >= 0),
     known_at timestamptz NOT NULL,
     request_sha256 text NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
@@ -4058,12 +4059,73 @@ BEGIN
 END
 $$;
 
+-- What the mark of a T_k that never came is supposed to be (§7.6.5): the end of the interval of
+-- the index around it that takes the most from the position, or gives it the least. By the cut
+-- of the step, the batch p_batch, the two candles must be recorded and the channel must have
+-- gone past T_k, with the mark received at p_passed, and without the true one. It is available
+-- with the last of the three. Nobody executes it.
+CREATE FUNCTION trading.supposed_mark(
+    p_symbol text, p_time timestamptz, p_pays bool, p_batch int8, p_passed timestamptz
+) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_ms numeric := extract(epoch FROM p_time) * 1000;
+    v_until timestamptz;
+    v_candles int8;
+    v_low numeric;
+    v_high numeric;
+    v_recorded timestamptz;
+BEGIN
+    SELECT b.hasta INTO v_until
+    FROM market.feed_batches b
+    WHERE b.batch_id = p_batch;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'insumo_ausente: there is no batch %', p_batch;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM market.feed_marks m
+        WHERE m.symbol = p_symbol AND m.kucoin_time = div(v_ms, 1)::text
+          AND m.batch_id <= p_batch
+    ) THEN
+        RAISE EXCEPTION 'mark_conocido: the batch % has the mark of % in %', p_batch, p_time,
+            p_symbol;
+    END IF;
+    SELECT count(*), min(c.low), max(c.high), max(c.recorded_at)
+    INTO v_candles, v_low, v_high, v_recorded
+    FROM market.candles c
+    WHERE c.series = 'index' AND c.market = 'FUTURES' AND c.symbol = p_symbol
+      AND c.open_time IN (p_time - interval '1 minute', p_time) AND c.recorded_at <= v_until;
+    IF v_candles <> 2 THEN
+        RAISE EXCEPTION 'insumo_ausente: the index around % in % is not recorded by %', p_time,
+            p_symbol, v_until;
+    END IF;
+    IF p_passed IS NULL OR NOT EXISTS (
+        SELECT 1 FROM market.feed_marks m
+        WHERE m.symbol = p_symbol AND m.recibido = p_passed AND m.batch_id <= p_batch
+          AND m.kucoin_time::numeric > v_ms
+    ) THEN
+        RAISE EXCEPTION 'insumo_ausente: no mark of % received at % is after %', p_symbol,
+            p_passed, p_time;
+    END IF;
+    RETURN jsonb_build_object(
+        'value', CASE WHEN p_pays THEN v_high * 1.05 ELSE v_low * 0.95 END,
+        'available_at', greatest(v_recorded, p_passed)
+    );
+END
+$$;
+
 -- The funding of a T_k (F5E5-18), by itself or in its place of a component: in order, and never
--- before its rate and its mark are known, also with amount 0. The amount is computed here:
+-- before its rate and its mark are known, also with amount 0. A mark that never came is supposed,
+-- by the cut p_batch of the step. The amount is computed here:
 -- d·rate·N·m·mark, rounded against the account to 18 decimals (§7.2.5). It returns its event of
 -- the ledger, if it has one. Nobody executes it.
 CREATE FUNCTION trading.write_funding(
-    p_paper_account int8, p_at timestamptz, p_component uuid, p_request jsonb
+    p_paper_account int8, p_at timestamptz, p_component uuid, p_request jsonb, p_batch int8
 ) RETURNS text[]
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -4082,6 +4144,7 @@ DECLARE
     v_position trading.paper_positions%ROWTYPE;
     v_last trading.position_states%ROWTYPE;
     v_multiplier numeric;
+    v_supposed jsonb;
     v_amount numeric;
     v_ids text[] := '{}';
     v_posted jsonb;
@@ -4127,7 +4190,20 @@ BEGIN
         RAISE EXCEPTION 'insumo_ausente: the rate of % in % is not the recorded one', v_time,
             v_position.symbol;
     END IF;
-    IF NOT EXISTS (
+    IF v_mark ->> 'supposed' IS NOT NULL THEN
+        v_supposed := trading.supposed_mark(
+            v_position.symbol, v_time,
+            v_position.direction * (v_rate ->> 'value')::numeric > 0, p_batch,
+            (v_mark ->> 'passed_at')::timestamptz
+        );
+        IF (v_mark ->> 'value')::numeric IS DISTINCT FROM (v_supposed ->> 'value')::numeric
+            OR (v_mark ->> 'available_at')::timestamptz
+                IS DISTINCT FROM (v_supposed ->> 'available_at')::timestamptz
+        THEN
+            RAISE EXCEPTION 'supuesto: the mark of % in % is supposed %, and not %', v_time,
+                v_position.symbol, v_supposed, v_mark;
+        END IF;
+    ELSIF NOT EXISTS (
         SELECT 1 FROM market.feed_marks m
         WHERE m.symbol = v_position.symbol
           AND m.recibido = (v_mark ->> 'available_at')::timestamptz
@@ -4170,15 +4246,15 @@ BEGIN
     END IF;
     INSERT INTO trading.funding_bookings (
         paper_account_id, position_id, funding_time, amount, event_id, rate, rate_available_at,
-        rate_released_at, mark, mark_available_at, mark_released_at, confirmation_us, known_at,
-        request_sha256
+        rate_released_at, mark, mark_available_at, mark_released_at, supposed, confirmation_us,
+        known_at, request_sha256
     )
     VALUES (
         p_paper_account, v_id, v_time, v_amount, v_ids[1], (v_rate ->> 'value')::numeric,
         (v_rate ->> 'available_at')::timestamptz, (v_rate ->> 'released_at')::timestamptz,
         (v_mark ->> 'value')::numeric, (v_mark ->> 'available_at')::timestamptz,
-        (v_mark ->> 'released_at')::timestamptz, v_confirmation, v_known,
-        trading.request_hash(p_request)
+        (v_mark ->> 'released_at')::timestamptz, v_mark ->> 'supposed', v_confirmation,
+        v_known, trading.request_hash(p_request)
     );
     INSERT INTO trading.position_states (
         paper_account_id, position_id, seq, status, contracts, entry_notional, opening_value,
@@ -4214,7 +4290,10 @@ BEGIN
     WHERE f.paper_account_id = p_paper_account AND f.position_id = v_position
       AND f.funding_time = v_time;
     IF NOT FOUND THEN
-        v_ids := trading.write_funding(p_paper_account, v_at, NULL, p_request);
+        v_ids := trading.write_funding(
+            p_paper_account, v_at, NULL, p_request,
+            ((p_request -> 'evidence' ->> 'evidence')::jsonb ->> 'lote')::int8
+        );
         v_done := trading.add_to_result(
             p_paper_account, v_position, v_ids, p_request -> 'evidence'
         );
@@ -4575,7 +4654,8 @@ BEGIN
                     v_event.economic_at;
             END IF;
             v_ids := v_ids || trading.write_funding(
-                p_paper_account, v_at, v_id, v_event.request
+                p_paper_account, v_at, v_id, v_event.request,
+                ((p_request -> 'evidence' ->> 'evidence')::jsonb ->> 'lote')::int8
             );
         END IF;
     END LOOP;
@@ -5264,7 +5344,9 @@ REVOKE ALL ON FUNCTION trading.lot_view(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.write_lot(int8, timestamptz, uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.settle_lot(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.funding_view(int8, text, timestamptz) FROM PUBLIC;
-REVOKE ALL ON FUNCTION trading.write_funding(int8, timestamptz, uuid, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.supposed_mark(text, timestamptz, bool, int8, timestamptz)
+    FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.write_funding(int8, timestamptz, uuid, jsonb, int8) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.book_funding(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_component_event(uuid, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.component_view(uuid) FROM PUBLIC;
@@ -5550,7 +5632,11 @@ RESET ROLE;
 ALTER FUNCTION trading.funding_view(int8, text, timestamptz) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
-ALTER FUNCTION trading.write_funding(int8, timestamptz, uuid, jsonb) OWNER TO kbot_fn_owner;
+ALTER FUNCTION trading.supposed_mark(text, timestamptz, bool, int8, timestamptz)
+    OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.write_funding(int8, timestamptz, uuid, jsonb, int8) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.book_funding(int8, jsonb) OWNER TO kbot_fn_owner;

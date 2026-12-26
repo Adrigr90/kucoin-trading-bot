@@ -48,6 +48,7 @@ from tests.unit.sim.azar import (
     estados_de,
     libro,
 )
+from tests.unit.sim.test_index_5 import con_tardios
 
 pytestmark = pytest.mark.db
 
@@ -345,6 +346,47 @@ def one(
         at = min(at + round(rng.uniform(15, 120), 3) * S, end)
         ats.append(at)
     compared(escrito, caso, ats, doubts, str(seed), seen)
+
+
+class SinMarks(Escrito):
+    """With T_k without their mark (02 §7.6.5): the channel says nothing of them, but perhaps
+    later, and the index has the candles of the two minutes that touch each one."""
+
+    def marks(self, m: Mercado) -> list[tuple[Any, ...]]:
+        said = {(x.tau, x.t_lib) for x in m.marks}
+        lost = {str(nanos(s.t_k) // 1_000_000): s.t_k for s in m.sin_mark}
+        return [r for r in super().marks(m) if r[2] not in lost or (lost[r[2]], r[0]) in said]
+
+    def candles(self, m: Mercado) -> None:
+        super().candles(m)
+        rows = {
+            t: v for s in m.sin_mark for t, v in zip((s.t_k - MIN, s.t_k), s.velas, strict=True)
+        }
+        for minute, v in rows.items():
+            self.conn.execute(
+                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
+                " close, state, evidence, samples, recorded_at) VALUES ('index', %s, %s, %s, %s,"
+                " %s, %s, %s, 'cerrada_propia', 'reconstruida_classic', 60, %s)",
+                (self.market, self.symbol, minute, v.bajo, v.alto, v.bajo, v.alto, v.registrada),
+            )
+
+
+@pytest.mark.parametrize("parte", range(2))
+def test_a_step_reads_what_the_index_says_around_a_funding(
+    connect: Callable[..., psycopg.Connection], parte: int
+) -> None:
+    seen: Counter[str] = Counter()
+    with connect("postgres") as conn, alone(conn):
+        for n in range(casos(10)):
+            rng = random.Random(f"{parte}-{n}")
+            p, plan, m, tiempos = con_tardios(rng)
+            caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
+            ats = [T0 + round(t + rng.uniform(0, 40), 2) * S for t in (70, 130, 190, 250, 300)]
+            with conn.transaction(force_rollback=True):
+                last = compared(SinMarks(conn, rng, m, False), caso, ats, {}, f"{parte}-{n}", seen)
+            seen["supuestos"] += any(a.supuestos for a in last.linea.asentados)
+    assert seen["supuestos"] > 2 and seen["fuera"] > 100, f"the worlds say little: {seen}"
+    print(f"{seen}")
 
 
 def compared(

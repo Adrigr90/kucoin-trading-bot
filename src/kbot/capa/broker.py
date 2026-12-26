@@ -262,7 +262,6 @@ class _Envio:
     def _funding(self, s: FundingTk, p: Parte, t_con: datetime) -> dict[str, Any]:
         market = self.alimento.mercado
         rate = next(r for r in market.funding if r.t_k == s.instante)
-        mark = next(m for m in market.marks if m.tau == s.instante)
         records = self._eventos(p.eventos)
         return {
             "position_id": self.vida.caso.posicion.id,
@@ -272,14 +271,33 @@ class _Envio:
                 "available_at": _iso(self.alimento.tasas[s.instante]),
                 "released_at": _iso(rate.t_lib or s.instante),
             },
-            "mark": {
-                "value": str(mark.valor),
-                "available_at": _iso(self.alimento.marks[s.instante]),
-                "released_at": _iso(mark.t_lib),
-            },
+            "mark": self._supuesto(s) if s.supuesto else self._mark(s.instante),
             "known_at": _iso(t_con),
             "confirmation_us": _us(self.vida.caso.tiempos.c),
             "event": records[0] if records else None,
+        }
+
+    def _mark(self, t_k: datetime) -> dict[str, Any]:
+        mark = next(m for m in self.alimento.mercado.marks if m.tau == t_k)
+        return {
+            "value": str(mark.valor),
+            "available_at": _iso(self.alimento.marks[t_k]),
+            "released_at": _iso(mark.t_lib),
+        }
+
+    def _supuesto(self, s: FundingTk) -> dict[str, Any]:
+        """The mark that never came (02 §7.6.5): known with the last candle of the index around T_k
+        and the first mark released after it, that says that the channel went past without it."""
+        market = self.alimento.mercado
+        recorded = next(x for x in market.sin_mark if x.t_k == s.instante).registrada
+        passed = min((m for m in market.marks if m.tau > s.instante), key=lambda m: m.t_lib)
+        received = self.alimento.marks[passed.tau]
+        return {
+            "supposed": "index_5",
+            "value": str(s.mark),
+            "passed_at": _iso(received),
+            "available_at": _iso(max(recorded, received)),
+            "released_at": _iso(max(recorded, passed.t_lib)),
         }
 
     def _lote(self, p: Parte, t_con: datetime) -> dict[str, Any]:

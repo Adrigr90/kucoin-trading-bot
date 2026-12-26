@@ -338,6 +338,13 @@ jobs:
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo acreditados_db
               && uv run python -m tools.mutantes_capa --grupo index
+          # 02 §7.6.5 and §7.6.6, F5-E5c: what the base asks of what is supposed
+          - nombre: los datos supuestos en la base
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo supuestos
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo index_db
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

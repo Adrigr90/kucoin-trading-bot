@@ -317,7 +317,17 @@ RISK_BOOKING_TABLES = (
     "trading.bridge_effects",
 )
 RISK_FEE_TABLES = ("trading.fee_observations", "trading.fee_observation_pairs")
-RISK_TABLES = (*RISK_STATE_TABLES, *RISK_LIFE_TABLES, *RISK_BOOKING_TABLES, *RISK_FEE_TABLES)
+# Stage F5-E3e (02 §7.6.4): the lists that show a minute without trades, and those minutes. The
+# recorder writes them, only through its function.
+QUIET_TABLES = ("market.quiet_lists", "market.quiet_minutes")
+RISK_TABLES = (
+    *RISK_STATE_TABLES,
+    *RISK_LIFE_TABLES,
+    *RISK_BOOKING_TABLES,
+    *RISK_FEE_TABLES,
+    *QUIET_TABLES,
+)
+RECORD_QUIET = "market.record_quiet(jsonb)"
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
 RECORD_EVALUATION = "trading.record_evaluation(bigint,jsonb)"
@@ -411,6 +421,7 @@ RISK_OWNED = (
     RELEASE_LIFE,
     RECORD_BRIDGE,
     "trading.record_fees(jsonb)",
+    RECORD_QUIET,
     CHECK_POSITION_STOP,
     CHECK_CONSUMED_ALIVE,
     CHECK_RELEASED,
@@ -424,6 +435,11 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         Grant(roles.FUNCTION_OWNER, "usage", SCHEMA, "ops"),
         *(Grant(roles.FUNCTION_OWNER, "select", TABLE, table) for table in RISK_TABLES),
         *(Grant(roles.FUNCTION_OWNER, "insert", TABLE, table) for table in RISK_TABLES),
+        # what says that a minute had trades (§7.6.4)
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.data_quality_minute"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.ws_candles"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.late_ws_candles"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.trading_seen_late"),
         Grant(roles.FUNCTION_OWNER, "update", COLUMN, EVENT_LOCK_COLUMN),
         # what a consumption or a lot reads of the market (§7.5.7, §7.5.9)
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.instruments"),
@@ -478,7 +494,8 @@ WATCHDOG_ACT = "ops.watchdog_act(bigint,text,text)"
 UNSEEN_BREACHES = "ops.unseen_breaches(bigint,text[],timestamp with time zone)"
 WATCHDOG_CONFLICT = "ops.watchdog_conflict(bigint,text,text)"
 RESOLVE_WATCHDOG = "ops.resolve_watchdog(bigint,text,text)"
-INGEST_EXECUTABLE = ("market.record_fees(jsonb)", "market.last_fees()")
+INGEST_FEES = ("market.record_fees(jsonb)", "market.last_fees()")
+INGEST_EXECUTABLE = (*INGEST_FEES, RECORD_QUIET)
 PROCESS_OWNED = (
     "ops.calling_service()",
     "ops.assert_session(bigint,text)",
@@ -507,7 +524,7 @@ PROCESS_OWNED = (
     WATCHDOG_CONFLICT,
     RESOLVE_WATCHDOG,
     DELIVER_ALERT,
-    *INGEST_EXECUTABLE,
+    *INGEST_FEES,
 )
 # Of kbot_owner, that owns the sequence that it reads: nobody has any right on it (F5E6A-01).
 THIS_CONNECTION = "ops.this_connection()"
@@ -683,6 +700,7 @@ BROKER_READS = (
     "market.trading_seen_late",
     "market.depth_slot_status",
     "market.depth_late_books",
+    "market.quiet_minutes",
 )
 # The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it
@@ -766,7 +784,10 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_ingest", "select", TABLE, table) for table in FEED_WRITTEN),
         *(Grant("kbot_ingest", "insert", TABLE, table) for table in FEED_WRITTEN),
         Grant("kbot_ingest", "select", TABLE, FEED_INTEREST),
-        # The daily capture of the fees (02 §7.7.9), without any right on trading (§9).
+        # The minutes without trades that are not credited yet (02 §7.6.4).
+        Grant("kbot_ingest", "select", TABLE, "market.quiet_minutes"),
+        # The daily capture of the fees (02 §7.7.9), without any right on trading (§9), and those
+        # minutes.
         *(Grant("kbot_ingest", "execute", FUNCTION, name) for name in INGEST_EXECUTABLE),
         # svc-archive (02 §3.9): reads what it archives, publishes its generations, and
         # prepares and seals partitions only through its two functions.

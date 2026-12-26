@@ -724,6 +724,40 @@ CREATE TABLE trading.fee_observation_pairs (
         REFERENCES trading.fee_observations (source, received_at)
 );
 
+-- The lists of the last public trades that show a minute without trades (§7.6.4), whole and as
+-- they arrived, and those minutes: who reads them knows what the credit rests on, and can repeat
+-- it. Never pruned. A minute stops counting as credited where a trade of it is known: that is
+-- decided by whoever reads it, from the trade itself.
+CREATE TABLE market.quiet_lists (
+    market text NOT NULL CHECK (market IN ('SPOT', 'FUTURES')),
+    symbol text NOT NULL CHECK (symbol <> ''),
+    requested_at timestamptz NOT NULL,
+    received_at timestamptz NOT NULL,
+    body text NOT NULL,
+    body_sha256 text NOT NULL CHECK (body_sha256 ~ '^[0-9a-f]{64}$'),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (market, symbol, received_at),
+    CHECK (requested_at <= received_at)
+);
+CREATE TABLE market.quiet_minutes (
+    market text NOT NULL,
+    symbol text NOT NULL,
+    minute timestamptz NOT NULL CHECK (date_trunc('minute', minute) = minute),
+    received_at timestamptz NOT NULL,  -- of its list
+    -- the two trades around it, by their sequence and their time in nanoseconds
+    before_sequence text NOT NULL,
+    before_time int8 NOT NULL,
+    after_sequence text NOT NULL,
+    after_time int8 NOT NULL,
+    interpreter text NOT NULL CHECK (interpreter <> ''),  -- what read the list, and its version
+    batch_id int8 NOT NULL REFERENCES market.feed_batches (batch_id),  -- the last one looked at
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (market, symbol, minute),
+    FOREIGN KEY (market, symbol, received_at)
+        REFERENCES market.quiet_lists (market, symbol, received_at),
+    CHECK (after_time - before_time > 60000000000)  -- a whole minute fits between them
+);
+
 -- Insert-only (§7.5.3): UPDATE, DELETE and TRUNCATE fail, also for the owner of the tables.
 CREATE TRIGGER events_solo_insercion
     BEFORE UPDATE OR DELETE ON ops.events
@@ -964,6 +998,18 @@ CREATE TRIGGER fee_observation_pairs_solo_insercion
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER fee_observation_pairs_sin_vaciado
     BEFORE TRUNCATE ON trading.fee_observation_pairs
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER quiet_lists_solo_insercion
+    BEFORE UPDATE OR DELETE ON market.quiet_lists
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER quiet_lists_sin_vaciado
+    BEFORE TRUNCATE ON market.quiet_lists
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER quiet_minutes_solo_insercion
+    BEFORE UPDATE OR DELETE ON market.quiet_minutes
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER quiet_minutes_sin_vaciado
+    BEFORE TRUNCATE ON market.quiet_minutes
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 
 -- The class of the lock is of its role, not of the request (§7.5.2, F5E5A-02). The role that
@@ -4816,6 +4862,158 @@ BEGIN
 END
 $$;
 
+-- The minutes without trades that a list shows (§7.6.4). The base reads the list again: each
+-- minute has the two trades that the recorder says around it, the nearest ones, and none inside.
+-- If not, all of it is refused. What was received of the minute by any other way wins over the
+-- list: with a trade of it in the feed, in its candles or in its flow, it is not credited.
+-- It says what became of each minute: ``acreditado``, ``ya`` or ``con_operaciones``.
+CREATE FUNCTION market.record_quiet(p_request jsonb) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = market, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_market text := p_request ->> 'market';
+    v_symbol text := p_request ->> 'symbol';
+    v_requested timestamptz := (p_request ->> 'requested_at')::timestamptz;
+    v_received timestamptz := (p_request ->> 'received_at')::timestamptz;
+    v_body text := p_request ->> 'body';
+    v_answer jsonb := v_body::jsonb;
+    v_trades jsonb := v_answer #> '{data,list}';
+    v_batch int8;
+    v_kept bool := false;
+    v_asked jsonb;
+    v_minute timestamptz;
+    v_start int8;
+    v_before record;
+    v_after record;
+    v_said jsonb := '{}';
+BEGIN
+    IF v_requested IS NULL OR v_received IS NULL OR v_received < v_requested
+        OR v_received > clock_timestamp()
+    THEN
+        RAISE EXCEPTION 'market.record_quiet: asked for at % and received at %', v_requested,
+            v_received;
+    END IF;
+    IF v_answer ->> 'code' IS DISTINCT FROM '200000'
+        OR v_answer #>> '{data,tradeType}' IS DISTINCT FROM v_market
+        OR jsonb_typeof(v_trades) IS DISTINCT FROM 'array'
+    THEN
+        RAISE EXCEPTION 'market.record_quiet: it is not a list of the trades of %', v_market;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v_trades) AS t (value)
+        WHERE jsonb_typeof(t.value -> 'ts') IS DISTINCT FROM 'number'
+           OR jsonb_typeof(t.value -> 'sequence') IS DISTINCT FROM 'number'
+           OR t.value ->> 'ts' !~ '^[1-9][0-9]{0,18}$'
+           OR t.value ->> 'sequence' !~ '^(0|[1-9][0-9]*)$'
+    ) THEN
+        RAISE EXCEPTION 'market.record_quiet: a trade of the list has no time or no sequence';
+    END IF;
+    -- first the batch, and then what it and the ones before it have
+    SELECT max(b.batch_id) INTO v_batch FROM market.feed_batches b;
+    FOR v_asked IN SELECT t.value FROM jsonb_array_elements(p_request -> 'minutes') AS t (value)
+    LOOP
+        v_minute := (v_asked ->> 'minute')::timestamptz;
+        v_start := (extract(epoch FROM v_minute) * 1000000000)::int8;
+        SELECT t.value ->> 'sequence' AS sequence, (t.value ->> 'ts')::int8 AS time INTO v_before
+        FROM jsonb_array_elements(v_trades) AS t (value)
+        WHERE (t.value ->> 'ts')::int8 < v_start
+        ORDER BY (t.value ->> 'ts')::int8 DESC, (t.value ->> 'sequence')::numeric DESC LIMIT 1;
+        SELECT t.value ->> 'sequence' AS sequence, (t.value ->> 'ts')::int8 AS time INTO v_after
+        FROM jsonb_array_elements(v_trades) AS t (value)
+        WHERE (t.value ->> 'ts')::int8 >= v_start + 60000000000
+        ORDER BY (t.value ->> 'ts')::int8, (t.value ->> 'sequence')::numeric LIMIT 1;
+        IF v_before.time IS NULL OR v_after.time IS NULL
+            OR v_requested < v_minute + interval '1 minute'
+            OR v_asked ->> 'before' IS DISTINCT FROM v_before.sequence
+            OR v_asked ->> 'after' IS DISTINCT FROM v_after.sequence
+            OR EXISTS (
+                SELECT 1 FROM jsonb_array_elements(v_trades) AS t (value)
+                WHERE (t.value ->> 'ts')::int8 >= v_start
+                  AND (t.value ->> 'ts')::int8 < v_start + 60000000000
+            )
+        THEN
+            RAISE EXCEPTION 'market.record_quiet: the list does not show % % without trades at %',
+                v_market, v_symbol, v_minute;
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM market.feed_coverage c
+            WHERE c.market = v_market AND c.symbol = v_symbol AND c.kind = 'abierta'
+              AND c.desde < v_minute + interval '1 minute'
+              AND NOT EXISTS (
+                  SELECT 1 FROM market.feed_coverage z
+                  WHERE z.interest_id = c.interest_id AND z.kind = 'cerrada'
+                    AND z.hasta <= v_minute
+              )
+        ) THEN
+            RAISE EXCEPTION 'market.record_quiet: % % is not covered at %', v_market, v_symbol,
+                v_minute;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM market.quiet_minutes q
+            WHERE q.market = v_market AND q.symbol = v_symbol AND q.minute = v_minute
+        ) THEN
+            v_said := v_said || jsonb_build_object(v_asked ->> 'minute', 'ya');
+        ELSIF EXISTS (
+            SELECT 1 FROM market.feed_trades t
+            WHERE t.market = v_market AND t.symbol = v_symbol AND t.batch_id <= v_batch
+              AND t.recibido >= v_minute - interval '5 minutes'
+              AND t.kucoin_time::numeric >= v_start
+              AND t.kucoin_time::numeric < v_start + 60000000000
+        ) OR EXISTS (
+            SELECT 1 FROM market.feed_trades t
+            WHERE t.market = v_market AND t.symbol = v_symbol AND t.batch_id <= v_batch
+              AND t.adelantada
+              AND t.kucoin_time::numeric >= v_start
+              AND t.kucoin_time::numeric < v_start + 60000000000
+        ) OR EXISTS (
+            SELECT 1 FROM market.candles c
+            WHERE c.series = 'last' AND c.market = v_market AND c.symbol = v_symbol
+              AND c.open_time = v_minute AND c.volume > 0
+        ) OR EXISTS (
+            SELECT 1 FROM market.ws_candles w
+            WHERE w.market = v_market AND w.symbol = v_symbol AND w.open_time = v_minute
+              AND w.traded
+        ) OR EXISTS (
+            SELECT 1 FROM market.late_ws_candles w
+            WHERE w.market = v_market AND w.symbol = v_symbol AND w.open_time = v_minute
+              AND w.volume > 0
+        ) OR EXISTS (
+            SELECT 1 FROM market.trading_seen_late l
+            WHERE l.market = v_market AND l.symbol = v_symbol AND l.minute_start = v_minute
+        ) OR EXISTS (
+            SELECT 1 FROM market.data_quality_minute q
+            WHERE q.market = v_market AND q.symbol = v_symbol AND q.channel = 'trade'
+              AND q.minute_start = v_minute AND q.messages > 0
+        ) THEN
+            v_said := v_said || jsonb_build_object(v_asked ->> 'minute', 'con_operaciones');
+        ELSE
+            IF NOT v_kept THEN  -- a list is kept only if it credits something
+                INSERT INTO market.quiet_lists (
+                    market, symbol, requested_at, received_at, body, body_sha256
+                ) VALUES (
+                    v_market, v_symbol, v_requested, v_received, v_body,
+                    encode(sha256(convert_to(v_body, 'UTF8')), 'hex')
+                );
+                v_kept := true;
+            END IF;
+            INSERT INTO market.quiet_minutes (
+                market, symbol, minute, received_at, before_sequence, before_time,
+                after_sequence, after_time, interpreter, batch_id
+            ) VALUES (
+                v_market, v_symbol, v_minute, v_received, v_before.sequence, v_before.time,
+                v_after.sequence, v_after.time, p_request ->> 'interpreter', v_batch
+            );
+            v_said := v_said || jsonb_build_object(v_asked ->> 'minute', 'acreditado');
+        END IF;
+    END LOOP;
+    RETURN v_said;
+END
+$$;
+
 -- At the commit (§7.5.7): a position is born with its state and its stop.
 CREATE FUNCTION trading.check_position_stop() RETURNS trigger
     LANGUAGE plpgsql
@@ -5074,6 +5272,7 @@ REVOKE ALL ON FUNCTION trading.settle_component(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.release_life(int8, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_bridge(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_fees(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION market.record_quiet(jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_position_stop() FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_consumed_alive() FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_released() FROM PUBLIC;
@@ -5096,7 +5295,8 @@ GRANT SELECT, INSERT ON TABLE
     trading.component_events, trading.stop_watermarks, trading.life_releases,
     trading.bridge_evaluations,
     trading.bridge_signal_states, trading.bridge_cursors, trading.bridge_readings,
-    trading.bridge_effects, trading.fee_observations, trading.fee_observation_pairs
+    trading.bridge_effects, trading.fee_observations, trading.fee_observation_pairs,
+    market.quiet_lists, market.quiet_minutes
     TO kbot_fn_owner;
 -- the metadata, the batches and the cuts of the feed and the rates that a consumption or a lot
 -- reads; the trades and the candles that cross a target in a component; and the instrument of a
@@ -5104,6 +5304,11 @@ GRANT SELECT, INSERT ON TABLE
 GRANT SELECT ON TABLE
     market.instruments, market.feed_batches, market.feed_disconnections, market.funding_rates,
     market.feed_trades, market.candles, trading.signals
+    TO kbot_fn_owner;
+-- and what says that a minute had trades (§7.6.4)
+GRANT SELECT ON TABLE
+    market.data_quality_minute, market.ws_candles, market.late_ws_candles,
+    market.trading_seen_late
     TO kbot_fn_owner;
 GRANT UPDATE (event_id) ON TABLE ops.events TO kbot_fn_owner;
 
@@ -5173,6 +5378,9 @@ GRANT SELECT ON TABLE
     market.late_ws_repeats, market.trading_seen_late, market.depth_slot_status,
     market.depth_late_books
     TO kbot_broker;
+-- the recorder credits the minutes without trades, and looks for the ones still without it
+GRANT EXECUTE ON FUNCTION market.record_quiet(jsonb) TO kbot_ingest;
+GRANT SELECT ON TABLE market.quiet_minutes TO kbot_ingest, kbot_broker;
 
 -- The statements that run as the administrator that applies the migrations (as in 0006). The
 -- EXECUTE of kbot_owner in the functions of its procedure goes after the change of owner,
@@ -5356,6 +5564,9 @@ ALTER FUNCTION trading.record_bridge(int8, jsonb) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.record_fees(jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION market.record_quiet(jsonb) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.check_position_stop() OWNER TO kbot_fn_owner;

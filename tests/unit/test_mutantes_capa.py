@@ -16,6 +16,7 @@ from tools import mutantes_capa as tool
 PROCESOS = ("bucles", "tareas", "tareas_broker", "vigilante", "registro", "actuaciones",
             "tareas_watchdog", "comisiones", "resumen", "resumen_db", "recorrido",
             "recorrido_db")  # fmt: skip
+DATOS = ("silencios", "silencios_db")  # the data that a life lacks (§7.6.7)
 ALL = tuple((group, m) for group, mutants in tool.GROUPS.items() for m in mutants)
 
 
@@ -46,8 +47,8 @@ def collected(where: str) -> tuple[str, ...]:
 def test_each_mutant_changes_its_file(group: str, mutant: tool.Mutant) -> None:
     text = (tool.SRC / mutant.path).read_text(encoding="utf-8")
     assert text.count(mutant.old) == 1 and mutant.new != mutant.old, mutant.name
-    processes = group in PROCESOS
-    rules = r"PR(?:[1-9]|1[0-4])" if processes else r"R(?:[1-9]|1[0-7])"
+    rules = r"PR(?:[1-9]|1[0-4])" if group in PROCESOS else r"R(?:[1-9]|1[0-7])"
+    rules = "G5" if group in DATOS else rules
     assert re.fullmatch(rules, mutant.rule)
     for word in set(re.findall(r"\w+", mutant.tests)) - {"or", "and", "not"}:
         names = collected(tool.TESTS[group])

@@ -60,6 +60,7 @@ from kbot.ingest.core import (
     TickOutput,
     candles_by_minute,
 )
+from kbot.ingest.silencios import Silencios
 from kbot.ingest.sinks import Sink
 from kbot.ingest.tasas import TasasEsperadas
 from kbot.kucoin.rest import ROUTES, KucoinApiError, KucoinRestClient
@@ -164,6 +165,7 @@ class Recorder:
         self._next_check: datetime | None = None  # the next run of the checks (F5E3C2-02)
         # the minutes found left out (S29) or without a cut, not read again in this run
         self._unchecked: set[tuple[str, str, datetime]] = set()
+        self._silencios: Silencios | None = None  # set by run(); None in step-driven tests
         self._monotonic: Callable[[], float] = time.monotonic
         self._universe_keys: set[tuple[str, str]] = set()  # of the universe in force
         # (frontier, monotonic) of each step: how old, in monotonic time, a reading is
@@ -283,6 +285,7 @@ class Recorder:
             with_candle = [d for d in decisions if d.has_candle]
             if with_candle:
                 await self._db(self.sink.write_last_candles, with_candle)
+        await self._quiet_minutes(now)
         await self._rebuild_index(now)
         await self._funding(now)
         if self._next_evaluation is not None and now >= self._next_evaluation:
@@ -766,6 +769,24 @@ class Recorder:
             return
         self._next_check = now if len(velas) == CHECKS_PER_RUN else now + CHECK_EVERY
 
+    async def _quiet_minutes(self, now: datetime) -> None:
+        """The minutes without trades (02 §7.6.4): write what the lists of the last lap credit,
+        in the connection of the batches, and begin the next lap when it is its time. A list that
+        cannot be written is let go: its minutes are asked for again."""
+        quiet = self._silencios
+        if quiet is None:
+            return
+        try:
+            while quiet.pruebas:
+                prueba = quiet.pruebas.popleft()
+                quiet.registrada(prueba, await self._db(self.sink.record_quiet, prueba))
+            if quiet.toca(now):
+                since, until = quiet.empieza(now)
+                skip = frozenset(quiet.fuera)
+                quiet.pedir(await self._db(self.sink.quiet_candidates, since, until, skip))
+        except psycopg.Error as exc:
+            log.warning("quiet_minutes_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+
     def _with_needed(self, specs: list[InstrumentSpec]) -> list[InstrumentSpec]:
         """The universe's ``specs``, and those of the instruments the feed covers out of it
         (F5E3C2-01). An instrument out of the universe is let go only at a switch of the
@@ -928,6 +949,7 @@ class Recorder:
         self._streams = self._open_streams(pacer)
         watchdog = asyncio.create_task(self._watch_stalls(stop, clock))
         fees = self._start_fees(stop, clock)
+        self._silencios = Silencios(self._require_rest(), clock, CANDLES_WEIGHT)
         try:
             while not stop.is_set():
                 await self._supervised_step(clock, stop, self._streams, watchdog)
@@ -945,6 +967,7 @@ class Recorder:
             watchdog.cancel()
             if fees is not None:
                 fees.cancel()
+            self._silencios.parar()
             await _close_streams(self._streams)
             await self._record_stop(stopped_at, clock.now())
             if self._rest is not None:

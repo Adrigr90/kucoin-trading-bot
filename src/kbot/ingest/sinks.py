@@ -24,6 +24,7 @@ from kbot.ingest.alimento import Operacion as FeedTrade
 from kbot.ingest.alimento_db import Inicio
 from kbot.ingest.contraste import Cobertura, Comprobacion, LoteEscrito, Vela, comprobar, corte
 from kbot.ingest.core import InstrumentSpec, ResumePoints, TickOutput
+from kbot.ingest.silencios import Minuto, Prueba
 from kbot.market import store
 from kbot.market.gaps import covered_until
 from kbot.market.last_candles import (
@@ -75,6 +76,10 @@ class Sink(Protocol):
         self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
     ) -> list[Vela]: ...
     def check_feed_minute(self, vela: Vela) -> str: ...
+    def quiet_candidates(
+        self, since: datetime, until: datetime, skip: frozenset[Minuto]
+    ) -> list[Minuto]: ...
+    def record_quiet(self, prueba: Prueba) -> dict[str, str]: ...
 
 
 def write_tick_to(conn: psycopg.Connection, output: TickOutput) -> list[KeptEvidence]:
@@ -196,6 +201,15 @@ class DatabaseSink:
             return "fuera"
         return alimento_db.escribir_comprobacion(self.conn, hecha)
 
+    def quiet_candidates(
+        self, since: datetime, until: datetime, skip: frozenset[Minuto]
+    ) -> list[Minuto]:
+        return alimento_db.por_acreditar(self.conn, since, until, skip)
+
+    def record_quiet(self, prueba: Prueba) -> dict[str, str]:
+        """``acreditado``, ``ya`` or ``con_operaciones`` of each minute (``0009``)."""
+        return alimento_db.acreditar(self.conn, prueba)
+
 
 class MemorySink:
     """Everything in lists, for the tests. It answers like an empty database unless the
@@ -224,6 +238,8 @@ class MemorySink:
         self.feed_bajas: list[int] = []
         self.feed_candles: list[Vela] = []  # the REST candles of last the checks see
         self.feed_checks: dict[tuple[str, str, datetime], Comprobacion] = {}
+        self.unexplained: list[Minuto] = []  # the covered minutes without trades of a test
+        self.quiet: dict[Minuto, Prueba] = {}  # those already credited, with their list
 
     def resume_points(self, specs: Iterable[InstrumentSpec]) -> ResumePoints:
         return dict(self.resume)
@@ -536,6 +552,22 @@ class MemorySink:
             return "escrita"
         return "igual" if there == hecha else "distinta"
 
+    def quiet_candidates(
+        self, since: datetime, until: datetime, skip: frozenset[Minuto]
+    ) -> list[Minuto]:
+        return [
+            k
+            for k in self.unexplained
+            if since <= k[2] <= until - _MINUTE and k not in skip and k not in self.quiet
+        ]
+
+    def record_quiet(self, prueba: Prueba) -> dict[str, str]:
+        said = {}
+        for minuto, _, _ in prueba.minutos:
+            first = self.quiet.setdefault((prueba.market, prueba.symbol, minuto), prueba)
+            said[minuto.isoformat()] = "acreditado" if first is prueba else "ya"
+        return said
+
 
 FEED_ALL_AFTER = timedelta(seconds=30)
 
@@ -670,6 +702,7 @@ class FileSink(MemorySink):
 
 
 _DAY = timedelta(days=1)
+_MINUTE = timedelta(minutes=1)
 
 
 def _plain(value: Any) -> Any:

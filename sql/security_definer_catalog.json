@@ -230,6 +230,16 @@
     "body_sha256": "12a8ba3c389b57baf24416ac338010ba7f8e1a8956a58ee22b1215a9ef928995"
   },
   {
+    "signature": "market.record_quiet(jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "55e91eb6c851f408319e891fceb730a7f426fc2deb59bb4ea58a71c38a24d406"
+  },
+  {
     "signature": "market.require_proof()",
     "owner": "kbot_owner",
     "config": [

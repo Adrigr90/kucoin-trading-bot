@@ -18,7 +18,7 @@ TABLE = re.compile(
 )
 CAPA = Path(kbot.capa.__file__).parent
 # What only svc-broker runs; both services follow the ledger.
-BROKER = ("arranque", "broker", "caso", "cierre", "consumo", "repeticion")
+BROKER = ("acreditados", "arranque", "broker", "caso", "cierre", "consumo", "repeticion")
 BOTH = ("cuenta", "eventos", "libro")
 
 

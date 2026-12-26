@@ -9,22 +9,28 @@ The state of a minute of the last: ``cerrada_cruzada`` or ``cerrada_rest`` fulfi
 ``discrepante`` fulfils if the dimension used is equal in both versions, and otherwise its two
 versions are alternatives; ``sin_operaciones_probable`` is never a certainty (F5E2-14): the
 order could have acted with a trade not received, an alternative; ``hueco`` and
-``sin_explicar`` (a candle still pending at its terminal) fail. Of the mark, only the own
-candle of an S1 minute fulfils. A minute with neither a closed candle nor its terminal state
-waits, and the result cannot be classified yet.
+``sin_explicar`` (a candle still pending at its terminal) fail; one that the public list shows
+without trades fulfils in any window (``acreditado``, §7.6.4). Of the mark, only the own candle of
+an S1 minute fulfils; without it, in the window of the liquidation, the candle of the index can
+discard it (§7.6.5). A minute with neither a closed candle nor its terminal state waits, and the
+result cannot be classified yet.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from typing import Final
 
+from kbot.core.decimal import accounting
 from kbot.sim.clasificador import Criterio
 
 MINUTE = timedelta(minutes=1)
+# How far the mark of a minute without its candle is supposed from the index (``index_25``, §7.6.5)
+INDEX_25: Final = Decimal("0.25")
 
 
 class VentanasError(ValueError):
@@ -131,13 +137,17 @@ class MinutoLast:
 
     * ``pendiente``: it has not come, and the minute waits for it;
     * ``ausente``: it will not come any more, and nothing says that no operation is missing;
-    * ``contradictoria``: two versions of one operation, and nothing says which is the true one."""
+    * ``contradictoria``: two versions of one operation, and nothing says which is the true one.
+
+    ``acreditado``: when the list that shows it without trades was recorded, while no trade of it is
+    known (§7.6.4). Then nothing else counts."""
 
     estado: str | None
     terminal: str | None
     minimos: tuple[str | Decimal, str | Decimal] | None = None
     maximos: tuple[str | Decimal, str | Decimal] | None = None
     contraste: str | None = None
+    acreditado: datetime | None = None
 
 
 def _precio(text: str | Decimal) -> Decimal:
@@ -161,6 +171,8 @@ _CONTRASTE = {
 
 
 def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
+    if minuto.acreditado is not None:
+        return Minuto.CUMPLE
     if minuto.contraste is not None:
         if minuto.contraste not in _CONTRASTE:
             raise VentanasError(f"unknown check {minuto.contraste!r}")
@@ -183,8 +195,8 @@ def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
 
 
 def minuto_entero(minuto: MinutoLast) -> Minuto:
-    """A minute of a look (F5E2C-07): only a closed candle says that no operation is missing. In a
-    ``discrepante`` one there may be one more, whatever its extremes."""
+    """A minute of a look (F5E2C-07): only a closed candle, or its credit, says that no operation is
+    missing. In a ``discrepante`` one there may be one more, whatever its extremes."""
     if minuto.estado == "discrepante" and minuto.contraste != "pendiente":
         return Minuto.FALLA
     state = minuto_last(minuto, Dimension.MINIMO)
@@ -192,12 +204,29 @@ def minuto_entero(minuto: MinutoLast) -> Minuto:
 
 
 @dataclass(frozen=True, slots=True)
+class VelaIndex:
+    """The candle of the index of a minute, and when it was recorded."""
+
+    bajo: Decimal
+    alto: Decimal
+    registrada: datetime
+
+    def intervalo(self) -> tuple[Decimal, Decimal]:
+        """Where ``index_25`` supposes every mark of the minute."""
+        with accounting():  # exact, never in the caller's context
+            return self.bajo * (1 - INDEX_25), self.alto * (1 + INDEX_25)
+
+
+@dataclass(frozen=True, slots=True)
 class MinutoMark:
-    """The own candle of the mark: closed or not, and the flow state of its minute."""
+    """The own candle of the mark: closed or not, and the flow state of its minute. And, without an
+    S1 one, the candle of the index, that may still be to come (``index_espera``)."""
 
     cerrada_propia: bool
     flujo: str | None
     terminal: bool  # the minute will not change any more
+    index: VelaIndex | None = None
+    index_espera: bool = False
 
 
 def minuto_mark(minuto: MinutoMark) -> Minuto:
@@ -207,6 +236,21 @@ def minuto_mark(minuto: MinutoMark) -> Minuto:
     if minuto.cerrada_propia:
         return Minuto.CUMPLE if minuto.flujo == "S1" else Minuto.FALLA
     return Minuto.FALLA if minuto.terminal else Minuto.ESPERA
+
+
+def minuto_liquidacion(
+    minuto: MinutoMark, direccion: int, liquida: Callable[[Decimal], bool]
+) -> Minuto:
+    """A minute of the window of the liquidation (§7.6.5). Without an S1 candle of the mark, it
+    fulfils if not even the adverse end of the index, 25 % worse, liquidates (``liquida``) what is
+    open in the minute. The marks received are judged by themselves, one by one."""
+    state = minuto_mark(minuto)
+    if state is Minuto.CUMPLE:
+        return state
+    if minuto.index is None:
+        return Minuto.ESPERA if minuto.index_espera else state
+    bajo, alto = minuto.index.intervalo()
+    return Minuto.FALLA if liquida(bajo if direccion == 1 else alto) else Minuto.CUMPLE
 
 
 class SinClasificar(VentanasError):
@@ -230,6 +274,7 @@ def f2v(minutos: Iterable[Minuto], alternativas_con_rango: bool) -> Criterio:
 
 
 __all__ = [
+    "INDEX_25",
     "Dimension",
     "Minuto",
     "MinutoLast",
@@ -237,11 +282,13 @@ __all__ = [
     "Serie",
     "SinClasificar",
     "Uso",
+    "VelaIndex",
     "Ventana",
     "VentanasError",
     "f2v",
     "minuto_entero",
     "minuto_last",
+    "minuto_liquidacion",
     "minuto_mark",
     "ventana_cruce",
     "ventana_liquidacion",

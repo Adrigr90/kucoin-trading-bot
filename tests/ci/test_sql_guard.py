@@ -430,6 +430,12 @@ def test_the_one_answer_index_of_the_feed_is_exactly_its_condition(
     assert (_create_index(stmt, FEED_INDEXES) == []) is accepted
 
 
+LATE = (
+    "kucoin_time::numeric"
+    " < (extract(epoch FROM recibido - timestamptz '1970-01-01 00:00:00+00') - 300) * 1000000000"
+)
+
+
 @pytest.mark.parametrize(
     ("sql", "accepted"),
     [
@@ -460,6 +466,14 @@ def test_the_one_answer_index_of_the_feed_is_exactly_its_condition(
             "INDEX feed_marks_recibido ON market.feed_marks (symbol, (kucoin_time::numeric))",
             False,
         ),
+        (f"INDEX feed_trades_atrasadas ON market.feed_trades (market, symbol) WHERE {LATE}", True),
+        ("INDEX feed_trades_atrasadas ON market.feed_trades (market, symbol)", False),
+        (
+            "INDEX feed_trades_atrasadas ON market.feed_trades (market, symbol)"
+            f" WHERE {LATE.replace('300', '30')}",
+            False,
+        ),
+        (f"INDEX feed_trades_atrasadas ON market.feed_trades (symbol) WHERE {LATE}", False),
         ("INDEX feed_coverage_par ON market.feed_coverage (market, symbol)", True),
         ("INDEX feed_coverage_par ON market.feed_coverage (symbol)", False),
         (

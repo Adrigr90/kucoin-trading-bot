@@ -22,6 +22,7 @@ from typing import Any, Final
 
 import psycopg
 
+from kbot.capa.acreditados import creditos
 from kbot.capa.captura import Par
 from kbot.capa.mercado import EPOCA, MINUTO, _positivo
 from kbot.puente.senales import Referencia
@@ -212,17 +213,19 @@ def unidos(
 
 
 def huecos(lectura: Lectura, desde: datetime, L: timedelta) -> tuple[Hueco, ...]:
-    """The gaps of the channel of the last that reach beyond ``desde``, with the candles known."""
+    """The gaps of the channel of the last that reach beyond ``desde``, with the candles and the
+    credits known."""
     found = lectura.rows(DESCONEXIONES, desde=desde) + lectura.rows(PERDIDOS, desde=desde)
     gaps = []
     for a, d, r in unidos([(a, d, r) for a, d, r in found]):
         if r is not None and r <= desde:
             continue
-        velas: tuple[tuple[datetime, datetime], ...] = ()
-        if r is not None:
-            primero, ultimo = Hueco(a, d, r).minutos(L)
-            velas = tuple(lectura.rows(VELAS, primero=primero, ultimo=ultimo))  # type: ignore[arg-type]
-        gaps.append(Hueco(a, d, r, velas))
+        primero, ultimo = Hueco(a, d, r).minutos(L)
+        if ultimo is None:
+            gaps.append(Hueco(a, d, r))
+            continue
+        velas = tuple(lectura.rows(VELAS, primero=primero, ultimo=ultimo))
+        gaps.append(Hueco(a, d, r, velas, creditos(lectura, primero, ultimo)))  # type: ignore[arg-type]
     return tuple(gaps)
 
 

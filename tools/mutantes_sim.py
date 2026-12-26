@@ -99,6 +99,8 @@ SEARCH = [
     "tests/unit/sim/test_realidades.py",
     "tests/unit/sim/test_variantes.py",
     CONTEXTO + "test_no_live_step_depends_on_it",
+    "tests/unit/sim/test_acreditados.py",
+    "tests/unit/sim/test_descartes.py",
 ]
 
 MUTANTS = (
@@ -2020,7 +2022,13 @@ MUTANTS = (
     Mutant(
         "F5E2C-m34 solo las ventanas de la línea seguida",
         "S45",
-        (Edit(RESULTADO, "    for vida in sim.vidas:\n", "    for vida in sim.vidas[:1]:\n"),),
+        (
+            Edit(
+                RESULTADO,
+                "    for vida in sim.vidas:\n        for ventana",
+                "    for vida in sim.vidas[:1]:\n        for ventana",
+            ),
+        ),
     ),
     Mutant(
         "F5E2C-m35 las ventanas de los otros mundos, fuera",

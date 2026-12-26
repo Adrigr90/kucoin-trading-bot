@@ -626,6 +626,15 @@ SERVICE_READS = (
     "market.candles",
     "market.funding_rates",
 )
+# F5-E2d (§7.6.4): the credited minutes without trades and what denies one. The broker reads
+# them for its crossings and the bridge for the progress of its last price.
+CREDIT_READS = (
+    "market.quiet_minutes",
+    "market.data_quality_minute",
+    "market.ws_candles",
+    "market.late_ws_candles",
+    "market.trading_seen_late",
+)
 # The bridge, which svc-risk runs, reads the signals and the state of each minute (§7.4.2).
 RISK_READS = (
     *SERVICE_READS,
@@ -635,6 +644,7 @@ RISK_READS = (
     "ops.watchdog_action_states",
     "trading.signals",
     "market.minute_status",
+    *CREDIT_READS,
 )
 # The photo of the account, which the watchdog evaluates by itself, and how the others are
 # (§7.7.7): what ``kbot.capa.foto`` names, and no more.
@@ -693,14 +703,10 @@ BROKER_READS = (
     "trading.parameter_sets",
     "trading.signals",
     "market.minute_status",
-    "market.data_quality_minute",
-    "market.ws_candles",
-    "market.late_ws_candles",
+    *CREDIT_READS,
     "market.late_ws_repeats",
-    "market.trading_seen_late",
     "market.depth_slot_status",
     "market.depth_late_books",
-    "market.quiet_minutes",
 )
 # The procedure of the owner (02 §7.5.14, F5E5A-01): kbot_owner owns the tables and not these
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it

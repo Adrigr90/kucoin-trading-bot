@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -196,3 +197,21 @@ def test_a_discrepant_extreme_that_is_not_a_finite_decimal_is_refused(bad: objec
     except VentanasError:
         return
     raise AssertionError(f"S16 | an extreme that is not a finite decimal is refused: {bad!r}")
+
+
+@pytest.mark.parametrize(
+    "minuto",
+    [
+        MinutoLast(None, None),
+        MinutoLast(None, "sin_operaciones_probable"),
+        MinutoLast(None, "sin_explicar"),
+        MinutoLast("cerrada_rest", None, contraste="ausente"),
+    ],
+)
+def test_a_credited_minute_fulfils_in_any_window(minuto: MinutoLast) -> None:
+    """02 §7.6.4: the list shows that nothing is missing, whatever its candle says or lacks."""
+    credited = replace(minuto, acreditado=T0)
+    for dimension in Dimension:
+        assert minuto_last(credited, dimension) is Minuto.CUMPLE, f"S48 | {credited}"
+        assert minuto_last(minuto, dimension) is not Minuto.CUMPLE, f"S48 | {minuto}"
+    assert minuto_entero(credited) is Minuto.CUMPLE, f"S48 | {credited} in a look"

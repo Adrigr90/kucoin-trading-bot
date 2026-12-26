@@ -59,7 +59,7 @@ TRIGGERS = (
     *(f"{table}_sin_vaciado" for table in TABLES),
     "sim_result_events_dueno",
 )
-RULES_R = re.compile(r"^((?:P?R|G)\d+(?:, (?:P?R|G)\d+)*) \| (.*)")
+RULES_R = re.compile(r"^((?:P?R|G|S)\d+(?:, (?:P?R|G|S)\d+)*) \| (.*)")
 
 # what the base looks like to the tool: the six functions, and each trigger with its table
 State = tuple[tuple[str, ...], dict[str, tuple[str, str]]]

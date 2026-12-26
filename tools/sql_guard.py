@@ -136,8 +136,15 @@ FEED_INDEXES: Indexes = {
 # and the batches with a lost interval, for the reference price of the bridge; and the marks by
 # their time, which is a text, as the number that it says: the one index on an expression.
 RISK_MIGRATION = "migrations/versions/0009_riesgo.sql"
+# F5-E2d (02 §7.6.4): a trade received more than five minutes after its time.
+ATRASADA = (
+    "CAST(kucoin_time AS numeric)"
+    " < (EXTRACT(EPOCH FROM recibido - CAST('1970-01-01 00:00:00+00' AS timestamptz)) - 300)"
+    " * 1000000000"
+)
 RISK_INDEXES: Indexes = {
     ("feed_trades", "feed_trades_recibido"): (("market", "symbol", "recibido"), False, None),
+    ("feed_trades", "feed_trades_atrasadas"): (("market", "symbol"), False, ATRASADA),
     ("feed_marks", "feed_marks_recibido"): (("symbol", "recibido"), False, None),
     ("feed_marks", "feed_marks_progreso"): (
         ("symbol", "CAST(kucoin_time AS numeric)", "recibido"),

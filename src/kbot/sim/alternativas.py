@@ -56,6 +56,10 @@ the position closes by one of the two, and each has its world (``_absorbida``). 
 the first attempt of the exit leaves something open, which the target could sell: then there is
 no bound.
 
+**A minute credited as without trades** (02 §7.6.4) is not in doubt. If a trade of it is known later
+and the minute is of a gap, what was processed after it stays, and there is no bound until its
+candle comes (``_desmentida``).
+
 There is a bound if every world has a result, with the same complete residual state (§7.2.6), and
 none whose supposition acts leaves the position open (F5E2A-20). Without a bound: ``falla`` and
 the account blocked (``kbot.sim.vivo``), and what is followed is what was observed.
@@ -77,13 +81,14 @@ from decimal import Decimal
 from kbot.core.decimal import accounting
 from kbot.sim.libros import libros_vigentes, recibidos
 from kbot.sim.lote import Futuros
-from kbot.sim.marca import Canales, CanalSucesos, admitida
+from kbot.sim.marca import Canales, CanalSucesos, admitida, sin_fuente
 from kbot.sim.motor import (
     Eleccion,
     Mercado,
     Plan,
     Simulacion,
     Variante,
+    acreditados,
     fuentes,
     minutos_vela,
     simular,
@@ -309,6 +314,7 @@ def _instantes(
         if _cruza(plan, direccion, o.precio):
             cola |= {o.tau, o.t_lib}
     cola |= {t for v in mercado.velas for t in (v.minuto, v.disponible_en, v.t_lib)}
+    cola |= {at for _, at in acreditados(mercado)}
     cola |= {v.visto for v in linea.vistos if v.visto is not None}
     cola |= {s.instante - lam for s in partes if isinstance(s, SalidaMercado)}
     cola |= {t + n for t in _disparos(linea) for n in (ZERO_TIME, q)}
@@ -737,6 +743,9 @@ class _Caso:
     dudas: tuple[datetime, ...]
     vivas: tuple[datetime, ...]
     mudas: tuple[datetime, ...]
+    # Those of a gap that were credited, let the progress go on, and have a trade after all: they
+    # have no source until their candle comes (02 §7.6.4).
+    desmentidos: tuple[datetime, ...]
     variantes: tuple[Variante, ...]  # those whose minute has its operations for source
     trabajo: Trabajo  # shared by all the worlds
 
@@ -894,6 +903,20 @@ def _entera(caso: _Caso, mundo: Mundo) -> None:
                 f"stop, {minute:%H:%M}: the last one at a look may not be the last",
                 (minute, "stop"),
             )
+
+
+def _desmentida(caso: _Caso, mundo: Mundo) -> None:
+    """Whether a minute of a window has no source any more: the list showed it without trades, what
+    comes after it was processed, and then one of it was known. The minute of a gap says nothing
+    without its candle, so there is no bound until it comes (02 §7.2.8)."""
+    for ventana in mundo.tabla:
+        if ventana.serie is Serie.LAST:
+            for minute in caso.desmentidos:
+                if _floor(ventana.desde) <= minute <= ventana.hasta:
+                    raise _SinCota(
+                        f"{ventana.motivo}, {minute:%H:%M}: a trade in a credited minute",
+                        (minute, ventana.motivo),
+                    )
 
 
 def _sin_variantes(caso: _Caso, mundo: Mundo) -> None:
@@ -1206,9 +1229,19 @@ def mundos(
     variantes = tuple(
         v for v in mercado.variantes if de_vela is not None and _floor(v.tau) not in de_vela
     )
+    desmentidos = tuple(
+        sorted(
+            {
+                minute
+                for canal in mercado.canales
+                if isinstance(canal, CanalSucesos)
+                for minute in sin_fuente(canal, hasta, tiempos.L, tiempos.V)
+            }
+        )
+    )
     caso = _Caso(
         *(posicion, plan, tiempos, q, hasta, b_ramas, series),
-        *(dudas, vivas, mudas, variantes, trabajo),
+        *(dudas, vivas, mudas, desmentidos, variantes, trabajo),
     )
     raiz = caso.mundo((), mercado)  # without work for this one there is no result at all
     if raiz.linea.sin_cota:
@@ -1238,6 +1271,7 @@ def mundos(
                 if raiz.linea.suspenso is not None:
                     raise _SinCota(f"in suspense: {raiz.linea.suspenso}")
                 _con_cota(otro, residual, vigentes)
+                _desmentida(caso, otro)
                 _entera(caso, otro)
                 _sin_variantes(caso, otro)
                 hechos.append(otro)
@@ -1247,6 +1281,7 @@ def mundos(
                 visitar(otro, clave, version if own else activa)
 
     try:
+        _desmentida(caso, raiz)
         _entera(caso, raiz)
         _sin_variantes(caso, raiz)
         visitar(raiz, None, None)

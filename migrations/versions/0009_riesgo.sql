@@ -5316,6 +5316,11 @@ GRANT UPDATE (event_id) ON TABLE ops.events TO kbot_fn_owner;
 -- contract, by their reception. The keys of these tables go by the sequence and the instant of
 -- KuCoin, so without an index each reading goes through the fourteen days.
 CREATE INDEX feed_trades_recibido ON market.feed_trades (market, symbol, recibido);
+-- the trades received more than five minutes after their time (§7.6.4), almost never any: with those
+-- of ``feed_trades_adelantadas``, the only ones of a minute out of the window around it
+CREATE INDEX feed_trades_atrasadas ON market.feed_trades (market, symbol)
+    WHERE kucoin_time::numeric
+        < (extract(epoch FROM recibido - timestamptz '1970-01-01 00:00:00+00') - 300) * 1000000000;
 CREATE INDEX feed_marks_recibido ON market.feed_marks (symbol, recibido);
 -- the greatest time of the marks received by an instant (§7.5.17)
 CREATE INDEX feed_marks_progreso ON market.feed_marks (symbol, (kucoin_time::numeric), recibido);
@@ -5374,13 +5379,16 @@ GRANT SELECT ON TABLE trading.parameter_sets, trading.signals, market.minute_sta
     TO kbot_risk, kbot_broker;
 -- the state of each minute and of each interval of the books that a result rests on (§7.2.7)
 GRANT SELECT ON TABLE
-    market.data_quality_minute, market.ws_candles, market.late_ws_candles,
-    market.late_ws_repeats, market.trading_seen_late, market.depth_slot_status,
-    market.depth_late_books
+    market.late_ws_repeats, market.depth_slot_status, market.depth_late_books
     TO kbot_broker;
--- the recorder credits the minutes without trades, and looks for the ones still without it
+-- the recorder credits the minutes without trades, and looks for the ones still without it; the
+-- broker and the bridge read them with what denies one (§7.6.4)
 GRANT EXECUTE ON FUNCTION market.record_quiet(jsonb) TO kbot_ingest;
-GRANT SELECT ON TABLE market.quiet_minutes TO kbot_ingest, kbot_broker;
+GRANT SELECT ON TABLE market.quiet_minutes TO kbot_ingest;
+GRANT SELECT ON TABLE
+    market.quiet_minutes, market.data_quality_minute, market.ws_candles,
+    market.late_ws_candles, market.trading_seen_late
+    TO kbot_risk, kbot_broker;
 
 -- The statements that run as the administrator that applies the migrations (as in 0006). The
 -- EXECUTE of kbot_owner in the functions of its procedure goes after the change of owner,

@@ -308,10 +308,17 @@ class Operativa:
         volume = 2 * (int(str(said)) + unseen)
         return prices[0], max(prices), min(prices), prices[-1], volume
 
-    def minutes(self, unseen: int = 0, checked: bool = True) -> datetime:
+    def minutes(
+        self,
+        unseen: int = 0,
+        checked: bool = True,
+        silent: Collection[datetime] = (),
+        unmarked: Collection[datetime] = (),
+    ) -> datetime:
         """The recorder closes all the minutes of the life, and checks their operations. What
         follows is in the last of them: the window of a closing goes 10 s beyond it, and a cut in
-        the next minute would need that one too. ``unseen`` is of the first."""
+        the next minute would need that one too. ``unseen`` is of the first. Those ``silent`` have
+        no candle, and those ``unmarked`` none of the mark."""
         now = self.desk.now()
         if now.second >= 35:
             after(now.replace(second=0, microsecond=0) + MINUTE)
@@ -323,23 +330,27 @@ class Operativa:
                 self.desk.conn.execute(
                     "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
                     " flow_state, messages, anomalies, sequence_breaks, reconnections)"
-                    " VALUES ('FUTURES', %s, %s, %s, 'S1', 60, 0, 0, 0)",
-                    (self.symbol, channel, minute),
+                    " VALUES ('FUTURES', %s, %s, %s, 'S1', %s, 0, 0, 0)",
+                    (self.symbol, channel, minute, 0 if minute in silent else 60),
                 )
-            self.desk.conn.execute(
-                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
-                " close, volume, turnover, ws_volume, ws_turnover, state, evidence, flow_channel,"
-                " flow_state) VALUES ('last', 'FUTURES', %s, %s, %s, %s, %s, %s, %s, 400, 4, 400,"
-                " 'cerrada_cruzada', 'vela_cruzada_consistente', 'trade', 'S1')",
-                (self.symbol, minute, *self.candle(minute, unseen if minute == first else 0)),
-            )
-            self.desk.conn.execute(
-                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
-                " close, state, evidence, samples, flow_channel, flow_state) VALUES ('mark',"
-                " 'FUTURES', %s, %s, 100, 111, 99, 100, 'cerrada_propia', 'construida_flujo', 60,"
-                " 'mark-price', 'S1')",
-                (self.symbol, minute),
-            )
+            if minute not in silent:
+                seen = self.candle(minute, unseen if minute == first else 0)
+                self.desk.conn.execute(
+                    "INSERT INTO market.candles (series, market, symbol, open_time, open, high,"
+                    " low, close, volume, turnover, ws_volume, ws_turnover, state, evidence,"
+                    " flow_channel, flow_state) VALUES ('last', 'FUTURES', %s, %s, %s, %s, %s, %s,"
+                    " %s, 400, 4, 400, 'cerrada_cruzada', 'vela_cruzada_consistente', 'trade',"
+                    " 'S1')",
+                    (self.symbol, minute, *seen),
+                )
+            if minute not in unmarked:
+                self.desk.conn.execute(
+                    "INSERT INTO market.candles (series, market, symbol, open_time, open, high,"
+                    " low, close, state, evidence, samples, flow_channel, flow_state) VALUES"
+                    " ('mark', 'FUTURES', %s, %s, 100, 111, 99, 100, 'cerrada_propia',"
+                    " 'construida_flujo', 60, 'mark-price', 'S1')",
+                    (self.symbol, minute),
+                )
             minute += MINUTE
         if checked:
             self.checks()

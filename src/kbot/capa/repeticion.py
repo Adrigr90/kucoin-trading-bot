@@ -39,13 +39,14 @@ from kbot.market.store import minute_statuses
 from kbot.sim.libros import Desconexion, LibroRecibido
 from kbot.sim.lote import Libro, Nivel
 from kbot.sim.marca import Canales, CanalPeriodico, CanalSucesos, Hueco, Liberador, admitida
-from kbot.sim.motor import Mercado, TasaFunding, ValorMark, Variante, contradichas
+from kbot.sim.motor import Mercado, SinMark, TasaFunding, ValorMark, Variante, contradichas
 from kbot.sim.ordenes import Operacion, VelaLast
 from kbot.sim.resultado import Series
 from kbot.sim.ventanas import MinutoLast, MinutoMark, VelaIndex
 from kbot.sim.vivo import Caso
 
 MICRO: Final = timedelta(microseconds=1)
+MINUTO: Final = timedelta(minutes=1)
 DISCREPANTE: Final = CandleState.DISCREPANTE.value
 PAGINA: Final = 20  # the books whose levels are read together
 # The recorder tries the check of a minute for two days (``CHECK_HORIZON``, §7.3.13). One that has
@@ -199,6 +200,14 @@ FROM market.funding_rates r
 WHERE r.market = 'FUTURES' AND r.symbol = %(symbol)s AND r.kind = 'liquidado'
   AND r.funding_time BETWEEN %(desde)s AND %(hasta)s AND r.recorded_at <= %(hasta)s
 ORDER BY r.funding_time
+"""
+# The candles of the index of the two minutes that touch each T_k: what its mark is supposed from if
+# it never came (§7.6.5).
+VELAS_INDEX: Final = """
+SELECT c.open_time, c.low, c.high, c.recorded_at
+FROM market.candles c
+WHERE c.series = 'index' AND c.market = 'FUTURES' AND c.symbol = %(symbol)s
+  AND c.open_time = ANY(%(minutos)s) AND c.recorded_at <= %(hasta)s
 """
 VENCIMIENTOS: Final = "SELECT trading.funding_instants(%(symbol)s, %(desde)s, %(hasta)s)"
 # A closed candle of the last, and what the WebSocket said of its minute: the last of its candles by
@@ -543,6 +552,7 @@ def leer(
         funding=tuple(funding),
         tks=tks,
         canales=canales,
+        sin_mark=_sin_mark(lectura, {*tks, *(f.t_k for f in funding)}),
         velas=_velas(lectura, gaps),
     )
     marks.sort(key=lambda m: m.tau)
@@ -562,6 +572,23 @@ def leer(
             variantes=base.variantes(),
         )
     return Alimento(corte, mercado, received, tasas, nivel)
+
+
+def _sin_mark(lectura: Lectura, tks: Collection[datetime]) -> tuple[SinMark, ...]:
+    """What the index says around each T_k, once both candles are recorded. Also around one whose
+    mark came: it may have been settled without it."""
+    minutes = sorted({m for t_k in tks for m in (t_k - MINUTO, t_k)})
+    if not minutes:
+        return ()
+    found = {
+        minute: VelaIndex(low, high, recorded)
+        for minute, low, high, recorded in lectura.rows(VELAS_INDEX, minutos=minutes)
+    }
+    return tuple(
+        SinMark(t_k, (found[t_k - MINUTO], found[t_k]))
+        for t_k in sorted(tks)
+        if t_k - MINUTO in found and t_k in found
+    )
 
 
 def _velas(lectura: Lectura, gaps: Sequence[Hueco]) -> tuple[VelaLast, ...]:

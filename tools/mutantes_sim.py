@@ -2338,7 +2338,8 @@ MUTANTS = (
         (
             Edit(
                 VIVO,
-                "    _asentada(caso, mercado, hasta, fijado)\n    return Vivo(",
+                "    _asentada(caso, _sin_los_llegados(mercado, hasta, fijado), hasta, fijado)\n"
+                "    return Vivo(",
                 "    return Vivo(",
             ),
         ),

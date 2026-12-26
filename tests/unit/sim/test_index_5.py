@@ -31,7 +31,7 @@ from kbot.sim.posicion import FundingTk
 from kbot.sim.resultado import Series, descartes, evaluar
 from kbot.sim.trabajo import SinTrabajo
 from kbot.sim.ventanas import Minuto, MinutoMark, VelaIndex
-from kbot.sim.vivo import Caso, avanzar, iniciar
+from kbot.sim.vivo import Caso, Vivo, avanzar, iniciar, retomar
 from tests.unit.sim.azar import TRABAJO, Q, S, casos, con_cierres, estados_de, mundo
 from tests.unit.sim.test_alternativas import _tagged
 from tests.unit.sim.test_contexto import CALLERS, _judged, caller
@@ -472,6 +472,80 @@ def test_the_true_mark_of_an_open_position_blocks_until_it_closes() -> None:
         paso = _tagged("S50", lambda g=given: avanzar(*g))
         seen.append((paso.vivo.bloqueada, paso.revision and paso.revision.desenlace))
     assert seen == [(True, "sin_cota"), (True, None), (False, "conservada")], f"S50 | {seen}"
+
+
+def test_nothing_is_supposed_once_the_cut_has_the_true_mark() -> None:
+    """The engine sees at ``c`` later what a cut has: a true mark that comes in between is not used
+    yet, and the index neither (R18). What was booked with it before stays."""
+    tiempos = replace(TIEMPOS, c=10 * S)
+    who = Caso(position(direction=-1), CORTO, tiempos, Q, 24, "r-p")
+    m = corto()  # supposed from 125 on, and booked at 135
+    late = tuple(sorted((*m.marks, ValorMark(at(60), D("100"), at(133))), key=lambda x: x.tau))
+    came, none = replace(m, marks=late), Series({}, {})
+
+    def used(m: Mercado, *cuts: int) -> list[Any]:
+        paso = iniciar(who, m, at(130), none)
+        for hasta in cuts:
+            given = paso.vivo, who, m, at(hasta), none
+            paso = _tagged("S50", lambda g=given: avanzar(*g))
+        return [value for f in paso.vivo.fijado for _, value in f.supuestos]
+
+    assert used(m, 136) == [D("105")], "S50 | not supposed without the true one"
+    assert used(came, 136) == [], "S50 | supposed, and the cut had the true one"
+    assert used(came, 136, 150) == [], "S50 | supposed, and it had seen the true one"
+    again = replace(came, marks=tuple(x for x in late if x.tau != at(60)))
+    first = avanzar(iniciar(who, again, at(130), none).vivo, who, again, at(136), none)
+    then = replace(
+        m, marks=tuple(replace(x, t_lib=at(140)) if x.tau == at(60) else x for x in late)
+    )
+    stays = _tagged("S50", lambda: avanzar(first.vivo, who, then, at(145), none))
+    assert stays.vivo.fijado == first.vivo.fijado, "S50 | what is booked changed"
+
+
+def _retoma(who: Caso, m: Mercado, v: Vivo) -> Vivo:
+    return retomar(
+        who, m, v.hasta, v.entrada, v.fijado, v.correcciones, v.revision, v.base, v.corregidos,
+        distinta=v.distinta, bloqueada=v.bloqueada,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("booked", [False, True])
+def test_a_step_is_taken_up_again_with_the_work_that_it_took(booked: bool) -> None:
+    """The trace of the reviewer (F5E5C-01): the true mark comes in the ``c`` before the cut. The
+    step supposes nothing, and who takes it up again neither: the limit that was enough for one
+    is enough for the other. The same when it had been booked with the index before, and in the
+    steps that follow."""
+    tiempos, none = replace(TIEMPOS, c=10 * S), Series({}, {})
+    m = corto()  # supposed from 125 on, and booked at 135
+    late = tuple(sorted((*m.marks, ValorMark(at(60), D("100"), at(133))), key=lambda x: x.tau))
+    came = replace(m, marks=late)
+    cuts = (130, 136, 150, 300) if booked else (136, 150, 300)
+    if booked:  # it comes once the step of 136 has booked what was supposed
+        came = replace(
+            m, marks=tuple(replace(x, t_lib=at(140)) if x.tau == at(60) else x for x in late)
+        )
+    least = []
+    for trabajo in range(1, 40):
+        who = Caso(position(direction=-1), CORTO, tiempos, Q, 24, "r-p", b_trabajo=trabajo)
+        state: Vivo | None = None
+        done = 0
+        for hasta in cuts:
+            seen = replace(came, marks=tuple(x for x in came.marks if x.t_lib <= at(hasta)))
+            given = who, seen, at(hasta), none
+            try:
+                paso = iniciar(*given) if state is None else avanzar(state, *given)
+            except SinTrabajo:
+                break
+            again = _tagged("S50", lambda g=(who, seen, paso.vivo): _retoma(*g))
+            assert again == paso.vivo, f"S50 | {trabajo} at {hasta}: {again}"
+            # the next cut has what came since, and it is taken up again with all of it
+            again = _tagged("S50", lambda g=(who, came, paso.vivo): _retoma(*g))
+            assert again == paso.vivo, f"S50 | {trabajo} at {hasta}, with what came later"
+            state, done = again, done + 1
+        least.append(done)
+    assert least[0] >= 1 and least[-1] == len(cuts), f"S50 | {least}"
+    supposed = [value for f in state.fijado for _, value in f.supuestos] if state else None
+    assert supposed == ([D("105")] if booked else []), f"S50 | {supposed}"
 
 
 def test_what_lacked_its_mark_without_an_effect_comes_back_with_the_index() -> None:

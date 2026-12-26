@@ -5626,7 +5626,7 @@ El simulador es prudente: si falta un dato, no supone nada. La posición espera,
 | **F5-E3d** | el cambio de universo sin corte (§7.6.2) y la tasa en segundos (§7.6.3) | el grabador, sin migración |
 | **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y dos tablas en la `0009`. **APROBADA en `d6d1721`** |
 | **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor. **APROBADA: la parte 1 en `e1cd63e`, la 2 en `08af5e1`** |
-| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6) | la capa y la `0009` |
+| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En tres partes: el $T_k$ sin su mark (R18), lo que resuelve y declara el propietario (R19) y las objeciones (R20) | la capa y la `0009`. **La parte 1, APROBADA en `76e4b22`** |
 
 La `0009` no está instalada, así que se amplía en vez de añadir otra. **F5-E3d no depende de las demás y mejora también los datos de la Fase 2:** se instala antes, con el permiso del propietario.
 
@@ -5821,6 +5821,15 @@ Si no, el minuto `falla`, como hoy. Los valores del mark que sí llegaron se pro
 7. **El mark de verdad que llega con la posición abierta** deja otro margen en la línea libre, así que las dos no se pueden comparar: `sin_cota` hasta que se cierre, y entonces decide la tabla.
 8. **Un funding asentado repite el valor con el que se asentó,** aunque la convención cambie después: lo guarda la evidencia, no se vuelve a calcular.
 
+**Lo que comprueba la base al asentar un $T_k$ sin su mark (F5-E5c, parte 1; R18).** El bróker lo pide con el supuesto, el valor y la recepción del mark con el que el canal pasó de $T_k$. `trading.supposed_mark` lo calcula de nuevo con lo registrado, y el funding se asienta solo si coincide:
+1. **El corte es el del paso:** el lote que nombra la evidencia que se escribe a la vez. Un mark de verdad que llegó en ese lote o antes impide suponerlo (`mark_conocido`). Uno de un lote posterior no existe para ese paso, y sigue el camino de los que llegan después. **El motor mira lo que había $c$ antes de ese corte** (§7.2.4). Si el mark de verdad llega en ese margen, todavía no lo ve, y tampoco supone nada: el cobro espera a ver el de verdad. Lo que ya estaba asentado con el supuesto se queda.
+2. **Las dos velas del index** están registradas antes del final de ese lote.
+3. **El mark con el que pasó el canal** es posterior a $T_k$ y está en ese lote o en uno anterior.
+4. **El valor es el del peor extremo,** según el lado de la posición y el signo de la tasa. Con una tasa de cero no paga: se usa el extremo bajo.
+5. **La hora a la que se conoce** no es anterior a la de la tasa ni a la última de las otras tres.
+6. **La fila lo dice** (`funding_bookings.supposed`). El mark de verdad y el supuesto piden el mismo $T_k$: se asienta el primero, y el otro es `conflicto_idempotencia`.
+7. **La lectura de un paso** pide las velas del index de todos sus $T_k$, también de los que tienen su mark: uno pudo asentarse antes de que llegara. El alcance de los marks que se leen (§7.2.12, punto 13) cuenta el mayor de los dos valores.
+
 #### 7.6.6 Lo que resuelve el propietario (F5-E5c; cierra lo pendiente de §7.2.11)
 
 Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepante` que cruza un nivel, y los datos que nunca llegan. Dos acciones, solo para `kbot_owner`, con un `audit_id` y un motivo escrito:
@@ -5921,7 +5930,16 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 |---|---|
 | `tests/unit/sim/test_index_5.py` | vidas enteras al azar, con cierres parciales, objetivos, liquidaciones, minutos dudosos y uno o varios $T_k$ sin mark: el resultado contra la repetición con cada mark, los dos extremos y otros de dentro. Las trazas del diseño, una a una. Cuándo se conoce el cobro, con cualquiera de sus insumos el último. Qué se juzga y en qué se apoya. El mark de verdad que llega después, dentro y fuera del intervalo, con la posición cerrada y abierta. Y vidas al azar paso a paso: ninguno cambia lo que otro dejó asentado |
 
-- **Mutantes:** el grupo `index` (29) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+- **Mutantes:** el grupo `index` (32, con los tres que añade F5-E5c) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+
+**Lo que prueba el código de F5-E5c, parte 1 (R18):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/db/test_index_5_db.py` | lo que la base rechaza, insumo a insumo, y lo que asienta, con los dos lados y los tres signos de la tasa. El mark de verdad antes y después del corte. Dos brókers a la vez, uno con cada valor. Y vidas enteras: con cada insumo el último, en una componente con el objetivo, con el mark de verdad que llega después, y hasta soltarse, con lo que dice su evidencia |
+| `tests/unit/capa/test_reducida.py` y `tests/db/test_reducida_db.py` | la lectura de un paso da lo mismo que el alimento entero, con $T_k$ sin mark y marks que llegan tarde (R17) |
+
+- **Mutantes:** el grupo `supuestos` (18) de `tools/mutantes_riesgo_db.py`, y los grupos `index_db` (10) y `reducida` (tres más) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
 
 Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`. Hecho el 26 de diciembre de 2026, con el grabador 45 minutos en marcha: a las 00:00 UTC entró un contrato, no se cortó ninguna conexión y el minuto de las 00:00 quedó S1 en todos los canales menos en los tres del contrato nuevo. Después se mide en el servidor ese minuto los tres primeros días.
 
@@ -10857,5 +10875,8 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 26 dic 2026 | **Código de F5-E2d, parte 2: el $T_k$ sin su mark** (`index_5`, §7.6.5; S50). El motor asienta el funding con el peor extremo que admite el index, cuando se conocen el paso del canal, las dos velas y la tasa. Los mundos repiten la vida con el mejor: con las mismas ejecuciones y sin liquidación hay rango; si los extremos hacen cosas distintas, no hay cota; y con otra incertidumbre no hay rango, y la cota se queda solo si nadie se liquida. Lo que precisa del diseño está en ocho puntos en §7.6.5. La lectura de la base, la evidencia guardada y sus comprobaciones van en F5-E5c. Pendiente de su revisión |
 | 26 dic 2026 | **Primera revisión de F5-E2d, parte 1 (`0c6a55e`): APROBABLE CON CORRECCIONES.** Dos hallazgos, corregidos. F5E2D-01 (MEDIO): con dos acreditaciones desmentidas seguidas, la vela de la primera quitaba el bloqueo aunque faltara la de la segunda; ahora cada una responde de lo que dejó seguir (§7.6.4). F5E2D-02 (BAJO): el descarte restaba cobros anteriores a la entrada, que la posición no debe (§7.6.5) |
 | 26 dic 2026 | **Primera revisión de F5-E2d, parte 2 (`13c75c3`): APROBABLE CON CORRECCIONES.** Un hallazgo, corregido. F5E2D-03 (MEDIO): el signo del cobro supuesto se calculaba con la aritmética decimal de quien llama; con una de límites muy estrechos salía cero y se asentaba el extremo favorable. Ahora se decide comparando, sin ninguna operación (§7.6.5). El resto del camino de S50, revisado: lo exacto lleva su propio contexto o usa fracciones |
+| 26 dic 2026 | **Código de F5-E5c, parte 1: lo que la base comprueba de un $T_k$ sin su mark** (R18, §7.6.5). La capa lee el index alrededor de cada $T_k$, pide el funding con su supuesto y guarda el valor en la evidencia; la base lo calcula de nuevo con lo que había en el corte y solo asienta si coincide. El motor deja de suponer un mark en cuanto el corte tiene el de verdad, aunque todavía no lo vea. F5-E5c va en tres partes: siguen lo que resuelve y declara el propietario (R19) y las objeciones (R20). Pendiente de su revisión |
+| 26 dic 2026 | **Primera revisión del código de F5-E5c, parte 1 (`bcee773`): APROBABLE CON CORRECCIONES.** Un hallazgo, MEDIO. **F5E5C-01:** al recuperar el estado de una vida se volvía a simular el supuesto de un $T_k$ cuyo mark ya había llegado, y el paso no lo había hecho: un límite de trabajo suficiente para el paso podía no bastar para recuperarlo. La recuperación prepara ahora el mercado como el paso (`retomar`), y una prueba lo comprueba con cada límite. |
 | 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 1 (`e1cd63e`): APROBADO,** sin hallazgos nuevos. F5E2D-01 y F5E2D-02, cerrados | Revisor |
 | 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 2 (`08af5e1`): APROBADO,** sin hallazgos nuevos. F5E2D-03, cerrado | Revisor |
+| 27 dic 2026 | **Segunda revisión del código de F5-E5c, parte 1 (`76e4b22`): APROBADO,** sin hallazgos nuevos. F5E5C-01, cerrado | Revisor |

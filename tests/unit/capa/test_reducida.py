@@ -24,6 +24,7 @@ from kbot.sim.motor import (
     MotorError,
     Plan,
     SalidaPlan,
+    ValorMark,
     Variante,
     contradichas,
     simular,
@@ -47,6 +48,8 @@ from tests.unit.sim.azar import (
     estados_de,
     libro,
 )
+from tests.unit.sim.test_index_5 import CORTO, con_tardios, corto
+from tests.unit.sim.test_motor import TIEMPOS, at, op, position
 
 pytestmark = pytest.mark.regla("R17")
 
@@ -337,3 +340,50 @@ def test_the_live_steps_are_the_same(parte: int) -> None:
             state = a.vivo
             steps += 1
     assert steps > casos(5), "there are steps"
+
+
+@pytest.mark.parametrize("parte", range(3))
+def test_the_steps_of_a_life_without_a_mark_are_the_same(parte: int) -> None:
+    """With T_k without their mark (02 §7.6.5), and some of them with the true one later."""
+    seen: Counter[str] = Counter()
+    for n in range(casos(12)):
+        rng = random.Random(f"{parte}-{n}")
+        p, plan, m, tiempos = con_tardios(rng)
+        caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
+        state, at = None, 1.3
+        while at < 340:
+            at += rng.uniform(10, 90)
+            hasta = T0 + round(at, 3) * S
+            now, red = m.conocido(hasta), leida(m, p, plan, tiempos, hasta)
+            try:
+                a, b = (
+                    live.iniciar(caso, x, hasta)
+                    if state is None
+                    else live.avanzar(state, caso, x, hasta)
+                    for x in (now, red)
+                )
+            except MotorError as error:
+                raise AssertionError(f"{parte}-{n} at {at:.3f}, the step: {error}") from error
+            igual(a, b, f"{parte}-{n} at {at:.3f}, the step")
+            seen["fuera"] += len(now.marks) - len(red.marks)
+            seen["supuestos"] += any(x.supuestos for x in a.linea.asentados)
+            seen["liquidadas"] += a.linea.liquidada
+            state = a.vivo
+    assert min(seen[k] for k in ("fuera", "supuestos", "liquidadas")) > 0, seen
+
+
+def test_a_true_mark_out_of_its_interval_widens_what_is_read() -> None:
+    """The short pays a 5 % of 105 at most, and a mark of 193 liquidates it with neither end. The
+    true one comes later and says 150: with what it paid then, 193 does."""
+    m = corto(tasa="-0.05", marks=((200, "193"),), ops=(op(1, 250, "105"),))
+    true = ValorMark(at(60), Decimal(150), at(150))
+    m = replace(m, marks=tuple(sorted((*m.marks, true), key=lambda x: x.tau)))
+    p = position(direction=-1)
+    caso = live.Caso(p, CORTO, TIEMPOS, Q, 24, "r-p", b_trabajo=TRABAJO)
+    now, red = m.conocido(at(130)), leida(m, p, CORTO, TIEMPOS, at(130))
+    a, b = (live.iniciar(caso, x, at(130)) for x in (now, red))
+    igual(a, b, "with the supposed one")
+    now, red = m.conocido(at(300)), leida(m, p, CORTO, TIEMPOS, at(300))
+    c, d = (live.avanzar(a.vivo, caso, x, at(300)) for x in (now, red))
+    assert c.retenido == -100, f"the true mark does not liquidate it: {c.retenido}"
+    igual(c, d, "with the true one")

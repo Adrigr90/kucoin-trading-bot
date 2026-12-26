@@ -874,21 +874,28 @@ DECLARE
     v_seen timestamptz := (v_given ->> 'visto')::timestamptz;
     v_breaches text[];
     v_state text;
+    v_kept text;
     v_why text;
     v_last trading.risk_states%ROWTYPE;
     v_done bool;
     v_alert uuid;
 BEGIN
-    SELECT s.state INTO v_state
-    FROM ops.watchdog_action_states s
-    WHERE s.action_id = v_id
+    IF (v_given ->> 'cuenta')::int8 IS DISTINCT FROM p_paper_account THEN
+        RAISE EXCEPTION 'actuacion: of the account %, not %', v_given ->> 'cuenta', p_paper_account;
+    END IF;
+    -- the same one again: of this account, which its text says, and with the snapshot that it had
+    -- (F5E6B-02)
+    SELECT s.state, a.snapshot INTO v_state, v_kept
+    FROM ops.watchdog_actions a
+    JOIN ops.watchdog_action_states s ON s.action_id = a.action_id
+    WHERE a.action_id = v_id
     ORDER BY s.step DESC
     LIMIT 1;
     IF FOUND THEN
+        IF v_kept IS DISTINCT FROM p_snapshot THEN
+            RAISE EXCEPTION 'actuacion: % is not with this snapshot', v_id;
+        END IF;
         RETURN v_state;
-    END IF;
-    IF (v_given ->> 'cuenta')::int8 IS DISTINCT FROM p_paper_account THEN
-        RAISE EXCEPTION 'actuacion: of the account %, not %', v_given ->> 'cuenta', p_paper_account;
     END IF;
     IF v_cause IS DISTINCT FROM 'sin_evidencia' THEN
         SELECT array_agg(b.name) INTO v_breaches

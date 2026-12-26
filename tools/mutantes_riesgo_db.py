@@ -4280,7 +4280,7 @@ ACTION_MUTANTS = (
         "la misma actuación, otra vez",
         "PR5",
         ACT,
-        (("    IF FOUND THEN\n        RETURN v_state;\n    END IF;\n", ""),),
+        (("    IF FOUND THEN\n        IF v_kept", "    IF false THEN\n        IF v_kept"),),
         only="only_the_watchdog_saw",
     ),
     Mutant(
@@ -4519,6 +4519,42 @@ ACTION_MUTANTS = (
         WRITE,
         (("'repetida', v_id, v_now)", "'repetida', v_id, v_at)"),),
         only="only_the_watchdog_saw",
+    ),
+    Mutant(
+        "Y317",
+        "la de otra cuenta, si ya está confirmada",
+        "PR5",
+        ACT,
+        (
+            (
+                "IS DISTINCT FROM p_paper_account THEN\n        RAISE EXCEPTION 'actuacion: of",
+                "IS DISTINCT FROM p_paper_account\n        AND NOT EXISTS (\n"
+                "            SELECT 1 FROM ops.watchdog_actions a WHERE a.action_id = v_id\n"
+                "        )\n    THEN\n        RAISE EXCEPTION 'actuacion: of",
+            ),
+        ),
+        only="same_one",
+    ),
+    Mutant(
+        "Y318",
+        "la misma, con otra foto",
+        "PR5",
+        ACT,
+        (
+            (
+                "IF v_kept IS DISTINCT FROM p_snapshot THEN",
+                "IF v_kept IS NULL AND p_snapshot IS NOT NULL THEN",
+            ),
+        ),
+        only="same_one",
+    ),
+    Mutant(
+        "Y319",
+        "la misma, sin su foto",
+        "PR5",
+        ACT,
+        (("IF v_kept IS DISTINCT FROM p_snapshot THEN", "IF v_kept <> p_snapshot THEN"),),
+        only="same_one",
     ),
 )
 GROUPS = {

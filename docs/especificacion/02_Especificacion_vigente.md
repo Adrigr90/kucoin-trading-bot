@@ -5668,7 +5668,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 10. **Un servicio está parado a los 60 s sin latir** [R], contados como pronto desde que empezó la sesión del watchdog: con la base caída nadie podía latir. Igual con el grabador y sus lotes. La alerta lleva el número del último latido, o del último lote, así que cada parada da una.
 11. **El orden de un caso en el registro** es siempre `infraccion`, `actuacion` y `resultado`, o `infraccion` y `atendida`. La caída y la vuelta de la base se escriben una vez, también si el proceso se reinicia en medio. De esas dos líneas, de las alertas y de los fallos no depende nada.
 12. **Un registro es de una cuenta y de un proceso.** Con infracciones de otra cuenta, o con otra copia en marcha, el watchdog no arranca.
-13. **Una infracción anotada sin su foto** no la puede repetir nadie: pasa a `sin_evidencia`, con esa línea como origen.
+13. **Una infracción anotada sin su foto** no la puede repetir nadie: pasa a `sin_evidencia`, con esa línea como origen. Da igual que la foto falte, esté cortada, tenga dañado lo comprimido o sea otra (F5E6B-01): quien la lee recibe siempre el mismo error, y el comprobador la señala.
 14. **`python -m kbot.watchdog alerta UNIDAD`** es lo que lanza `kbot-alerta@.service`. No toca la ronda: un fallo de otro servicio no deja nada por perdido.
 15. **Cada alerta se entrega por separado.** Una que la base no admite no corta las demás de la misma tanda, que gastarían sus intentos sin haberse mirado. La cola la vuelve a dar, y a los ocho intentos la da por fallida, con su aviso. El watchdog no tiene `finish_event`: sus eventos solo acaban con `deliver_alert`.
 
@@ -5842,7 +5842,7 @@ Si la cuenta está tomada, espera 5 s y reintenta cada 2 s. Mientras otro la tie
 **Sin PostgreSQL.** No se puede aprobar ni consumir nada: todo pasa por la base. La actuación que estaba a medias queda en el registro. Al volver:
 - **el watchdog la aplica antes de latir.** No late con algo pendiente;
 - **`svc-risk` no aprueba hasta ese latido** (§7.7.3), y **`svc-broker` no consume nada autorizado antes** (§7.7.5);
-- **aplicarla dos veces no hace nada la segunda vez,** aunque la caída fuera justo después de confirmarla.
+- **aplicarla dos veces no hace nada la segunda vez,** aunque la caída fuera justo después de confirmarla. Solo es la misma con su cuenta y con su foto (F5E6B-02): la misma petición presentada por otra cuenta, o con otra foto o sin ella, se rechaza también cuando la actuación ya está.
 
 **Una caída sin infracción no deja ninguna parada:** queda una alerta en el registro, y una línea al volver.
 
@@ -5862,6 +5862,7 @@ Si la cuenta está tomada, espera 5 s y reintenta cada 2 s. Mientras otro la tie
 **La cadena:** `/var/lib/kbot-watchdog/registro/registro-1.jsonl`, de solo añadir, del usuario `kbot_watchdog` y modo 0600.
 - **Una línea por hecho, no por ronda:** la caída y la vuelta de la base, una infracción, una actuación, su resultado, una alerta y un fallo de un servicio. Cada una es JSON canónico (§5.7) con su número, su hora, la huella de la anterior y la suya.
 - **Cada línea se escribe con `fsync`** del archivo, y de la carpeta si es la primera, antes de seguir. Si un paso falla, se quita. La foto va aparte, comprimida y con su huella por nombre, escrita antes que su línea.
+- **Que un archivo se vea no dice que esté en el disco** (F5E6B-03). Quien lo creó pudo fallar, o morir, antes de asegurar la carpeta, y un corte de luz se lo llevaría con todo lo añadido después. Así que nada se da por escrito, sea una línea, una foto o la ronda, hasta que el proceso que lo confirma ha asegurado la carpeta donde está. Guardar una foto que ya está no la vuelve a escribir, pero asegura su carpeta; si la que está no se puede leer, la escribe otra vez.
 - **`kbot-alerta@.service` escribe en la misma cadena,** con un bloqueo que toman los dos.
 - **Una última línea a medias** es lo que deja un corte de luz: se aparta y se anota. **Cualquier otra rotura** no se repara: se abre un archivo nuevo, `registro-2.jsonl`, que nombra al roto por su huella.
 - No se borra en la F5.
@@ -6004,14 +6005,14 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 
 | Dónde | Qué |
 |---|---|
-| `tests/unit/watchdog` | el registro: cada línea, cada corte y cada ronda (PR8 y PR11); el comprobador; y las dos unidades de systemd |
+| `tests/unit/watchdog` | el registro: cada línea, cada corte y cada ronda (PR8 y PR11); el comprobador; y las dos unidades de systemd. Con un disco que distingue lo que se ve de lo que está asegurado, y 200 historias al azar en las que cualquier paso falla o es el último: tras un corte de luz queda todo lo confirmado |
 | `tests/unit/procesos/test_watchdog.py` | 80 mundos al azar con el bucle y el registro de verdad y una base simulada: el disco falla, la base se va y el proceso muere en cualquier paso (PR5, PR6 y PR11). Lo juzga un oráculo que sabe lo que vio cada mirada |
 | `tests/db/test_actuaciones_db.py` | lo que ve el watchdog, los estados de una actuación, su integración y lo que la base no admite, con el rol de cada servicio y con dos cuentas |
 | `tests/db/test_averias_db.py` | el modelo de averías: doce mundos al azar sobre PostgreSQL con el watchdog, `svc-risk` y las entradas del bróker (PR5, PR6, PR7 y PR11). El oráculo no llama a la F4 |
 | `tests/db/test_tareas_watchdog_db.py` | cada consulta y cada llamada del servicio |
 | `tests/db/test_procesos_vivos.py` | los tres servicios como procesos del sistema: una pérdida que solo vio el watchdog acaba en el estado de la F4 |
 
-- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (29), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 132, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
+- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (59), y `vigilante` (29), `registro` (24), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo, y los diez de la primera revisión el 26: las pruebas cazan los 142, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
 - **Falta, con F5-E6b, parte 2:** PR12 y el resumen.
 
 #### 7.7.12 Qué no hace F5-E6
@@ -9959,3 +9960,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Código de F5-E6a, parte 2: `svc-risk` y `svc-broker`** (§7.7). Sus vueltas, su arranque y la recuperación, en `kbot.procesos`; la configuración con versión y las unidades de systemd; los mundos que no caben esperan (§7.2.12); y `ops.raise_alert`, lo que un servicio avisa por su cuenta. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
 | 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva el resumen, las comisiones y las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
 | 26 dic 2026 | **Primera revisión del código de F5-E6a, parte 2 (`6b9e7c4`): APROBABLE CON CORRECCIONES.** Tres hallazgos. **F5E6A-02** (MEDIO): varias salidas que siguen esperando dejaban sin evaluación de la cuenta, sin barrido y sin latido a `svc-risk`. Al corregirlo vi que, con ocho o más, algunas salidas tampoco se probaban nunca. Ahora todo tiene su turno (§7.7.4). **F5E6A-03** (MEDIO): el paso que asienta la entrada daba por procesado lo posterior sin su objetivo, que nace con ella. El siguiente podía encontrar su cruce detrás de la marca y parar la cuenta sin motivo (§7.7.1). **F5E6A-04** (BAJO): un tiempo que no se puede representar terminaba con el código 1, y systemd reintentaba. Corregidos, pendientes de la segunda revisión |
+| 26 dic 2026 | **Primera revisión del código de F5-E6b, parte 1 (`9d64139`): APROBABLE CON CORRECCIONES.** Tres hallazgos, los tres MEDIO. **F5E6B-01:** una foto con lo comprimido dañado impedía arrancar al watchdog, en vez de pasar a `sin_evidencia`. **F5E6B-02:** al repetir una actuación ya confirmada, `watchdog_act` respondía su estado sin comprobar la cuenta ni la foto. **F5E6B-03:** si fallaba el último paso al guardar una foto, el reintento la daba por asegurada sin asegurarla. Al corregirlo vi lo mismo en la ronda y en la primera línea de la cadena, cuando quien las creó muere antes de asegurar la carpeta, y la regla es ahora una para todo (§7.7.8). Corregidos, pendientes de la segunda revisión |

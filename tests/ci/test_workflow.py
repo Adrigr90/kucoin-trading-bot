@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.partes_db import ficheros, partes
+from tools.partes_db import SEGUNDOS, ficheros, partes
 
 # ubuntu-24.04-arm: the standard aarch64 runner, free for public repositories too
 # (P-F3-3, verified by the reviewer on 16 Nov 2026): F3-A3 runs on it.
@@ -100,6 +100,17 @@ def test_each_of_those_jobs_has_the_whole_history(workflows: dict[str, str]) -> 
     assert len(jobs) > 1
     for job in jobs:
         assert re.search(r"^ +fetch-depth: 0\b", job, re.MULTILINE), job.splitlines()[0]
+
+
+def test_the_slowest_file_is_not_beside_the_other_tests(
+    repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It takes most of its job, and the job of the first part also runs those without a base."""
+    monkeypatch.chdir(repo_root)
+    found = ficheros()
+    slowest = max(found, key=lambda name: found[name])
+    assert slowest in partes(found, 4)[-1]
+    assert {f"tests/db/{name}" for name, s in SEGUNDOS.items() if s >= 600} <= set(found)
 
 
 def test_the_parts_weigh_about_the_same() -> None:

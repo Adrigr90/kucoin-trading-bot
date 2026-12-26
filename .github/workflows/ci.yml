@@ -266,10 +266,12 @@ jobs:
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo consumidor
           # 02 §7.5.19
-          - nombre: capa, lo que lee un paso 1/2
+          - nombre: capa, el alcance de lo que lee un paso
             orden: >-
               uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo reducida
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+          - nombre: capa, lo que lee un paso 1/2
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo lectura --parte 1/2
           - nombre: capa, lo que lee un paso 2/2
             orden: >-

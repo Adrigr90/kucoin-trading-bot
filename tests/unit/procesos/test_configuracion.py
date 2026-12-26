@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -88,6 +90,30 @@ def test_what_nobody_can_use_starts_nothing(
         leer(escrita(tmp_path, dicho), REPO)
 
 
+TIMES = [("puente", n) for n in ("cadencia_ms", "margen_ms", "tolerancia_ms", "admision_ms")]
+TIMES += [("simulador", n) for n in ("L_ms", "V_ms", "lambda_ms", "c_ms", "delta_ms")]
+TIMES += [("simulador", "ejecucion_ms")]
+COUNTS = [("simulador", "b_ramas"), ("simulador", "b_trabajo")]
+
+
+@pytest.mark.parametrize(
+    ("block", "name", "value"),
+    [(*x, value) for x in TIMES for value in (3_600_001, 10**14, 10**30)]
+    + [(*x, value) for x in COUNTS for value in (10**9, 10**30)],
+)
+def test_a_number_out_of_range_is_of_an_invalid_configuration(
+    dicho: dict[str, Any], tmp_path: Path, block: str, name: str, value: int
+) -> None:
+    """F5E6A-04: also one that no duration can represent. The process ends with 2, which systemd
+    does not start again, before it connects to anything."""
+    dicho[block][name] = value
+    written = escrita(tmp_path, dicho)
+    with pytest.raises(ConfiguracionInvalida, match=name):
+        leer(written, REPO)
+    given = ["riesgo", "--cuenta", "1", "--repositorio", str(REPO)]
+    assert main([*given, "--configuracion", str(written)]) == 2
+
+
 def test_its_set_is_proposed_only_with_its_same_tau_exec(
     dicho: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -128,3 +154,22 @@ def test_a_version_that_is_not_known_yet_is_asked_again(monkeypatch: pytest.Monk
 def test_the_process_ends_with_2_without_its_configuration(tmp_path: Path) -> None:
     given = ["broker", "--cuenta", "1", "--repositorio", str(REPO)]
     assert main([*given, "--configuracion", str(tmp_path / "nada.json")]) == 2
+
+
+def test_the_real_process_does_not_fail_with_a_number_out_of_range(
+    dicho: dict[str, Any], tmp_path: Path
+) -> None:
+    """Its end is the one that systemd leaves alone, and not the one of an unexpected error."""
+    dicho["puente"]["cadencia_ms"] = 10**30
+    given = ["-m", "kbot.procesos", "broker", "--cuenta", "1", "--repositorio", str(REPO)]
+    done = subprocess.run(
+        [sys.executable, *given, "--configuracion", str(escrita(tmp_path, dicho))],
+        env=os.environ | {"KBOT_PROCESO_DSN": "host=127.0.0.1 port=1 connect_timeout=1"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    said = done.stdout + done.stderr
+    assert done.returncode == 2 and "Traceback" not in said, said
+    assert "configuracion_invalida" in said, said

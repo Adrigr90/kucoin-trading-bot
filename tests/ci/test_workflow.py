@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.partes_db import ficheros, partes
+
 # ubuntu-24.04-arm: the standard aarch64 runner, free for public repositories too
 # (P-F3-3, verified by the reviewer on 16 Nov 2026): F3-A3 runs on it.
 STANDARD_RUNNERS = {"ubuntu-24.04", "ubuntu-22.04", "ubuntu-latest", "ubuntu-24.04-arm"}
@@ -68,3 +70,25 @@ def test_actions_are_pinned_to_commit_shas(workflows: dict[str, str]) -> None:
 def test_workflow_token_is_read_only(workflows: dict[str, str]) -> None:
     for name, text in workflows.items():
         assert re.search(r"^permissions:\s*\n\s+contents:\s*read\s*$", text, re.MULTILINE), name
+
+
+def test_every_test_of_postgresql_runs_in_one_job(
+    workflows: dict[str, str], repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The jobs that share them name every part, once, and each file is in one of them."""
+    text = "".join(workflows.values())
+    asked = sorted(re.findall(r"tools\.partes_db (\d+)/(\d+)\)", text))
+    n = len(asked)
+    assert n and asked == [(str(k), str(n)) for k in range(1, n + 1)], asked
+    monkeypatch.chdir(repo_root)
+    files = {p.relative_to(repo_root).as_posix() for p in (repo_root / "tests/db").glob("test_*")}
+    found = [name for part in partes(ficheros(), n) for name in part]
+    assert sorted(found) == sorted(files)
+
+
+def test_the_parts_weigh_about_the_same() -> None:
+    weights = {f"test_{k}.py": k * k % 97 + 1 for k in range(60)}
+    parts = partes(weights, 3)
+    assert sorted(name for part in parts for name in part) == sorted(weights)
+    totals = [sum(weights[name] for name in part) for part in parts]
+    assert max(totals) - min(totals) <= max(weights.values()), totals

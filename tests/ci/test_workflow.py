@@ -86,6 +86,19 @@ def test_every_test_of_postgresql_runs_in_one_job(
     assert sorted(found) == sorted(files)
 
 
+def test_each_of_those_jobs_has_the_whole_history(workflows: dict[str, str]) -> None:
+    """The tests of the restore take old commits, and any part may have them."""
+    jobs = [
+        job
+        for text in workflows.values()
+        for job in re.split(r"^  (?=[\w-]+:$)", text, flags=re.MULTILINE)
+        if "tools.partes_db" in job
+    ]
+    assert len(jobs) > 1
+    for job in jobs:
+        assert re.search(r"^ +fetch-depth: 0\b", job, re.MULTILINE), job.splitlines()[0]
+
+
 def test_the_parts_weigh_about_the_same() -> None:
     weights = {f"test_{k}.py": k * k % 97 + 1 for k in range(60)}
     parts = partes(weights, 3)

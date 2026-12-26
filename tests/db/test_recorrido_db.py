@@ -420,6 +420,37 @@ def test_a_life_leaves_its_two_paths(turno: Turno, how: str) -> None:
     check("PR12", real["cotas_s"]["publicacion"]["desde"]["n"] == len(rows), f"{real['cotas_s']}")
     check("PR12", model["salidas"] == model["conformes"] == len(rows) - 1, f"{model}")
     check("PR12", not alerts(conn, paper), f"{alerts(conn, paper)}")
+    if how == "stop":
+        for name in ("!", "~"):  # read before the first one, and after it
+            last_attempt(conn, paper, life.position, name)
+
+
+def last_attempt(conn: psycopg.Connection, paper: int, position: str, name: str) -> None:
+    """F5E6B-06: its stop sells the rest in another attempt, 2 s later, of the same component: the
+    two are known at once, and it acted in the last one, whichever is read first."""
+    with conn.transaction(force_rollback=True):
+        conn.execute("SET LOCAL session_replication_role = replica")
+        first, known = one(
+            conn,
+            "UPDATE trading.lots l SET known_at = known_at + interval '2 s' FROM trading.sim_orders"
+            " o WHERE o.order_id = l.order_id AND o.class = 'stop' AND o.position_id = %s"
+            " RETURNING l.economic_at, l.known_at",
+            position,
+        )
+        conn.execute(
+            "INSERT INTO trading.lots (order_id, trigger, paper_account_id, kind, economic_at,"
+            " released_at, confirmation_us, known_at, quantity, lot, lot_sha256, request_sha256)"
+            " SELECT l.order_id, %s || l.trigger, l.paper_account_id, l.kind, l.economic_at"
+            " + interval '2 s', l.released_at + interval '2 s', l.confirmation_us, l.known_at,"
+            " l.quantity, l.lot, l.lot_sha256, l.request_sha256 FROM trading.lots l"
+            " JOIN trading.sim_orders o USING (order_id) WHERE o.class = 'stop'"
+            " AND o.position_id = %s",
+            (name, position),
+        )
+        (done,) = medir.leer(conn, paper, *SIEMPRE)[2]
+        path = done.recorrido
+        got = None if path is None else (path.t_x, path.t_con)
+        check("PR12", got == (first + 2 * SEC, known), f"{name}: it acted in {got}, not {first}")
 
 
 @pytest.mark.parametrize("where", ["entre_pasos", "cuenta", "calculo", "confirmacion"])

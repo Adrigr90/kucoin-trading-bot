@@ -5448,8 +5448,26 @@ RECORRIDO = (
         '"sin_tiempos": 0',
         "",
     ),
+    M(
+        "MR-15",
+        "lo que cruzó un paso con el reloj atrasado, en los percentiles (F5E6B-05)",
+        "PR12",
+        MEDIR_PY,
+        "    step = camino.paso\n    if step is None or not step.en_orden:\n        return {}\n",
+        "    step = camino.paso\n    if step is None:\n        return {}\n",
+        "",
+    ),
 )
 RECORRIDO_DB = (
+    M(
+        "RR-13",
+        "el último lote, por cuándo se supo (F5E6B-06)",
+        "PR12",
+        MEDIR_PY,
+        "ORDER BY l.economic_at DESC, l.seq DESC LIMIT 1",
+        "ORDER BY l.known_at DESC LIMIT 1",
+        "two_paths",
+    ),
     M(
         "RR-01",
         "la mirada que no vio un lote que ya estaba",

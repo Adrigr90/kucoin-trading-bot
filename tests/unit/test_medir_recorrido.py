@@ -142,6 +142,25 @@ def test_only_what_has_its_two_ends_is_in_a_percentile() -> None:
     check("PR12", (ended["n"], ended["max"]) == (1, 1.0), f"what only bounds is told: {ended}")
 
 
+def test_nothing_of_a_step_whose_hours_go_back_is_in_a_percentile() -> None:
+    """F5E6B-05: nor the reception and the release of what it crossed, though they are positive. The
+    same path with its hours in order does count."""
+    for hours, samples in (((2, 3, 5, 4, 6), 0), ((2, 3, 4, 5, 6), 1)):
+        step = replace(paso(hours, 7), recibidos={"stop:1": t(1)})
+        path = Camino("p", "stop:1", "orden", t(0), t(0), 12 * S, t(1.5), step)
+        said = medir.operacion([path], [step])
+        got = {name: v["n"] for name, v in said["tramos_s"].items()}
+        names = ("recepcion", "liberacion", "entre_pasos", "cuenta", "calculo", "escritura")
+        check("PR12", got == (dict.fromkeys(names, 1) if samples else {}), f"{hours}: {got}")
+        bounds = said["cotas_s"]
+        found = (bounds["publicacion"]["hasta"], bounds["confirmacion"]["hasta"])
+        check("PR12", all((f is not None) == bool(samples) for f in found), f"{hours}: {found}")
+        check("PR12", said["pasos_con_el_reloj_atrasado"] == 1 - samples, f"{hours}: {said}")
+        proved = said["resultados"]["orden"]
+        want = "cumplimiento" if samples else "indeterminado"
+        check("PR12", proved[want] == 1 and sum(proved.values()) == 1, f"{hours}: {proved}")
+
+
 @pytest.mark.parametrize(
     ("unseen", "want"),
     [(None, (-0.5, 0.5)), (0.5, (-0.5, 0.5)), (1.75, (0.25, 0.5)), (3.0, None)],

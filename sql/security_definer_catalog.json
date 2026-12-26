@@ -330,6 +330,16 @@
     "body_sha256": "ef2a21b89a37fe969c8135d081ec09b88e692ff3e22a47c73614be1615f29207"
   },
   {
+    "signature": "ops.raise_alert(bigint,text,text,text,text)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=ops, trading, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "54d80078f4371a7000d4708918e3b6d1f2970a56c42a9e973732f3298da7f861"
+  },
+  {
     "signature": "ops.record_startup(bigint,boolean,text)",
     "owner": "kbot_fn_owner",
     "config": [

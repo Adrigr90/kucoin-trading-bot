@@ -460,6 +460,7 @@ IS_HALF_SETTLED = "trading.is_half_settled(bigint)"
 BEGIN_SESSION = "ops.begin_session(bigint,text)"
 BEAT = "ops.beat(bigint,text)"
 RECORD_STARTUP = "ops.record_startup(bigint,boolean,text)"
+RAISE_ALERT = "ops.raise_alert(bigint,text,text,text,text)"
 RECORD_STEP = "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean)"
 SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
 AFTER_BOOKING = "trading.after_booking()"
@@ -471,6 +472,7 @@ PROCESS_OWNED = (
     BEGIN_SESSION,
     BEAT,
     RECORD_STARTUP,
+    RAISE_ALERT,
     AFTER_BOOKING,
     RECORD_STEP,
     "trading.late_crossing(bigint,timestamp with time zone,text,text,timestamp with time zone)",
@@ -504,6 +506,7 @@ RISK_EXECUTABLE = frozenset(
         BEAT,
         IS_HALF_SETTLED,
         RECORD_STARTUP,
+        RAISE_ALERT,
         LOCK_ACCOUNT,
         ACCOUNT_IS_NEW,
         RECORD_EVALUATION,
@@ -520,6 +523,7 @@ BROKER_EXECUTABLE = frozenset(
     {
         BEGIN_SESSION,
         BEAT,
+        RAISE_ALERT,
         RECORD_STEP,
         SUPERVISE,
         LOCK_ACCOUNT,
@@ -537,7 +541,7 @@ BROKER_EXECUTABLE = frozenset(
         APPLY_CORRECTION,
     }
 )
-WATCHDOG_EXECUTABLE = frozenset({BEGIN_SESSION, BEAT, LOCK_ACCOUNT, SET_HALT})
+WATCHDOG_EXECUTABLE = frozenset({BEGIN_SESSION, BEAT, RAISE_ALERT, LOCK_ACCOUNT, SET_HALT})
 # What the services read (§7.5.11): the photo of the risk, and what the simulator needs. The
 # broker reads neither the outbox nor the states of the risk.
 SERVICE_READS = (

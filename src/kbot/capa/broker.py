@@ -12,6 +12,11 @@ transaction: what was received before it and is not written yet would change wha
 first step that sees it writes it, and plays the line again with the wait that this gives. The
 entry goes alone: its target, which the line needs from then on, is born with it.
 
+**A step says how far it got** (``trading.record_step``, §7.7.5), in its own transaction: up to
+which batch, and up to which instant everything of the life is settled. One that runs out of its
+limit of work in what is settled leaves nothing written but that. When it is the worlds that do not
+fit, what is settled goes on and they wait (``kbot.sim.trabajo.Agotados``).
+
 **The names.** The keys of the events, the orders and the components are those of the engine
 (``kbot.capa.caso``). Only the entry is translated: its events name the reservation."""
 
@@ -30,7 +35,7 @@ from psycopg.types.json import Jsonb
 
 from kbot.capa import caso as casos
 from kbot.capa import cierre
-from kbot.capa.alimento import Lectura, corte
+from kbot.capa.alimento import Corte, Lectura, corte
 from kbot.capa.caso import MICRO, CasoInvalido, Modelo, Vida
 from kbot.capa.libro import Seguidor
 from kbot.capa.reducida import dudosos
@@ -47,6 +52,7 @@ from kbot.sim.motor import Asentado, Parte
 from kbot.sim.ordenes import Disparo, DisparoEntrada, DisparoVela
 from kbot.sim.posicion import Cancelacion, FundingTk, Limitada, MarkLiquidacion, SalidaMercado
 from kbot.sim.resultado import Evaluacion
+from kbot.sim.trabajo import Agotados, SinTrabajo
 from kbot.sim.vivo import Paso, avanzar, iniciar
 
 # The table of tiers that sized the entry, by its instant: it stays with the position.
@@ -55,6 +61,13 @@ SELECT level, min_risk_limit, max_risk_limit, maintain_margin
 FROM market.risk_tiers
 WHERE market = 'FUTURES' AND symbol = %s AND observed_at = %s
 ORDER BY level
+"""
+
+# How far the last step of a life got.
+ULTIMO: Final = """
+SELECT s.batch_id, s.processed_until, s.exhausted
+FROM trading.life_steps s
+WHERE s.reservation_id = %s
 """
 
 ENTRADA: Final = "entrada"  # the name of what the engine books first
@@ -83,6 +96,8 @@ class Hecho:
     revision: int = 0  # that of its last evidence
     cruce: bool = False
     liberada: bool = False
+    asentada: datetime | None = None  # up to where all of it is settled
+    agotada: str | None = None  # it ran out of work in what is settled, and wrote nothing
 
 
 def _iso(moment: datetime) -> str:
@@ -140,6 +155,7 @@ class _Envio:
         paso: Paso,
     ) -> None:
         self.conn, self.vida, self.alimento, self.paso = conn, vida, alimento, paso
+        self.agotados = _agotados(vida, paso)
         self.cuenta = seguidor.cuenta
         self.libro = seguidor.libro
         self.revision = vida.revision
@@ -170,6 +186,10 @@ class _Envio:
                 "bloqueada": state.bloqueada,
                 "distinta": state.distinta,
                 "falta": paso.mundos.falta,
+                "mundos": paso.alcance,
+                "agotados": None
+                if self.agotados is None
+                else {"veces": self.agotados.veces, "hasta": _iso(self.agotados.hasta)},
                 "componentes": sorted(self.componentes),
                 "corregidos": sorted(state.corregidos),
                 "libros": sorted(paso.libros),
@@ -401,6 +421,15 @@ def _tramos(conn: psycopg.Connection, vida: Vida) -> str:
     return canonico({"table_id": vida.tramos, "tiers": tiers})
 
 
+def _agotados(vida: Vida, paso: Paso) -> Agotados | None:
+    """The times in a row that the worlds of the life ran out of work, this step included."""
+    if paso.alcance == "completos":
+        return None
+    if paso.alcance == "aplazados":
+        return vida.agotados
+    return Agotados.otra(vida.agotados, paso.vivo.hasta)
+
+
 def _cambia(vida: Vida, paso: Paso) -> bool:
     """Whether the step has something to say without booking anything."""
     if vida.hasta is None:
@@ -411,27 +440,68 @@ def _cambia(vida: Vida, paso: Paso) -> bool:
 
 
 def dar(
-    conn: psycopg.Connection, at: datetime, servicio: Servicio, seguidor: Seguidor, reserva: str
+    conn: psycopg.Connection,
+    at: datetime,
+    servicio: Servicio,
+    seguidor: Seguidor,
+    reserva: str,
+    lote: Corte | None = None,
 ) -> Hecho:
-    """A step of a life, inside the transaction that has the account taken."""
+    """A step of a life, inside the transaction that has the account taken: up to ``lote``, the
+    one of a round, or up to the last batch."""
     vida = casos.leer(conn, servicio.cuenta, reserva, servicio.modelo)
-    until = corte(conn, at)
+    until = lote or corte(conn, at)
     done = Hecho(reserva, revision=vida.revision)
     if until is None or vida.liberada or until.hasta > at:
         return done  # a mark ahead of the clock of the base says what is not known yet
-    if vida.hasta is not None and until.hasta <= vida.hasta:
+    row = conn.execute(ULTIMO, (reserva,)).fetchone()
+    last, settled, exhausted = row or (None, None, False)
+    if last is not None and (until.lote < last or (until.lote == last and not exhausted)):
         return done
+    if vida.hasta is not None and until.hasta <= vida.hasta:
+        _llega(conn, servicio, reserva, until, settled, False)
+        return done  # another batch of the same second: what it brings is of the next step
+    try:
+        with conn.transaction():
+            return _paso(conn, at, servicio, seguidor, vida, until, settled)
+    except SinTrabajo as error:
+        _llega(conn, servicio, reserva, until, settled, True)
+        return replace(done, hasta=until.hasta, asentada=settled, agotada=str(error))
+
+
+def _llega(
+    conn: psycopg.Connection,
+    servicio: Servicio,
+    reserva: str,
+    until: Corte,
+    settled: datetime | None,
+    exhausted: bool,
+) -> None:
+    sql = "SELECT trading.record_step(%s, %s, %s, %s, %s)"
+    _pedir(conn, sql, servicio.cuenta, reserva, until.lote, settled, exhausted)
+
+
+def _paso(
+    conn: psycopg.Connection,
+    at: datetime,
+    servicio: Servicio,
+    seguidor: Seguidor,
+    vida: Vida,
+    until: Corte,
+    settled: datetime | None,
+) -> Hecho:
     times = vida.caso.tiempos
     states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L)
     asked = Pedido(vida.caso, dudosos(states, until.hasta))
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
+    wait = vida.agotados is not None and vida.agotados.esperan(until.hasta)
 
     def play(life: Vida) -> Paso:
         if before is None:
             return iniciar(life.caso, *span)
-        return avanzar(before, life.caso, *span)
+        return avanzar(before, life.caso, *span, aplazar=wait)
 
     paso = play(vida)
     disparo = _nuevo_cruce(vida, paso) if before is not None else None
@@ -442,21 +512,40 @@ def dar(
         paso = play(vida)
     send = _Envio(conn, vida, feed, seguidor, paso)
     booked = [a for a in paso.asentados if a.efecto or a.suceso == ENTRADA]
+    # What the engine processed. It never goes back: what comes late of before it does not undo it
+    reached = paso.linea.procesado_hasta
+    if settled is not None and (reached is None or reached < settled):
+        reached = settled
     if before is None:
-        if booked:
+        if booked and paso.linea.entrada_media is not None:
+            # its target, or its close, is born with the entry, and this step was played without
+            # it (F5E6A-03): what follows is of the next one. The entry, booked after its step,
+            # says that the life is not up to date (``life_steps.settled``)
+            _llega(conn, servicio, vida.reserva, until, settled, False)
             send.entrar(booked[0], servicio.arranque)
-        booked = booked[:1]
+            return Hecho(vida.reserva, until.hasta, paso, 1, send.revision, asentada=settled)
+        if booked:  # nothing was executed: there is nothing after it
+            send.entrar(booked[0], servicio.arranque)
     else:
         for asentado in booked:
             send.asentar(asentado)
-        if _cambia(vida, paso):
+        if _cambia(vida, paso) or (not booked and send.agotados != vida.agotados):
             send.corregir()
     released = False
     if not booked and before is not None:
         juicio = cierre.juzgar(conn, vida, feed, states, paso)
         released = juicio is not None and send.terminar(juicio)
+    if not released:
+        _llega(conn, servicio, vida.reserva, until, reached, False)
     return Hecho(
-        reserva, until.hasta, paso, len(booked), send.revision, disparo is not None, released
+        vida.reserva,
+        until.hasta,
+        paso,
+        len(booked),
+        send.revision,
+        disparo is not None,
+        released,
+        reached,
     )
 
 

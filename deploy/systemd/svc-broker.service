@@ -1,0 +1,63 @@
+# kbot: svc-broker executes in simulation what svc-risk authorized (02 §7.7; stage F5-E6).
+# It runs as the system user of its SQL role and reaches PostgreSQL only through the Unix
+# socket with peer authentication. It has no network at all: not even the loopback one.
+[Unit]
+Description=kbot svc-broker
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+
+[Service]
+# Ready once its configuration is read; without PostgreSQL it waits for it, alive. It says that it
+# is alive after each thing that it does, and none lasts longer than the transaction_timeout of
+# its role (90 s at most).
+Type=notify
+WatchdogSec=180s
+User=kbot_broker
+Group=kbot_broker
+SupplementaryGroups=kbot
+WorkingDirectory=/opt/kbot
+# KBOT_CUENTA, the paper account.
+EnvironmentFile=/etc/kbot/procesos.env
+Environment=PYTHONUNBUFFERED=1
+# The clone belongs to the administrator: git reads it if it is told that it is a safe one.
+Environment=GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/opt/kbot
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.procesos broker --cuenta ${KBOT_CUENTA}
+Restart=on-failure
+RestartSec=10s
+RestartSteps=6
+RestartMaxDelaySec=10min
+# An unusable configuration does not mend itself.
+RestartPreventExitStatus=2
+TimeoutStopSec=120s
+MemoryMax=1G
+TasksMax=64
+
+# Isolation (02 §2: ProtectSystem=strict, MemoryMax=).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# No network (§7.7.2).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

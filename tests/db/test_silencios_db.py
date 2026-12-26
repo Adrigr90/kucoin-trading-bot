@@ -19,14 +19,15 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from kbot.capa.acreditados import acreditados
-from kbot.capa.alimento import Corte
+from kbot.capa.acreditados import acreditados, creditos
+from kbot.capa.alimento import Corte, Lectura
 from kbot.core.clock import SystemClock
 from kbot.ingest.alimento_db import POR_ACREDITAR
 from kbot.ingest.service import Recorder
 from kbot.ingest.silencios import INTERPRETE, Dice, Minuto, Prueba, Publica, Silencios, juzgar
 from kbot.ingest.sinks import DatabaseSink
 from kbot.kucoin.ratelimit import RestRateLimiter
+from kbot.sim.marca import Acreditado
 from tests.db.conftest import create_partitions
 from tests.db.test_alimento import Batch, after, interest, now_batch, write
 from tests.db.test_asiento_db import future_symbol
@@ -135,10 +136,10 @@ class Mundo:
         next to it, or without any volume."""
         moment = minute if real else minute + MIN
         stamp = moment + (59 * SEC if real else timedelta(0))
-        if kind in ("alimento", "adelantada"):
+        if kind in ("atrasada", *PREVIAS):
             at = now_batch(self.admin).hasta - timedelta(milliseconds=300)
-            if kind == "adelantada":  # received long before the minute, by the clock of KuCoin
-                at = minute - timedelta(minutes=9)
+            if kind in PREVIAS:  # "atrasada" is one of more than five minutes after its time
+                at = min(at, minute + PREVIAS[kind] * MIN)
             row = (at, "FUTURES", self.symbol, str(ns(stamp)), "77", "100", "1", "buy")
             self.batch(trades=[row])
             return
@@ -176,7 +177,10 @@ class Mundo:
             raise AssertionError(kind)
 
 
-SIGNS = ("alimento", "adelantada", "vela", "ws", "ws_tarde", "tarde", "mensajes")
+# The trades received before the first cut and written after it, by the minutes from their time to
+# their reception by the clock of KuCoin: only their batch says that the cut did not know them.
+PREVIAS = {"alimento": 3, "atrasada_previa": 7, "adelantada": -9}
+SIGNS = (*PREVIAS, "atrasada", "vela", "ws", "ws_tarde", "tarde", "mensajes")
 
 
 @pytest.fixture
@@ -351,7 +355,7 @@ def test_a_cut_says_always_the_same(mundo: Mundo, connect: Connect, kind: str) -
     with connect("kbot_broker") as broker:
 
         def at(cut: Corte) -> dict[datetime, datetime]:
-            return acreditados(broker, pair, cut, mundo.minute(0), mundo.minute(11))
+            return acreditados(Lectura(broker, cut, pair), mundo.minute(0), mundo.minute(11))
 
         for what in ("then", "again"):
             check("G5", at(before) == {}, f"{what}: credited before its row: {at(before)}")
@@ -359,8 +363,47 @@ def test_a_cut_says_always_the_same(mundo: Mundo, connect: Connect, kind: str) -
             check("G5", set(at(later)) == {mundo.minute(5)}, f"{what}, undone: {at(later)}")
         known = at(between)[m]
         check("G5", before.hasta < known <= between.hasta, f"known at {known}")
-        inside = acreditados(broker, pair, between, m, m)
+        inside = acreditados(Lectura(broker, between, pair), m, m)
         check("G5", set(inside) == {m}, f"only what is asked for: {inside}")
+        if kind in PREVIAS:  # received before the credit, and written after
+            return
+        (credit, plain) = creditos(Lectura(broker, later, pair), m, mundo.minute(5))
+        check("G5", plain == Acreditado(mundo.minute(5), plain.desde), f"no trade: {plain}")
+        for name, cut in (("before", before), ("between", between), ("later", later)):
+            said, then = credit.vale(cut.hasta), m in at(cut)
+            check("G5", said == then, f"{name}: what the last cut says of it: {credit}")
+
+
+def test_it_stops_counting_with_the_first_trade(mundo: Mundo) -> None:
+    """Of all that are known, by the same way or by two, and with its own instant."""
+    mundo.record(mundo.proof(mundo.trades(30, 600), 4, 5, 6))
+    mundo.sign("tarde", mundo.minute(4))
+    row = ("FUTURES", mundo.symbol)
+    now = now_batch(mundo.admin).hasta - timedelta(milliseconds=300)
+    # of each minute, two: received within the minutes around it (5) and long after it (4 and 6)
+    when = {4: now, 5: mundo.minute(8), 6: now}
+    trades = [
+        (
+            at + k * SEC / 10,
+            *row,
+            str(ns(mundo.minute(m) + k * SEC)),
+            str(10 * m + k),
+            "9",
+            "1",
+            "buy",
+        )
+        for m, at in when.items()
+        for k in (2, 1)
+    ]
+    cut = mundo.batch(trades=trades)
+    found = creditos(Lectura(mundo.admin, cut, row), mundo.minute(0), mundo.minute(11))
+    late = call(
+        mundo.admin,
+        "SELECT recorded_at FROM market.trading_seen_late WHERE symbol = %s",
+        mundo.symbol,
+    )
+    ends = [x.hasta for x in found]
+    check("G5", ends == [late, *(when[m] + SEC / 10 for m in (5, 6))], f"until {ends}")
 
 
 # What it looks for ------------------------------------------------------------------------------
@@ -464,8 +507,8 @@ def test_the_recorder_credits_them_in_its_step(
 
     asyncio.run(go())
     cut = mundo.batch()
-    pair = ("FUTURES", mundo.symbol)
-    found = acreditados(mundo.admin, pair, cut, mundo.minute(-60), mundo.minute(60))
+    reading = Lectura(mundo.admin, cut, ("FUTURES", mundo.symbol))
+    found = acreditados(reading, mundo.minute(-60), mundo.minute(60))
     ks = sorted((minute - mundo.start) // MIN for minute in found)
     check("G5", ks == [0, *range(2, 10)], f"credited: {ks}")
     check("G5", mundo.kept() == (1, 9), f"kept: {mundo.kept()}")

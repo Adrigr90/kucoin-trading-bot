@@ -29,6 +29,7 @@ from typing import Any, Final
 
 import psycopg
 
+from kbot.capa.acreditados import acreditados
 from kbot.capa.alimento import PRUEBAS, VENTANA, Corte, Lectura, huecos
 from kbot.capa.captura import Par
 from kbot.capa.mercado import EPOCA, _positivo
@@ -37,11 +38,11 @@ from kbot.market.last_candles import CandleState
 from kbot.market.store import minute_statuses
 from kbot.sim.libros import Desconexion, LibroRecibido
 from kbot.sim.lote import Libro, Nivel
-from kbot.sim.marca import Canales, CanalPeriodico, CanalSucesos, Hueco, Liberador
+from kbot.sim.marca import Canales, CanalPeriodico, CanalSucesos, Hueco, Liberador, admitida
 from kbot.sim.motor import Mercado, TasaFunding, ValorMark, Variante, contradichas
 from kbot.sim.ordenes import Operacion, VelaLast
 from kbot.sim.resultado import Series
-from kbot.sim.ventanas import MinutoLast, MinutoMark
+from kbot.sim.ventanas import MinutoLast, MinutoMark, VelaIndex
 from kbot.sim.vivo import Caso
 
 MICRO: Final = timedelta(microseconds=1)
@@ -230,12 +231,17 @@ FROM market.feed_rest_checks k
 WHERE k.market = %(market)s AND k.symbol = %(symbol)s
   AND k.minute BETWEEN %(primero)s AND %(ultimo)s AND k.conocido <= %(hasta)s
 """
-# A minute of the mark: its own candle, and the state of its flow, which is written first.
+# A minute of the mark: its own candle, and the state of its flow, which is written first. Without
+# an S1 one, that of the index, which can still discard the liquidation (§7.6.5).
 PROPIAS: Final = """
-SELECT q.minute_start, c.open_time IS NOT NULL, coalesce(c.flow_state, q.flow_state)
+SELECT q.minute_start, c.open_time IS NOT NULL, coalesce(c.flow_state, q.flow_state),
+       x.low, x.high, x.recorded_at
 FROM market.data_quality_minute q
 LEFT JOIN market.candles c ON c.series = 'mark' AND c.market = q.market
   AND c.symbol = q.symbol AND c.open_time = q.minute_start AND c.recorded_at <= %(hasta)s
+LEFT JOIN market.candles x ON x.series = 'index' AND x.market = q.market
+  AND x.symbol = q.symbol AND x.open_time = q.minute_start AND x.recorded_at <= %(hasta)s
+  AND c.flow_state IS DISTINCT FROM 'S1'
 WHERE q.market = 'FUTURES' AND q.symbol = %(symbol)s AND q.channel = 'mark-price'
   AND q.minute_start BETWEEN %(primero)s AND %(ultimo)s AND q.recorded_at <= %(hasta)s
 """
@@ -537,7 +543,7 @@ def leer(
         funding=tuple(funding),
         tks=tks,
         canales=canales,
-        velas=_velas(lectura, gaps, L),
+        velas=_velas(lectura, gaps),
     )
     marks.sort(key=lambda m: m.tau)
     base = Base(lectura, desde, nivel, liberar)
@@ -558,15 +564,24 @@ def leer(
     return Alimento(corte, mercado, received, tasas, nivel)
 
 
-def _velas(lectura: Lectura, gaps: Sequence[Hueco], L: timedelta) -> tuple[VelaLast, ...]:
-    """The candles of the minutes of the gaps, each released when it was available."""
-    minutes: set[datetime] = set()
+def _velas(lectura: Lectura, gaps: Sequence[Hueco]) -> tuple[VelaLast, ...]:
+    """The candles of the minutes of the gaps, each released when it was available, and not before
+    its first gap was known (§7.3.6): that of a minute can be written while the connection is
+    already dead and nobody knows it. One of a minute that was credited before it came has no
+    volume, and says nothing that its credit had not said."""
+    known: dict[datetime, datetime] = {}
     for gap in gaps:
-        minutes.update(m for m, _ in gap.velas)
-    if not minutes:
+        for minute, _ in gap.velas:
+            known[minute] = min(known.get(minute, gap.d), gap.d)
+    if not known:
         return ()
-    rows = lectura.rows(VELAS_HUECO, minutos=sorted(minutes))
-    return tuple(VelaLast(m, high, low, recorded, recorded) for m, high, low, recorded in rows)
+    hasta = lectura.given["hasta"]
+    credited = {x.minuto: x.desde for gap in gaps for x in gap.acreditados if x.vale(hasta)}
+    return tuple(
+        VelaLast(m, high, low, recorded, max(recorded, known[m]))
+        for m, high, low, recorded in lectura.rows(VELAS_HUECO, minutos=sorted(known))
+        if m not in credited or recorded < credited[m]
+    )
 
 
 def _de_hueco(gaps: Sequence[Hueco], L: timedelta) -> Callable[[datetime], bool]:
@@ -589,7 +604,11 @@ def series(lectura: Lectura, desde: datetime, L: timedelta) -> Series:
     Those of the last follow the rules of its reader (``minute_statuses``): a candle that came
     late can make a closed minute ``discrepante``. So does the check of its operations against its
     candle (F5E5B-05): one that ``discrepa`` has not all of them, even with the same extremes. And
-    until the check comes, nothing says that they are all there."""
+    until the check comes, nothing says that they are all there.
+
+    One credited as without trades (§7.6.4) needs nothing else while no trade of it is known. And
+    one of the mark without its S1 candle waits for that of the index as long as a gap waits for its
+    own (§7.2.8): later, it counts no more than that one would."""
     given = lectura.given
     primero, hasta = desde.replace(second=0, microsecond=0), given["hasta"]
     span = {"primero": primero, "ultimo": hasta}
@@ -624,10 +643,15 @@ def series(lectura: Lectura, desde: datetime, L: timedelta) -> Series:
     for minute, (terminal, _) in counts.items():
         if primero <= minute <= hasta:
             last[minute] = MinutoLast(None, terminal)
+    for minute, recorded in acreditados(lectura, primero, hasta).items():
+        last[minute] = MinutoLast(None, None, acreditado=recorded)
     mark = {}
     if lectura.par[0] == "FUTURES":
-        for minute, own, flow in lectura.rows(PROPIAS, **span):
-            mark[minute] = MinutoMark(own, flow if own else None, True)
+        for minute, own, flow, low, high, recorded in lectura.rows(PROPIAS, **span):
+            in_time = recorded is not None and admitida(minute, recorded)
+            index = VelaIndex(low, high, recorded) if in_time else None
+            waits = index is None and admitida(minute, hasta)
+            mark[minute] = MinutoMark(own, flow if own else None, True, index, waits)
     return Series(last, mark)
 
 

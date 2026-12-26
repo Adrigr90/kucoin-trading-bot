@@ -326,6 +326,12 @@ jobs:
               --grupo silencios_db
               && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
               --grupo silencios
+          # 02 §7.6.4 and §7.6.5, F5-E2d: what a life does with them and with a minute without mark
+          - nombre: los minutos acreditados y el index
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo acreditados
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo acreditados_db
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

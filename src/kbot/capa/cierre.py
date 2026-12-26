@@ -28,7 +28,7 @@ from kbot.sim.clasificador import Clasificacion, Criterio, Criterios, Estado, Ra
 from kbot.sim.libros import ultimo_libro
 from kbot.sim.motor import Simulacion
 from kbot.sim.posicion import SalidaMercado
-from kbot.sim.resultado import Evaluacion, Series, SinClasificar
+from kbot.sim.resultado import Dependencia, Evaluacion, Series, SinClasificar
 from kbot.sim.vivo import Caso, Paso
 from kbot.sim.vivo import clasificar as evaluar
 
@@ -161,7 +161,20 @@ def resumen(juicio: Evaluacion, paso: Paso) -> dict[str, Any]:
         "rango": None if juicio.rango is None else [juicio.rango[0], paso.retenido],
         "rama": rama(paso).rama_id,
         "ventanas": len(juicio.ventanas),
+        "supuestos": [supuesto(d) for d in juicio.dependencias],
     }
+
+
+def supuesto(d: Dependencia) -> dict[str, Any]:
+    """A supposition that the result rests on, with the values it was made with (§7.6.6)."""
+    said: dict[str, Any] = {
+        "supuesto": d.supuesto,
+        "minuto": d.minuto.isoformat(),
+        "registrada": d.registrada.isoformat(),
+    }
+    if d.vela is not None and d.intervalo is not None:
+        said |= {"vela": list(d.vela), "intervalo": list(d.intervalo)}
+    return said
 
 
 def clasificacion(

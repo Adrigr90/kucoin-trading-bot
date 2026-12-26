@@ -5712,6 +5712,15 @@ Son dos $T_k$ y 12 contratos: dicen a qué hora empezar a preguntar, no un plazo
 - **en un hueco,** el minuto queda resuelto sin operaciones y el progreso sigue (§7.3.6). Cumple también en F2-V: lo que se sabe de él es lo mismo que con su vela;
 - **en una mirada del stop** (F5E2C-07) cuenta como un minuto cerrado: no falta ninguna operación.
 
+**Lo que precisa el código de F5-E2d de un minuto acreditado:**
+1. **Una acreditación lleva dos instantes:** cuándo se registró y, si después se conoce una operación del minuto, cuándo se conoció la primera. Con los dos, un corte posterior dice de un instante anterior lo mismo que se dijo entonces (`kbot.sim.marca.Acreditado`).
+2. **El progreso del canal no retrocede cuando una acreditación se deshace.** En un hueco, lo que se había procesado detrás del minuto se queda como está: ya se asentó. Lo que llegue después espera a la vela del minuto, como en un hueco sin resolver.
+3. **Hasta que llega esa vela no hay cota,** si la acreditación dejó seguir el progreso (justo antes de deshacerse se había llegado más lejos con ella que sin ella) y el minuto está en una ventana. Se sabe que hubo una operación y no cuál, así que el resultado queda `sin_cota` y la cuenta, bloqueada. Con la vela, decide la corrección de siempre. Si no dejó seguir nada, es un hueco corriente: puede que lo parara otro minuto, o que el hueco aún no se conociera.
+4. **En un hueco cuenta como una vela:** desde que se registró, nunca antes de conocerse el hueco, y solo si se registró en las 24 h siguientes al final del minuto (§7.2.8).
+5. **Una vela plana que llega después no cambia nada,** y el motor no la mira: dice lo mismo que la acreditación.
+
+**Un defecto anterior, encontrado al escribirlo.** La vela de un minuto de un hueco se liberaba cuando se registró, aunque fuera antes de saberse que había un hueco. Pasa si la conexión ha muerto y aún no se sabe: el grabador pide la vela del minuto igual. La repetición procesaba entonces esa vela en un instante en el que nadie la esperaba, y podía decir otra cosa que la línea en vivo. Ahora se libera, como pide §7.3.6, cuando ya se conocen la vela y el hueco.
+
 **Ensayado con KuCoin** (25 dic 2026; en Futures, 15 contratos durante 3 horas; en Spot, 2 horas y media, con pares callados a propósito). Se grabaron a la vez las operaciones de la conexión y una lista de cada instrumento cada 20 s:
 
 | | Futures | Spot |
@@ -5743,6 +5752,15 @@ Son dos $T_k$ y 12 contratos: dicen a qué hora empezar a preguntar, no un plazo
 - su extremo adverso, empeorado un **25 %**, no liquida la posición: ni con el menor margen que pueden dejarle los cobros pendientes (`Alcance.puede`, §7.2.12). Es el mínimo $\times\,0{,}75$ en un largo y el máximo $\times\,1{,}25$ en un corto.
 
 Si no, el minuto `falla`, como hoy. Los valores del mark que sí llegaron se procesan igual, uno a uno. El margen y la cantidad son los de cada momento del minuto: después de un cobro o de un cierre parcial se vuelve a mirar con lo que queda. **No equivale a haber visto los 60 valores:** la evidencia guarda la vela del index que se usó, con su hora de registro, y el supuesto.
+
+**Lo que precisa el código de F5-E2d:**
+- **La vela del index se espera lo mismo que la de un hueco:** 24 h desde el final del minuto, con ese instante incluido. Hasta entonces el resultado sigue provisional; después el minuto `falla`, y una que llegue más tarde ya no cuenta.
+- **Lo que estaba abierto en el minuto** es todo lo que tuvo abierto en algún instante suyo la línea, cualquiera de sus ramas y cualquiera de los mundos de los minutos dudosos. El minuto cumple solo si cumple con todo ello.
+- **Alrededor de un suceso** cuentan la posición de antes y la de después, durante todo lo que puede competir con él (§7.2.5).
+- **El menor margen** resta los cobros con $T_k$ antes del final del minuto que aún no se habían aplicado.
+- **Vale solo en la ventana de la liquidación.** En la del cruce de un suceso del mark, un minuto sin su vela S1 falla como siempre.
+
+**En qué se apoya un resultado** lo dice su evidencia, en `supuestos`: cada minuto acreditado entre la primera ventana y la última, con su hora de registro; y cada minuto del mark que cumple por el index, con su vela, su hora y su intervalo.
 
 **Por qué un 25 %:** es más de seis veces la mayor separación medida, y no cuesta casi nada. La mayor medida no es una cota de los minutos que faltan: justo de esos no hay medida. Toda posición va a 1x (§6.3): la liquidación de un corto queda cerca del doble de su entrada, así que el descarte solo falla si el index ha subido más de un 50 %.
 
@@ -5852,9 +5870,20 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 | Dónde | Qué |
 |---|---|
 | `tests/unit/ingest/test_silencios.py` | listas al azar de una historia conocida, atrasadas, cortadas, desordenadas y con repetidas, contra lo que permiten; la lista con un salto, que acredita en falso; y el paso del grabador con un reloj simulado: cuándo pide, cuándo deja de pedir, el presupuesto y averías y reinicios al azar |
-| `tests/db/test_silencios_db.py` | la base y el grabador leen igual cada lista, también en los bordes exactos del minuto; lo que se rechaza; las siete señales de una operación, cada una con otra que se le parece y no lo es; qué dice cada corte, antes y después; los minutos que se buscan; y los permisos |
+| `tests/db/test_silencios_db.py` | la base y el grabador leen igual cada lista, también en los bordes exactos del minuto; lo que se rechaza; las ocho señales de una operación, cada una con otra que se le parece y no lo es; qué dice cada corte, antes y después; los minutos que se buscan; y los permisos |
 
-- **Mutantes:** los grupos `silencios` (36) y `silencios_db` (34) de `tools/mutantes_capa.py`, y `silencios` (42) de `tools/mutantes_riesgo_db.py`. Los cazan todos sus pruebas, por su regla.
+- **Mutantes:** los grupos `silencios` (36) y `silencios_db` (41, con los siete que añade F5-E2d) de `tools/mutantes_capa.py`, y `silencios` (42) de `tools/mutantes_riesgo_db.py`. Los cazan todos sus pruebas, por su regla.
+
+**Lo que prueba el código de F5-E2d, parte 1 (S48 y S49):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/sim/test_acreditados.py` | mundos al azar del motor con huecos seguidos, minutos dudosos y miradas del stop: el acreditado contra el mismo minuto con una vela que no cruza nada; antes de su registro, contra el mundo sin acreditar; y la operación que se conoce después, con una corrección como mucho |
+| `tests/unit/sim/test_liberador.py` | la marca no retrocede, con cualquier canal al azar y cualquier acreditación deshecha |
+| `tests/unit/sim/test_descartes.py` | vidas al azar con cobros, cierres parciales y ramas: en un minuto que el index descarta, ningún mark del intervalo liquida lo que había abierto. El oráculo es `liquida`, sobre cada posición y con todos los cobros que podían faltarle |
+| `tests/db/test_acreditados_db.py` | lo que se lee de la base: cada minuto en cada corte, la espera del index hasta su último instante, los huecos con sus acreditaciones, las velas antes de conocerse el hueco y una vida entera que acaba apoyada en los dos supuestos |
+
+- **Mutantes:** los grupos `acreditados` (29) y `acreditados_db` (14) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla. **Un grupo sin base de datos repite al final las pruebas sin mutante:** Hypothesis prueba primero los ejemplos que guardó, y uno que falla también sin mutante pasaría por cazarlos a todos. Se vio al medir este grupo: la comprobación de la operación tardía era demasiado estricta en tres casos raros, y el motor quitaba la cota a un minuto cuya acreditación no había dejado pasar nada.
 
 Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`. Hecho el 26 de diciembre de 2026, con el grabador 45 minutos en marcha: a las 00:00 UTC entró un contrato, no se cortó ninguna conexión y el minuto de las 00:00 quedó S1 en todos los canales menos en los tres del contrato nuevo. Después se mide en el servidor ese minuto los tres primeros días.
 
@@ -10321,3 +10350,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 26 dic 2026 | **Código de F5-E6b, parte 3: las medidas** (§7.7.10). La base anota cada cruce con su plazo, las horas de cada paso y cuándo se supo confirmado; las alertas `recorrido_exceso` y `recorrido_indeterminado`; y `tools/medir_recorrido.py`, que da los dos recorridos por separado. Cambia una cota del diseño, que con `statement_timestamp()` podía ser falsa. Lo que precisa está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
 | 26 dic 2026 | **Código de F5-E3e: el minuto sin operaciones, acreditado** (§7.6.4). Una vuelta por minuto pide la lista pública de los instrumentos con minutos sin explicar; el paso del grabador registra los que una lista muestra, en `market.quiet_minutes`, con la respuesta entera en `market.quiet_lists`; la base repite la comprobación, y `kbot.capa.acreditados` dice cuáles valen en un corte. Todavía no lo usa el motor (F5-E2d). Lo que precisa del diseño está en §7.6.4, y lo que prueba, en §7.6.7. Pendiente de su revisión |
 | 26 dic 2026 | **Primera revisión del código de F5-E6a, parte 2 (`6b9e7c4`): APROBABLE CON CORRECCIONES.** Tres hallazgos. **F5E6A-02** (MEDIO): varias salidas que siguen esperando dejaban sin evaluación de la cuenta, sin barrido y sin latido a `svc-risk`. Al corregirlo vi que, con ocho o más, algunas salidas tampoco se probaban nunca. Ahora todo tiene su turno (§7.7.4). **F5E6A-03** (MEDIO): el paso que asienta la entrada daba por procesado lo posterior sin su objetivo, que nace con ella. El siguiente podía encontrar su cruce detrás de la marca y parar la cuenta sin motivo (§7.7.1). **F5E6A-04** (BAJO): un tiempo que no se puede representar terminaba con el código 1, y systemd reintentaba. Corregidos, pendientes de la segunda revisión |
+| 26 dic 2026 | **Código de F5-E2d, parte 1: el minuto acreditado y el descarte con el index** (§7.6.4 y §7.6.5; S48 y S49). El motor, la repetición y la clasificación usan los minutos acreditados, en S1 y en un hueco; un minuto sin la vela del mark cumple si ni un 25 % más allá del index se liquida lo que había abierto; y la evidencia dice en qué supuestos se apoya cada resultado. Lo que precisa del diseño está en los mismos apartados. Corrige un defecto de F5-E5b, parte 4: la vela de un hueco se liberaba antes de conocerse el hueco. El $T_k$ sin mark (`index_5`, S50) va en la parte 2. Pendiente de su revisión |

@@ -55,6 +55,12 @@ def compite_hasta(moment: datetime, delta: timedelta) -> datetime:
     return _minute(moment + delta) + timedelta(minutes=1) + delta - timedelta(microseconds=1)
 
 
+def compite_desde(moment: datetime, delta: timedelta) -> datetime:
+    """The first instant that is not known to come before ``moment``: the other end of
+    ``compite_hasta``."""
+    return _minute(moment - delta) - delta
+
+
 def orden_directo(a: Suceso, b: Suceso, delta: timedelta) -> int | None:
     """-1 if ``a`` comes first, 1 if ``b`` does, None if no rule says it (before closure).
 

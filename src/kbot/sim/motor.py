@@ -604,8 +604,9 @@ def _orden_op(o: Operacion) -> tuple[datetime, int]:
 def visto_last(cruce: Operacion | VelaLast, mercado: Mercado, hasta: datetime) -> datetime:
     """When the system knew that a crossing of the last had happened (§7.2.6): the first release,
     by ``hasta``, of an observation of the last that is not before it: itself, the operations
-    after it, and the candles whose minute ends after it. After a crossing of a candle, that may
-    be at any instant of its minute, the operations from the end of the minute."""
+    after it, and the candles and the credits (02 §7.6.4) whose minute ends after it. After a
+    crossing of a candle, that may be at any instant of its minute, the operations from the end of
+    the minute."""
     if isinstance(cruce, VelaLast):
         fin = cruce.minuto + _MINUTO
         known = [o for o in mercado.operaciones if o.tau >= fin]
@@ -618,7 +619,16 @@ def visto_last(cruce: Operacion | VelaLast, mercado: Mercado, hasta: datetime) -
         minuto = _floor_minute(cruce.tau)
     releases = [o.t_lib for o in known if o.t_lib <= hasta]
     releases += [v.t_lib for v in mercado.velas if v.minuto >= minuto and v.t_lib <= hasta]
+    releases += [at for m, at in acreditados(mercado) if m >= minuto and at <= hasta]
     return min(releases, default=cruce.t_lib)
+
+
+def acreditados(mercado: Mercado) -> list[tuple[datetime, datetime]]:
+    """The credited minutes of the gaps (02 §7.6.4), each with its release, as that of a candle: not
+    before the gap is known. Also those denied later: the list that credited one had a trade of
+    after it, so the last had reached its end."""
+    canales = (c for c in mercado.canales if isinstance(c, CanalSucesos))
+    return [(x.minuto, max(x.desde, h.d)) for c in canales for h in c.huecos for x in h.acreditados]
 
 
 def _visto_mark(marks: Sequence[ValorMark], tau: datetime) -> datetime | None:

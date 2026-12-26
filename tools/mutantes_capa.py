@@ -4,7 +4,8 @@ checks that the tests catch each one by its rule.
 
 The classification is the one of ``tools/mutantes_riesgo_db.py``: every cause of every failing
 test must be an ``AssertionError`` whose message starts with ``R<n> | ``, or ``PR<n> | `` in the
-processes; any other cause measures nothing. The mutants go in groups, each with its tests; one
+processes, or the ``G5``, ``S48`` or ``S49`` of the data that are missing (§7.6.7); any other cause
+measures nothing. The mutants go in groups, each with its tests; one
 that needs the database also names the ones that must catch it, and only those run.
 
 * ``unidad``: without a database;
@@ -22,7 +23,9 @@ that needs the database also names the ones that must catch it, and only those r
   takes its actions in, and what it tells;
 * ``comisiones`` and ``resumen``, without a database, and ``resumen_db``: the daily capture and the
   daily summary (§7.7.9);
-* ``recorrido``, without a database, and ``recorrido_db``: how long a crossing took (§7.7.10).
+* ``recorrido``, without a database, and ``recorrido_db``: how long a crossing took (§7.7.10);
+* ``acreditados``, without a database, and ``acreditados_db``: what a life does with the minutes
+  without trades and without a mark (§7.6.4 and §7.6.5).
 
 It edits the files of the checkout and restores them: never while something else runs on it. The
 groups that need a database run only against one said to be the one of the tests:
@@ -77,6 +80,9 @@ TESTS = {
     "recorrido_db": "tests/db/test_recorrido_db.py",
     "silencios": "tests/unit/ingest/test_silencios.py",
     "silencios_db": "tests/db/test_silencios_db.py",
+    "acreditados": "tests/unit/sim/test_acreditados.py tests/unit/sim/test_descartes.py"
+    " tests/unit/sim/test_liberador.py tests/unit/sim/test_ventanas.py",
+    "acreditados_db": "tests/db/test_acreditados_db.py",
 }
 SIN_BASE = (
     "unidad",
@@ -88,6 +94,7 @@ SIN_BASE = (
     "resumen",
     "recorrido",
     "silencios",
+    "acreditados",
 )
 CUENTA = "capa/cuenta.py"
 COMISIONES_PY = "ingest/comisiones.py"
@@ -121,6 +128,9 @@ REDUCIDA_PY = "capa/reducida.py"
 REPETICION_PY = "capa/repeticion.py"
 ALTERNATIVAS_PY = "sim/alternativas.py"
 MOTOR_PY = "sim/motor.py"
+MARCA_PY = "sim/marca.py"
+VENTANAS_PY = "sim/ventanas.py"
+RESULTADO_PY = "sim/resultado.py"
 STORE_PY = "market/store.py"
 COMUN_PY = "procesos/comun.py"
 BUCLE_BROKER = "procesos/broker.py"
@@ -5910,8 +5920,8 @@ SILENCIOS_DB = (
         "la operación de un lote posterior la deshace antes",
         "G5",
         ACREDITADOS_PY,
-        "t.symbol = q.symbol AND t.batch_id <= %(lote)s\n        AND t.recibido",
-        "t.symbol = q.symbol\n        AND t.recibido",
+        "t.batch_id <= %(lote)s\n          AND t.recibido BETWEEN",
+        "true\n          AND t.recibido BETWEEN",
         "a_cut_says",
     ),
     M(
@@ -5919,8 +5929,8 @@ SILENCIOS_DB = (
         "la adelantada de un lote posterior la deshace antes",
         "G5",
         ACREDITADOS_PY,
-        "t.symbol = q.symbol AND t.batch_id <= %(lote)s\n        AND t.adelantada",
-        "t.symbol = q.symbol\n        AND t.adelantada",
+        "t.batch_id <= %(lote)s\n          AND t.adelantada",
+        "true\n          AND t.adelantada",
         "a_cut_says",
     ),
     M(
@@ -5928,8 +5938,8 @@ SILENCIOS_DB = (
         "una operación recibida mucho antes no la deshace",
         "G5",
         ACREDITADOS_PY,
-        "        AND t.adelantada\n",
-        "        AND false\n",
+        "          AND t.adelantada\n",
+        "          AND false\n",
         "a_cut_says",
     ),
     M(
@@ -5937,8 +5947,8 @@ SILENCIOS_DB = (
         "una operación del alimento no la deshace",
         "G5",
         ACREDITADOS_PY,
-        "AND t.recibido >= q.minute - interval '5 minutes'",
-        "AND false",
+        "t.recibido BETWEEN q.minute - interval '5 minutes' AND q.minute + interval '6 minutes'",
+        "false",
         "a_cut_says",
     ),
     M(
@@ -6045,7 +6055,7 @@ SILENCIOS_DB = (
         "la operación tardía posterior la deshace antes",
         "G5",
         ACREDITADOS_PY,
-        "\n        AND l.recorded_at <= %(hasta)s",
+        "\n          AND l.recorded_at <= %(hasta)s",
         "",
         "a_cut_says",
     ),
@@ -6202,6 +6212,476 @@ SILENCIOS_DB = (
         '"SELECT a.market, a.symbol, m.minute"',
         "edges",
     ),
+    M(
+        "SD-35",
+        "la atrasada de un lote posterior la deshace antes",
+        "G5",
+        ACREDITADOS_PY,
+        "t.batch_id <= %(lote)s\n          AND t.kucoin_time",
+        "true\n          AND t.kucoin_time",
+        "a_cut_says",
+    ),
+    M(
+        "SD-36",
+        "una operación recibida mucho después no la deshace",
+        "G5",
+        ACREDITADOS_PY,
+        "'1970-01-01 00:00:00+00') - 300)",
+        "'1970-01-01 00:00:00+00') - 90000)",
+        "a_cut_says",
+    ),
+    M(
+        "SD-37",
+        "nadie dice cuándo dejó de valer",
+        "G5",
+        ACREDITADOS_PY,
+        "Acreditado(*row) for row in rows",
+        "Acreditado(*row[:2]) for row in rows",
+        "a_cut_says",
+    ),
+    M(
+        "SD-38",
+        "deja de valer con la última operación conocida",
+        "G5",
+        ACREDITADOS_PY,
+        "SELECT q.minute, q.recorded_at, least(",
+        "SELECT q.minute, q.recorded_at, greatest(",
+        "the_first_trade",
+    ),
+    M(
+        "SD-39",
+        "deja de valer con la última de las suyas del alimento",
+        "G5",
+        ACREDITADOS_PY,
+        """least(
+    (
+        SELECT min(t.recibido)""",
+        """least(
+    (
+        SELECT max(t.recibido)""",
+        "the_first_trade",
+    ),
+    M(
+        "SD-40",
+        "deja de valer con la última de las atrasadas",
+        "G5",
+        ACREDITADOS_PY,
+        """          AND t.adelantada
+          AND t.kucoin_time::numeric >= m.inicio AND t.kucoin_time::numeric < m.fin
+    ),
+    (
+        SELECT min(t.recibido)""",
+        """          AND t.adelantada
+          AND t.kucoin_time::numeric >= m.inicio AND t.kucoin_time::numeric < m.fin
+    ),
+    (
+        SELECT max(t.recibido)""",
+        "the_first_trade",
+    ),
+    M(
+        "SD-41",
+        "vale aunque ya se conociera una operación",
+        "G5",
+        ACREDITADOS_PY,
+        "if x.vale(hasta)}",
+        "if x.desde <= hasta}",
+        "a_cut_says",
+    ),
+)
+
+# S48 and S49 in the engine (§7.6.4 and §7.6.5, F5-E2d), without a database
+ACREDITADOS = (
+    M(
+        "MA-01",
+        "un minuto cuenta antes de acreditarse",
+        "S48",
+        MARCA_PY,
+        "return self.desde <= t and (self.hasta is None or t < self.hasta)",
+        "return self.hasta is None or t < self.hasta",
+        "credit or record",
+    ),
+    M(
+        "MA-02",
+        "una operación que se conoce después no deshace la acreditación",
+        "S48",
+        MARCA_PY,
+        "return self.desde <= t and (self.hasta is None or t < self.hasta)",
+        "return self.desde <= t",
+        "credit",
+    ),
+    M(
+        "MA-03",
+        "el minuto acreditado de un hueco no lo resuelve",
+        "S48",
+        MARCA_PY,
+        "if x.vale(t) and admitida(x.minuto, x.desde)",
+        "if False and x.vale(t)",
+        "credit",
+    ),
+    M(
+        "MA-04",
+        "una acreditación de más de 24 h resuelve el hueco",
+        "S48",
+        MARCA_PY,
+        "if x.vale(t) and admitida(x.minuto, x.desde)",
+        "if x.vale(t)",
+        "credit",
+    ),
+    M(
+        "MA-05",
+        "un hueco se da por resuelto con una acreditación deshecha",
+        "S48",
+        MARCA_PY,
+        "for x in self.acreditados if x.hasta is None)]",
+        "for x in self.acreditados)]",
+        "credit or never_goes_back",
+    ),
+    M(
+        "MA-06",
+        "lo que se sabía antes lleva la contradicción de después",
+        "S48",
+        MARCA_PY,
+        "replace(x, hasta=x.hasta if x.hasta is not None and x.hasta <= t else None)",
+        "x",
+        "credit",
+    ),
+    M(
+        "MA-07",
+        "lo que se sabía antes lleva la acreditación de después",
+        "S48",
+        MARCA_PY,
+        "            if x.desde <= t\n        )\n        return replace(\n",
+        "            if x is not None\n        )\n        return replace(\n",
+        "credit or record",
+    ),
+    M(
+        "MA-08",
+        "la marca retrocede con la acreditación",
+        "S48",
+        MARCA_PY,
+        "for at in (*before, t)]",
+        "for at in (t,)]",
+        "credit",
+    ),
+    M(
+        "MA-09",
+        "una acreditación deshecha sigue sin fuente después de su vela",
+        "S48",
+        MARCA_PY,
+        "return tuple(x for x in found if x.minuto not in come)",
+        "return tuple(found)",
+        "credit",
+    ),
+    M(
+        "MA-10",
+        "la línea tiene cota con una operación en un minuto acreditado",
+        "S48",
+        ALTERNATIVAS_PY,
+        "        _desmentida(caso, raiz)\n",
+        "",
+        "credit",
+    ),
+    M(
+        "MA-11",
+        "una rama tiene cota con una operación en un minuto acreditado",
+        "S48",
+        ALTERNATIVAS_PY,
+        "                _desmentida(caso, otro)\n",
+        "",
+        "credit",
+    ),
+    M(
+        "MA-12",
+        "sin cota por un minuto del que no pasó nada",
+        "S48",
+        MARCA_PY,
+        "        if _progreso(canal, before, L, V) != _progreso(never, before, L, V):\n    ",
+        "",
+        "credit",
+    ),
+    M(
+        "MA-13",
+        "el stop no ve la liberación de una acreditación",
+        "S48",
+        MOTOR_PY,
+        "    releases += [at for m, at in acreditados(mercado) if m >= minuto and at <= hasta]\n",
+        "",
+        "credit",
+    ),
+    M(
+        "MA-14",
+        "una acreditación libera antes de conocerse el hueco",
+        "S48",
+        MOTOR_PY,
+        "max(x.desde, h.d)) for c in canales",
+        "x.desde) for c in canales",
+        "credit",
+    ),
+    M(
+        "MA-15",
+        "las alternativas no miran en la liberación de una acreditación",
+        "S48",
+        ALTERNATIVAS_PY,
+        "    cola |= {at for _, at in acreditados(mercado)}\n",
+        "",
+        "credit",
+    ),
+    M(
+        "MA-16",
+        "un minuto acreditado no cumple en F2-V",
+        "S48",
+        VENTANAS_PY,
+        "    if minuto.acreditado is not None:\n        return Minuto.CUMPLE\n",
+        "",
+        "credit",
+    ),
+    M(
+        "MA-20",
+        "un margen menor del index",
+        "S49",
+        VENTANAS_PY,
+        'Decimal("0.25")',
+        'Decimal("0.24")',
+        "interval or rests",
+    ),
+    M(
+        "MA-21",
+        "el extremo favorable del index",
+        "S49",
+        VENTANAS_PY,
+        "liquida(bajo if direccion == 1 else alto)",
+        "liquida(alto if direccion == 1 else bajo)",
+        "discarded or interval",
+    ),
+    M(
+        "MA-22",
+        "no espera a la vela del index",
+        "S49",
+        VENTANAS_PY,
+        "Minuto.ESPERA if minuto.index_espera else state",
+        "state",
+        "index",
+    ),
+    M(
+        "MA-23",
+        "un minuto sin mark cumple sin su index",
+        "S49",
+        VENTANAS_PY,
+        "return Minuto.ESPERA if minuto.index_espera else state",
+        "return Minuto.CUMPLE",
+        "index",
+    ),
+    M(
+        "MA-24",
+        "los cobros pendientes no cuentan",
+        "S49",
+        RESULTADO_PY,
+        "pend = [c for since, c in cobros if since < end and c.id not in hechos]",
+        "pend: list[FundingTk] = []",
+        "discarded or payment",
+    ),
+    M(
+        "MA-25",
+        "la posición de después, solo desde el suceso",
+        "S49",
+        RESULTADO_PY,
+        "desde = compite_desde(min(p.suceso.instante for p in a.partes), delta)",
+        "desde = a.t_eco",
+        "discarded or around",
+    ),
+    M(
+        "MA-26",
+        "la posición de antes, solo hasta el suceso",
+        "S49",
+        RESULTADO_PY,
+        "yield desde, min(compite_hasta(a.t_eco, delta), hasta), posicion, hechos",
+        "yield desde, min(a.t_eco, hasta), posicion, hechos",
+        "discarded or received",
+    ),
+    M(
+        "MA-27",
+        "las ramas no cuentan",
+        "S49",
+        RESULTADO_PY,
+        "        for vida in sim.vidas:\n            fin = vida.fin(hasta, delta)",
+        "        for vida in sim.vidas[:1]:\n            fin = vida.fin(hasta, delta)",
+        "discarded",
+    ),
+    M(
+        "MA-28",
+        "de un minuto, lo último que se mira",
+        "S49",
+        RESULTADO_PY,
+        "out[m] = max(out.get(m, state), state, key=_PEOR.index)",
+        "out[m] = state",
+        "discarded",
+    ),
+    M(
+        "MA-29",
+        "el index vale también para el cruce del mark",
+        "S49",
+        RESULTADO_PY,
+        "descartados.get(minute, state) if liquidacion else state",
+        "descartados.get(minute, state)",
+        "index or discard",
+    ),
+    M(
+        "MA-30",
+        "un resultado nombra lo que no usa del index",
+        "S49",
+        RESULTADO_PY,
+        "if state is Minuto.CUMPLE and index is not None:",
+        "if index is not None:",
+        "index or discard or interval",
+    ),
+    M(
+        "MA-31",
+        "los mundos de los minutos dudosos no cuentan",
+        "S49",
+        RESULTADO_PY,
+        "for w in (mundos.mundos if mundos else ()))]\n",
+        "for w in ())]\n",
+        "index or discard",
+    ),
+    M(
+        "MA-32",
+        "un resultado nombra un minuto acreditado de fuera de sus ventanas",
+        "S48",
+        RESULTADO_PY,
+        "if s.acreditado is not None and first <= m <= last",
+        "if s.acreditado is not None",
+        "rests or credit",
+    ),
+)
+
+# And what a life reads of the base for them
+ACREDITADOS_DB = (
+    M(
+        "MA-40",
+        "el estado de los minutos no lleva la acreditación",
+        "S48",
+        REPETICION_PY,
+        "        last[minute] = MinutoLast(None, None, acreditado=recorded)\n",
+        "        pass\n",
+        "state_of",
+    ),
+    M(
+        "MA-41",
+        "una vela plana quita la acreditación",
+        "S48",
+        REPETICION_PY,
+        "        last[minute] = MinutoLast(None, None, acreditado=recorded)\n",
+        "        last.setdefault(minute, MinutoLast(None, None, acreditado=recorded))\n",
+        "state_of",
+    ),
+    M(
+        "MA-42",
+        "el index se conoce antes de registrarse",
+        "S49",
+        REPETICION_PY,
+        "x.open_time = q.minute_start AND x.recorded_at <= %(hasta)s",
+        "x.open_time = q.minute_start",
+        "index_of",
+    ),
+    M(
+        "MA-43",
+        "el index acompaña a un minuto con su mark",
+        "S49",
+        REPETICION_PY,
+        "  AND c.flow_state IS DISTINCT FROM 'S1'\n",
+        "",
+        "index_of",
+    ),
+    M(
+        "MA-44",
+        "una vela del index de más de 24 h",
+        "S49",
+        REPETICION_PY,
+        "in_time = recorded is not None and admitida(minute, recorded)",
+        "in_time = recorded is not None",
+        "waited_for",
+    ),
+    M(
+        "MA-45",
+        "la vela del index se espera siempre",
+        "S49",
+        REPETICION_PY,
+        "waits = index is None and admitida(minute, hasta)",
+        "waits = index is None",
+        "waited_for",
+    ),
+    M(
+        "MA-46",
+        "la vela del index no se espera",
+        "S49",
+        REPETICION_PY,
+        "waits = index is None and admitida(minute, hasta)",
+        "waits = False",
+        "index_of",
+    ),
+    M(
+        "MA-47",
+        "un hueco no lleva las acreditaciones de sus minutos",
+        "S48",
+        ALIMENTO,
+        "velas, creditos(lectura, primero, ultimo)))",
+        "velas))",
+        "gap_with",
+    ),
+    M(
+        "MA-48",
+        "la vela de un minuto se libera antes de conocerse su hueco",
+        "S48",
+        REPETICION_PY,
+        "max(recorded, known[m]))",
+        "recorded)",
+        "candles_of",
+    ),
+    M(
+        "MA-49",
+        "de dos huecos, el que se conoció después",
+        "S48",
+        REPETICION_PY,
+        "known[minute] = min(known.get(minute, gap.d), gap.d)",
+        "known[minute] = max(known.get(minute, gap.d), gap.d)",
+        "candles_of",
+    ),
+    M(
+        "MA-50",
+        "la vela plana de un minuto ya acreditado",
+        "S48",
+        REPETICION_PY,
+        "        if m not in credited or recorded < credited[m]\n",
+        "",
+        "candles_of",
+    ),
+    M(
+        "MA-51",
+        "la vela de antes de la acreditación se pierde",
+        "S48",
+        REPETICION_PY,
+        "        if m not in credited or recorded < credited[m]\n",
+        "        if m not in credited\n",
+        "candles_of",
+    ),
+    M(
+        "MA-52",
+        "el resultado no dice en qué se apoya",
+        "S49",
+        CIERRE_PY,
+        '"supuestos": [supuesto(d) for d in juicio.dependencias]',
+        '"supuestos": []',
+        "life_ends",
+    ),
+    M(
+        "MA-53",
+        "el resultado no dice con qué vela del index",
+        "S49",
+        CIERRE_PY,
+        "if d.vela is not None and d.intervalo is not None:",
+        "if False:",
+        "life_ends",
+    ),
 )
 GROUPS = {
     "unidad": (*UNIDAD, *NECESITA, *ESTADOS),
@@ -6230,6 +6710,8 @@ GROUPS = {
     "recorrido_db": RECORRIDO_DB,
     "silencios": SILENCIOS,
     "silencios_db": SILENCIOS_DB,
+    "acreditados": ACREDITADOS,
+    "acreditados_db": ACREDITADOS_DB,
 }
 
 
@@ -6315,6 +6797,16 @@ def main(argv: list[str] | None = None) -> int:
         verdict, text = measure(args.grupo, mutant, host)
         print(f"{verdict:<10} {text}", flush=True)
         by_verdict.setdefault(verdict, []).append(mutant.number)
+    if host is None:
+        # Hypothesis tries first the examples it kept. One that also fails without a mutant would
+        # have passed for a catch of each of them.
+        again = classify(_run(args.grupo, "", host), "R0")
+        if again.outcome != "ESCAPA":
+            said = again.detail or ", ".join(again.rules)
+            print(f"ERROR      sin mutante, al final: {again.outcome}: {said}", flush=True)
+            by_verdict.setdefault("ERROR", []).append("la base")
+        else:
+            print("BIEN       sin mutante, al final: ningún ejemplo guardado falla", flush=True)
     print("RESUMEN", "; ".join(f"{v} {', '.join(ns)}" for v, ns in sorted(by_verdict.items())))
     if "ERROR" in by_verdict:
         return 2

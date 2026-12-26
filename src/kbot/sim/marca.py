@@ -21,6 +21,10 @@
   at the candle's ``disponible_en`` and without waiting for W, and only within 24 h of the
   end of the minute (§7.2.8: after that only the owner resolves it). Once the minute of ``r``
   is resolved, the proofs rule again, never below the end of that minute.
+* **A credited minute of a gap** (02 §7.6.4) is resolved too, without operations, from when its
+  credit was recorded. If a trade of it is known later, it is unresolved again from then on, as if
+  it had never been credited, until its candle comes. What the progress had reached stays: it never
+  goes back, and what was released with it was booked.
 """
 
 from __future__ import annotations
@@ -51,31 +55,55 @@ def _minuto(t: datetime) -> datetime:
 
 
 @dataclass(frozen=True, slots=True)
+class Acreditado:
+    """A minute that the public list shows without trades (02 §7.6.4): from when it counts, and
+    until when, if a trade of it was known later."""
+
+    minuto: datetime
+    desde: datetime
+    hasta: datetime | None = None
+
+    def vale(self, t: datetime) -> bool:
+        return self.desde <= t and (self.hasta is None or t < self.hasta)
+
+    @property
+    def desmentido(self) -> datetime | None:
+        """When it stopped counting, if it ever counted."""
+        return self.hasta if self.hasta is not None and self.desde < self.hasta else None
+
+
+@dataclass(frozen=True, slots=True)
 class Hueco:
     """A disconnection of an event channel (02 §7.3.6): its last proof ``a``, when it was
-    known ``d``, its reconnection ``r`` (None while it lasts) and the terminal candles of its
-    minutes as (minute, disponible_en)."""
+    known ``d``, its reconnection ``r`` (None while it lasts), the terminal candles of its
+    minutes as (minute, disponible_en), and its credited minutes."""
 
     a: datetime
     d: datetime
     r: datetime | None = None
     velas: tuple[tuple[datetime, datetime], ...] = ()
+    acreditados: tuple[Acreditado, ...] = ()
 
     def __post_init__(self) -> None:
         if self.d < self.a or (self.r is not None and self.r < self.d):
             raise MarcaError("a gap is known after its last proof and reconnected after that")
-        if any(m != _minuto(m) for m, _ in self.velas):
-            raise MarcaError("a candle of a gap is a whole minute")
+        minutes = [m for m, _ in self.velas] + [x.minuto for x in self.acreditados]
+        if any(m != _minuto(m) for m in minutes):
+            raise MarcaError("a candle of a gap is a whole minute, and so is a credit")
 
     def minutos(self, L: timedelta) -> tuple[datetime, datetime | None]:
         """The first minute of the gap and the last (None while it lasts)."""
         return _minuto(self.a - L), None if self.r is None else _minuto(self.r)
 
+    def _con_vela(self, t: datetime) -> set[datetime]:
+        """The minutes whose candle counts at ``t``."""
+        return {m for m, disponible in self.velas if disponible <= t and admitida(m, disponible)}
+
     def resuelto_hasta(self, t: datetime, L: timedelta) -> datetime | None:
         """The end of the last minute resolved at ``t`` without a jump from the first."""
         first, last = self.minutos(L)
-        released = {
-            m for m, disponible in self.velas if disponible <= t and admitida(m, disponible)
+        released = self._con_vela(t) | {
+            x.minuto for x in self.acreditados if x.vale(t) and admitida(x.minuto, x.desde)
         }
         minute, end = first, None
         while minute in released and (last is None or minute <= last):
@@ -95,11 +123,13 @@ class Hueco:
         )
 
     def cierre(self, L: timedelta) -> tuple[datetime | None, datetime]:
-        """When it is resolved, None if it is not, and the end of its last minute."""
+        """When it is resolved for good, None if it is not, and the end of its last minute. A
+        credit that a trade denied later does not count here."""
         first, last = self.minutos(L)
         if last is None or self.r is None:
             return None, datetime.max.replace(tzinfo=self.a.tzinfo)
-        came = {m: d for m, d in sorted(self.velas, reverse=True) if admitida(m, d)}
+        given = [*self.velas, *((x.minuto, x.desde) for x in self.acreditados if x.hasta is None)]
+        came = {m: d for m, d in sorted(given, reverse=True) if admitida(m, d)}
         minutes = [first + k * MINUTO for k in range((last - first) // MINUTO + 1)]
         whole = all(m in came for m in minutes)
         return max(self.r, *(came[m] for m in minutes)) if whole else None, last + MINUTO
@@ -107,7 +137,24 @@ class Hueco:
     def conocido(self, t: datetime) -> Hueco:
         """What was known of it at ``t``."""
         r = self.r if self.r is not None and self.r <= t else None
-        return replace(self, r=r, velas=tuple(v for v in self.velas if v[1] <= t))
+        credits = tuple(
+            replace(x, hasta=x.hasta if x.hasta is not None and x.hasta <= t else None)
+            for x in self.acreditados
+            if x.desde <= t
+        )
+        return replace(
+            self, r=r, velas=tuple(v for v in self.velas if v[1] <= t), acreditados=credits
+        )
+
+    def desmentidos(self, t: datetime) -> tuple[Acreditado, ...]:
+        """Its credits undone by ``t`` of minutes without their candle."""
+        come = self._con_vela(t)
+        found = (x for x in self.acreditados if x.desmentido is not None and x.desmentido <= t)
+        return tuple(x for x in found if x.minuto not in come)
+
+    def sin(self, minuto: datetime) -> Hueco:
+        """The same, had that minute not been credited."""
+        return replace(self, acreditados=tuple(x for x in self.acreditados if x.minuto != minuto))
 
 
 def admitida(minuto: datetime, disponible_en: datetime) -> bool:
@@ -135,7 +182,13 @@ class CanalSucesos:
 
     def llegadas(self) -> tuple[datetime, ...]:
         extra = [h.d for h in self.huecos] + [d for h in self.huecos for _, d in h.velas]
-        return tuple(sorted({*self.pruebas, *extra}))
+        extra += [x.desde for h in self.huecos for x in h.acreditados]
+        return tuple(sorted({*self.pruebas, *extra, *self.desmentidos()}))
+
+    def desmentidos(self) -> list[datetime]:
+        """When a credit of its gaps stopped counting."""
+        found = (x.desmentido for h in self.huecos for x in h.acreditados)
+        return [at for at in found if at is not None]
 
     def conocido(self, t: datetime) -> CanalSucesos:
         """What was known of it at ``t``."""
@@ -168,7 +221,32 @@ Canal = CanalSucesos | CanalPeriodico
 
 
 def progreso(canal: Canal, t: datetime, L: timedelta, V: timedelta) -> datetime | None:
-    """The progress of ``canal`` at ``t``, or None if it has none yet."""
+    """The progress of ``canal`` at ``t``, or None if it has none yet. It never goes back: where a
+    credit stops counting, what had been reached until then stays."""
+    if isinstance(canal, CanalPeriodico):
+        return _progreso(canal, t, L, V)
+    before = [at - timedelta.resolution for at in canal.desmentidos() if at <= t]
+    found = [_progreso(canal, at, L, V) for at in (*before, t)]
+    return max((p for p in found if p is not None), default=None)
+
+
+def sin_fuente(
+    canal: CanalSucesos, t: datetime, L: timedelta, V: timedelta
+) -> tuple[datetime, ...]:
+    """The minutes of its gaps whose credit let the progress go on until a trade of them was known
+    (02 §7.6.4), and that have no candle at ``t``. One that let nothing on is as if nobody had
+    credited it: the gap was not known yet, or another minute held the progress."""
+    out = []
+    for x in dict.fromkeys(x for hueco in canal.huecos for x in hueco.desmentidos(t)):
+        never = replace(canal, huecos=tuple(h.sin(x.minuto) for h in canal.huecos))
+        before = (x.desmentido or t) - timedelta.resolution
+        if _progreso(canal, before, L, V) != _progreso(never, before, L, V):
+            out.append(x.minuto)
+    return tuple(out)
+
+
+def _progreso(canal: Canal, t: datetime, L: timedelta, V: timedelta) -> datetime | None:
+    """The progress of ``canal`` with what counts at ``t``."""
     if isinstance(canal, CanalSucesos):
         n = bisect_right(canal.pruebas, t)
         if n == 0:
@@ -324,6 +402,7 @@ class Canales(tuple[Canal, ...]):
 
 
 __all__ = [
+    "Acreditado",
     "Canal",
     "CanalPeriodico",
     "CanalSucesos",

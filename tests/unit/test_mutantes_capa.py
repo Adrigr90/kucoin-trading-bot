@@ -14,7 +14,8 @@ import pytest
 from tools import mutantes_capa as tool
 
 PROCESOS = ("bucles", "tareas", "tareas_broker", "vigilante", "registro", "actuaciones",
-            "tareas_watchdog", "comisiones", "resumen", "resumen_db")  # fmt: skip
+            "tareas_watchdog", "comisiones", "resumen", "resumen_db", "recorrido",
+            "recorrido_db")  # fmt: skip
 ALL = tuple((group, m) for group, mutants in tool.GROUPS.items() for m in mutants)
 
 

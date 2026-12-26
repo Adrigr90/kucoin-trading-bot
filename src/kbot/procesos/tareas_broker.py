@@ -9,17 +9,32 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from kbot.capa import broker, consumo
-from kbot.capa.alimento import Corte, corte
+from kbot.capa.alimento import Corte
 from kbot.capa.caso import muertas
 from kbot.capa.cuenta import en_cuenta
 from kbot.capa.foto import UNSETTLED
 from kbot.capa.libro import Seguidor
+from kbot.capa.riesgo import canonico
 from kbot.procesos.broker import Agotada, Plan
 from kbot.procesos.comun import Sesion, caducar, todas
 
 AHORA: Final = "SELECT clock_timestamp()"
+# The last batch, and since when it is seen (§7.7.10). Alone in its transaction, what the query sees
+# is of after the first hour and of before the second. ``statement_timestamp()`` is not the first:
+# PostgreSQL takes it again after what the query sees.
+VISTA: Final = """
+SELECT b.batch_id, b.hasta, (SELECT max(m.batch_id) FROM market.feed_batches m),
+       transaction_timestamp(), clock_timestamp()
+FROM (VALUES (true)) una (fila)
+LEFT JOIN LATERAL (
+    SELECT f.batch_id, f.hasta FROM market.feed_batches f
+    WHERE f.recorded_at <= clock_timestamp()
+    ORDER BY f.batch_id DESC LIMIT 1
+) b ON true
+"""
 MEDIAS: Final = """
 SELECT r.half_settled FROM trading.account_rounds r
 WHERE r.paper_account_id = %s ORDER BY r.seq DESC LIMIT 1
@@ -46,6 +61,27 @@ WHERE r.paper_account_id = %s AND NOT EXISTS (
 ORDER BY s.recorded_at NULLS FIRST, c.consumed_at, r.reservation_id
 """
 SUPERVISAR: Final = "SELECT trading.supervise(%s, %s, %s)"
+TIEMPOS: Final = "SELECT trading.record_times(%s, %s, %s, %s)"
+CONFIRMAR: Final = "SELECT trading.confirm_step(%s, %s, %s, %s)"
+# The steps of other sessions that nobody confirmed: they died, or never knew if it was committed.
+SIN_CONFIRMAR: Final = """
+SELECT t.reservation_id::text, t.batch_id
+FROM trading.step_times t
+WHERE t.paper_account_id = %s AND t.run_id <> %s AND NOT EXISTS (
+    SELECT 1 FROM trading.step_confirmations c
+    WHERE c.reservation_id = t.reservation_id AND c.batch_id = t.batch_id
+)
+ORDER BY t.escrito_at, t.reservation_id
+"""
+
+
+@dataclass(frozen=True)
+class Visto:
+    """Since when a batch is seen: it was committed between the two hours."""
+
+    lote: int
+    no_visto: datetime | None  # the start of the last query that did not see it
+    visto: datetime
 
 
 @dataclass
@@ -55,6 +91,11 @@ class TareasBroker:
     latencia: timedelta  # lambda (§7.2.4), of each order that is consumed
     seguidor: Seguidor = field(init=False)
     dichas: set[str] = field(default_factory=set)  # the orders already told
+    visto: Visto | None = None  # the last batch of a round
+    mirada: tuple[int, datetime] | None = None  # the last query: up to which batch, and its start
+    acotados: bool = False  # whether the steps of other sessions are confirmed
+    # the steps of this one that are not yet, with the hour at which they were already committed
+    hechos: dict[tuple[str, int], datetime | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.seguidor = Seguidor(self.sesion.cuenta)
@@ -72,7 +113,7 @@ class TareasBroker:
         return None if row is None else row[0]
 
     def plan(self) -> Plan | None:
-        lote = corte(self.conn, self._uno(AHORA))
+        lote = self._mira()
         if lote is None:
             return None
         half = self._uno(MEDIAS, self.cuenta)
@@ -84,6 +125,17 @@ class TareasBroker:
             tuple(row[0] for row in lives if row[1]),
         )
 
+    def _mira(self) -> Corte | None:
+        """The last batch, and since when it is seen."""
+        ((batch, until, last, began, seen),) = self.conn.execute(VISTA).fetchall()
+        before, self.mirada = self.mirada, (last or 0, began)
+        if batch is None:
+            return None
+        if self.visto is None or self.visto.lote != batch:
+            unseen = before is not None and before[0] < batch
+            self.visto = Visto(batch, before[1] if before and unseen else None, seen)
+        return Corte(batch, until)
+
     def pendientes(self) -> Sequence[str]:
         return consumo.pendientes(self.conn, self.cuenta)
 
@@ -91,13 +143,67 @@ class TareasBroker:
         consumo.consumir(self.conn, self.cuenta, intencion, self.latencia)
 
     def paso(self, vida: str, lote: Corte) -> None:
+        asks: datetime = self._uno(AHORA)
+        seen = self.visto
+        if seen is None or seen.lote != lote.lote:
+            seen = Visto(lote.lote, None, asks)
+
         def work(conn: psycopg.Connection, at: datetime) -> tuple[Seguidor, broker.Hecho]:
             after = self.seguidor.al_dia(conn)
-            return after, broker.dar(conn, at, self.servicio, after, vida, lote)
+            done = broker.dar(conn, at, self.servicio, after, vida, lote)
+            if done.calculado is not None:
+                self._tiempos(conn, done, lote, seen, asks)  # the last thing before its COMMIT
+            return after, done
 
         self.seguidor, done = en_cuenta(self.conn, self.cuenta, "broker", work)
+        if done.calculado is not None:
+            self.hechos[vida, lote.lote] = self._confirmado()
         if done.agotada is not None:
             raise Agotada(done.agotada)
+
+    def _tiempos(
+        self,
+        conn: psycopg.Connection,
+        done: broker.Hecho,
+        lote: Corte,
+        seen: Visto,
+        asks: datetime,
+    ) -> None:
+        said = {
+            "no_visto": seen.no_visto and seen.no_visto.isoformat(),
+            "visto": seen.visto.isoformat(),
+            "pide": asks.isoformat(),
+            "calculado": done.calculado and done.calculado.isoformat(),
+            "recibidos": canonico(done.recibidos),
+        }
+        conn.execute(TIEMPOS, (self.cuenta, done.vida, lote.lote, Jsonb(said)))
+
+    def _confirmado(self) -> datetime | None:
+        """The hour at which the step was already committed, read at once. The step is done: if this
+        fails, it is only not measured. A connection that is lost is seen by what comes next."""
+        try:
+            at: datetime = self._uno(AHORA)
+        except psycopg.Error:
+            return None
+        return at
+
+    def confirmar(self) -> None:
+        """The steps already committed (§7.7.10): those that another session left without
+        confirming, once, and each one of this, with the hour that was read then."""
+        if not self.acotados:
+            given = (self.cuenta, self.sesion.run_id)
+            left = self.conn.execute(SIN_CONFIRMAR, given).fetchall()
+            todas(left, lambda step: self._confirma(*step, None))
+            self.acotados = True
+
+        def una(step: tuple[str, int]) -> None:
+            self._confirma(*step, self.hechos[step])
+            del self.hechos[step]
+
+        todas(list(self.hechos), una)
+
+    def _confirma(self, vida: str, lote: int, at: datetime | None) -> None:
+        self.conn.execute(CONFIRMAR, (self.cuenta, vida, lote, at))
 
     def supervisar(self, lote: Corte) -> bool:
         def work(conn: psycopg.Connection, _: datetime) -> bool:

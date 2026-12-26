@@ -376,6 +376,7 @@ def test_what_an_outage_left_is_never_seen_by_halves(
         40,
     )
     w.muertes = 0
+    w.riesgo.conn.vida = None  # nor does the one that is still alive die any more
     espera("svc-risk does not come back", lambda: not w.riesgo.conn.closed, w.evalua, 5)
     w.evalua()
 

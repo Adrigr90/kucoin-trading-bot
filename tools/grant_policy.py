@@ -447,6 +447,9 @@ PROCESS_INSERT_ONLY = (
     "ops.watchdog_actions",
     "ops.watchdog_action_states",
     "ops.telegram_outbox",
+    "trading.crossings",
+    "trading.step_times",
+    "trading.step_confirmations",
 )
 PROCESS_UPDATED = {
     "ops.heartbeats": ("run_id", "number", "beat_at", "state"),
@@ -466,6 +469,8 @@ RECORD_STARTUP = "ops.record_startup(bigint,boolean,text)"
 RAISE_ALERT = "ops.raise_alert(bigint,text,text,text,text)"
 RECORD_STEP = "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean)"
 SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
+RECORD_TIMES = "trading.record_times(bigint,uuid,bigint,jsonb)"
+CONFIRM_STEP = "trading.confirm_step(bigint,uuid,bigint,timestamp with time zone)"
 AFTER_BOOKING = "trading.after_booking()"
 CLAIM_EVENTS = "ops.claim_events(text,text,integer)"
 DELIVER_ALERT = "ops.deliver_alert(uuid,integer)"
@@ -486,6 +491,13 @@ PROCESS_OWNED = (
     AFTER_BOOKING,
     RECORD_STEP,
     "trading.late_crossing(bigint,timestamp with time zone,text,text,timestamp with time zone)",
+    "trading.note_crossing(bigint,timestamp with time zone,text,text,text,"
+    "timestamp with time zone,boolean)",
+    "trading.path_result(timestamp with time zone,timestamp with time zone,integer,"
+    "timestamp with time zone[],timestamp with time zone)",
+    "trading.judge_step(uuid,bigint)",
+    RECORD_TIMES,
+    CONFIRM_STEP,
     SUPERVISE,
     "ops.applied_action(bigint)",
     "ops.assert_repeated(text,text,jsonb)",
@@ -545,6 +557,8 @@ BROKER_EXECUTABLE = frozenset(
         BEAT,
         RAISE_ALERT,
         RECORD_STEP,
+        RECORD_TIMES,
+        CONFIRM_STEP,
         SUPERVISE,
         LOCK_ACCOUNT,
         REGISTER_INTENT,
@@ -657,6 +671,8 @@ WATCHDOG_READS = (
 # minute and of each interval of the books that a result rests on (§7.2.7).
 BROKER_READS = (
     *SERVICE_READS,
+    "trading.step_times",
+    "trading.step_confirmations",
     "trading.parameter_sets",
     "trading.signals",
     "market.minute_status",

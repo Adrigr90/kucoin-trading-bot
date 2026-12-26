@@ -17,6 +17,9 @@ the record of what the F4 said. The base checks everything it can check without 
   force: an account that is still new stays so. An exit or a stop move waits for a snapshot with
   form, because its rejection would be final; an entry is rejected.
 
+* **While an action of the watchdog waits**, nothing else is evaluated nor decided: first, its own
+  evaluation (``actuaciones``, §7.7.7).
+
 Nothing is kept inside a transaction: ``Memoria`` comes back with the result, and the process
 keeps it only once the transaction is committed."""
 
@@ -92,6 +95,17 @@ WHERE s.paper_account_id = %s ORDER BY s.seq DESC LIMIT 1
 MOTIVOS: Final = """
 SELECT e.record::jsonb -> 'capa' -> 'motivos' FROM trading.risk_evaluations e
 WHERE e.paper_account_id = %s AND e.kind = 'evaluar' ORDER BY e.seq DESC LIMIT 1
+"""
+
+# The oldest action of the watchdog that waits for its evaluation (§7.7.7): while there is one, the
+# base admits no other.
+APLICADA: Final = """
+SELECT a.action_id, a.request, a.snapshot FROM ops.watchdog_actions a
+WHERE a.paper_account_id = %s AND (
+    SELECT s.state FROM ops.watchdog_action_states s
+    WHERE s.action_id = a.action_id ORDER BY s.step DESC LIMIT 1
+) = 'aplicada'
+ORDER BY a.seq LIMIT 1
 """
 
 A_MEDIAS: Final = "SELECT trading.is_half_settled(%s)"
@@ -172,7 +186,7 @@ class Memoria:
 class SinEvaluar:
     """Nothing was evaluated, and why."""
 
-    motivo: Literal["conjunto_irrecuperable", "sin_conjunto"]
+    motivo: Literal["actuacion_pendiente", "conjunto_irrecuperable", "sin_conjunto"]
     detalle: str
 
 
@@ -431,7 +445,7 @@ def autorizacion(
 
 
 @dataclass(frozen=True)
-class _Toma:
+class Toma:
     """A snapshot read with a set, as the F4 receives it."""
 
     foto: Snapshot | InvalidSnapshot
@@ -440,35 +454,35 @@ class _Toma:
     redondeos: Trace
 
 
-def _tomar(
+def tomar(
     conn: psycopg.Connection,
-    servicio: Servicio,
+    cuenta: int,
     at: datetime,
     conjunto: Conjunto,
     proceso: Proceso,
     pares: Iterable[Par],
-) -> _Toma:
+) -> Toma:
     trace = Trace()
     try:
-        found = fotos.leer(conn, servicio.cuenta, at, conjunto, proceso, pares, trace)
+        found = fotos.leer(conn, cuenta, at, conjunto, proceso, pares, trace)
     except SnapshotError as error:
         invalid = InvalidSnapshot(at, str(error), proceso.run_id, proceso.evaluation_id)
-        return _Toma(invalid, canonico(invalid), None, trace)
+        return Toma(invalid, canonico(invalid), None, trace)
     text = canonico(found.snapshot)
-    return _Toma(Snapshot.model_validate_json(text), text, found, trace)
+    return Toma(Snapshot.model_validate_json(text), text, found, trace)
 
 
-def _uno(conn: psycopg.Connection, sql: str, *args: Any) -> Any:
+def uno(conn: psycopg.Connection, sql: str, *args: Any) -> Any:
     row = conn.execute(sql, args).fetchone()
     return None if row is None else row[0]
 
 
-def _vigente(
+def en_vigor(
     conn: psycopg.Connection, servicio: Servicio, memoria: Memoria
 ) -> tuple[int, Conjunto] | None:
     """The set in force, read again only when the base has another one. Loading it takes the halt
     of its absence away; if it cannot be recovered, raises it."""
-    seq = _uno(conn, CONJUNTO, servicio.cuenta)
+    seq = uno(conn, CONJUNTO, servicio.cuenta)
     if seq is None:
         return None
     if memoria.vigente is not None and memoria.vigente[0] == seq:
@@ -482,9 +496,9 @@ def _vigente(
     return None if found is None else (seq, found)
 
 
-def _partida(conn: psycopg.Connection, cuenta: int) -> Partida:
+def ultima_partida(conn: psycopg.Connection, cuenta: int) -> Partida:
     row = conn.execute(ESTADO, (cuenta,)).fetchone()
-    return Partida.de(row, row is None and bool(_uno(conn, NUEVA, cuenta)))
+    return Partida.de(row, row is None and bool(uno(conn, NUEVA, cuenta)))
 
 
 def _acciones(conn: psycopg.Connection, cuenta: int) -> tuple[OwnerAction, ...]:
@@ -499,8 +513,11 @@ def evaluar_cuenta(
 
     def trabajo(conn: psycopg.Connection, at: datetime) -> tuple[Evaluada | SinEvaluar, Memoria]:
         after = Memoria(memoria.seguidor.al_dia(conn))
+        waiting = uno(conn, APLICADA, cuenta)
+        if waiting is not None:
+            return SinEvaluar("actuacion_pendiente", waiting), memoria
         try:
-            after = replace(after, vigente=_vigente(conn, servicio, memoria))
+            after = replace(after, vigente=en_vigor(conn, servicio, memoria))
         except Irrecuperable as error:
             return SinEvaluar("conjunto_irrecuperable", str(error)), after
         current = None if after.vigente is None else after.vigente[1]
@@ -514,7 +531,7 @@ def evaluar_cuenta(
         if servicio.propuesta_invalida is not None:
             noted = {"invalida": servicio.propuesta_invalida}
         if given is not None and (current is None or given.cuerpo != current.cuerpo):
-            taken = _tomar(conn, servicio, at, given, proceso, ())
+            taken = tomar(conn, cuenta, at, given, proceso, ())
             uncovered = (
                 given.parametros.uncovered(taken.foto)
                 if isinstance(taken.foto, Snapshot)
@@ -529,8 +546,8 @@ def evaluar_cuenta(
             why = servicio.propuesta_invalida or "; ".join(uncovered) or "no se propone ninguno"
             return SinEvaluar("sin_conjunto", why), after
         if taken is None:
-            taken = _tomar(conn, servicio, at, conjunto, proceso, ())
-        partida = _partida(conn, cuenta)
+            taken = tomar(conn, cuenta, at, conjunto, proceso, ())
+        partida = ultima_partida(conn, cuenta)
         found = evaluar(
             taken.foto,
             partida.estado,
@@ -550,7 +567,7 @@ def evaluar_cuenta(
             adoptado=adopted,
             motivos=reasons,
             redondeos=taken.redondeos,
-            avisos=aviso(reasons, _uno(conn, MOTIVOS, cuenta), evaluation_id),
+            avisos=aviso(reasons, uno(conn, MOTIVOS, cuenta), evaluation_id),
         )
         conn.execute(EVALUAR, (cuenta, Jsonb(request)))
         version = conjunto.parametros.version if adopted else None
@@ -573,21 +590,23 @@ def decidir_intencion(
 
     def trabajo(conn: psycopg.Connection, at: datetime) -> tuple[Decidida, Memoria]:
         after = replace(memoria, seguidor=memoria.seguidor.al_dia(conn))
-        view = _uno(conn, BUSCAR, cuenta, tipo, intent_id, sha256)
+        view = uno(conn, BUSCAR, cuenta, tipo, intent_id, sha256)
         if view is None:
             return Decidida(None), after
         reason = rechazo(view, at)
         if reason is not None:
-            return Decidida(_uno(conn, RECHAZAR, cuenta, intent_id, reason)), after
+            return Decidida(uno(conn, RECHAZAR, cuenta, intent_id, reason)), after
         if view["state"] == "registrada":
             return Decidida(view, espera="sin_respuesta"), after
         if view["state"] not in ("cubierta", "lista"):
             return Decidida(view), after
-        if view["kind"] == "entrada" and _uno(conn, A_MEDIAS, cuenta):
+        if view["kind"] == "entrada" and uno(conn, A_MEDIAS, cuenta):
             return Decidida(view, espera="cuenta_a_medias"), after
+        if uno(conn, APLICADA, cuenta) is not None:
+            return Decidida(view, espera="actuacion_pendiente"), after
 
         try:
-            after = replace(after, vigente=_vigente(conn, servicio, memoria))
+            after = replace(after, vigente=en_vigor(conn, servicio, memoria))
         except Irrecuperable:
             return Decidida(view, espera="conjunto_irrecuperable"), replace(after, vigente=None)
         if after.vigente is None:
@@ -596,10 +615,10 @@ def decidir_intencion(
         evaluation_id = str(uuid.uuid4())
         proceso = servicio.proceso(evaluation_id, after.seguidor.resultado.consistente)
         pair: Par = (view["market"], view["symbol"])
-        taken = _tomar(conn, servicio, at, conjunto, proceso, (pair,))
+        taken = tomar(conn, cuenta, at, conjunto, proceso, (pair,))
         if isinstance(taken.foto, InvalidSnapshot) and view["kind"] != "entrada":
             return Decidida(view, espera="foto_invalida"), after
-        partida = _partida(conn, cuenta)
+        partida = ultima_partida(conn, cuenta)
         found = decidir(
             taken.foto,
             partida.estado,
@@ -624,7 +643,7 @@ def decidir_intencion(
             avisos=aviso(reasons, None, evaluation_id) if reasons["auditoria"] else (),
         )
         request["decision"] = autorizacion(after.seguidor, view, at, found.decision)
-        answer = _uno(conn, AUTORIZAR, cuenta, Jsonb(request))
+        answer = uno(conn, AUTORIZAR, cuenta, Jsonb(request))
         return Decidida(answer["intent"], found), after
 
     return en_cuenta(conn, cuenta, "riesgo", trabajo)

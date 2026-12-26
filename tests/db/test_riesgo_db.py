@@ -667,6 +667,8 @@ def halt(conn: psycopg.Connection, paper: int, lock: str, kind: str, raised: boo
     with locked(conn, paper, lock):
         if kind == "pausa_propietario":
             return call(conn, "SELECT ops.owner_halt(%s, %s, 'prueba')", paper, raised)
+        if kind == "watchdog":  # through its actions (``test_actuaciones_db``)
+            return call(conn, "SELECT ops.write_halt(%s, %s, %s, 'prueba')", paper, kind, raised)
         return call(conn, "SELECT ops.set_halt(%s, %s, %s, 'prueba')", paper, kind, raised)
 
 
@@ -674,6 +676,7 @@ def test_who_raises_and_who_clears_each_halt(admin: psycopg.Connection) -> None:
     allowed = {
         ("watchdog", "watchdog", True),
         ("riesgo", "watchdog", False),
+        ("propietario", "watchdog", False),
         ("riesgo", "parametros", True),
         ("riesgo", "parametros", False),
         ("propietario", "pausa_propietario", True),
@@ -697,11 +700,13 @@ def test_who_raises_and_who_clears_each_halt(admin: psycopg.Connection) -> None:
                     refused("R13", what, run, because="sin_bloqueo")
     paper = opened(admin)
 
-    def as_service() -> None:
-        with locked(admin, paper, "propietario"):
-            call(admin, "SELECT ops.set_halt(%s, 'pausa_propietario', true, 'x')", paper)
+    for kind, lock in (("pausa_propietario", "propietario"), ("watchdog", "watchdog")):
 
-    refused("R13", "a service raises the pause", as_service, because="not of the services")
+        def as_service(k: str = kind, lk: str = lock) -> None:
+            with locked(admin, paper, lk):
+                call(admin, "SELECT ops.set_halt(%s, %s, true, 'x')", paper, k)
+
+        refused("R13", f"a service raises {kind}", as_service, because="not of svc-risk")
 
 
 def test_the_class_is_of_the_role_that_calls(admin: psycopg.Connection, connect: Connect) -> None:
@@ -767,9 +772,30 @@ def test_the_class_is_of_the_role_that_calls(admin: psycopg.Connection, connect:
                         call(c, "SELECT ops.set_halt(%s, %s, %s, 'x')", p, f, r)
 
                 refused("R13", f"{what} choosing {kind}", choosing, because="clase_ajena")
-                because = "not of the services" if flag == "pausa_propietario" else "clase_ajena"
+                because = "not of svc-risk" if role == "kbot_risk" else "permission denied"
                 refused("R13", f"{what} writing {kind}", writing, because=because)
                 check("R13", flags(admin, paper) == before, f"{what}: something is recorded")
+    # and with a function that both services may call, only the class of the lock tells who does
+    register = "SELECT trading.register_intent(%s, '{}')"
+    for role, mine, kind in (
+        ("kbot_risk", "riesgo", "broker"),
+        ("kbot_broker", "broker", "riesgo"),
+    ):
+        with connect(role) as conn:
+            paper = opened(admin)
+
+            def written(
+                c: psycopg.Connection = conn, p: int = paper, m: str = mine, k: str = kind
+            ) -> None:
+                with locked(c, p, m):
+                    c.execute(
+                        "SELECT set_config('kbot.lock', replace(current_setting('kbot.lock'),"
+                        " %s, %s), true)",
+                        (f"|{m}|", f"|{k}|"),
+                    )
+                    call(c, register, p)
+
+            refused("R13", f"{role} writing {kind}", written, because="clase_ajena")
 
 
 def test_a_halt_already_raised_is_not_raised_again(admin: psycopg.Connection) -> None:
@@ -1442,14 +1468,20 @@ def test_the_services_work_with_their_own_roles(
         )
         accepted("R10", "a halt", lambda: halt(conn, paper, "riesgo", "parametros", True))
     with connect("kbot_watchdog") as conn:
-        accepted("R10", "its halt", lambda: halt(conn, paper, "watchdog", "watchdog", True))
+        accepted("R10", "is it new", lambda: call(conn, "SELECT trading.account_is_new(%s)", paper))
+        refused(  # its halt goes with its actions (§7.7.7)
+            "R10",
+            "a halt of the watchdog without an action",
+            lambda: halt(conn, paper, "watchdog", "watchdog", True),
+            because="permission denied",
+        )
     who = call(
         admin,
         "SELECT array_agg(recorded_by ORDER BY seq) FROM ops.halt_flags"
         " WHERE paper_account_id = %s",
         paper,
     )
-    check("R10", who == ["kbot_risk", "kbot_watchdog"], f"who raised them: {who}")
+    check("R10", who == ["kbot_risk"], f"who raised them: {who}")
 
 
 def test_the_owner_works_with_its_own_role(risk: Risk) -> None:
@@ -1507,7 +1539,11 @@ def test_each_service_only_executes_its_functions(admin: psycopg.Connection) -> 
             grant_policy.EXPIRE_RESERVATION,
             grant_policy.RECORD_BRIDGE,
         },
-        "kbot_watchdog": {grant_policy.LOCK_ACCOUNT, grant_policy.SET_HALT},
+        "kbot_watchdog": {
+            grant_policy.LOCK_ACCOUNT,
+            grant_policy.ACCOUNT_IS_NEW,
+            grant_policy.CLAIM_EVENTS,
+        },
         "kbot_broker": {
             grant_policy.LOCK_ACCOUNT,
             grant_policy.REGISTER_INTENT,

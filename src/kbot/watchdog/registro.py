@@ -9,6 +9,10 @@ against who writes the whole file again.
 middle leaves a last line without its end: nobody acted on it, so it is set aside. Any other
 break is not repaired: the file stays as it is and a new one begins, which names it.
 
+**A file that is there may not be on the disk yet** (F5E6B-03): whoever made it could fail, or die,
+before the folder was assured, and a power cut would take the file away with all that was added to
+it. So nothing is confirmed on a file until this process has assured its folder.
+
 **The round.** Before it looks at the account, the watchdog opens its round on the disk, and closes
 it when all that it saw is written. It is one block, made once and written again in its place, so
 a full disk does not stop it. A process that finds the last one open knows that the one before it
@@ -26,7 +30,8 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+import zlib
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -181,8 +186,27 @@ def leer(carpeta: Path) -> tuple[list[Cadena], list[Rotura]]:
     return cadenas, roturas
 
 
+def falta(ronda: Ronda, cadenas: Sequence[Cadena]) -> list[Rotura]:
+    """A break, if the line that the round names is not in the chain."""
+    lineas = next((c.lineas for c in cadenas if c.archivo.name == ronda.archivo), [])
+    if ronda.linea == 0 or any(x.huella == ronda.huella for x in lineas):
+        return []
+    return [Rotura(ronda.archivo, ronda.linea, "falta la línea que nombra la última ronda")]
+
+
 def _dicha(rotura: Rotura) -> dict[str, Any]:
     return {"archivo": rotura.archivo, "linea": rotura.linea, "motivo": rotura.motivo}
+
+
+def foto(carpeta: Path, huella: str) -> bytes:
+    """The photo with that fingerprint, checked."""
+    try:
+        data = gzip.decompress((carpeta / "fotos" / f"{huella}.json.gz").read_bytes())
+    except (OSError, EOFError, zlib.error) as error:  # the last one, a stream that is damaged
+        raise RegistroError(f"{huella}: {error}") from error
+    if _sha(data) != huella:
+        raise RegistroError(f"{huella}: the photo is not the one of its name")
+    return data
 
 
 class Registro:
@@ -194,6 +218,7 @@ class Registro:
         self.roturas: list[Rotura] = []  # those that no line told before it was opened
         self.ronda = Ronda(0, False, "registro-1.jsonl", 0, PRIMERA)
         self.interrumpida: str | None = None  # the round that the process before left open
+        self.sin_asegurar = True  # a name of the folder may not be on the disk yet
         with self._tomado():
             try:
                 self.cadenas, roturas = leer(carpeta)
@@ -226,17 +251,21 @@ class Registro:
         if ronda is None:
             return []
         self.ronda = ronda
-        lineas = next((c.lineas for c in self.cadenas if c.archivo.name == ronda.archivo), [])
-        if ronda.linea == 0 or any(x.huella == ronda.huella for x in lineas):
-            return []
-        return [Rotura(ronda.archivo, ronda.linea, "falta la línea que nombra la última ronda")]
+        return falta(ronda, self.cadenas)
 
     def _crear_ronda(self, ronda: Ronda) -> None:
         temporary = self.carpeta / ".ronda.tmp"
         self.ops.write(temporary, ronda.bloque())
         self.ops.fsync_file(temporary)
+        self.sin_asegurar = True
         self.ops.rename(temporary, self.carpeta / "ronda")
-        self.ops.fsync_directory(self.carpeta)
+        self._asegurar()
+
+    def _asegurar(self) -> None:
+        """The names of the folder, on the disk: also those that another left there."""
+        if self.sin_asegurar:
+            self.ops.fsync_directory(self.carpeta)
+            self.sin_asegurar = False
 
     def _escribir_ronda(self, abierta: bool) -> None:
         with self._tomado():
@@ -254,6 +283,7 @@ class Registro:
                     with path.open("r+b") as handle:  # in its place: it takes no new block
                         handle.write(ronda.bloque())
                     self.ops.fsync_file(path)
+                    self._asegurar()
                 else:
                     self._crear_ronda(ronda)
             except OSError as error:
@@ -310,12 +340,13 @@ class Registro:
         anterior = cadena.ultima or PRIMERA
         at = to_rfc3339(self.reloj())
         raw = _linea(len(cadena.lineas) + 1, at, clase, datos, anterior)
+        if not cadena.lineas:
+            self.sin_asegurar = True
         try:
             with cadena.archivo.open("ab") as handle:
                 handle.write(raw + b"\n")
             self.ops.fsync_file(cadena.archivo)
-            if not cadena.lineas:
-                self.ops.fsync_directory(self.carpeta)
+            self._asegurar()
         except OSError as error:
             if cadena.archivo.exists():
                 os.truncate(cadena.archivo, cadena.hasta)
@@ -333,10 +364,14 @@ class Registro:
         cadena = self.cadenas[-1]
         if not cadena.archivo.exists():
             return cadena
+        if not cadena.lineas:  # the other process may have begun it, and not finished
+            self.sin_asegurar = True
         if cadena.rotura is None and (resto := _leer(cadena)) and cadena.rotura is None:
             aparte = self.carpeta / f"{cadena.archivo.stem}.cortada-{cadena.hasta}"
+            self.sin_asegurar = True
             self.ops.write(aparte, resto)
             self.ops.fsync_file(aparte)
+            self._asegurar()
             os.truncate(cadena.archivo, cadena.hasta)
             self.ops.fsync_file(cadena.archivo)
             self._escribir(cadena, "corte", {"bytes": len(resto), "huella": _sha(resto)})
@@ -367,33 +402,45 @@ class Registro:
         return tuple(x for name, x in found.items() if name not in hechas)
 
     def guardar_foto(self, foto: bytes) -> str:
-        """Keep the photo of an action, once, before its line. Its name is its fingerprint."""
+        """Keep the photo of an action, once, before its line. Its name is its fingerprint. One that
+        is there already is not written again, but its folder is assured."""
         huella = _sha(foto)
         fotos = self.carpeta / "fotos"
         target = fotos / f"{huella}.json.gz"
         try:
             if not fotos.exists():
+                self.sin_asegurar = True
                 fotos.mkdir(mode=0o700)
-                self.ops.fsync_directory(self.carpeta)
-            if not target.exists():
+            if not self._esta(huella):
                 temporary = fotos / f".{huella}.tmp"
                 self.ops.write(temporary, gzip.compress(foto, mtime=0))
                 self.ops.fsync_file(temporary)
                 self.ops.rename(temporary, target)
-                self.ops.fsync_directory(fotos)
+            self.ops.fsync_directory(fotos)
+            self._asegurar()
         except OSError as error:
             raise RegistroError(f"{target.name}: {error}") from error
         return huella
 
-    def foto(self, huella: str) -> bytes:
-        """The photo with that fingerprint, checked."""
+    def _esta(self, huella: str) -> bool:
         try:
-            data = gzip.decompress((self.carpeta / "fotos" / f"{huella}.json.gz").read_bytes())
-        except (OSError, EOFError) as error:
-            raise RegistroError(f"{huella}: {error}") from error
-        if _sha(data) != huella:
-            raise RegistroError(f"{huella}: the photo is not the one of its name")
-        return data
+            self.foto(huella)
+        except RegistroError:
+            return False
+        return True
+
+    def foto(self, huella: str) -> bytes:
+        return foto(self.carpeta, huella)
 
 
-__all__ = ["Cadena", "Linea", "Registro", "RegistroError", "Ronda", "Rotura", "leer"]
+__all__ = [
+    "Cadena",
+    "Linea",
+    "Registro",
+    "RegistroError",
+    "Ronda",
+    "Rotura",
+    "falta",
+    "foto",
+    "leer",
+]

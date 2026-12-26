@@ -8,8 +8,10 @@ project role and as the administrator ``postgres`` (ci/postgres/pg_ident.conf).
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -221,3 +223,17 @@ def recovery_range(connect: Callable[..., psycopg.Connection]) -> Iterator[None]
         assert row is not None
         days = [row[0] + timedelta(days=n) for n in range(-30, 15)]
         drop_partitions(conn, [day for day in days if day not in FIXED_DAYS])
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    """How long each file took, as an annotation of the CI: it is what its jobs are balanced with
+    (``tools.partes_db``)."""
+    if os.environ.get("KBOT_CI") != "1":
+        return
+    took: Counter[str] = Counter()
+    for reports in terminalreporter.stats.values():
+        for report in reports:
+            if isinstance(report, pytest.TestReport):
+                took[Path(report.nodeid.split("::")[0]).name] += round(report.duration * 1000)
+    said = ", ".join(f"{name} {ms // 1000}" for name, ms in took.most_common())
+    terminalreporter.write_line(f"::notice title=segundos por fichero::{said}")

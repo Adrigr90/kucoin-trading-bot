@@ -40,9 +40,11 @@ CALENDARIO = Calendario()
 class Sala:
     """An account with the real cycle and its configuration, and the sessions of its services."""
 
+    MESA: type[Mesa] = Mesa
+
     def __init__(self, admin: psycopg.Connection, connect: Connect, root: Path) -> None:
         self.stack, self.connect = ExitStack(), connect
-        self.mesa = Mesa(admin, self.stack.enter_context(connect("kbot_risk")), root)
+        self.mesa = self.MESA(admin, self.stack.enter_context(connect("kbot_risk")), root)
         self.vigia = self.sesion("kbot_watchdog")
         self.tareas = self.nueva()
 

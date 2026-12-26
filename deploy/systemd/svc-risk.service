@@ -5,6 +5,8 @@
 Description=kbot svc-risk
 Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
 After=postgresql.service
+# Told in the register of the watchdog, also when the watchdog is what failed.
+OnFailure=kbot-alerta@%N.service
 
 [Service]
 # Ready once its configuration is read; without PostgreSQL it waits for it, alive. It says that it

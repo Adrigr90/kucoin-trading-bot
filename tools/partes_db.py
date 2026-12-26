@@ -1,7 +1,8 @@
 """The test files of PostgreSQL in parts of about the same size, one for each job of the CI: all in
-one job took 44 of its 45 minutes (26 Dec 2026).
+one job took 44 of its 45 minutes (26 Dec 2026). Each job says in an annotation how long each of its
+files took (``tests/db/conftest.py``).
 
-    python -m tools.partes_db 1/2    # the files of the first of two parts
+    python -m tools.partes_db 1/3    # the files of the first of three parts
 """
 
 from __future__ import annotations

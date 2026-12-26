@@ -1,0 +1,48 @@
+# kbot: a line in the local register of the watchdog when a service fails (02 §7.7.8; stage F5-E6).
+# The instance is the name of the unit that failed. It needs neither PostgreSQL nor the network, and
+# nobody watches it: if it fails too, the journal of both says it.
+[Unit]
+Description=kbot alert: %i failed
+Documentation=file:///opt/kbot/docs/especificacion/02_Especificacion_vigente.md
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60s
+User=kbot_watchdog
+Group=kbot_watchdog
+SupplementaryGroups=kbot
+WorkingDirectory=/opt/kbot
+# Its register (§7.7.8). It is never deleted.
+StateDirectory=kbot-watchdog kbot-watchdog/registro
+StateDirectoryMode=0700
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.watchdog alerta %i
+MemoryMax=256M
+TasksMax=64
+
+# Isolation (02 §2: ProtectSystem=strict, MemoryMax=).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# No network (§7.7.2).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

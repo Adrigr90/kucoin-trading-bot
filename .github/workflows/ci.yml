@@ -89,9 +89,10 @@ jobs:
     env:
       KBOT_CI: "1"
     steps:
-      - name: Descargar el repositorio
+      - name: Descargar el repositorio con todo su historial
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the tests of the restore take old commits
           persist-credentials: false
 
       - name: Instalar uv 0.13.7

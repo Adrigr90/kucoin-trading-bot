@@ -245,6 +245,22 @@ class Operativa:
         after(b.hasta)
         return t
 
+    def twice(self, price: str) -> None:
+        """An operation that comes again, a microsecond later and with that price."""
+        conn, t = self.desk.conn, self.feed(**self.quiet)
+        self.step()
+        b = batch_after(conn, self.desk.now())
+        same = call(
+            conn,
+            "SELECT sequence FROM market.feed_trades WHERE symbol = %s AND recibido = %s",
+            *(self.symbol, t),
+        )
+        when = f"{int(t.timestamp() * 1000)}001000"
+        b.trades = [(just_before(b), "FUTURES", self.symbol, when, same, price, "1", "buy")]
+        b.proofs = [proof(just_before(b))]
+        write(conn, b)
+        after(b.hasta)
+
     def step(
         self,
         look: Callable[[psycopg.Connection, Hecho], None] | None = None,
@@ -953,8 +969,8 @@ def test_the_worlds_that_do_not_fit_wait(desk: Mesa, monkeypatch: pytest.MonkeyP
 def test_a_life_is_not_released_while_its_worlds_wait(
     desk: Mesa, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A closed life with all its minutes: when its worlds run out it has no bound, and nothing
-    is said again of it until they are tried another time."""
+    """A closed life with all its minutes: when its worlds run out it has no bound, and it is not
+    judged until they are tried another time: what is retained would never improve."""
     life = Operativa(desk)
     life.enter()
     beyond: dict[str, Any] = {"price": "94", "mark": "95", "book": ("94", "94.1")}
@@ -972,7 +988,7 @@ def test_a_life_is_not_released_while_its_worlds_wait(
     monkeypatch.setattr(vivo, "mundos", worlds)
     out = life.after_a_batch(**beyond)
     told, known = life.judged(), said(life)
-    check("R16", told[-1][-1] == "no_verificable" and not out.liberada, f"{told}, {out.liberada}")
+    check("R16", not told and not out.liberada, f"{told}, {out.liberada}")
     until = out.hasta + 10 * SECOND
     while True:
         done = life.after_a_batch(**beyond)
@@ -1026,19 +1042,7 @@ def test_two_versions_of_an_operation_leave_no_bound(desk: Mesa) -> None:
     another operation."""
     life = Operativa(desk, early=True)
     life.enter()
-    t = life.feed(**life.quiet)
-    life.step()
-    b = batch_after(desk.conn, desk.now())
-    same = call(
-        desk.conn,
-        "SELECT sequence FROM market.feed_trades WHERE symbol = %s AND recibido = %s",
-        *(life.symbol, t),
-    )
-    ms = int(t.timestamp() * 1000)
-    b.trades = [(just_before(b), "FUTURES", life.symbol, f"{ms}001000", same, "94", "1", "buy")]
-    b.proofs = [proof(just_before(b))]
-    write(desk.conn, b)
-    after(b.hasta)
+    life.twice("94")
     quiet = life.step()
     life.feed(**life.quiet)
     later = life.step()
@@ -1051,7 +1055,7 @@ def test_two_versions_of_an_operation_leave_no_bound(desk: Mesa) -> None:
     life.feed(mark="110")
     end = life.step()
     evidence = said(life)[1]
-    check("R16", [j[2] for j in life.judged()] == ["falla"], f"{life.judged()}")
+    check("R16", not life.judged(), f"without a bound: {life.judged()}")
     check("R16", not end.liberada and evidence[1]["bloqueada"], f"a bound: {evidence}")
 
 
@@ -1102,7 +1106,7 @@ def test_another_version_of_an_operation_is_in_no_extreme(
     life.feed(mark="100", book=books)
     done = life.step()
     told, known = life.judged(), said(life)
-    check("R16", [j[2] for j in told] == ["falla"], f"{told}")
+    check("R16", not told, f"judged without a bound: {told}")
     check("R16", known[1][1]["bloqueada"] and not done.liberada, f"a bound: {known[1]}")
     with connect("kbot_broker") as desk.broker:
         life.feed(mark="100", book=books)
@@ -1181,7 +1185,7 @@ def test_a_witness_of_the_target_with_two_versions(
             life.step()
         check("R16", (life.judged(), said(life)) == (told, known), "written again")
         return
-    check("R16", [j[2] for j in told] == ["falla"], f"{told}")
+    check("R16", not told, f"judged without a bound: {told}")
     check("R16", known[1][1]["bloqueada"] and not done.liberada, f"a bound: {known[1]}")
     with connect("kbot_broker") as desk.broker:
         life.feed(mark="100", book=books)

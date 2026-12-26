@@ -62,7 +62,8 @@ CREATE TABLE trading.account_rounds (
 
 -- The last step of each life (§7.7.5): up to which batch, and up to which instant everything of
 -- it is settled. A step is one a second, so its row is updated; what a step decided is in its
--- evidence. settled is false from anything booked of the life until its next step.
+-- evidence. settled is false from anything booked of the life until its next step. Of all that the
+-- step simulated, worst_known is the worst end, and open_ends how many have none yet (§7.6.6).
 CREATE TABLE trading.life_steps (
     reservation_id uuid NOT NULL PRIMARY KEY,
     paper_account_id int8 NOT NULL,
@@ -71,6 +72,8 @@ CREATE TABLE trading.life_steps (
     processed_until timestamptz,
     exhausted bool NOT NULL,
     settled bool NOT NULL,
+    worst_known numeric,
+    open_ends int4 CHECK (open_ends >= 0),
     recorded_at timestamptz NOT NULL,
     UNIQUE (paper_account_id, position_id),
     FOREIGN KEY (paper_account_id, position_id, reservation_id)
@@ -533,10 +536,12 @@ END
 $$;
 
 -- The step of a life (§7.7.5), in the transaction of what it books and after it: the batch that it
--- reached and up to where all of it is settled. One that ran out of its limit in what is settled
--- does not move the instant. It never goes back.
+-- reached and up to where all of it is settled, and the ends that it knows (none are said by one
+-- that simulated nothing). One that ran out of its limit in what is settled does not move the
+-- instant. It never goes back.
 CREATE FUNCTION trading.record_step(
-    p_paper_account int8, p_reservation uuid, p_batch int8, p_until timestamptz, p_exhausted bool
+    p_paper_account int8, p_reservation uuid, p_batch int8, p_until timestamptz, p_exhausted bool,
+    p_worst numeric, p_open int4
 )
     RETURNS bool
     LANGUAGE plpgsql
@@ -583,15 +588,16 @@ BEGIN
     IF v_last.reservation_id IS NULL THEN
         INSERT INTO trading.life_steps (
             reservation_id, paper_account_id, position_id, batch_id, processed_until, exhausted,
-            settled, recorded_at
+            settled, worst_known, open_ends, recorded_at
         )
         VALUES (
-            p_reservation, p_paper_account, v_position, p_batch, v_until, p_exhausted, true, v_at
+            p_reservation, p_paper_account, v_position, p_batch, v_until, p_exhausted, true,
+            p_worst, p_open, v_at
         );
     ELSE
         UPDATE trading.life_steps s
         SET batch_id = p_batch, processed_until = v_until, exhausted = p_exhausted,
-            settled = true, recorded_at = v_at
+            settled = true, worst_known = p_worst, open_ends = p_open, recorded_at = v_at
         WHERE s.reservation_id = p_reservation;
     END IF;
     RETURN true;
@@ -1338,6 +1344,270 @@ BEGIN
 END
 $$;
 
+-- A petition of the owner about a result, with its end if it has one (§7.6.6). One that expired
+-- has only that end, whoever writes it: every lock of the account comes after. Nobody executes it.
+CREATE FUNCTION trading.resolution_view(p_audit text, p_at timestamptz) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    RETURN (
+        SELECT jsonb_build_object(
+            'audit_id', r.audit_id, 'result_id', r.result_id, 'revision', r.revision,
+            'worst', r.worst_known::text, 'open', r.open_ends, 'asked_at', r.asked_at,
+            'expires_at', r.expires_at,
+            'outcome', coalesce(e.outcome, CASE WHEN p_at > r.expires_at THEN 'caducada' END),
+            'batch', e.batch_id, 'ended_at', e.ended_at
+        )
+        FROM trading.result_resolutions r
+        LEFT JOIN trading.result_resolution_ends e ON e.audit_id = r.audit_id
+        WHERE r.audit_id = p_audit
+    );
+END
+$$;
+
+-- The owner gives up the bound of a result (§7.6.6): of one closed in what is booked, in the last
+-- revision of its evidence, and with what the last step of its life knows of its ends, which is
+-- what was shown. It changes nothing by itself: svc-broker applies it, in a step of its own, before
+-- it expires. No service executes it.
+CREATE FUNCTION trading.ask_resolution(p_paper_account int8, p_request jsonb) RETURNS jsonb
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_audit text := p_request ->> 'audit_id';
+    v_result uuid := (p_request ->> 'result_id')::uuid;
+    v_revision int4 := (p_request ->> 'revision')::int4;
+    v_existing trading.result_resolutions%ROWTYPE;
+    v_step trading.life_steps%ROWTYPE;
+    v_last int4;
+    v_bounded bool;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['propietario']);
+    SELECT * INTO v_existing FROM trading.result_resolutions r WHERE r.audit_id = v_audit;
+    IF FOUND THEN
+        IF v_existing.paper_account_id <> p_paper_account
+            OR v_existing.result_id IS DISTINCT FROM v_result
+            OR v_existing.revision IS DISTINCT FROM v_revision
+            OR v_existing.reason IS DISTINCT FROM p_request ->> 'reason'
+            OR v_existing.worst_known IS DISTINCT FROM (p_request ->> 'worst')::numeric
+            OR v_existing.open_ends IS DISTINCT FROM (p_request ->> 'open')::int4
+        THEN
+            RAISE EXCEPTION 'conflicto_idempotencia'
+                USING DETAIL = format('the petition %s is recorded with another content', v_audit);
+        END IF;
+        RETURN trading.resolution_view(v_audit, v_at);
+    END IF;
+    SELECT s.* INTO v_step
+    FROM trading.sim_results r
+    JOIN trading.life_steps s ON s.paper_account_id = r.paper_account_id
+        AND s.position_id = r.position_id
+    WHERE r.result_id = v_result AND r.paper_account_id = p_paper_account
+      AND NOT EXISTS (
+          SELECT 1 FROM trading.life_releases l WHERE l.reservation_id = s.reservation_id
+      );
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'sin_vida: % is of no life of the account %', v_result, p_paper_account;
+    END IF;
+    IF trading.open_quantity(p_paper_account, v_step.position_id) > 0 OR NOT EXISTS (
+        SELECT 1 FROM trading.reservation_ends e WHERE e.reservation_id = v_step.reservation_id
+    ) THEN
+        RAISE EXCEPTION 'vida_abierta: % has something alive', v_step.reservation_id;
+    END IF;
+    SELECT v.revision, v.evidence::jsonb -> 'sin_cota' IS NOT DISTINCT FROM 'false'::jsonb
+    INTO v_last, v_bounded
+    FROM trading.sim_evidence v
+    WHERE v.result_id = v_result
+    ORDER BY v.revision DESC
+    LIMIT 1;
+    IF v_last IS DISTINCT FROM v_revision THEN
+        RAISE EXCEPTION 'otra_revision: the last one of % is %, not %', v_result, v_last,
+            v_revision;
+    END IF;
+    IF v_bounded THEN
+        RAISE EXCEPTION 'con_cota: the revision % of % has a bound', v_revision, v_result;
+    END IF;
+    IF v_step.exhausted OR NOT v_step.settled OR v_step.open_ends IS NULL
+        OR v_step.worst_known IS DISTINCT FROM (p_request ->> 'worst')::numeric
+        OR v_step.open_ends IS DISTINCT FROM (p_request ->> 'open')::int4
+    THEN
+        RAISE EXCEPTION 'otros_finales: % and % open is not what its last step knows',
+            p_request ->> 'worst', p_request ->> 'open';
+    END IF;
+    IF trading.is_resolved(v_result, v_revision) THEN
+        RAISE EXCEPTION 'ya_resuelta: the revision % of %', v_revision, v_result;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM trading.result_resolutions r
+        WHERE r.result_id = v_result AND r.expires_at >= v_at AND NOT EXISTS (
+            SELECT 1 FROM trading.result_resolution_ends e WHERE e.audit_id = r.audit_id
+        )
+    ) THEN
+        RAISE EXCEPTION 'peticion_en_curso: % has another one', v_result;
+    END IF;
+    INSERT INTO trading.result_resolutions (
+        audit_id, paper_account_id, result_id, revision, reason, worst_known, open_ends,
+        batch_id, recorded_by, asked_at, expires_at
+    )
+    VALUES (
+        v_audit, p_paper_account, v_result, v_revision, p_request ->> 'reason',
+        v_step.worst_known, v_step.open_ends, v_step.batch_id, session_user::text, v_at,
+        v_at + interval '5 minutes'
+    );
+    RETURN trading.resolution_view(v_audit, v_at);
+END
+$$;
+
+-- Whether a life has processed everything that is known (§7.6.6): its last step is of the last
+-- batch published by that instant, with its evidence, without running out of its limit; and nothing
+-- of its instrument that decides a life, of what is not in the batches, was recorded after the mark
+-- of that batch. Nobody executes it.
+CREATE FUNCTION trading.is_up_to_date(p_reservation uuid, p_batch int8, p_at timestamptz)
+    RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_step trading.life_steps%ROWTYPE;
+    v_mark timestamptz;
+    v_market text;
+    v_symbol text;
+    v_from timestamptz;
+BEGIN
+    SELECT s.* INTO v_step
+    FROM trading.life_steps s
+    WHERE s.reservation_id = p_reservation AND s.batch_id = p_batch AND NOT s.exhausted
+      AND s.settled AND s.open_ends IS NOT NULL;
+    IF NOT FOUND OR p_batch IS DISTINCT FROM (
+        SELECT b.batch_id FROM market.feed_batches b
+        WHERE b.recorded_at <= p_at
+        ORDER BY b.batch_id DESC
+        LIMIT 1
+    ) THEN
+        RETURN false;
+    END IF;
+    SELECT b.hasta INTO v_mark FROM market.feed_batches b WHERE b.batch_id = p_batch;
+    -- its candles are looked for up to 24 h back (§7.2.8), also those of a gap of before it
+    SELECT r.market, r.symbol, c.consumed_at - interval '1 day' INTO v_market, v_symbol, v_from
+    FROM trading.risk_reservations r
+    JOIN trading.consumptions c ON c.intent_id = r.intent_id AND c.outcome = 'consumida'
+    WHERE r.reservation_id = p_reservation;
+    RETURN NOT EXISTS (
+        SELECT 1 FROM market.funding_rates f
+        WHERE f.market = v_market AND f.symbol = v_symbol AND f.kind = 'liquidado'
+          AND f.funding_time >= v_from AND f.recorded_at > v_mark
+        UNION ALL
+        SELECT 1 FROM market.candles c
+        WHERE c.series IN ('last', 'mark', 'index') AND c.market = v_market
+          AND c.symbol = v_symbol AND c.open_time >= v_from AND c.recorded_at > v_mark
+        UNION ALL
+        SELECT 1 FROM market.ws_candles w
+        WHERE w.market = v_market AND w.symbol = v_symbol AND w.open_time >= v_from
+          AND w.recorded_at > v_mark
+        UNION ALL
+        SELECT 1 FROM market.late_ws_candles l
+        WHERE l.market = v_market AND l.symbol = v_symbol AND l.open_time >= v_from
+          AND l.recorded_at > v_mark
+        UNION ALL
+        SELECT 1 FROM market.minute_status m
+        WHERE m.market = v_market AND m.symbol = v_symbol AND m.minute_start >= v_from
+          AND m.recorded_at > v_mark
+        UNION ALL
+        SELECT 1 FROM market.data_quality_minute d
+        WHERE d.market = v_market AND d.symbol = v_symbol AND d.minute_start >= v_from
+          AND d.recorded_at > v_mark
+        UNION ALL
+        SELECT 1 FROM market.trading_seen_late t
+        WHERE t.market = v_market AND t.symbol = v_symbol AND t.minute_start >= v_from
+          AND t.recorded_at > v_mark
+        UNION ALL
+        SELECT 1 FROM market.feed_rest_checks k
+        WHERE k.market = v_market AND k.symbol = v_symbol AND k.minute >= v_from
+          AND k.conocido > v_mark
+        UNION ALL
+        SELECT 1 FROM market.quiet_minutes q
+        WHERE q.market = v_market AND q.symbol = v_symbol AND q.minute >= v_from
+          AND q.recorded_at > v_mark
+    );
+END
+$$;
+
+-- The end of a petition (§7.6.6), in the step that svc-broker gives for it: caducada if it came
+-- too late; rechazada if what was asked is not the last revision any more; and aplicada, with the
+-- classification of the result, which is no_verificable. NULL while there is no end yet: the life
+-- has something left to process, and the next step tries again.
+CREATE FUNCTION trading.apply_resolution(
+    p_paper_account int8, p_audit text, p_batch int8, p_classification jsonb
+)
+    RETURNS text
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_at timestamptz;
+    v_asked trading.result_resolutions%ROWTYPE;
+    v_outcome text;
+    v_last int4;
+    v_reservation uuid;
+    v_done jsonb;
+BEGIN
+    v_at := trading.assert_lock(p_paper_account, ARRAY['broker']);
+    SELECT * INTO v_asked
+    FROM trading.result_resolutions r
+    WHERE r.audit_id = p_audit AND r.paper_account_id = p_paper_account;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'sin_peticion: % is of no petition of the account %', p_audit,
+            p_paper_account;
+    END IF;
+    SELECT e.outcome INTO v_outcome
+    FROM trading.result_resolution_ends e
+    WHERE e.audit_id = p_audit;
+    IF FOUND THEN
+        RETURN v_outcome;
+    END IF;
+    SELECT max(v.revision) INTO v_last
+    FROM trading.sim_evidence v
+    WHERE v.result_id = v_asked.result_id;
+    SELECT s.reservation_id INTO v_reservation
+    FROM trading.sim_results r
+    JOIN trading.life_steps s ON s.paper_account_id = r.paper_account_id
+        AND s.position_id = r.position_id
+    WHERE r.result_id = v_asked.result_id;
+    IF v_at > v_asked.expires_at THEN
+        v_outcome := 'caducada';
+    ELSIF v_last <> v_asked.revision THEN
+        v_outcome := 'rechazada';
+    ELSIF NOT trading.is_up_to_date(v_reservation, p_batch, v_at) THEN
+        RETURN NULL;
+    ELSE
+        IF p_classification ->> 'state' IS DISTINCT FROM 'no_verificable' THEN
+            RAISE EXCEPTION 'renuncia: what has no bound is no_verificable, and not %',
+                p_classification ->> 'state';
+        END IF;
+        v_done := trading.classify_result(
+            p_paper_account, v_asked.result_id, v_asked.revision, p_classification
+        );
+        v_outcome := 'aplicada';
+    END IF;
+    INSERT INTO trading.result_resolution_ends (audit_id, outcome, batch_id, ended_at)
+    VALUES (p_audit, v_outcome, p_batch, v_at);
+    RETURN v_outcome;
+END
+$$;
+
 -- In the tables themselves and not in the functions that write them (§7.7.1): whoever books
 -- something of a life, today or later, leaves the account half settled.
 CREATE TRIGGER events_a_medias
@@ -1357,7 +1627,8 @@ REVOKE ALL ON FUNCTION ops.beat(int8, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.record_startup(int8, bool, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.raise_alert(int8, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.after_booking() FROM PUBLIC;
-REVOKE ALL ON FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool, numeric, int4)
+    FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.late_crossing(int8, timestamptz, text, text, timestamptz)
     FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.note_crossing(int8, timestamptz, text, text, text, timestamptz, bool)
@@ -1378,6 +1649,10 @@ REVOKE ALL ON FUNCTION ops.resolve_watchdog(int8, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION ops.deliver_alert(uuid, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.record_fees(jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.last_fees() FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.resolution_view(text, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.ask_resolution(int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.is_up_to_date(uuid, int8, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.apply_resolution(int8, text, int8, jsonb) FROM PUBLIC;
 
 -- kbot_fn_owner: exactly what the functions need.
 GRANT SELECT, INSERT ON TABLE
@@ -1385,9 +1660,13 @@ GRANT SELECT, INSERT ON TABLE
     trading.late_crossings, ops.watchdog_actions, ops.watchdog_action_states, ops.telegram_outbox,
     trading.crossings, trading.step_times, trading.step_confirmations
     TO kbot_fn_owner;
+-- what decides a life, besides what its other functions already read (§7.6.6)
+GRANT SELECT ON TABLE market.minute_status, market.feed_rest_checks TO kbot_fn_owner;
 GRANT UPDATE (run_id, number, beat_at, state) ON TABLE ops.heartbeats TO kbot_fn_owner;
 GRANT EXECUTE ON FUNCTION ops.this_connection() TO kbot_fn_owner;
-GRANT UPDATE (batch_id, processed_until, exhausted, settled, recorded_at)
+GRANT UPDATE (
+    batch_id, processed_until, exhausted, settled, worst_known, open_ends, recorded_at
+)
     ON TABLE trading.life_steps TO kbot_fn_owner;
 
 -- The services: EXECUTE, and SELECT on what they read. None writes a table.
@@ -1398,8 +1677,10 @@ GRANT EXECUTE ON FUNCTION trading.is_half_settled(int8) TO kbot_risk, kbot_watch
 GRANT EXECUTE ON FUNCTION ops.record_startup(int8, bool, text) TO kbot_risk;
 GRANT EXECUTE ON FUNCTION ops.raise_alert(int8, text, text, text, text)
     TO kbot_risk, kbot_broker, kbot_watchdog;
-GRANT EXECUTE ON FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool)
-    TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.record_step(
+    int8, uuid, int8, timestamptz, bool, numeric, int4
+) TO kbot_broker;
+GRANT EXECUTE ON FUNCTION trading.apply_resolution(int8, text, int8, jsonb) TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.supervise(int8, int8, timestamptz) TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.record_times(int8, uuid, int8, jsonb) TO kbot_broker;
 GRANT EXECUTE ON FUNCTION trading.confirm_step(int8, uuid, int8, timestamptz) TO kbot_broker;
@@ -1428,7 +1709,8 @@ GRANT SELECT ON TABLE
     trading.consumptions, trading.fee_observation_pairs, trading.fee_observations, trading.life_releases,
     trading.paper_accounts, trading.paper_positions, trading.parameter_captures,
     trading.parameter_sets, trading.position_states, trading.position_stops,
-    trading.reservation_ends, trading.risk_evaluations, trading.risk_reservations,
+    trading.reservation_ends, trading.result_resolution_ends, trading.result_resolutions,
+    trading.risk_evaluations, trading.risk_reservations,
     trading.risk_states, trading.sim_evidence, trading.sim_orders, trading.sim_results,
     trading.stop_crossings, trading.stop_watermarks
     TO kbot_watchdog;
@@ -1462,7 +1744,8 @@ RESET ROLE;
 ALTER FUNCTION trading.after_booking() OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
-ALTER FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool) OWNER TO kbot_fn_owner;
+ALTER FUNCTION trading.record_step(int8, uuid, int8, timestamptz, bool, numeric, int4)
+    OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.late_crossing(int8, timestamptz, text, text, timestamptz)
@@ -1518,4 +1801,17 @@ ALTER FUNCTION market.record_fees(jsonb) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION market.last_fees() OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.resolution_view(text, timestamptz) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.ask_resolution(int8, jsonb) OWNER TO kbot_fn_owner;
+GRANT EXECUTE ON FUNCTION trading.ask_resolution(int8, jsonb) TO kbot_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.is_up_to_date(uuid, int8, timestamptz) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.apply_resolution(int8, text, int8, jsonb) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;

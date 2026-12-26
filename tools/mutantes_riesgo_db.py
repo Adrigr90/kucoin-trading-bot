@@ -54,6 +54,7 @@ from tools.grant_policy import (
     RISK_BOOKING_TABLES,
     RISK_FEE_TABLES,
     RISK_LIFE_TABLES,
+    RISK_OWNER_TABLES,
     RISK_STATE_TABLES,
     RISK_TABLES,
 )
@@ -79,6 +80,7 @@ TESTS = {
     "recorrido": "tests/db/test_recorrido_db.py",
     "silencios": "tests/db/test_silencios_db.py",
     "supuestos": "tests/db/test_index_5_db.py",
+    "renuncia": "tests/db/test_resolucion_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -155,7 +157,12 @@ BEAT = "ops.beat(int8, text)"
 STARTUP = "ops.record_startup(int8, bool, text)"
 ALERT = "ops.raise_alert(int8, text, text, text, text)"
 AFTER_BOOKING = "trading.after_booking()"
-STEP = "trading.record_step(int8, uuid, int8, timestamptz, bool)"
+STEP = "trading.record_step(int8, uuid, int8, timestamptz, bool, numeric, int4)"
+IS_RESOLVED = "trading.is_resolved(uuid, int4)"
+RESOLUTION_VIEW = "trading.resolution_view(text, timestamptz)"
+ASK = "trading.ask_resolution(int8, jsonb)"
+UP_TO_DATE = "trading.is_up_to_date(uuid, int8, timestamptz)"
+APPLY = "trading.apply_resolution(int8, text, int8, jsonb)"
 LATE = "trading.late_crossing(int8, timestamptz, text, text, timestamptz)"
 SUPERVISE = "trading.supervise(int8, int8, timestamptz)"
 NOTE = "trading.note_crossing(int8, timestamptz, text, text, text, timestamptz, bool)"
@@ -267,6 +274,11 @@ FUNCTIONS = (
     MARKET_FEES,
     LAST_FEES,
     QUIET,
+    IS_RESOLVED,
+    RESOLUTION_VIEW,
+    ASK,
+    UP_TO_DATE,
+    APPLY,
 )
 
 
@@ -281,6 +293,8 @@ LIFE_TRUNCATE_TRIGGERS = _named(RISK_LIFE_TABLES, "sin_vaciado")
 _BOOKING = (*RISK_BOOKING_TABLES, *RISK_FEE_TABLES)
 BOOKING_ROW_TRIGGERS = _named(_BOOKING, "solo_insercion")
 BOOKING_TRUNCATE_TRIGGERS = _named(_BOOKING, "sin_vaciado")
+OWNER_ROW_TRIGGERS = _named(RISK_OWNER_TABLES, "solo_insercion")
+OWNER_TRUNCATE_TRIGGERS = _named(RISK_OWNER_TABLES, "sin_vaciado")
 PROCESS_ROW_TRIGGERS = _named(PROCESS_INSERT_ONLY, "solo_insercion")
 PROCESS_TRUNCATE_TRIGGERS = _named(PROCESS_INSERT_ONLY, "sin_vaciado")
 _PATH = ("trading.crossings", "trading.step_times", "trading.step_confirmations")
@@ -307,6 +321,8 @@ TRIGGERS = (
     *LIFE_TRUNCATE_TRIGGERS,
     *BOOKING_ROW_TRIGGERS,
     *BOOKING_TRUNCATE_TRIGGERS,
+    *OWNER_ROW_TRIGGERS,
+    *OWNER_TRUNCATE_TRIGGERS,
     *QUIET_ROW_TRIGGERS,
     *QUIET_TRUNCATE_TRIGGERS,
     *DEFERRED,
@@ -1877,8 +1893,8 @@ ASIENTO_MUTANTS = (
         "se libera un resultado que falla",
         "R11",
         RELEASE_LIFE,
-        " OR v_f1 = 'falla'",
-        "",
+        "v_f1 = 'falla' OR v_evidence",
+        "v_evidence",
     ),
     _one(
         "A53",
@@ -3612,7 +3628,7 @@ PROCESS_MUTANTS = (
         "un paso que no pone la vida al día",
         "PR4",
         STEP,
-        (("settled = true, recorded_at", "recorded_at"),),
+        (("settled = true, worst_known", "worst_known"),),
         only="whatever_is_booked or a_round_is_whole",
     ),
     Mutant(
@@ -5393,6 +5409,482 @@ SUPPOSED_MUTANTS = (
         only="supposed_from and kind0",
     ),
 )
+# What the owner gives up (02 §7.6.6)
+WAIVER_MUTANTS = (
+    Mutant(
+        "Y230",
+        "la misma petición, con otro motivo",
+        "R19",
+        ASK,
+        (("            OR v_existing.reason IS DISTINCT FROM p_request ->> 'reason'\n", ""),),
+        only="only_what",
+    ),
+    Mutant(
+        "Y231",
+        "la misma petición, con otros finales",
+        "R19",
+        ASK,
+        (
+            (
+                "            OR v_existing.open_ends IS DISTINCT FROM (p_request ->> 'open')::int4",
+                "",
+            ),
+        ),
+        only="only_what",
+    ),
+    Mutant(
+        "Y232",
+        "el resultado de otra cuenta",
+        "R19",
+        ASK,
+        (
+            (
+                "    WHERE r.result_id = v_result AND r.paper_account_id = p_paper_account\n",
+                "    WHERE r.result_id = v_result\n",
+            ),
+        ),
+        only="only_what",
+    ),
+    Mutant(
+        "Y233",
+        "una vida ya soltada",
+        "R19",
+        ASK,
+        (
+            (
+                "FROM trading.life_releases l WHERE l.reservation_id",
+                "FROM trading.life_releases l WHERE false AND l.reservation_id",
+            ),
+        ),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y234",
+        "con la posición abierta",
+        "R19",
+        ASK,
+        (
+            (
+                "IF trading.open_quantity(p_paper_account, v_step.position_id) > 0 OR NOT EXISTS (",
+                "IF false AND NOT EXISTS (",
+            ),
+        ),
+        only="only_what",
+    ),
+    Mutant(
+        "Y235",
+        "cualquier revisión",
+        "R19",
+        ASK,
+        (("    IF v_last IS DISTINCT FROM v_revision THEN", "    IF false THEN"),),
+        only="only_what",
+    ),
+    Mutant(
+        "Y236",
+        "uno con cota",
+        "R19",
+        ASK,
+        (("    IF v_bounded THEN", "    IF false THEN"),),
+        only="only_what",
+    ),
+    Mutant(
+        "Y237",
+        "con el último paso agotado",
+        "R19",
+        ASK,
+        (("    IF v_step.exhausted OR NOT v_step.settled", "    IF NOT v_step.settled"),),
+        only="only_what",
+    ),
+    Mutant(
+        "Y238",
+        "con algo asentado después del último paso",
+        "R19",
+        ASK,
+        (("    IF v_step.exhausted OR NOT v_step.settled OR", "    IF v_step.exhausted OR"),),
+        only="only_what",
+    ),
+    Mutant(
+        "Y239",
+        "sin que el último paso haya simulado",
+        "R19",
+        ASK,
+        ((" OR v_step.open_ends IS NULL\n", "\n"),),
+        only="only_what",
+    ),
+    Mutant(
+        "Y240",
+        "con otro peor final que el que se sabe",
+        "R19",
+        ASK,
+        (
+            (
+                "        OR v_step.worst_known IS DISTINCT FROM (p_request ->> 'worst')::numeric\n",
+                "",
+            ),
+        ),
+        only="only_what",
+    ),
+    Mutant(
+        "Y241",
+        "con otro número de finales pendientes",
+        "R19",
+        ASK,
+        (("        OR v_step.open_ends IS DISTINCT FROM (p_request ->> 'open')::int4\n", ""),),
+        only="only_what",
+    ),
+    Mutant(
+        "Y242",
+        "una ya resuelta",
+        "R19",
+        ASK,
+        (("    IF trading.is_resolved(v_result, v_revision) THEN", "    IF false THEN"),),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y243",
+        "dos peticiones a la vez",
+        "R19",
+        ASK,
+        (
+            (
+                "WHERE r.result_id = v_result AND r.expires_at >= v_at AND NOT EXISTS",
+                "WHERE false AND r.expires_at >= v_at AND NOT EXISTS",
+            ),
+        ),
+        only="only_what",
+    ),
+    Mutant(
+        "Y244",
+        "una caducada estorba a la siguiente",
+        "R19",
+        ASK,
+        (
+            (
+                "WHERE r.result_id = v_result AND r.expires_at >= v_at AND NOT EXISTS",
+                "WHERE r.result_id = v_result AND NOT EXISTS",
+            ),
+        ),
+        only="expires",
+    ),
+    Mutant(
+        "Y245",
+        "la petición dura un día",
+        "R19",
+        ASK,
+        (("interval '5 minutes'", "interval '1 day'"),),
+        only="expires",
+    ),
+    Mutant(
+        "Y246",
+        "la caducada no se dice",
+        "R19",
+        RESOLUTION_VIEW,
+        (("coalesce(e.outcome, CASE WHEN p_at > r.expires_at THEN 'caducada' END)", "e.outcome"),),
+        only="expires",
+    ),
+    Mutant(
+        "Y247",
+        "vale para cualquier revisión",
+        "R19",
+        IS_RESOLVED,
+        ((" AND r.revision = p_revision", ""),),
+        only="only_for_the_revision",
+    ),
+    Mutant(
+        "Y248",
+        "vale sin haberse aplicado",
+        "R19",
+        IS_RESOLVED,
+        ((" AND e.outcome = 'aplicada'", ""),),
+        only="expires",
+    ),
+    Mutant(
+        "Y249",
+        "la petición de otra cuenta",
+        "R19",
+        APPLY,
+        (
+            (
+                "    WHERE r.audit_id = p_audit AND r.paper_account_id = p_paper_account;",
+                "    WHERE r.audit_id = p_audit;",
+            ),
+        ),
+        only="only_what",
+    ),
+    Mutant(
+        "Y250",
+        "dos finales",
+        "R19",
+        APPLY,
+        (
+            (
+                "    IF FOUND THEN\n        RETURN v_outcome;",
+                "    IF false THEN\n        RETURN v_outcome;",
+            ),
+        ),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y251",
+        "se aplica fuera de plazo",
+        "R19",
+        APPLY,
+        (("    IF v_at > v_asked.expires_at THEN", "    IF false THEN"),),
+        only="expires",
+    ),
+    Mutant(
+        "Y252",
+        "se aplica a otra revisión",
+        "R19",
+        APPLY,
+        (("    ELSIF v_last <> v_asked.revision THEN", "    ELSIF false THEN"),),
+        only="only_for_the_revision",
+    ),
+    Mutant(
+        "Y253",
+        "se aplica sin su paso",
+        "R19",
+        APPLY,
+        (
+            (
+                "    ELSIF NOT trading.is_up_to_date(v_reservation, p_batch, v_at) THEN",
+                "    ELSIF false THEN",
+            ),
+        ),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y254",
+        "renunciar demuestra algo",
+        "R19",
+        APPLY,
+        (
+            (
+                "        IF p_classification ->> 'state' IS DISTINCT FROM 'no_verificable' THEN",
+                "        IF false THEN",
+            ),
+        ),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y255",
+        "aplicarla no clasifica",
+        "R19",
+        APPLY,
+        (
+            (
+                "v_done := trading.classify_result(",
+                "v_done := jsonb_build_array(",
+            ),
+        ),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y256",
+        "basta un paso agotado",
+        "R19",
+        UP_TO_DATE,
+        ((" AND NOT s.exhausted", ""),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y257",
+        "basta un paso con algo asentado después",
+        "R19",
+        UP_TO_DATE,
+        (("      AND s.settled AND s.open_ends IS NOT NULL", "      AND s.open_ends IS NOT NULL"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y258",
+        "basta un paso que no simuló",
+        "R19",
+        UP_TO_DATE,
+        (("      AND s.settled AND s.open_ends IS NOT NULL", "      AND s.settled"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y259",
+        "no hace falta que sea el último lote",
+        "R19",
+        UP_TO_DATE,
+        (
+            (
+                "    IF NOT FOUND OR p_batch IS DISTINCT FROM (",
+                "    IF NOT FOUND OR false AND p_batch IS DISTINCT FROM (",
+            ),
+        ),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y260",
+        "solo desde la entrada",
+        "R19",
+        UP_TO_DATE,
+        (("c.consumed_at - interval '1 day'", "c.consumed_at"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y261",
+        "desde siempre",
+        "R19",
+        UP_TO_DATE,
+        (
+            (
+                "          AND f.funding_time >= v_from AND f.recorded_at > v_mark",
+                "          AND f.recorded_at > v_mark",
+            ),
+        ),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y262",
+        "una tasa registrada después",
+        "R19",
+        UP_TO_DATE,
+        (("f.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y263",
+        "una vela registrada después",
+        "R19",
+        UP_TO_DATE,
+        (("c.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y264",
+        "una vela del WebSocket registrada después",
+        "R19",
+        UP_TO_DATE,
+        (("w.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y265",
+        "una vela que llega tarde registrada después",
+        "R19",
+        UP_TO_DATE,
+        (("l.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y266",
+        "el estado de un minuto, después",
+        "R19",
+        UP_TO_DATE,
+        (("m.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y267",
+        "la calidad de un minuto, después",
+        "R19",
+        UP_TO_DATE,
+        (("d.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y268",
+        "unas operaciones tardías registrada después",
+        "R19",
+        UP_TO_DATE,
+        (("t.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y269",
+        "un minuto acreditado, después",
+        "R19",
+        UP_TO_DATE,
+        (("q.recorded_at > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y270",
+        "una comprobación registrada después",
+        "R19",
+        UP_TO_DATE,
+        (("k.conocido > v_mark", "false"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y271",
+        "las velas del last, no",
+        "R19",
+        UP_TO_DATE,
+        (("c.series IN ('last', 'mark', 'index')", "c.series IN ('mark', 'index')"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y272",
+        "las velas del mark, no",
+        "R19",
+        UP_TO_DATE,
+        (("c.series IN ('last', 'mark', 'index')", "c.series IN ('last', 'index')"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y273",
+        "las velas del index, no",
+        "R19",
+        UP_TO_DATE,
+        (("c.series IN ('last', 'mark', 'index')", "c.series IN ('last', 'mark')"),),
+        only="waits_for_all",
+    ),
+    Mutant(
+        "Y274",
+        "el paso no guarda su peor final",
+        "R19",
+        STEP,
+        (("worst_known = p_worst, ", ""),),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y275",
+        "el paso no guarda cuántos faltan",
+        "R19",
+        STEP,
+        (("open_ends = p_open, ", ""),),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y276",
+        "soltar una sin cota y sin renuncia",
+        "R19",
+        RELEASE_LIFE,
+        (
+            (
+                "    v_resolved := trading.is_resolved(v_result, v_revision);",
+                "    v_resolved := true;",
+            ),
+        ),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y277",
+        "soltarla antes de las 49 h",
+        "R19",
+        RELEASE_LIFE,
+        (("interval '49 hours'", "interval '48 hours'"),),
+        only="gives_up",
+    ),
+    Mutant(
+        "Y278",
+        "se cambia o se borra lo que se pidió, o su final",
+        "R19",
+        drop=OWNER_ROW_TRIGGERS,
+        only="gives_up",
+    ),
+    Mutant(
+        "Y279",
+        "se vacían las tablas de lo que se pidió",
+        "R19",
+        drop=OWNER_TRUNCATE_TRIGGERS,
+        only="gives_up",
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
@@ -5406,6 +5898,7 @@ GROUPS = {
     "recorrido": PATH_MUTANTS,
     "silencios": QUIET_MUTANTS,
     "supuestos": SUPPOSED_MUTANTS,
+    "renuncia": WAIVER_MUTANTS,
 }
 
 

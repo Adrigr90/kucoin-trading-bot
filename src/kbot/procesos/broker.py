@@ -8,6 +8,9 @@ round of a session is its recovery: it is like any other.
 **What can be consumed does not wait for the round:** it is looked at before each step, and every
 250 ms in the pause.
 
+**What the owner asks about a result** (§7.6.6) goes first in each round, in a step of its own:
+it expires in a few minutes, and a closed life may wait longer for its turn.
+
 **A life that fails** leaves nothing written, is told once and is tried again each minute. The
 others go on, but the account stays half settled and its mark stays where it was: without
 entries, until somebody looks at it. The same if it runs out of work in what is settled."""
@@ -57,6 +60,12 @@ class Tareas(Protocol):
     def paso(self, vida: str, lote: Corte) -> None:
         """``Agotada`` if what is settled does not fit; any other error, nothing is written."""
 
+    def peticiones(self) -> Sequence[str]:
+        """What the owner asked about a result and has no end yet, in its order."""
+
+    def resolver(self, peticion: str) -> None:
+        """The step of its life, and its end (§7.6.6). It fails like any other step."""
+
     def confirmar(self) -> None:
         """That the steps so far are committed, for the measure of how long they took."""
 
@@ -88,6 +97,7 @@ class Bucle:
 
     def ronda(self) -> None:
         self.confirmar()  # before anything else, those that another session left
+        self.resolver()  # what expires in a few minutes does not wait for its turn
         plan = self.averias.intentar("ronda", REINTENTO_S, self.tareas.plan)
         whole = None
         if plan is not None:
@@ -108,6 +118,18 @@ class Bucle:
         state = "sin_lote" if plan is None else "completa" if whole else "a_medias"
         self.averias.intentar("latido", REINTENTO_S, lambda: self.tareas.latir(state))
         self.avisar(VIVO)
+
+    def resolver(self) -> None:
+        asked = self.averias.intentar("peticiones", REINTENTO_S, self.tareas.peticiones)
+        for peticion in asked or ():
+            que = f"peticion:{peticion}"
+            if self.reloj.parado():
+                return
+            if not self.averias.espera(que):
+                self.consumir()
+                self.averias.intentar(que, REINTENTO_S, lambda p=peticion: self.tareas.resolver(p))
+                self.confirmar()
+                self.avisar(VIVO)
 
     def _turno(self, plan: Plan) -> tuple[str, ...]:
         """The lives of the round, in its order. One that failed waits for its time."""

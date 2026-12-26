@@ -5,6 +5,9 @@ evidence of all its windows and its books, and then its instrument and its feed 
 retained. A revision ``conservada`` leaves a better line that is not booked, and the statistics do
 not take it.
 
+**A result without a bound is not classified** (§7.6.6): the bound may come, and what is retained
+never improves. It is once the owner gives it up (``renuncia``).
+
 **The state of a book is that of the 10 s interval where it is used** (§7.2.5): the one of each
 ``t_x`` of every line and branch that was simulated. A book whose use is not known, because the
 engine only gives its name, answers for every interval in which it was in force."""
@@ -26,8 +29,8 @@ from kbot.market.depth import SLOT_SECONDS, slot_start
 from kbot.market.store import slot_states
 from kbot.sim.clasificador import Clasificacion, Criterio, Criterios, Estado, Rama, clasificar
 from kbot.sim.libros import ultimo_libro
-from kbot.sim.motor import Simulacion
-from kbot.sim.posicion import SalidaMercado
+from kbot.sim.motor import Asentado, Simulacion
+from kbot.sim.posicion import Posicion, SalidaMercado
 from kbot.sim.resultado import Dependencia, Evaluacion, Series, SinClasificar
 from kbot.sim.vivo import Caso, Paso
 from kbot.sim.vivo import clasificar as evaluar
@@ -154,6 +157,30 @@ def rama(paso: Paso) -> Rama:
     return Rama(huella(canonico({"grupos": groups, "correcciones": fixes})), paso.retenido)
 
 
+def finales(paso: Paso) -> tuple[Decimal | None, int]:
+    """The worst end known of all that the step simulated, and how many of its continuations have
+    none yet (§7.6.6): what is booked, with its corrections, the line of each world, and the
+    branches that they do not follow. Two that did the same are one."""
+    ends: dict[object, Decimal | None] = {}
+
+    def note(asentados: Iterable[Asentado], held: Posicion | None, res: Decimal | None) -> None:
+        did = tuple((p.suceso.id, p.efecto) for a in asentados for p in a.partes)
+        ends.setdefault(did, res if held is not None and held.cerrada else None)
+
+    booked = paso.linea
+    note(booked.asentados[1:], booked.posicion, paso.retenido)
+    for line in (booked, *(m.linea for m in paso.mundos.todos)):
+        note(line.asentados[1:], line.posicion, line.posicion.res)
+        for life in line.otras:
+            held = next((a.posicion for a in reversed(life.asentados) if a.posicion), None)
+            note(life.asentados, held, held and held.res)
+        for res in line.resoluciones:  # a branch that lacked something, or was not even looked at
+            lost = [None] if res.ramas is None else [r for r in res.ramas if r.posicion is None]
+            ends |= {(res.clave, r and r.orden): None for r in lost}
+    known = [end for end in ends.values() if end is not None]
+    return min(known, default=None), sum(end is None for end in ends.values())
+
+
 def resumen(juicio: Evaluacion, paso: Paso) -> dict[str, Any]:
     """What the evidence says of the end: the criteria, the range and the windows looked at."""
     return {
@@ -180,6 +207,13 @@ def supuesto(d: Dependencia) -> dict[str, Any]:
     return said
 
 
+def _anterior(conn: psycopg.Connection, vida: Vida) -> Clasificacion | None:
+    row = conn.execute(ANTERIOR, (vida.caso.resultado,)).fetchone()
+    if row is None:
+        return None
+    return _leida(row[0], json.loads(row[1]) if isinstance(row[1], str) else row[1])
+
+
 def clasificacion(
     conn: psycopg.Connection, vida: Vida, juicio: Evaluacion, paso: Paso, revision: int, sha: str
 ) -> dict[str, Any]:
@@ -187,13 +221,28 @@ def clasificacion(
     kept = paso.retenido
     if juicio.rango is not None and kept > juicio.rango[1]:
         raise SinClasificar(f"{vida.reserva}: what is booked is better than its worst end")
-    row = conn.execute(ANTERIOR, (vida.caso.resultado,)).fetchone()
-    before = None
-    if row is not None:
-        said = json.loads(row[1]) if isinstance(row[1], str) else row[1]
-        before = _leida(row[0], said)
     ends = None if juicio.rango is None else (juicio.rango[0], kept)
+    before = _anterior(conn, vida)
     return escrita(clasificar(revision, juicio.criterios, ends, rama(paso), before), sha)
 
 
-__all__ = ["clasificacion", "escrita", "intervalos", "juzgar", "rama", "ranuras", "resumen"]
+def renuncia(conn: psycopg.Connection, vida: Vida, paso: Paso) -> dict[str, Any]:
+    """The classification of a result whose bound the owner gives up (§7.6.6), for its last
+    revision: what nobody proved counts as failed, so it is ``no_verificable``."""
+    failed = Criterio.FALLA
+    criteria = Criterios(failed, failed, Criterio.NO_APLICA, failed)
+    found = clasificar(vida.revision, criteria, None, rama(paso), _anterior(conn, vida))
+    return escrita(found, huella(canonico(vida.evidencia)))
+
+
+__all__ = [
+    "clasificacion",
+    "escrita",
+    "finales",
+    "intervalos",
+    "juzgar",
+    "rama",
+    "ranuras",
+    "renuncia",
+    "resumen",
+]

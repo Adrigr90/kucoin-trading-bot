@@ -3553,7 +3553,7 @@ Así, un objetivo largo necesita el máximo para su cruce y el mínimo para desc
 3. todos cumplen o no aplican: `final_modelo`;
 4. sin clasificar todavía: `provisional`.
 
-**Cuándo se clasifica:** cuando la posición está cerrada (o su entrada, cancelada sin ejecución), cada minuto de cada ventana de su tabla, y de la de cada mundo de sus minutos dudosos, tiene su vela cerrada o su estado terminal (§3.5), y el intervalo de cada libro del que depende (§7.2.12, punto 15) tiene su estado terminal. Hasta entonces el resultado es `provisional`: cuenta para el riesgo y el ledger con la rama asentada y **nunca entra en las estadísticas** (§7.1). El de la cartera residual se clasifica con cada venta, cuando el intervalo de su libro tiene su estado terminal, y cada venta es una revisión suya.
+**Cuándo se clasifica:** cuando la posición está cerrada (o su entrada, cancelada sin ejecución), cada minuto de cada ventana de su tabla, y de la de cada mundo de sus minutos dudosos, tiene su vela cerrada o su estado terminal (§3.5), y el intervalo de cada libro del que depende (§7.2.12, punto 15) tiene su estado terminal. Uno sin cota no se clasifica: la cota puede llegar, y lo retenido nunca mejora; solo lo hace si el propietario renuncia a ella (§7.6.6). Hasta entonces el resultado es `provisional`: cuenta para el riesgo y el ledger con la rama asentada y **nunca entra en las estadísticas** (§7.1). El de la cartera residual se clasifica con cada venta, cuando el intervalo de su libro tiene su estado terminal, y cada venta es una revisión suya.
 
 **Las revisiones de la evidencia** (F5E2-11). La evidencia de un resultado no se reescribe: cada evidencia nueva (un mensaje tardío, el relleno, los estados terminales) es **una revisión nueva**, enlazada a la anterior, y cada clasificación se refiere a una revisión exacta. **Lo retenido nunca mejora:**
 - el **estado retenido** es el peor entre el de la revisión y el retenido anterior (`final_modelo` < `acotada` < `no_verificable`);
@@ -4641,6 +4641,7 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 | Tabla | Qué guarda | Clave y únicas |
 |---|---|---|
 | `trading.fee_observations` | Cada respuesta oficial de comisiones (§6.11.7): fuente, hora de recepción, el texto tal como llegó y su huella, y por par los campos exactos de su identidad de comisión (§7.5.9) | (fuente, recepción); (par, recepción) |
+| `trading.result_resolutions` y `trading.result_resolution_ends` | Lo que pide el propietario de un resultado sin cota, con lo que se le enseñó, y su único final (§7.6.6) | `audit_id` |
 | `market.quiet_lists` y `market.quiet_minutes` | Las listas públicas que muestran un minuto sin operaciones, enteras, y esos minutos (§7.6.4) | (instrumento, recepción); (instrumento, minuto) |
 | `ops.halt_flags` | Las paradas que no son del estado de riesgo (§7.5.9): cada fila pone o quita un tipo, con su causa, su origen y su ámbito | `seq`; un tipo se quita solo si está puesto, y solo lo quita quien puede (§7.5.9) |
 | `ops.events` | Los eventos persistentes (§4.1): `event_id` (UUIDv7), tipo, consumidor, `dedupe_key`, `correlation_id`, la cuenta y el instrumento si los hay, el evento del que nace si lo hay (`origen`), la carga en JCS y si es de riesgo | `event_id`; `dedupe_key`, que empieza siempre por el espacio de su productor (§7.5.10) |
@@ -5469,7 +5470,8 @@ Lo que hace `svc-broker` con una cuenta: consume lo autorizado, da los pasos de 
 **La clasificación.** Cuando un paso no asienta nada y las ventanas del resultado tienen su estado, se escribe una revisión de la evidencia con el campo `final` (los criterios, el rango, la huella de lo asentado y cuántas ventanas se miraron) y se clasifica. No se repite mientras `final` no cambie.
 - **La rama clasificada es la asentada,** con sus correcciones: su resultado es lo retenido. En el rango, el peor extremo también es lo retenido. Si lo asentado fuera mejor que el peor final, no se clasifica.
 - **F3 de cada libro es el estado de los intervalos de 10 s en los que se usa.** Si el motor solo da su nombre, responde por todos los intervalos en los que estuvo vigente.
-- **La vida se suelta** en la misma transacción si la cuenta no está bloqueada por ella y F1 no falla.
+- **Mientras la cuenta esté bloqueada por él, no se clasifica** (F5-E5c). Clasificado como `no_verificable`, ya no dejaría de serlo aunque la cota llegara en el paso siguiente.
+- **La vida se suelta** en la misma transacción si F1 no falla.
 
 **Lo que no llegó a actuar también se suelta** (§7.5.6 y §7.5.7):
 - **una entrada que no tomó nada** devuelve su dinero, sigue leyendo su alimento hasta que se puede clasificar, y se suelta: es un ciclo sin operación, con F2 `no_aplica`;
@@ -5606,7 +5608,7 @@ El simulador es prudente: si falta un dato, no supone nada. La posición espera,
 | **F5-E3d** | el cambio de universo sin corte (§7.6.2) y la tasa en segundos (§7.6.3) | el grabador, sin migración |
 | **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y dos tablas en la `0009` |
 | **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor |
-| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En tres partes: el $T_k$ sin su mark (R18), lo que resuelve y declara el propietario (R19) y las objeciones (R20) | la capa y la `0009` |
+| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En cuatro partes: el $T_k$ sin su mark (R18), lo que resuelve el propietario (R19), lo que declara (R19) y las objeciones (R20) | la capa y la `0009` |
 
 La `0009` no está instalada, así que se amplía en vez de añadir otra. **F5-E3d no depende de las demás y mejora también los datos de la Fase 2:** se instala antes, con el permiso del propietario.
 
@@ -5822,7 +5824,7 @@ Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepa
 
 **El propietario lo pide y el bróker lo aplica,** dentro de un paso suyo. Entre lo que ve la herramienta y lo que decide el propietario siempre pueden llegar lotes, así que un corte leído antes no sirve, por reciente que sea.
 
-1. **La petición.** `trading.ask_resolution(cuenta, resultado, revisión, motivo)` escribe la renuncia sobre una revisión concreta, con lo que se le enseñó. Exige que la posición esté **cerrada** en lo asentado y que la revisión sea la última, esté clasificada y diga `sin_cota`. Con la posición abierta no se puede: los stops siguen, y el propietario puede cerrarla (§7.2.2) y pedirlo después. No cambia nada por sí sola y caduca a los 5 minutos.
+1. **La petición.** `trading.ask_resolution(cuenta, resultado, revisión, motivo)` escribe la renuncia sobre una revisión concreta, con lo que se le enseñó. Exige que la posición esté **cerrada** en lo asentado, que la revisión sea la última y diga `sin_cota`, y que lo enseñado sea lo que sabe el último paso de la vida. Con la posición abierta no se puede: los stops siguen, y el propietario puede cerrarla (§7.2.2) y pedirlo después. No cambia nada por sí sola y caduca a los 5 minutos.
 2. **El punto de lectura.** El paso siguiente del bróker en esa vida toma la cuenta y, **con ella tomada,** lee el último lote publicado, como en todos sus pasos (§7.5.18). Ese es el corte de la resolución. Fija los lotes y, por su marca, todo lo demás que decide una vida: tasas, velas, estados, comprobaciones y acreditaciones registradas hasta ella.
 3. **El paso** procesa la vida hasta ese corte.
 4. **La aplicación.** En la misma transacción, `trading.apply_resolution(petición, corte)` comprueba que:
@@ -5835,6 +5837,15 @@ Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepa
 - **Lo que se publica antes del punto de lectura entra en el paso.** Lo que se publica después es evidencia posterior, y tiene su camino.
 - **El bróker no puede resolver nada por su cuenta:** sin la petición no hay nada que aplicar. Con el bróker parado, la petición caduca y la cuenta sigue bloqueada.
 - **La herramienta espera el final y lo dice.** Repetir la petición con el mismo `audit_id` devuelve la que hay, con su final y su corte.
+
+**Lo que precisa el código de la resolución (F5-E5c, parte 2; R19).**
+1. **La petición no exige que el resultado esté clasificado.** El diseño lo pedía, y con eso no se podía resolver justo el caso para el que existe: con una continuación abierta, sus ventanas llegan hasta ahora y siempre les falta el estado del último minuto, así que nunca se clasifica. Ahora ninguno sin cota se clasifica solo (§7.2.7). **Lo clasifica la resolución al aplicarse:** F1, F2-V y F3 cuentan como fallados, porque nadie los ha demostrado, y la rama es la asentada. Queda `no_verificable` para siempre.
+2. **Lo que se enseña lo escribe cada paso** en `trading.life_steps`: el peor final conocido y cuántas continuaciones no tienen ninguno. Cuenta lo asentado con sus correcciones, la línea de cada mundo y las ramas que no siguen; dos que hicieron lo mismo son una. No va en la evidencia, porque cambia sin que se decida nada. Si faltan mundos por simular, la evidencia dice por qué (`falta`).
+3. **Una petición a la vez por resultado.** Una caducada no estorba a la siguiente, aunque nadie haya escrito su final.
+4. **El corte es el último lote publicado al tomar la cuenta,** y la base lo comprueba, con el paso de la vida en ese lote, simulado entero y sin nada asentado después. Lo registrado después de la marca se mira en las tasas liquidadas, las velas de REST y del WebSocket, el estado y la calidad de cada minuto, las comprobaciones y los minutos acreditados, desde 24 h antes de la entrada.
+5. **`svc-broker` la atiende lo primero de cada ronda,** en un paso aparte. Una vida cerrada puede tardar más de 5 minutos en su turno (§7.7.5).
+6. **Con los mundos sin trabajo también se puede renunciar.** Ya no se vuelven a intentar: cada intento sería otra revisión, y volvería a bloquear la cuenta.
+7. **Las 49 h** se cuentan desde que se asentó el cierre. Las comprueban el bróker y `release_life`.
 
 **Después de resolver,** lo que llega tiene su camino:
 - **mientras la vida no se suelta,** el bróker la sigue procesando como a cualquiera. La resolución es de **una** revisión: si aparece otra, ya no vale. Si dice `sin_cota`, la cuenta se vuelve a bloquear; si trae una corrección, se asienta;
@@ -5866,7 +5877,7 @@ La función toma la cuenta con la clase `propietario` y comprueba que el dato si
 
 **El dato de verdad manda siempre,** desde el primer corte que lo conoce. Lo declarado solo se usa en los cortes en los que falta. Si llega y con él la vida hace otra cosa, es el mismo caso que el mark de verdad de §7.6.5: `corregida`, `conservada` o `sin_cota`. El resultado sigue `no_verificable`, porque lo retenido nunca mejora.
 
-Las dos escriben en tablas de solo inserción, como el resto (`trading.result_resolutions`, con la petición y su final, y `trading.declared_inputs`). Repetir una con el mismo `audit_id` y la misma solicitud, comparada entera, devuelve lo que se hizo, también si la respuesta se perdió; con otra solicitud es `conflicto_idempotencia`.
+Las dos escriben en tablas de solo inserción, como el resto (`trading.result_resolutions`, con su final en `trading.result_resolution_ends`, y `trading.declared_inputs`). Repetir una con el mismo `audit_id` y la misma solicitud, comparada entera, devuelve lo que se hizo, también si la respuesta se perdió; con otra solicitud es `conflicto_idempotencia`.
 
 #### 7.6.7 Las reglas comprobables y las pruebas
 
@@ -5920,6 +5931,16 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 | `tests/unit/capa/test_reducida.py` y `tests/db/test_reducida_db.py` | la lectura de un paso da lo mismo que el alimento entero, con $T_k$ sin mark y marks que llegan tarde (R17) |
 
 - **Mutantes:** el grupo `supuestos` (18) de `tools/mutantes_riesgo_db.py`, y los grupos `index_db` (10) y `reducida` (tres más) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+
+**Lo que prueba el código de F5-E5c, parte 2 (R19: la renuncia a una cota):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/db/test_resolucion_db.py` | lo que no se puede pedir, una exigencia a la vez, y quién puede hacer qué. Una vida entera: bloquea, se renuncia, sigue y se suelta a las 49 h, sin asentar nada. Una revisión nueva antes de aplicarla, y después. Lo registrado tras la marca, tabla a tabla, y un lote que llega tras la lectura. La que caduca. Que nada de lo pedido se cambia ni se borra. Y la ronda de `svc-broker` |
+| `tests/unit/capa/test_finales.py` | el peor final conocido y las continuaciones sin final |
+| `tests/unit/procesos/test_broker.py` | las peticiones, en el mundo simulado del bucle: ninguna se queda sin intentar con un lote nuevo (PR1) |
+
+- **Mutantes:** el grupo `renuncia` (50) de `tools/mutantes_riesgo_db.py`, y los grupos `renuncia` (13), `finales` (7) y `peticiones` (3) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
 
 Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`. Hecho el 26 de diciembre de 2026, con el grabador 45 minutos en marcha: a las 00:00 UTC entró un contrato, no se cortó ninguna conexión y el minuto de las 00:00 quedó S1 en todos los canales menos en los tres del contrato nuevo. Después se mide en el servidor ese minuto los tres primeros días.
 
@@ -6004,7 +6025,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 1. **Lo que un servicio avisa por su cuenta** lo escribe `ops.raise_alert(cuenta, mercado, símbolo, clave, texto)`, desde su sesión. La clave lleva delante el servicio y la cuenta, así que nadie avisa por otro. La misma clave no se repite nunca, tampoco tras un reinicio, y queda el primer texto.
 2. **Una avería se avisa una vez por cosa y clase de error:** dos que solo cambian en sus números y sus horas son la misma. El diario las lleva todas.
 3. **Un paso que asienta la entrada deja la vida sin poner al día,** aunque en su corte no haya nada más (F5E6A-03): su objetivo, o su cierre, nace con ella, y lo que ese paso repitió no lo tenía. La ronda siguiente la completa. Si la entrada no ejecutó nada, no nace nada y la vida queda al día. Un paso que agota su límite en lo asentado guarda que lo agotó y nada más, y se reintenta cada minuto, como el que falla.
-4. **Una vida cuyos mundos esperan no se clasifica ni se suelta:** ya es `no_verificable`, y puede dejar de serlo en el intento siguiente.
+4. **Una vida cuyos mundos esperan no se clasifica ni se suelta:** no tiene cota, y puede tenerla en el intento siguiente.
 5. **`svc-risk` mira si la cuenta está a medias antes de evaluarla,** cada 250 ms. Al llegar a los 3 s evalúa una vez con ella a medias, y sigue mirando: en cuanto está completa, evalúa otra vez. En una vuelta hay, como mucho, una de cada clase.
 6. **Ninguna solicitud se decide antes de la primera evaluación de la sesión,** tampoco una salida. Son 60 s como mucho, si el watchdog no late.
 7. **La memoria del puente se carga en cuanto falta algo,** al empezar la sesión o tras perder una evaluación, de una en una y sin parar las solicitudes. Con todo cargado, basta el repaso de $E_n$ − 8 s.
@@ -6128,7 +6149,7 @@ Si solo el watchdog pierde la base, `svc-risk` puede seguir aprobando hasta 60 s
 
 #### 7.7.5 `svc-broker`
 
-**Una ronda:**
+**Una ronda:** lo primero, si el propietario ha pedido renunciar a una cota y hay un lote nuevo, el paso que la aplica (§7.6.6). Después:
 1. **Un paso de las vidas ya cerradas** que faltan por clasificar o soltar: **de todas, si la cuenta está a medias;** si no, de una por ronda, por turno. Si esa da una corrección, la cuenta pasa a estar a medias y la ronda siguiente las lleva todas. Así, dos correcciones de −300 y +300 tampoco se ven por separado.
 2. **Un paso de cada vida abierta,** hasta el último lote que había al empezar la ronda, el mismo para todas, empezando por la que lleva más tiempo sin paso.
 3. **Declarar la marca de supervisión,** que si la ronda es completa termina `cuenta_a_medias` (§7.7.1), y el latido.
@@ -10389,3 +10410,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 26 dic 2026 | **Código de F5-E2d, parte 1: el minuto acreditado y el descarte con el index** (§7.6.4 y §7.6.5; S48 y S49). El motor, la repetición y la clasificación usan los minutos acreditados, en S1 y en un hueco; un minuto sin la vela del mark cumple si ni un 25 % más allá del index se liquida lo que había abierto; y la evidencia dice en qué supuestos se apoya cada resultado. Lo que precisa del diseño está en los mismos apartados. Corrige un defecto de F5-E5b, parte 4: la vela de un hueco se liberaba antes de conocerse el hueco. El $T_k$ sin mark (`index_5`, S50) va en la parte 2. Pendiente de su revisión |
 | 26 dic 2026 | **Código de F5-E2d, parte 2: el $T_k$ sin su mark** (`index_5`, §7.6.5; S50). El motor asienta el funding con el peor extremo que admite el index, cuando se conocen el paso del canal, las dos velas y la tasa. Los mundos repiten la vida con el mejor: con las mismas ejecuciones y sin liquidación hay rango; si los extremos hacen cosas distintas, no hay cota; y con otra incertidumbre no hay rango, y la cota se queda solo si nadie se liquida. Lo que precisa del diseño está en ocho puntos en §7.6.5. La lectura de la base, la evidencia guardada y sus comprobaciones van en F5-E5c. Pendiente de su revisión |
 | 26 dic 2026 | **Código de F5-E5c, parte 1: lo que la base comprueba de un $T_k$ sin su mark** (R18, §7.6.5). La capa lee el index alrededor de cada $T_k$, pide el funding con su supuesto y guarda el valor en la evidencia; la base lo calcula de nuevo con lo que había en el corte y solo asienta si coincide. El motor deja de suponer un mark en cuanto el corte tiene el de verdad, aunque todavía no lo vea. F5-E5c va en tres partes: siguen lo que resuelve y declara el propietario (R19) y las objeciones (R20). Pendiente de su revisión |
+| 26 dic 2026 | **Código de F5-E5c, parte 2: la renuncia del propietario a una cota** (R19, §7.6.6). `ask_resolution` la pide con lo que se le enseñó y el bróker la aplica en un paso suyo, con el último lote leído con la cuenta tomada. Cambia el diseño en un punto: un resultado sin cota ya no se clasifica solo (§7.2.7), porque con una continuación abierta nunca llegaba a estarlo y no se habría podido resolver. Lo que declara el propietario pasa a una parte propia. |

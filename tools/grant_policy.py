@@ -317,6 +317,11 @@ RISK_BOOKING_TABLES = (
     "trading.bridge_effects",
 )
 RISK_FEE_TABLES = ("trading.fee_observations", "trading.fee_observation_pairs")
+# Stage F5-E5c (02 §7.6.6): what the owner decides of a life.
+RISK_OWNER_TABLES = (
+    "trading.result_resolutions",
+    "trading.result_resolution_ends",
+)
 # Stage F5-E3e (02 §7.6.4): the lists that show a minute without trades, and those minutes. The
 # recorder writes them, only through its function.
 QUIET_TABLES = ("market.quiet_lists", "market.quiet_minutes")
@@ -325,6 +330,7 @@ RISK_TABLES = (
     *RISK_LIFE_TABLES,
     *RISK_BOOKING_TABLES,
     *RISK_FEE_TABLES,
+    *RISK_OWNER_TABLES,
     *QUIET_TABLES,
 )
 RECORD_QUIET = "market.record_quiet(jsonb)"
@@ -419,6 +425,7 @@ RISK_OWNED = (
     "trading.check_component_event(uuid,integer)",
     "trading.component_view(uuid)",
     SETTLE_COMPONENT,
+    "trading.is_resolved(uuid,integer)",
     RELEASE_LIFE,
     RECORD_BRIDGE,
     "trading.record_fees(jsonb)",
@@ -475,6 +482,8 @@ PROCESS_UPDATED = {
         "processed_until",
         "exhausted",
         "settled",
+        "worst_known",
+        "open_ends",
         "recorded_at",
     ),
 }
@@ -484,7 +493,11 @@ BEGIN_SESSION = "ops.begin_session(bigint,text)"
 BEAT = "ops.beat(bigint,text)"
 RECORD_STARTUP = "ops.record_startup(bigint,boolean,text)"
 RAISE_ALERT = "ops.raise_alert(bigint,text,text,text,text)"
-RECORD_STEP = "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean)"
+RECORD_STEP = (
+    "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean,numeric,integer)"
+)
+ASK_RESOLUTION = "trading.ask_resolution(bigint,jsonb)"
+APPLY_RESOLUTION = "trading.apply_resolution(bigint,text,bigint,jsonb)"
 SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
 RECORD_TIMES = "trading.record_times(bigint,uuid,bigint,jsonb)"
 CONFIRM_STEP = "trading.confirm_step(bigint,uuid,bigint,timestamp with time zone)"
@@ -526,6 +539,10 @@ PROCESS_OWNED = (
     RESOLVE_WATCHDOG,
     DELIVER_ALERT,
     *INGEST_FEES,
+    "trading.resolution_view(text,timestamp with time zone)",
+    ASK_RESOLUTION,
+    "trading.is_up_to_date(uuid,bigint,timestamp with time zone)",
+    APPLY_RESOLUTION,
 )
 # Of kbot_owner, that owns the sequence that it reads: nobody has any right on it (F5E6A-01).
 THIS_CONNECTION = "ops.this_connection()"
@@ -547,6 +564,9 @@ FUNCTION_OWNER_GRANTS |= frozenset(
             Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name)
             for name in (*PROCESS_OWNED, THIS_CONNECTION)
         ),
+        # what decides a life, besides what its other functions already read (§7.6.6)
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.minute_status"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_rest_checks"),
     }
 )
 RISK_EXECUTABLE = frozenset(
@@ -578,6 +598,7 @@ BROKER_EXECUTABLE = frozenset(
         RECORD_TIMES,
         CONFIRM_STEP,
         SUPERVISE,
+        APPLY_RESOLUTION,
         LOCK_ACCOUNT,
         REGISTER_INTENT,
         CONSUME,
@@ -620,6 +641,7 @@ SERVICE_READS = (
     *SIM_TABLES,
     *RISK_LIFE_TABLES,
     *RISK_BOOKING_TABLES,
+    *RISK_OWNER_TABLES,
     *RISK_FEE_TABLES,
     *FEED_TABLES,
     "market.instruments",
@@ -686,6 +708,8 @@ WATCHDOG_READS = (
     "trading.position_states",
     "trading.position_stops",
     "trading.reservation_ends",
+    "trading.result_resolution_ends",
+    "trading.result_resolutions",
     "trading.risk_evaluations",
     "trading.risk_reservations",
     "trading.risk_states",
@@ -713,7 +737,14 @@ BROKER_READS = (
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it
 # (but the lock, that each takes with its own class).
 OWNER_EXECUTABLE = frozenset(
-    {LOCK_ACCOUNT, OWNER_ACTION, OWNER_HALT, RESOLVE_EVENT, RESOLVE_WATCHDOG}
+    {
+        LOCK_ACCOUNT,
+        OWNER_ACTION,
+        OWNER_HALT,
+        RESOLVE_EVENT,
+        RESOLVE_WATCHDOG,
+        ASK_RESOLUTION,
+    }
 )
 OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWNER_EXECUTABLE)
 # Dropped by a later migration: they stay in the list above for the migration that created

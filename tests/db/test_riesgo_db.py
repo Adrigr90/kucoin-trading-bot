@@ -226,6 +226,8 @@ def written(conn: psycopg.Connection, paper: int) -> list[int]:
     for table in TABLES:
         if table in ("ops.event_claims", "ops.event_results", "ops.event_resolutions"):
             continue
+        if table == "trading.result_resolution_ends":
+            continue
         if table in (*grant_policy.RISK_FEE_TABLES, *grant_policy.QUIET_TABLES):  # of no account
             continue
         out.append(call(conn, f"SELECT count(*) FROM {table} WHERE paper_account_id = %s", paper))

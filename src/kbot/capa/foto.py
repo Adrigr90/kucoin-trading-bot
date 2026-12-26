@@ -65,17 +65,23 @@ WHERE o.paper_account_id = %(cuenta)s AND o.acts_at < %(at)s - %(plazo)s
 ORDER BY o.acts_at, o.order_id
 """
 
-# The last evidence of each result; one that does not say it is taken as without a bound.
+# The last evidence of each result; one that does not say it is taken as without a bound. If the
+# owner gave it up in that revision (§7.6.6), it does not block the account.
 UNBOUNDED: Final = """
 SELECT r.result_id::text
 FROM trading.sim_results r
 JOIN LATERAL (
-    SELECT v.evidence FROM trading.sim_evidence v
+    SELECT v.revision, v.evidence FROM trading.sim_evidence v
     WHERE v.result_id = r.result_id
     ORDER BY v.revision DESC LIMIT 1
 ) v ON true
 WHERE r.paper_account_id = %(cuenta)s
   AND v.evidence::jsonb -> 'sin_cota' IS DISTINCT FROM 'false'::jsonb
+  AND NOT EXISTS (
+      SELECT 1 FROM trading.result_resolutions q
+      JOIN trading.result_resolution_ends e ON e.audit_id = q.audit_id
+      WHERE q.result_id = r.result_id AND q.revision = v.revision AND e.outcome = 'aplicada'
+  )
 ORDER BY r.result_id
 """
 

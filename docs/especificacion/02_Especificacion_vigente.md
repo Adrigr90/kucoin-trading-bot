@@ -6286,7 +6286,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 - Varias cuentas: cada servicio lleva una, la de su configuración.
 - `svc-strategy`, que ya existe, y su instalación (F5-E7).
 
-### 7.9 F5-E3f: las velas releídas [diseño del 26 dic 2026, rama `fase-5-e3f`. Pendiente de su primera revisión]
+### 7.9 F5-E3f: las velas releídas [diseño del 26 dic 2026, rama `fase-5-e3f`. Primera revisión en `1bdf4b9`: APROBABLE CON CORRECCIONES DE DISEÑO, con F5REL-01 a F5REL-04. Corregidos, pendientes de la segunda revisión]
 
 #### 7.9.1 El problema, medido
 
@@ -6328,62 +6328,83 @@ En esta medida, la vela del minuto sin operaciones es plana en el cierre anterio
 - su vela de `last` es `discrepante`;
 - tienen fila de `data_quality_minute` del canal `trade` y no tienen vela de `last`, sea cual sea el flujo.
 
-**Cuándo.** Un minuto se lee por primera vez 5 min después de su fin o más tarde, y otra vez cada 10 min o más, hasta que se cierra. Pasada 1 h desde su primera lectura, cada hora; a las 48 h de la primera se cierra como `inestable`.
+**Cuándo.** La primera lectura se pide 5 min después del fin del minuto o más tarde. Cada una de las siguientes, 10 min o más **después de recibir la respuesta anterior**; pasada 1 h desde la primera, cada hora.
 
-**Cuándo se cierra.** Con **dos lecturas seguidas iguales separadas al menos 10 min**, entre la petición de una y la respuesta de la otra:
+**Qué es una lectura.** Lo que una respuesta de KuCoin dice de un minuto: `vela`, `sin_vela` o **`conflicto`**, si trae dos velas distintas de él (CD-19). Un `conflicto` se guarda con todas sus velas, no elige ninguna y no es igual a ninguna otra lectura, tampoco a otro `conflicto` (F5REL-02).
+- **Un fallo no es una lectura** (§3.8): error de red, de KuCoin, o una respuesta de la que no se puede leer alguna fila. No dice nada del minuto, no se guarda, y se vuelve a pedir en la vuelta siguiente.
+
+**Cuándo se cierra.** Con **dos lecturas seguidas iguales**. Como cada petición sale 10 min o más después de la respuesta anterior, entre las dos observaciones hay siempre 10 min o más, tarden lo que tarden las respuestas (F5REL-01). La base comprueba esa separación en cada lectura y rechaza la que no la cumple.
 
 | Las dos lecturas | Resultado | Qué hace `svc-strategy` |
 |---|---|---|
-| la misma vela, y **cubre** lo grabado, o no se grabó ninguna | `vela` | la usa |
-| la misma vela, y no cubre lo grabado | `no_cubre` | nada: el minuto sigue como estaba |
-| sin vela | `sin_vela` | nada: sigue ausente |
-| a las 48 h no hubo dos seguidas iguales | `inestable` | nada: el minuto sigue como estaba |
+| la misma vela, y **cubre** lo grabado, o no se grabó ninguna | `vela` | la usa mientras siga cubriendo |
+| sin vela, y no se grabó ninguna con volumen | `sin_vela` | nada: sigue ausente |
+| la misma vela, o ninguna, y no cubre lo grabado | `no_cubre` | nada: el minuto sigue como estaba |
+| 48 h después de la primera no hubo dos seguidas iguales | `inestable` | nada: el minuto sigue como estaba |
 
-**Cubrir** es tener, frente a cada vela que se grabó de ese minuto (la de REST y la última del WebSocket, a tiempo o tardía): la misma apertura, un máximo igual o mayor, un mínimo igual o menor y un volumen igual o mayor. El turnover no se compara: el del WebSocket llega con otro redondeo. Una vela incompleta contiene parte de las operaciones de la completa, así que la completa la cubre siempre. Si no la cubre, las fuentes se contradicen y no se elige.
-- La apertura solo se compara con una vela que tenga volumen. La de volumen 0 no tiene primera operación.
+`A → conflicto(A, B) → A` no cierra: hacen falta dos iguales después del conflicto.
 
-**Una petición fallida no es una lectura** (§3.8): error de red, de KuCoin, una fila ilegible o dos velas distintas del mismo minuto. No se guarda, y el minuto se vuelve a pedir en la vuelta siguiente.
+**Cubrir** es tener, frente a **cada** vela que se grabó de ese minuto (la de `market.candles`, la de `market.ws_candles` y las de `market.late_ws_candles`): la misma apertura, un máximo igual o mayor, un mínimo igual o menor y un volumen igual o mayor. El turnover no se compara: el del WebSocket llega con otro redondeo.
+- Una vela incompleta contiene parte de las operaciones de la completa, la primera entre ellas, así que la completa la cubre siempre. Si no la cubre, las fuentes se contradicen y no se elige.
+- Una vela grabada de volumen 0 no tiene operaciones, así que no exige nada.
+- Que KuCoin no dé vela solo cubre si no se grabó ninguna con volumen.
 
-**De dónde salen los 5 y los 10 min.** El 26 dic se miraron en directo, una vez por minuto, los 40 instrumentos: 703 minutos en unos 20 min de observación. Los 25 de volumen 0, todos de Spot, aparecieron antes de 5 min. Ninguna de las 703 velas cambió después de aparecer. Es una muestra corta: la observación sigue hasta completar 3 h, y su resultado se añadirá aquí. El coste de esperar es pequeño: entre 3 y 20 min se pasa de 161 señales a 160 (§7.9.1).
+**Lo que llega después del cierre** (F5REL-03). Una vela tardía del WebSocket, o la de REST que el grabador recupera horas después, puede contradecir una `vela` o un `sin_vela` ya cerrados. El cierre no se borra: **se comprueba en cada corte.**
+- **Un corte usa la vela** si su último cierre visible es `vela` y cubre todas las velas grabadas de ese minuto visibles en ese corte. Si no, el minuto es el de `market.candles`.
+- **El corte anterior conserva su resultado,** porque no ve la fila nueva, y las señales ya escritas se quedan (F3E5B-02). El que la ve deja de usar la vela y recalcula el día.
+- **El minuto se reabre.** Vuelve a ser de los que se releen, y sus lecturas siguen la misma numeración. El plazo de 48 h cuenta desde la primera lectura posterior al cierre. Con dos seguidas iguales se escribe otro cierre: `vela` si ya cubre todo, y vuelve a valer desde que se escribe, o `no_cubre`, y ahí termina.
+- **Lo mismo vale para `sin_vela`** si después llega una vela con volumen. `no_cubre` e `inestable` no se reabren.
+
+**De dónde salen los 5 y los 10 min.** El 26 dic se miraron en directo, una vez por minuto, los 40 instrumentos: 900 minutos en unos 23 min de observación. Los 31 de volumen 0, todos de Spot, aparecieron antes de 5 min. Ninguna de las 900 velas cambió después de aparecer. Es una muestra corta: la observación sigue hasta completar 3 h, y su resultado se añadirá aquí. El coste de esperar es pequeño: entre 3 y 20 min se pasa de 161 señales a 160 (§7.9.1).
 
 **Lo que no garantiza.** Dos lecturas iguales no demuestran que la vela sea definitiva. KuCoin podría corregirla después, y el histórico descargado más tarde tendría la corregida. Es el supuesto `vela_estable`: se declara, y la comprobación de §7.9.6 lo mide.
 
 #### 7.9.4 La base: migración `0011`
 
 Dos tablas en `market`, solo de inserción, que no se podan y entran en las copias:
-- **`market.candle_readings`:** una fila por lectura. Mercado, instrumento, minuto, número de lectura, hora de la petición y de la respuesta, la vela o nada, y `recorded_at`.
-- **`market.reread_candles`:** una fila por minuto cerrado. El resultado, las dos lecturas en que se apoya, la vela (solo si es `vela`) y `recorded_at`.
+- **`market.candle_readings`:** una fila por lectura. Mercado, instrumento, minuto, número de lectura, qué dice, hora de la petición y de la respuesta, la vela o las que están en conflicto, y `recorded_at`.
+- **`market.reread_candles`:** una fila por cierre. El minuto, la última lectura en que se apoya, el resultado, la vela (solo si es `vela`) y `recorded_at`.
 
-**Quien cierra es la base,** no el proceso: `market.record_readings` recibe lo que dijo una respuesta de cada minuto pedido, guarda sus lecturas y, en la misma transacción, cierra los que cumplen la regla de §7.9.3, comparando con `market.candles`, `market.ws_candles` y `market.late_ws_candles`. Rechaza la llamada entera si un minuto ya está cerrado, no es de los que se releen, no ha terminado hace 5 min, o si la respuesta es anterior a la petición o a la lectura previa.
+**Quien cierra es la base,** no el proceso: `market.record_readings` recibe lo que dijo una respuesta de cada minuto pedido, guarda sus lecturas y, en la misma transacción, cierra los que cumplen la regla.
+- **Rechaza la llamada entera** si un minuto no se grabó, se pidió antes de 5 min de su fin o de 10 min de la respuesta anterior, o si las horas no van en orden.
+- **No escribe nada** de un minuto ya cerrado que siga valiendo, ni de uno con una vela aceptada en `market.candles`: contesta `ya`. Así, repetir una llamada no cambia nada.
 
-**Permisos:** `kbot_ingest` ejecuta la función y lee las dos tablas. `kbot_strategy` solo lee `reread_candles`. Nadie escribe en ellas de otro modo.
+**La regla de cubrir está una sola vez,** en `market.reread_covers`: la usan el cierre, la búsqueda de minutos reabiertos y la lectura de cada corte, que le da su hora.
+
+**Permisos:** `kbot_ingest` ejecuta las dos funciones y lee las dos tablas. `kbot_strategy` lee `reread_candles` y ejecuta `reread_covers`; no necesita leer las velas del WebSocket. Nadie escribe en las tablas de otro modo.
 
 **Tamaño:** en la semana del 18 al 24 dic hubo unos 1.430 minutos ausentes al día. Con dos o tres lecturas de cada uno son unas 3.500 filas al día [estimación].
 
 #### 7.9.5 El proceso y `svc-strategy`
 
 **`kbot.ingest.relectura`:** una tarea aparte del paso del grabador, con el mismo reparto que `kbot.ingest.silencios` (§7.6.4).
-- **La tarea pide.** Una vuelta por minuto toma los minutos a los que les toca lectura, los más recientes primero, y los junta en peticiones de 100 minutos como mucho (§3.8). Cada petición espera a que las velas del minuto en curso tengan libre su parte del presupuesto. Una vuelta no pasa de 60 peticiones, y no empieza otra hasta que acaba.
-- **El paso escribe** lo que la tarea dejó, en la conexión de los lotes y después de uno, con `market.record_readings`. Si falla, se registra y esos minutos se vuelven a pedir.
-- **Los minutos pendientes** salen de la base: los de §7.9.3 que no tienen fila en `reread_candles`, con sus lecturas. Al arrancar y una vez al día se buscan en los 31 días; en cada vuelta, solo en las últimas 2 h. Entre medias están en memoria. Un corte pierde como mucho las respuestas sin escribir, y un minuto que el grabador da por perdido más tarde entra en la búsqueda del día.
-- **La primera vez** relee los 31 días anteriores, así que las estrategias no esperan 30 días para calentarse. Con lo grabado hasta hoy son 71.000 minutos como mucho. Lo que tarde se medirá al instalarlo.
+- **La tarea pide.** Una vuelta por minuto toma los minutos a los que les toca lectura, los más recientes primero, y los junta en peticiones que abarcan 100 minutos como mucho (§3.8). Cada petición espera a que las velas del minuto en curso tengan libre su parte del presupuesto. Una vuelta no pasa de 60 peticiones, y no empieza otra hasta que acaba.
+- **El paso escribe** lo que la tarea dejó, en la conexión de los lotes y después de uno, con `market.record_readings`, dos respuestas por paso como mucho, para no retrasarlo. Si falla, se registra y esos minutos se vuelven a pedir.
+- **Los minutos pendientes** salen de la base: los de §7.9.3 sin cierre, y los reabiertos, con sus lecturas. Cada vuelta mira las últimas 2 h y uno de los 31 días, por turnos, el más reciente primero. Así ninguna búsqueda es larga, un reinicio no pierde nada, y un minuto que el grabador da por perdido más tarde, o que se reabre, aparece en el turno siguiente, en media hora como mucho.
+- **La primera vez** relee los 31 días anteriores, así que las estrategias no esperan 30 días para calentarse. Con lo grabado del 25 nov al 25 dic son 41.250 minutos, que caben en 5.795 peticiones por lectura: unas 3 h y media para las dos, a 60 por vuelta [estimación; se medirá al instalarlo].
 
 **`svc-strategy`** (cambia §12.6.4 en tres puntos):
-- **Lo visible en un corte** incluye las filas de `market.reread_candles` con `recorded_at` ≤ `corte`.
-- **Un minuto con resultado `vela`** visible es esa vela: evidencia `vela_rest_releida`, con P, V y T «solo REST», y disponible en el `recorded_at` de su cierre. **Solo sustituye a una ausencia o a una `discrepante`:** si en el corte ya se ve una vela aceptada en `market.candles` (el grabador puede recuperarla hasta 48 h después, §3.8), vale esa. En los demás casos, el minuto es el de `market.candles`, como hasta ahora.
-- **Lo que cambia un cálculo** incluye el número de filas visibles de `reread_candles` del rango, para que un día se recalcule cuando llega una (F3E5B-03).
+- **Lo visible en un corte** incluye las filas de `market.reread_candles` con `recorded_at` ≤ `corte`, y la comprobación de cubrir con las velas grabadas hasta ese `corte`.
+- **Un minuto cuyo último cierre visible es `vela`,** y que cubre lo visible en el corte, es esa vela: evidencia `vela_rest_releida`, con P, V y T «solo REST», y disponible en el `recorded_at` de su cierre. **Solo sustituye a una ausencia o a una `discrepante`:** si en el corte ya se ve una vela aceptada en `market.candles` (el grabador puede recuperarla hasta 48 h después, §3.8), vale esa. En los demás casos, el minuto es el de `market.candles`, como hasta ahora.
+- **Lo que cambia un cálculo** incluye el número de filas visibles del rango en `reread_candles`, y cuántas de ellas valen en el corte. Así un día se recalcula cuando llega un cierre y cuando algo lo contradice (F3E5B-03).
 
 La equivalencia con el motor en cada corte (F3E5B-02) sigue igual: son los mismos minutos y las mismas funciones. **Una señal cuya vela de disparo tiene un minuto releído sale tarde,** cuando se cierra la relectura; su $D_s$ lo recoge, porque sale de la disponibilidad de sus datos.
 
 #### 7.9.6 Pruebas y comprobación
 
-- **La regla,** sola: cada fila de la tabla de §7.9.3; la separación de 10 min por los dos lados; una lectura distinta entre dos iguales; la vela que falla en cada una de las cuatro condiciones de cubrir; la de volumen 0; las 48 h.
+- **La regla,** sola: cada fila de la tabla de §7.9.3; la separación de 10 min, justa y con 1 µs de más y de menos, y con una primera respuesta que tarda 10 min; una lectura distinta entre dos iguales, y `A → conflicto(A, B) → A`, con dos `conflicto` iguales seguidos; la vela que falla en cada una de las cuatro condiciones de cubrir; la de volumen 0; las 48 h, también tras reabrirse.
 - **Con Hypothesis:** operaciones de un minuto, y como velas grabadas las de dos partes cualesquiera de ellas que empiecen por la primera. La completa siempre las cubre, y cerrar en cualquier orden de lecturas da el mismo resultado.
+- **Lo que llega después del cierre:** una fila de cada una de las tres tablas que contradice la vela por cada condición, la apertura incluida, y otra que no la contradice. El corte anterior da lo mismo que dio, el siguiente no la usa y recalcula el día, lo escrito se queda, y el minuto se reabre y se cierra otra vez de las dos maneras.
 - **La base:** cada llamada que rechaza, una por condición; que nadie escribe sin la función; los permisos; y solo inserción.
 - **La tarea y el paso:** una petición fallida, dos velas distintas, una escritura que falla, un corte en cada punto, el arranque con 31 días pendientes, el orden (lo reciente primero) y que las velas del minuto en curso nunca esperan por ella.
 - **`svc-strategy`:** un `discrepante` y un ausente con su `vela`, cada uno visible y aún no visible en el corte; una vela aceptada que llega después del cierre; `no_cubre` y `sin_vela` no cambian nada; un cierre nuevo recalcula el día; y la equivalencia con el motor con minutos releídos.
 - **Mutantes** de cada condición, en `tools/`.
-- **La comprobación con datos reales,** antes de instalar F5-E7: se descarga otra vez de KuCoin un tramo de 10 días grabados y se compara, minuto a minuto, con lo que vería `svc-strategy`. **Tienen que ser los mismos minutos, con los mismos precios y volúmenes,** salvo los que estén en `no_cubre` o `inestable`, que se cuentan y se explican uno a uno. Y las señales de las dos entradas se comparan con el mismo $D_s$ límite.
+- **La comprobación con datos reales,** antes de instalar F5-E7 (F5REL-04). Se fijan 10 días grabados y **se descargan otra vez de KuCoin esos 10 días y los 30 anteriores,** el calentamiento que usa `svc-strategy`. Las dos entradas llevan el mismo comienzo, las mismas fichas, el mismo universo y los mismos multiplicadores. Se comparan tres cosas, por separado:
+  1. **Los minutos,** en los 40 días: los que ve `svc-strategy` al final, uno a uno, con los descargados. Tienen que ser los mismos, con los mismos precios y volúmenes.
+  2. **El cálculo:** las señales de `svc-strategy` son las del motor con esos mismos minutos y sus disponibilidades reales. Tienen que ser iguales.
+  3. **La divergencia con el histórico,** que supone cada minuto disponible 15 s después de su fin: cuántas señales cambian de $D_s$, faltan o sobran, y por qué. Se informa; no tiene que ser cero.
+
+  **Un minuto `no_cubre`, `inestable` o con la vela contradicha impide afirmar que las dos entradas son iguales.** Se cuentan y se explican, y la conclusión se limita a los días e instrumentos sin ellos. Tampoco dice nada de otros tramos ni de lo que KuCoin cambie después.
 
 #### 7.9.7 Lo que queda fuera
 
@@ -10346,3 +10367,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 26 dic 2026 | **Primera revisión del código de F5-E6b, parte 1 (`9d64139`): APROBABLE CON CORRECCIONES.** Tres hallazgos, los tres MEDIO. **F5E6B-01:** una foto con lo comprimido dañado impedía arrancar al watchdog, en vez de pasar a `sin_evidencia`. **F5E6B-02:** al repetir una actuación ya confirmada, `watchdog_act` respondía su estado sin comprobar la cuenta ni la foto. **F5E6B-03:** si fallaba el último paso al guardar una foto, el reintento la daba por asegurada sin asegurarla. Al corregirlo vi lo mismo en la ronda y en la primera línea de la cadena, cuando quien las creó muere antes de asegurar la carpeta, y la regla es ahora una para todo (§7.7.8). Corregidos, pendientes de la segunda revisión |
 | 26 dic 2026 | **Segunda revisión del código de F5-E6b, parte 1 (`4fe2f0a`): APROBADO.** F5E6B-01, 02 y 03, cerrados, también la carpeta del registro que se asegura antes de darse por escrita; sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7 |
 | 26 dic 2026 | **Diseño de F5-E3f: las velas releídas (§7.9),** pendiente de su primera revisión. `svc-strategy` casi no da señales con lo grabado, por minutos sueltos ausentes o `discrepante` que KuCoin da completos poco después. El grabador los vuelve a pedir y la base los cierra con dos lecturas iguales; `svc-strategy` los usa y el contrato de datos no cambia |
+| 26 dic 2026 | **Primera revisión del diseño de F5-E3f (`1bdf4b9`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5REL-01 (los 10 min, desde la respuesta anterior), F5REL-02 (una respuesta con dos velas distintas se guarda y rompe la racha), F5REL-03 (lo que contradice una vela ya cerrada: se comprueba en cada corte y el minuto se reabre) y F5REL-04 (la comparación, con su calentamiento). Corregidos, pendientes de la segunda revisión |

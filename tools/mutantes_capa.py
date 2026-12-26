@@ -6398,7 +6398,7 @@ ACREDITADOS = (
         "sin cota por un minuto del que no pasó nada",
         "S48",
         MARCA_PY,
-        "        if _progreso(canal, before, L, V) != _progreso(never, before, L, V):\n    ",
+        "        if progreso(canal, before, L, V) != progreso(never, before, L, V):\n    ",
         "",
         "credit",
     ),
@@ -6554,6 +6554,33 @@ ACREDITADOS = (
         "if s.acreditado is not None and first <= m <= last",
         "if s.acreditado is not None",
         "rests or credit",
+    ),
+    M(
+        "MA-33",
+        "lo que dejó seguir una acreditación lo oculta otra desmentida antes",
+        "S48",
+        MARCA_PY,
+        "        if progreso(canal, before, L, V) != progreso(never, before, L, V):\n",
+        "        if _progreso(canal, before, L, V) != _progreso(never, before, L, V):\n",
+        "credit or candle",
+    ),
+    M(
+        "MA-34",
+        "el descarte resta un cobro de antes de la entrada",
+        "S49",
+        RESULTADO_PY,
+        "mercado, sim.asentados[0].t_eco, hasta)",
+        "mercado, sim.asentados[0].t_eco - 1000 * delta, hasta)",
+        "owed or discard",
+    ),
+    M(
+        "MA-35",
+        "el descarte resta un cobro del instante de la entrada",
+        "S49",
+        RESULTADO_PY,
+        "mercado, sim.asentados[0].t_eco, hasta)",
+        "mercado, sim.asentados[0].t_eco - datetime.resolution, hasta)",
+        "owed or discard",
     ),
 )
 
@@ -6940,6 +6967,15 @@ INDEX = (
         "for s in (p.suceso for p in self.partes if p.efecto)",
         "for s in (p.suceso for p in self.partes)",
         "comes_back or no_step",
+    ),
+    M(
+        "MX-32",
+        "quién paga, con la aritmética de quien llama (F5E2D-03)",
+        "S47",
+        MOTOR_PY,
+        "paga = rate.tasa > 0 if direccion == 1 else rate.tasa < 0",
+        "paga = direccion * rate.tasa > 0",
+        "context_of_the_caller",
     ),
 )
 GROUPS = {

@@ -34,6 +34,7 @@ from kbot.sim.ventanas import Minuto, MinutoMark, VelaIndex
 from kbot.sim.vivo import Caso, avanzar, iniciar
 from tests.unit.sim.azar import TRABAJO, Q, S, casos, con_cierres, estados_de, mundo
 from tests.unit.sim.test_alternativas import _tagged
+from tests.unit.sim.test_contexto import CALLERS, _judged, caller
 from tests.unit.sim.test_motor import T0, TIEMPOS, at, market, op, plan, position, received
 from tests.unit.sim.test_resultado import VALID, minute, series
 
@@ -515,3 +516,33 @@ def test_no_step_changes_what_another_left(block: int) -> None:
             seen["supuestos"] += bool(given)
             seen["tardios"] += bool(given & came)
     assert min(seen["supuestos"], seen["tardios"]) > 0, f"S50 | {seen}"
+
+
+@pytest.mark.parametrize("rate", ["-0.01", "0", "0.01"])
+@pytest.mark.parametrize("direction", [1, -1])
+def test_the_end_does_not_depend_on_the_context_of_the_caller(direction: int, rate: str) -> None:
+    """F5E2D-03: who pays was worked out in the caller's context. With narrow limits a rate of
+    1 % was 0, nobody paid, and the supposed mark was the end that takes the least."""
+    who = position(direction=direction)
+    how = plan(contracts=1, stop="95" if direction == 1 else "105", target=None)
+    case = Caso(who, how, TIEMPOS, Q, 24, "r-i", b_trabajo=TRABAJO)
+    m, known = corto(tasa=rate), Series({}, {})
+
+    def ask() -> list[tuple[object, ...]]:
+        now = m.conocido(at(130))
+        told = [_judged(iniciar(case, now, at(130), known), case, now, known)]
+        for t in (190, 300):  # each one from the state that is read again
+            now, before = m.conocido(at(t)), told[-1][2]
+            told.append(_judged(avanzar(before, case, now, at(t), known), case, now, known))
+        return told
+
+    whole = ask()
+    pays = D(rate) * direction > 0
+    supposed = [mark for f in whole[-1][0].vivo.fijado for _, mark in f.supuestos]
+    end = D(105) if pays else D(95)
+    assert supposed == [end], f"S50 | {supposed} and not {end}"
+    for prec in (1, 28):
+        for context in CALLERS:
+            with caller(prec, *context):
+                found = ask()
+            assert repr(found) == repr(whole), f"S47 | {prec}, {context}"

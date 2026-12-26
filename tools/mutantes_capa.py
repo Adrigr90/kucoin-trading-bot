@@ -5178,6 +5178,42 @@ RESUMEN = (
         "new = path",
         "",
     ),
+    M(
+        "RS-16",
+        "lo de una parte del día sale como del día entero (F5E6B-04)",
+        "PR14",
+        RESUMEN_PY,
+        "        return first <= self.desde\n",
+        "        return True\n",
+        "",
+    ),
+    M(
+        "RS-17",
+        "lo que empieza con el día, como si le faltara el principio",
+        "PR14",
+        RESUMEN_PY,
+        "        return first <= self.desde\n",
+        "        return first < self.desde\n",
+        "",
+    ),
+    M(
+        "RS-18",
+        "lo que queda de un día sin acabar cuenta como hueco",
+        "PR14",
+        RESUMEN_PY,
+        "min(self.desde + DAY, self.at)",
+        "self.desde + DAY",
+        "",
+    ),
+    M(
+        "RS-19",
+        "un día sin acabar no lo dice",
+        "PR14",
+        RESUMEN_PY,
+        '", sin acabar el día"',
+        '""',
+        "",
+    ),
 )
 RESUMEN_DB = (
     M(

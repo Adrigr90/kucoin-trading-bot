@@ -240,7 +240,7 @@ def test_of_an_account_that_nobody_evaluated_it_says_so(
         "Posiciones": ["0 abiertas"],
         "Paradas puestas": ["ninguna"],
         "Espera al propietario": ["nada"],
-        "Evaluaciones de la cuenta": ["0"],
+        "Evaluaciones de la cuenta": ["0; ninguna antes"],
         "Evaluaciones del puente": ["ninguna todavía"],
         "Mayor edad de la marca": ["ninguna marca todavía"],
     }

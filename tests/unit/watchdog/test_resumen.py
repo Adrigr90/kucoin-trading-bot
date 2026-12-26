@@ -110,17 +110,18 @@ def summary(
     registro: Path,
     broken: frozenset[str] = frozenset(),
     cadencia: Callable[[], timedelta] = lambda: 15 * SEC,
+    at: datetime = NOW,
     **rows: list[Any],
 ) -> Resumen:
     given = ROWS | {getattr(module, name): found for name, found in rows.items()}
     base: Any = Base(given, broken)
-    return Resumen(base, 1, DIA, registro, cadencia)
+    return Resumen(base, 1, DIA, registro, cadencia, at)
 
 
 def said(resumen: Resumen) -> dict[str, str]:
     """Each thing of the text by its title, with its lines of below."""
     with nothing_out("no summary"):
-        text, _ = redactar(resumen, NOW)
+        text, _ = redactar(resumen)
     out: dict[str, str] = {}
     title = ""
     for line in text.splitlines()[1:]:
@@ -134,7 +135,7 @@ def said(resumen: Resumen) -> dict[str, str]:
 
 
 def test_what_it_says_of_a_day(registro: Path) -> None:
-    text, whole = redactar(summary(registro), NOW)
+    text, whole = redactar(summary(registro))
     check(whole, f"something is missing: {text}")
     last = Registro(registro, lambda: T0).lineas()
     expected = {
@@ -219,11 +220,11 @@ def test_what_cannot_be_read_is_said_and_takes_nothing_else(
         lost = "no disponible (QueryCanceled: canceling statement (simulated))"
         expected = lost if needs & broken else whole[title]
         check(found[title] == expected, f"{title} without {needs & broken}: {found[title]}")
-    check(redactar(summary(registro, frozenset(broken)), NOW)[1] == (not broken), "whether whole")
+    check(redactar(summary(registro, frozenset(broken)))[1] == (not broken), "whether whole")
 
 
 def test_nothing_of_the_base_is_a_zero_when_there_is_no_base(tmp_path: Path) -> None:
-    empty = Resumen(None, 1, DIA, tmp_path, lambda: 15 * SEC)
+    empty = Resumen(None, 1, DIA, tmp_path, lambda: 15 * SEC, NOW)
     found = said(empty)
     check(len(found) == len(DATOS), f"its lines: {found}")
     for title, line in found.items():
@@ -234,15 +235,25 @@ def test_nothing_of_the_base_is_a_zero_when_there_is_no_base(tmp_path: Path) -> 
     ("rows", "title", "expected"),
     [
         ({"EVALUACIONES": [(T0 - HORA,)]}, CUENTA, f"0; {GAP}, 86.400,0 s"),
-        ({"EVALUACIONES": []}, CUENTA, "0"),
-        ({"EVALUACIONES": [(END - HORA,)]}, CUENTA, f"1; {GAP}, 3.600,0 s"),
-        ({"PUENTE": [(END - MIN, 3)]}, PUENTE, "3 hechas y 1 perdidas, de 4"),
+        # without anything before, what is said is only from the first one on (F5E6B-04)
+        ({"EVALUACIONES": []}, CUENTA, "0; ninguna antes"),
+        ({"EVALUACIONES": [(END - HORA,)]}, CUENTA,
+         "1; ninguna antes de 2027-01-11 23:00:00; el mayor hueco desde ella, 3.600,0 s"),
+        ({"EVALUACIONES": [(END - HORA,), (T0 - SEC,)]}, CUENTA, f"1; {GAP}, 82.800,0 s"),
+        ({"EVALUACIONES": [(END - HORA,), (T0,)]}, CUENTA, f"2; {GAP}, 82.800,0 s"),
+        ({"PUENTE": [(END - MIN, 3)]}, PUENTE,
+         "3 hechas y 1 perdidas, de 4; ninguna antes de 2027-01-11 23:59:00"),
+        ({"PUENTE": [(T0, 5760)]}, PUENTE, "5760 hechas y 0 perdidas, de 5760"),
         ({"PUENTE": [(None, 0)]}, PUENTE, "ninguna todavía"),
         ({"PUENTE": [(END, 0)]}, PUENTE, "ninguna todavía"),
         ({"MARCAS": []}, MARCA, "ninguna marca todavía"),
         ({"MARCAS": [(T0 - HORA, T0 - HORA - SEC)]}, MARCA, "90.001,0 s"),
         ({"MARCAS": [(END - SEC, END - 2 * SEC), (T0 + 9 * SEC, T0), (T0 - SEC, T0 - 3 * SEC)]},
          MARCA, "86.399,0 s"),
+        ({"MARCAS": [(T0 + k * HORA, T0 + k * HORA - 2 * SEC) for k in range(23, 11, -1)]}, MARCA,
+         "sin marca hasta 2027-01-11 12:00:00; la mayor edad desde ella, 3.602,0 s"),
+        ({"MARCAS": [(T0 + k * HORA, T0 + k * HORA - 2 * SEC) for k in range(23, -1, -1)]}, MARCA,
+         "3.602,0 s"),
         ({"ALERTAS": []}, "Alertas del día", "0"),
         # both of the first instant of the day, and not that of the next one
         ({"ALERTAS": [(END, "d", '{"motivo":"x"}'), (T0, "c", '{"motivo":"x"}'),
@@ -266,6 +277,21 @@ def test_the_edges_of_a_day(
 ) -> None:
     found = said(summary(registro, **rows))[title]
     check(found == expected, f"{title}: {found}")
+
+
+def test_a_day_that_has_not_ended_is_said_until_now(registro: Path) -> None:
+    """What is to come is neither a gap, nor lost, nor the age of a mark."""
+    now = T0 + 9 * HORA + MIN
+    given: dict[str, Any] = {"at": now, "PUENTE": [(T0 - HORA, 2164)]}
+    given["EVALUACIONES"] = [(now - 2 * MIN,), (T0 + HORA,), (T0 - HORA,)]
+    text, _ = redactar(summary(registro, **given))
+    check(text.partition("\n")[0].endswith(" 09:01:00, sin acabar el día"), text[:120])
+    found = said(summary(registro, **given))
+    check(found[CUENTA] == f"2; {GAP}, 28.740,0 s", found[CUENTA])
+    check(found[PUENTE] == "2164 hechas y 0 perdidas, de 2164", found[PUENTE])
+    check(found[MARCA] == "32.397,0 s", found[MARCA])
+    ended = redactar(summary(registro, at=END))[0].partition("\n")[0]
+    check(ended.endswith("hecho el 2027-01-12 00:00:00"), ended)
 
 
 def test_an_evaluation_without_its_value_has_no_equity(registro: Path) -> None:

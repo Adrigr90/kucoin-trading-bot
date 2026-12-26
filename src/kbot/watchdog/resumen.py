@@ -148,6 +148,7 @@ class Resumen:
     dia: date
     registro: Path
     cadencia: Callable[[], timedelta]  # of the bridge, in the configuration
+    at: datetime  # when it is made
 
     @property
     def desde(self) -> datetime:
@@ -155,7 +156,8 @@ class Resumen:
 
     @property
     def hasta(self) -> datetime:
-        return self.desde + DAY
+        """The end of the day, or now if it has not ended: what is to come is not a gap."""
+        return max(self.desde, min(self.desde + DAY, self.at))
 
     def _filas(self, sql: str) -> list[Any]:
         if self.conn is None:
@@ -260,21 +262,29 @@ class Resumen:
 
     # -- of the day ------------------------------------------------------------------------------
 
+    def _cubre(self, first: datetime) -> bool:
+        """Whether what begins with that row, the first one there is up to the end of the day,
+        says something of all of it. What does not carries from when it speaks (F5E6B-04)."""
+        return first <= self.desde
+
     def evaluaciones(self) -> list[str]:
         times = [at for (at,) in self._del_dia(EVALUACIONES)]
         made = sum(at >= self.desde for at in times)
         if not times:
-            return ["0"]
+            return ["0; ninguna antes"]
         edges = [max(times[0], self.desde), *(t for t in times if t >= self.desde), self.hasta]
-        gap = max(b - a for a, b in pairwise(edges))
-        return [f"{made}; el mayor hueco del día, {_cifra(gap.total_seconds(), 1)} s"]
+        gap = _cifra(max(b - a for a, b in pairwise(edges)).total_seconds(), 1)
+        if self._cubre(times[0]):
+            return [f"{made}; el mayor hueco del día, {gap} s"]
+        return [f"{made}; ninguna antes de {_hora(times[0])}; el mayor hueco desde ella, {gap} s"]
 
     def puente(self) -> list[str]:
         ((first, made),) = self._filas(PUENTE)
         if first is None or first >= self.hasta:
             return ["ninguna todavía"]
         due = -((max(first, self.desde) - self.hasta) // self.cadencia())
-        return [f"{made} hechas y {due - made} perdidas, de {due}"]
+        since = "" if self._cubre(first) else f"; ninguna antes de {_hora(first)}"
+        return [f"{made} hechas y {due - made} perdidas, de {due}{since}"]
 
     def alertas(self) -> list[str]:
         kinds = Counter(
@@ -292,7 +302,10 @@ class Resumen:
             return ["ninguna marca todavía"]
         ends = [*(at for at, _ in rows[1:]), self.hasta]
         oldest = max(end - until for end, (_, until) in zip(ends, rows, strict=True))
-        return [f"{_cifra(oldest.total_seconds(), 1)} s"]
+        shown = f"{_cifra(oldest.total_seconds(), 1)} s"
+        if self._cubre(rows[0][0]):
+            return [shown]
+        return [f"sin marca hasta {_hora(rows[0][0])}; la mayor edad desde ella, {shown}"]
 
     def arranques(self) -> list[str]:
         found = dict(self._filas(SESIONES))
@@ -337,11 +350,12 @@ DATOS: Final[tuple[tuple[str, Callable[[Resumen], list[str]]], ...]] = (
 )
 
 
-def redactar(resumen: Resumen, at: datetime) -> tuple[str, bool]:
+def redactar(resumen: Resumen) -> tuple[str, bool]:
     """The text, and whether nothing is missing."""
+    ended = resumen.at >= resumen.desde + DAY
     lines = [
         f"kbot, resumen del {resumen.dia.isoformat()} (UTC), cuenta {resumen.cuenta},"
-        f" hecho el {_hora(at)}"
+        f" hecho el {_hora(resumen.at)}" + ("" if ended else ", sin acabar el día")
     ]
     whole = True
     for title, read in DATOS:
@@ -384,7 +398,7 @@ def resumir(
     except psycopg.Error as error:
         print(f"sin la base: {type(error).__name__}: {error}", file=sys.stderr)
     try:
-        text, whole = redactar(Resumen(conn, cuenta, dia, registro, cadencia), at)
+        text, whole = redactar(Resumen(conn, cuenta, dia, registro, cadencia, at))
     finally:
         if conn is not None:
             conn.close()

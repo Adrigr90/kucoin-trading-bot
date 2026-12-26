@@ -29,8 +29,12 @@ from kbot.strategies.version import NoVersion, risk_version_of
 MS: Final = timedelta(milliseconds=1)
 LIMITES: Final = "docs/especificacion/01_Documento_Maestro.md"  # the limits of the installed code
 Texto = Annotated[str, Field(min_length=1)]
-Milisegundos = Annotated[int, Field(ge=0)]
-Positivo = Annotated[int, Field(gt=0)]
+# No time of these is longer than an hour, and no count needs more than nine digits: beyond them a
+# number is a mistake, and some cannot even be represented (F5E6A-04).
+HORA_MS: Final = 3_600_000
+Milisegundos = Annotated[int, Field(ge=0, le=HORA_MS)]
+Duracion = Annotated[int, Field(gt=0, le=HORA_MS)]
+Cuantos = Annotated[int, Field(gt=0, lt=10**9)]
 
 
 class ConfiguracionInvalida(Exception):
@@ -49,7 +53,7 @@ class _Riesgo(_Bloque):
 
 
 class _Puente(_Bloque):
-    cadencia_ms: Positivo
+    cadencia_ms: Duracion
     margen_ms: Milisegundos
     tolerancia_ms: Milisegundos
     admision_ms: Milisegundos
@@ -57,13 +61,13 @@ class _Puente(_Bloque):
 
 class _Simulador(_Bloque):
     L_ms: Milisegundos
-    V_ms: Positivo
+    V_ms: Duracion
     lambda_ms: Milisegundos
     c_ms: Milisegundos
     delta_ms: Milisegundos
-    ejecucion_ms: Positivo
-    b_ramas: Positivo
-    b_trabajo: Positivo
+    ejecucion_ms: Duracion
+    b_ramas: Cuantos
+    b_trabajo: Cuantos
 
 
 class _Archivo(_Bloque):

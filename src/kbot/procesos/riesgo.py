@@ -6,12 +6,15 @@ What goes first, each time that the loop is free:
 1. **the evaluation of the bridge** when its instant comes. One that is not made in time is lost,
    and the next is the one of the grid: never a late one. Four lost in a row are told;
 2. **the exits** that are not decided, the ones that can be tried now;
-3. **the entries**, the nearest deadline first, and none from 2 s before the evaluation. After each
-   attempt, one thing of the next group: an entry that waits for its coverage is tried many times,
-   and it does not stop the rest;
+3. **the entries**, and none from 2 s before the evaluation;
 4. **the rest**, one thing each time: once per lap what expired, the start, the evaluation of the
    account and the beat; and from 8 s before the next evaluation, what it needs in memory and
    the audit.
+
+**What goes on waiting is tried many times, and never stops what comes after it** (F5E6A-02). Only
+the first attempt of an exit goes before everything but the bridge. After any attempt, one thing
+of the rest goes before the next one; between two that an exit repeats, one of an entry; and among
+the exits, or the entries, first the ones never tried, and then the one that waits since longest.
 
 **The evaluation of the account** waits until the account is whole, and looks at it every 250 ms.
 At 3 s it is made as it is, which the G18 lets do little; and still another one, when it is whole.
@@ -121,7 +124,8 @@ class Bucle:
     inicio: float = field(init=False)
     evaluada: bool = False  # the account, once at least in this session
     completo: bool = False  # the start
-    debe: bool = False  # after the attempt of an entry, one thing of the rest goes first
+    debe: bool = False  # after an attempt, one thing of the rest goes before the next
+    cede: bool = False  # an exit repeated its attempt: an entry goes before the next one
     cargando: bool = True  # something may be missing in memory: at the start, and after a lost one
     perdidas: int = 0
     primera_perdida: datetime | None = None
@@ -146,9 +150,9 @@ class Bucle:
         request = self._siguiente()
         if self._toca_puente():
             return  # a reading takes its time too
-        if request is not None and not (request.entrada and self.debe):
+        if request is not None and (not self.debe or self._primera_salida(request)):
             self._decidir(request)
-            self.debe = request.entrada
+            self.debe = True
             self.avisar(VIVO)
             return
         self.debe = False
@@ -195,15 +199,19 @@ class Bucle:
         known = {r.intencion for r in found}
         self.probadas = {i: t for i, t in self.probadas.items() if i in known}
         now, entries = self.reloj.tic(), self.reloj.ahora() < self.e - SIN_ENTRADAS
-        for request in found:
-            if self.probadas.get(request.intencion, now) <= now and (
-                entries or not request.entrada
-            ):
-                return request
-        return None
+        since = {r.intencion: self.probadas.get(r.intencion, float("-inf")) for r in found}
+        could = [r for r in found if since[r.intencion] <= now and (entries or not r.entrada)]
+        first = min(could, key=lambda r: (r.entrada, since[r.intencion]), default=None)
+        if first is None or self._primera_salida(first) or not self.cede:
+            return first
+        return min(could, key=lambda r: (not r.entrada, since[r.intencion]))
+
+    def _primera_salida(self, request: Solicitud) -> bool:
+        return not request.entrada and request.intencion not in self.probadas
 
     def _decidir(self, request: Solicitud) -> None:
         que = f"solicitud:{request.intencion}"
+        self.cede = not request.entrada and not self._primera_salida(request)
         self.averias.intentar(que, REINTENTO_S, lambda: self.tareas.decidir(request), request.par)
         failed = self.averias.espera(que)
         self.probadas[request.intencion] = self.reloj.tic() + (REINTENTO_S if failed else MIRADA_S)

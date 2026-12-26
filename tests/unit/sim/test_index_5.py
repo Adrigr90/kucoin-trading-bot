@@ -199,7 +199,7 @@ def test_any_mark_of_the_intervals_is_in_the_bound(block: int) -> None:
         assert liquidated or best.peor.linea.liquidada, f"{where}: {found.falta}"
         if unica(worst) and unica(best):
             assert hace(worst.peor.linea) != hace(best.peor.linea), f"{where}: {found.falta}"
-    assert min(said[k] for k in ("range", "other", "none", "general")) > 0, f"{block}: {said}"
+    assert min(said[k] for k in ("range", "other", "none", "general")) > 0, f"S50 | {block}: {said}"
 
 
 def _tasa(m: Mercado, t_k: datetime) -> D:

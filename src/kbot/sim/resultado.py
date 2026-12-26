@@ -267,6 +267,7 @@ def descartes(
         cobros = [
             (compite_desde(t, delta), FundingTk(f"funding:{_sello(t)}", t, tasas[t], marks[t]))
             for t in sorted(marks)
+            if sim.asentados and t > sim.asentados[0].t_eco  # it owes no other
         ]
         for vida in sim.vidas:
             fin = vida.fin(hasta, delta)

@@ -175,6 +175,39 @@ def test_what_is_received_counts_only_after_all_that_competes(k: int, expected: 
     assert found == {minute(k): expected}, f"S49 | minute {k}: {found}"
 
 
+@pytest.mark.parametrize("tasa", ["-0.05", "0.05"])
+@pytest.mark.parametrize(
+    ("direction", "stop", "bajo", "alto"), [(1, "95", "5", "101"), (-1, "105", "99", "157.6")]
+)
+def test_a_funding_of_before_the_entry_is_not_owed(
+    direction: Any, stop: str, bajo: str, alto: str, tasa: str
+) -> None:
+    """The feed starts before the first execution, at 1.2 s, and the engine books no T_k up to it,
+    itself included (F5E2D-02): it changes neither what is discarded nor what that rests on. One
+    of a microsecond later is owed, and what is paid at it brings the liquidation nearer."""
+    bid, ask = ("94", "95") if direction == 1 else ("104", "105")
+    books = [received("C1", 0, bid="100", ask="101"), received("C2", 251, bid=bid, ask=ask)]
+    m, pl = market([op(1, 250, stop)], books), plan(stop=stop, target=None)
+    states = series(None, {minute(2): sin_mark(D(bajo), D(alto))})
+    said = {}
+    first = at(1.2)
+    for t_k in (None, at(0), first, first + timedelta(microseconds=1)):
+        paid = [] if t_k is None else [TasaFunding(t_k, D(tasa))]
+        mark = [] if t_k is None else [ValorMark(t_k, D(100), t_k)]
+        one = replace(m, marks=tuple(mark), funding=tuple(paid))
+        sim = run(position(direction=direction), pl, one)
+        assert sim.asentados[0].t_eco == first, f"S49 | it entered at {sim.asentados[0].t_eco}"
+        found = descartes([(sim, one)], pl, TIEMPOS, at(300), states)
+        rests = evaluar(sim, pl, TIEMPOS, True, at(300), states, VALID, one).dependencias
+        said[t_k] = found[minute(2)], rests
+    assert said[None][0] is Minuto.CUMPLE and said[None][1], f"S49 | without it: {said[None]}"
+    for t_k in (at(0), first):
+        assert said[t_k] == said[None], f"S49 | with one of {t_k}: {said[t_k]}, not {said[None]}"
+    paga = (direction == 1) == (D(tasa) > 0)
+    owed = said[first + timedelta(microseconds=1)][0]
+    assert owed is (Minuto.FALLA if paga else Minuto.CUMPLE), f"S49 | the one owed: {owed}"
+
+
 def test_around_an_event_there_are_the_position_of_before_and_that_of_after() -> None:
     sim, _, _ = corto("0.05", 270)
     (first, second, _) = _tramos(sim, sim.vidas[0], TIEMPOS.delta, at(300))

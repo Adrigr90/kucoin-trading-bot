@@ -14,7 +14,7 @@ from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 
 from kbot.sim.alternativas import Mundos, _instantes, mundos
-from kbot.sim.marca import MINUTO, Acreditado, CanalSucesos, Hueco, progreso, t_lib
+from kbot.sim.marca import MINUTO, Acreditado, CanalSucesos, Hueco, progreso, sin_fuente, t_lib
 from kbot.sim.motor import Mercado, NivelStop, Plan, visto_last
 from kbot.sim.resultado import Series, evaluar
 from kbot.sim.ventanas import MinutoLast
@@ -437,3 +437,85 @@ def test_a_trade_known_later_takes_the_bound_of_any_world() -> None:
     assert before.acotados and len(before.mundos) > 1, f"S48 | {before.falta}"
     denied = libre(replace(mundo, desmentidos=((3, 260),)), 300)
     assert not denied.acotados, f"S48 | a bound without the candle of minute 3: {denied.rango}"
+
+
+# Several credits denied (F5E2D-01) ----------------------------------------------------------------
+
+
+@st.composite
+def negados(draw: st.DrawFn) -> Mundillo:
+    """A world with each credit denied or not, at any time, and with its candle or not."""
+    mundo = replace(draw(mundillos()), duda=None)
+    assume(len(mundo.creditos) > 1)
+    ends, velas = [], list(mundo.velas)
+    for m, came in mundo.creditos:
+        if draw(st.integers(0, 3)):
+            ends.append((m, came + draw(st.integers(1, 120))))
+            if draw(st.booleans()):
+                velas.append((m, 100, 100, ends[-1][1] + draw(st.integers(0, 90))))
+    return replace(mundo, velas=tuple(sorted(velas)), desmentidos=tuple(ends))
+
+
+def soltaron(mundo: Mundillo, t: int) -> list[int]:
+    """The minutes denied by ``t``, without their candle, whose credit let the progress on at any
+    instant of those in which it counted: each instant by itself, with what counted at it."""
+    ends = dict(mundo.desmentidos)
+    given = [*mundo.creditos, *mundo.desmentidos, *((m, came) for m, *_, came in mundo.velas)]
+    turns = {x for _, x in given} | {x for _, *seen in mundo.huecos for x in seen if x is not None}
+    turns |= {x - 1 for x in turns}  # what counts changes only at them
+    out = []
+    for m, came in mundo.creditos:
+        if m not in ends or ends[m] > t or any(k == m and c <= t for k, *_, c in mundo.velas):
+            continue
+        for s in sorted(x for x in turns if came <= x < ends[m]):
+            count = tuple(x for x in mundo.creditos if x[1] <= s < ends.get(x[0], s + 1))
+            now = replace(mundo, desmentidos=(), creditos=count)
+            never = replace(now, creditos=tuple(x for x in count if x[0] != m))
+            one, other = (x.mercado().canales[0] for x in (now, never))
+            if progreso(one, at(s), L, V) != progreso(other, at(s), L, V):
+                out.append(m)
+                break
+    return out
+
+
+@settings(max_examples=60, deadline=None)
+@given(negados(), st.integers(60, END))
+def test_each_denied_credit_answers_for_what_it_let_on(mundo: Mundillo, t: int) -> None:
+    """Whatever the others were denied before it, and whichever candle comes first."""
+    (canal,) = mundo.mercado().canales
+    assert isinstance(canal, CanalSucesos), "S48 | the channel of the trades"
+    for hasta in {t, END, *(end for _, end in mundo.desmentidos)}:
+        said = sorted((m - at(0)) // MINUTO for m in sin_fuente(canal, at(hasta), L, V))
+        want = soltaron(mundo, hasta)
+        assert said == want, f"S48 | at {hasta}, without a source {said}, and not {want}"
+
+
+@pytest.mark.parametrize("vela_de", [0, 1])
+@pytest.mark.parametrize("primero", [0, 1])
+def test_the_candle_of_one_is_not_the_one_of_the_other(primero: int, vela_de: int) -> None:
+    """Two credited minutes let the stop of 180 be processed, and both are denied: there is no bound
+    until each has its candle, seen step by step or from nothing, and what was settled stays."""
+    gone = ((primero, 200), (1 - primero, 210))
+    velas = tuple(sorted(((vela_de, 100, 100, 220), (1 - vela_de, 100, 100, 300))))
+    mundo = Mundillo(((2, 5, 61),), ((180, 95),), velas, ((0, 130), (1, 131)), desmentidos=gone)
+    cuts = {190: True, 205: False, 215: False, 225: False, 299: False, 301: True}
+    pasos = paso_a_paso(mundo, list(cuts))
+    first = pasos[0].vivo
+    for (hasta, bounded), paso in zip(cuts.items(), pasos, strict=True):
+        alone = libre(mundo, hasta)
+        said = paso.mundos.acotados, alone.acotados, not paso.vivo.bloqueada
+        assert said == (bounded,) * 3, f"S48 | at {hasta}: {said}, and not {bounded}"
+        assert paso.vivo.fijado[: len(first.fijado)] == first.fijado, (
+            f"S48 | at {hasta}: what was settled changed"
+        )
+
+
+def test_a_credit_behind_a_denied_one_let_nothing_on() -> None:
+    """Minute 1 is credited when minute 0 is not any more: it is as if nobody had credited it."""
+    mundo = Mundillo(
+        ((2, 5, 61),), ((180, 95),), (), ((0, 130), (1, 170)), desmentidos=((0, 150), (1, 210))
+    )
+    (canal,) = mundo.mercado().canales
+    assert isinstance(canal, CanalSucesos), "S48 | the channel of the trades"
+    said = sin_fuente(canal, at(300), L, V)
+    assert said == (at(0),), f"S48 | without a source: {said}"

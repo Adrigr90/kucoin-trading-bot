@@ -20,7 +20,7 @@ SELECT c.conrelid::regclass::text, c.confrelid::regclass::text,
           JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.num)
   FROM pg_constraint c
  WHERE c.contype = 'f' AND c.conparentid = 0
-   AND c.connamespace IN ('trading'::regnamespace, 'ledger'::regnamespace)
+   AND c.connamespace::regnamespace::text IN ('trading', 'ledger', 'market')
  ORDER BY 1, c.conname"""
 
 

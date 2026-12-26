@@ -198,13 +198,20 @@ def _sin_puente(mundo: Mundo, grid: list[float], made: dict[float, float]) -> No
 
 
 def _orden(mundo: Mundo, hechos: list[Any], evaluada: float) -> None:
-    """The exits before the entries, the nearest deadline first, and nobody waits for nothing."""
+    """The first attempt of an exit before anything else; between two of an exit that waits, one of
+    an entry; in each class, the one that waits since longest; and nobody waits for nothing."""
     tried: dict[str, float] = {}  # when each may be tried again
+    repeated = False  # the last attempt was another one of an exit
     looks = [(a, b) for a, b, q, _ in mundo.hechos if q == "solicitudes"]
     for a, b, que, dato in hechos:
-        if que != "decidir":
+        if que in ("puente", "perdidas") or (que != "decidir" and (not looks or a < looks[0][1])):
             continue
         seen, known = max((x, y) for x, y in looks if y <= a)  # the last look before it
+        if que != "decidir":
+            new = [p.clave for p in mundo.pedidas if p.plazo is None and p.nace <= seen]
+            new = [clave for clave in new if clave not in tried]
+            assert not new, f"PR10 | {que} at {a}, and the exits {new} wait"
+            continue
         could = [
             p
             for p in mundo.pedidas
@@ -213,11 +220,20 @@ def _orden(mundo: Mundo, hechos: list[Any], evaluada: float) -> None:
             and tried.get(p.clave, 0.0) <= known
         ]
         assert dato in could, f"PR10 | {dato.clave} at {a}, before its time"
+        new = [p.clave for p in could if p.plazo is None and p.clave not in tried]
+        assert not new or dato.clave in new, f"PR10 | {dato.clave} at {a}, and the exits {new} wait"
+        kinds = {p.plazo is None for p in could}
+        entries = a < min(LAP * k for k in range(1000) if LAP * k > a) - 2
+        if not new and len(kinds) == 2 and entries:
+            turn = "an entry" if repeated else "an exit"
+            assert (dato.plazo is None) != repeated, f"PR10 | {dato.clave} at {a}: {turn} waits"
         for p in could:
-            if (p.plazo is None) > (dato.plazo is None):
-                raise AssertionError(f"PR10 | {dato.clave} at {a}, and the exit {p.clave} waits")
-            if None not in (p.plazo, dato.plazo) and p.plazo < dato.plazo:
-                raise AssertionError(f"PR10 | {dato.clave} at {a}, and {p.clave} ends before")
+            if (p.plazo is None) == (dato.plazo is None):
+                mine, its = (tried.get(k.clave, float("-inf")) for k in (dato, p))
+                assert (mine, dato.plazo or 0) <= (its, p.plazo or 0) or mine < its, (
+                    f"PR10 | {dato.clave} at {a}, and {p.clave} waits since {its}"
+                )
+        repeated = dato.plazo is None and dato.clave in tried
         tried[dato.clave] = b + (1.0 if a < dato.rota else 0.25)
 
 
@@ -273,6 +289,23 @@ def _vueltas(mundo: Mundo, hechos: list[Any], made: dict[float, float]) -> None:
             assert evals and evals[0][0] < beats[0] and times["barrer"], (
                 f"PR11 | {start}: a beat at {beats[0]}, before the lap is done"
             )
+        _progresa(mundo, start, end)
+
+
+def _progresa(mundo: Mundo, start: float, end: float) -> None:
+    """Whatever waits, each lap has its sweep, its evaluation and its beat, and one that found the
+    account half settled looks at it again until it is whole (F5E6A-02)."""
+    lap = [h for h in mundo.hechos if start <= h[0] < end]
+    first = next((a for a, _, q, _ in mundo.hechos if q == "evaluar"), float("inf"))
+    if first >= start or end - start < 14 or end == float("inf"):
+        return  # it has not begun, or it is not a whole lap
+    if any(b - a > 1 or mundo.falla(q, a) for a, b, q, _ in lap):
+        return  # something took its time from the rest, or fails
+    times = Counter(q for _, _, q, _ in lap)
+    done = [times[q] > 0 for q in ("barrer", "evaluar", "latir")]
+    assert all(done), f"PR10 | {start}: without its sweep, its evaluation or its beat: {times}"
+    whole = any(q == "evaluar" and not d for _, _, q, d in lap)
+    assert whole or times["medias"] >= 4, f"PR10 | {start}: it does not look again: {times}"
 
 
 def azar(seed: int) -> tuple[Mundo, float]:
@@ -388,6 +421,33 @@ def test_the_entries_that_wait_leave_time_for_the_rest() -> None:
     for que in ("barrer", "evaluar", "latir"):
         late = [a % LAP for a, _, _ in ends.de(que) if a > 15]
         assert len(late) >= 3 and max(late) < 2, f"PR10 | {que} waits for the entries: {late}"
+
+
+@pytest.mark.parametrize("attempt", [0.1, 0.4])
+@pytest.mark.parametrize("broken", [0.0, 99.0])
+@pytest.mark.parametrize("half", [0.0, 5.0, 8.0])
+def test_the_exits_that_wait_leave_time_for_the_rest(
+    attempt: float, broken: float, half: float
+) -> None:
+    """F5E6A-02: closes that nothing decides, because their photo is not valid or because each
+    attempt fails, with the account whole from some second of each lap on. The lap goes on, the
+    second evaluation comes, and each of them, and the entries, have their turn."""
+    many = [Pedida(f"c{n}", 2.0, 999.0, rota=broken) for n in range(8)]
+    many += [Pedida("e1", 15.1, 16.0, 20.0), Pedida("e2", 30.1, 99.0, 35.0)]
+    dura = {"decidir": attempt}
+    ends = hacer(many, 90.0, dura=lambda q: dura.get(q, 0.001), medias_en=lambda t: t % LAP < half)
+    for que in ("barrer", "evaluar", "latir"):
+        laps = {int(a // LAP) for a, _, _ in ends.de(que)}
+        assert laps == set(range(6)), f"PR10 | {que} waits for the exits: {laps}"
+    whole = [a % LAP for a, _, seen in ends.de("evaluar") if not seen]
+    assert len(whole) == 6 and max(whole) < half + 3, f"PR4 | with the account whole: {whole}"
+    assert len(ends.de("puente")) == 5, "PR10 | the bridge waits for the exits"
+    tries = Counter(d.clave for _, _, d in ends.de("decidir"))
+    exits = [tries[f"c{n}"] for n in range(8)]
+    assert min(exits) >= 5 and max(exits) - min(exits) <= 1, f"PR10 | not by turns: {exits}"
+    said = [p.fin and (p.fin[1], p.fin[0] < 38) for p in many[8:]]
+    ends_as = "decidida" if half < 5 else "admision_vencida"  # its deadline: 5 s after 15
+    assert said == [(ends_as, True), ("sin_cobertura", True)], f"PR10 | the entries: {said}"
 
 
 def test_an_evaluation_that_fails_leaves_no_beat() -> None:

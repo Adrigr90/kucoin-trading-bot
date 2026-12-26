@@ -517,14 +517,15 @@ def _paso(
     if settled is not None and (reached is None or reached < settled):
         reached = settled
     if before is None:
-        if len(booked) > 1:
-            # what follows the entry is booked by the next step, so this one does not leave the
-            # life up to date: the entry, booked after its step, says it (``life_steps.settled``)
+        if booked and paso.linea.entrada_media is not None:
+            # its target, or its close, is born with the entry, and this step was played without
+            # it (F5E6A-03): what follows is of the next one. The entry, booked after its step,
+            # says that the life is not up to date (``life_steps.settled``)
             _llega(conn, servicio, vida.reserva, until, settled, False)
-        if booked:
             send.entrar(booked[0], servicio.arranque)
-        if len(booked) > 1:
             return Hecho(vida.reserva, until.hasta, paso, 1, send.revision, asentada=settled)
+        if booked:  # nothing was executed: there is nothing after it
+            send.entrar(booked[0], servicio.arranque)
     else:
         for asentado in booked:
             send.asentar(asentado)

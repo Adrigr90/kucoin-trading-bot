@@ -188,6 +188,7 @@ def test_one_a_day_at_its_hour(test_client: Factory) -> None:
     first, *rest = world.kept_at
     check(first - world.start <= MIRA, f"the one that is due waits: {first}")
     due = [DUE + k * DAY for k in range(3)]
+    check(len(rest) == len(due), f"one a day, and it keeps {len(rest)}: {rest}")
     late = [at - then for at, then in zip(rest, due, strict=True)]
     check(all(timedelta(0) <= wait <= MIRA for wait in late), f"its hours: {rest}")
     check(len(world.asked) == 4 * len(world.kept), f"more questions than answers: {world.asked}")

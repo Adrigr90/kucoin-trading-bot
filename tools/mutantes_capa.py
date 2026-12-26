@@ -3338,16 +3338,13 @@ BROKER = (
     ),
     M(
         "T22",
-        "una entrada con más que asentar, puesta al día",
+        "la entrada deja su vida al día, sin su objetivo",
         "R16",
         BROKER_PY,
         "            _llega(conn, servicio, vida.reserva, until, settled, False)\n"
-        "        if booked:\n"
         "            send.entrar(booked[0], servicio.arranque)\n",
-        "            pass\n"
-        "        if booked:\n"
         "            send.entrar(booked[0], servicio.arranque)\n"
-        "            _llega(conn, servicio, vida.reserva, until, settled, False)\n",
+        "            _llega(conn, servicio, vida.reserva, until, reached, False)\n",
         "beyond_its_stop",
     ),
     M(
@@ -3999,8 +3996,23 @@ BUCLES = (
     M("PR-03", "las cuatro evaluaciones perdidas no se avisan", "PR10",
       BUCLE_RIESGO, "if before < PERDIDAS <= self.perdidas:", "if False:"),
     M("PR-04", "una entrada que espera no deja hacer nada más", "PR10",
-      BUCLE_RIESGO, "            self.debe = request.entrada\n",
-      "            self.debe = False\n"),
+      BUCLE_RIESGO, "            self.debe = True\n",
+      "            self.debe = not request.entrada\n"),
+    M("PR-22", "una salida que espera no deja hacer nada más", "PR10",
+      BUCLE_RIESGO, "            self.debe = True\n",
+      "            self.debe = request.entrada\n"),
+    M("PR-23", "una salida nueva espera a lo demás de la vuelta", "PR10",
+      BUCLE_RIESGO, "(not self.debe or self._primera_salida(request))", "not self.debe"),
+    M("PR-24", "de las salidas que esperan, siempre las mismas", "PR10",
+      BUCLE_RIESGO, "min(could, key=lambda r: (r.entrada, since[r.intencion]), default=None)",
+      "min(could, key=lambda r: r.entrada, default=None)"),
+    M("PR-25", "las salidas que esperan no dejan probar ninguna entrada", "PR10",
+      BUCLE_RIESGO,
+      "self.cede = not request.entrada and not self._primera_salida(request)",
+      "self.cede = False"),
+    M("PR-26", "las entradas pasan siempre por delante de una salida que espera", "PR10",
+      BUCLE_RIESGO, "self._primera_salida(first) or not self.cede:",
+      "self._primera_salida(first):"),
     M("PR-05", "la primera evaluación no espera al watchdog", "PR2",
       BUCLE_RIESGO, "if not self.evaluada and now - self.inicio < ESPERA_WATCHDOG_S:", "if False:"),
     M("PR-06", "la primera evaluación espera al watchdog para siempre", "PR2",
@@ -4118,6 +4130,9 @@ TAREAS_DEL_BROKER = (
     M("PR-66", "una vida sin soltar no está en la ronda", "PR1",
       TAREAS_BROKER, "tuple(row[0] for row in lives if row[1]),", "(),",
       "leaves_the_account_whole"),
+    M("PR-67", "lo que nace con la entrada, dado por procesado", "PR3",
+      BROKER_PY, "        if booked and paso.linea.entrada_media is not None:\n",
+      "        if len(booked) > 1:\n", "born_with"),
 )  # fmt: skip
 VIGILANTE = (
     M(

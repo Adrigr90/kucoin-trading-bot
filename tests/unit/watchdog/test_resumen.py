@@ -18,8 +18,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kbot.watchdog import resumen as module
+from kbot.watchdog.__main__ import main
 from kbot.watchdog.registro import Registro
-from kbot.watchdog.resumen import DATOS, Resumen, guardar, redactar, resumir
+from kbot.watchdog.resumen import DATOS, DiaPorLlegar, Resumen, guardar, redactar, resumir
 
 DIA = date(2027, 1, 11)
 T0 = datetime(2027, 1, 11, tzinfo=UTC)
@@ -292,6 +293,39 @@ def test_a_day_that_has_not_ended_is_said_until_now(registro: Path) -> None:
     check(found[MARCA] == "32.397,0 s", found[MARCA])
     ended = redactar(summary(registro, at=END))[0].partition("\n")[0]
     check(ended.endswith("hecho el 2027-01-12 00:00:00"), ended)
+
+
+@pytest.mark.parametrize("days", [1, 2, 400])
+def test_a_day_that_has_not_begun_has_no_summary(
+    registro: Path, tmp_path: Path, days: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing of it has passed: no age, no gap and no file, whoever asks for it (F5E6B-07)."""
+
+    def refused() -> psycopg.Connection:
+        raise AssertionError("PR14 | the base is asked about a day to come")
+
+    for at in (T0 + days * 24 * HORA - timedelta(microseconds=1), T0 + 12 * HORA):
+        day = DIA + timedelta(days=days)
+        try:
+            resumir(refused, 1, day, registro, tmp_path, lambda: SEC, at)
+        except DiaPorLlegar as error:
+            check(f"el {day} no ha empezado" in str(error), str(error))
+        else:
+            check(False, f"the summary of {day}, at {at}")
+    text = ["--registro", str(registro), "resumen", "--cuenta", "1", "--carpeta", str(tmp_path)]
+    asked = datetime.now(UTC).date() + timedelta(days=days)
+    check(main([*text, "--dia", asked.isoformat()]) == 2, "the program makes it")
+    check(f"el {asked} no ha empezado" in capsys.readouterr().err, "it does not say why")
+    check(not list(tmp_path.iterdir()), "a file is written")
+
+
+def test_a_day_that_begins_now_has_nothing_yet(registro: Path) -> None:
+    given: dict[str, Any] = {"at": T0, "MARCAS": [(T0 - SEC, T0 - 2 * SEC)]}
+    given |= {"EVALUACIONES": [(T0 - SEC,)], "PUENTE": [(T0 - HORA, 0)]}
+    with nothing_out("the day that begins now"):
+        found = said(summary(registro, **given))
+    check(found[MARCA] == "2,0 s", found[MARCA])
+    check(found[PUENTE] == "0 hechas y 0 perdidas, de 0", found[PUENTE])
 
 
 def test_an_evaluation_without_its_value_has_no_equity(registro: Path) -> None:

@@ -5214,6 +5214,24 @@ RESUMEN = (
         '""',
         "",
     ),
+    M(
+        "RS-20",
+        "el resumen de un día que no ha empezado",
+        "PR14",
+        RESUMEN_PY,
+        "        if self.desde > self.at:\n",
+        "        if self.desde > self.at + DAY:\n",
+        "",
+    ),
+    M(
+        "RS-21",
+        "el día que empieza ahora, como si no hubiera empezado",
+        "PR14",
+        RESUMEN_PY,
+        "        if self.desde > self.at:\n",
+        "        if self.desde >= self.at:\n",
+        "",
+    ),
 )
 RESUMEN_DB = (
     M(

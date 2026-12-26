@@ -73,14 +73,18 @@ def _conectar() -> psycopg.Connection:
 def _resumen(cuenta: int, dia: date | None, registro: Path, carpeta: Path | None) -> int:
     """Its modules are only of the summary: the line of a failed service needs none of them."""
     from kbot.procesos.configuracion import leer as configuracion
-    from kbot.watchdog.resumen import RESUMENES, resumir
+    from kbot.watchdog.resumen import RESUMENES, DiaPorLlegar, resumir
 
     def cadencia() -> timedelta:
         return configuracion(REPOSITORIO / CONFIGURACION, REPOSITORIO).calendario.cadencia
 
     now = datetime.now(UTC)
     day = dia or now.date() - timedelta(days=1)
-    whole = resumir(_conectar, cuenta, day, registro, carpeta or RESUMENES, cadencia, now)
+    try:
+        whole = resumir(_conectar, cuenta, day, registro, carpeta or RESUMENES, cadencia, now)
+    except DiaPorLlegar as error:
+        print(f"no se puede: {error}", file=sys.stderr)
+        return 2
     return 0 if whole else 1
 
 

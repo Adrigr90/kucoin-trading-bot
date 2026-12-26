@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 
 from kbot.db.roles import DATABASE
 from kbot.watchdog.registro import Registro
+from kbot.watchdog.resumen import Resumen, redactar
 from tests.db.test_actuaciones_db import Guardia
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import Desk, future_symbol
@@ -78,6 +79,19 @@ def resumen(root: Path, host: str, cuenta: int, dia: date) -> Dicho:
     )  # fmt: skip
     text = (carpeta / f"{dia.isoformat()}.txt").read_text(encoding="utf-8")
     check("PR14", text == done.stdout, f"the file is not what the journal has: {done.stderr}")
+    return Dicho(done.returncode, titulos(text), done.stderr)
+
+
+def despues(root: Path, host: str, cuenta: int, dia: date) -> Dicho:
+    """That of a day to come, as it will be when it ends: the program does not make it yet."""
+    at = datetime(dia.year, dia.month, dia.day, tzinfo=UTC) + DAY
+    with psycopg.connect(host=host, dbname=DATABASE, user="kbot_watchdog", autocommit=True) as conn:
+        asked = Resumen(conn, cuenta, dia, root / "registro", lambda: timedelta(seconds=15), at)
+        text, whole = redactar(asked)
+    return Dicho(0 if whole else 1, titulos(text), "")
+
+
+def titulos(text: str) -> dict[str, list[str]]:
     datos: dict[str, list[str]] = {}
     title = ""
     for line in text.splitlines()[1:]:
@@ -86,7 +100,7 @@ def resumen(root: Path, host: str, cuenta: int, dia: date) -> Dicho:
         else:
             title, _, first = line.partition(": ")
             datos[title] = [first]
-    return Dicho(done.returncode, datos, done.stderr)
+    return datos
 
 
 def contado(dicho: list[Dicho], title: str) -> int:
@@ -176,7 +190,8 @@ def test_the_summary_says_what_the_account_has(
     check("PR14", {k: v for k, v in starts.items() if v} == begun, f"{starts}, and not {begun}")
 
     # nothing of these days is of another one
-    for other in (resumen(tmp_path, pghost, paper, day) for day in (began - DAY, today[-1] + DAY)):
+    before = resumen(tmp_path, pghost, paper, began - DAY)
+    for other in (before, despues(tmp_path, pghost, paper, today[-1] + DAY)):
         for title in ("Evaluaciones de la cuenta", "Alertas del día"):
             check("PR14", contado([other], title) == 0, f"{title}: {other.datos[title]}")
         idle = "svc-risk 0, svc-broker 0, svc-watchdog 0"

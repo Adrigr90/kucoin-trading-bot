@@ -15,7 +15,7 @@ import os
 import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from itertools import pairwise
@@ -121,6 +121,10 @@ class NoDisponible(Exception):
     """It cannot be said: what was read does not reach."""
 
 
+class DiaPorLlegar(ValueError):
+    """The summary of a day that has not begun."""
+
+
 def _hora(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -150,6 +154,10 @@ class Resumen:
     cadencia: Callable[[], timedelta]  # of the bridge, in the configuration
     at: datetime  # when it is made
 
+    def __post_init__(self) -> None:
+        if self.desde > self.at:
+            raise DiaPorLlegar(f"el {self.dia} no ha empezado: son las {_hora(self.at)} UTC")
+
     @property
     def desde(self) -> datetime:
         return datetime(self.dia.year, self.dia.month, self.dia.day, tzinfo=UTC)
@@ -157,7 +165,7 @@ class Resumen:
     @property
     def hasta(self) -> datetime:
         """The end of the day, or now if it has not ended: what is to come is not a gap."""
-        return max(self.desde, min(self.desde + DAY, self.at))
+        return min(self.desde + DAY, self.at)
 
     def _filas(self, sql: str) -> list[Any]:
         if self.conn is None:
@@ -390,7 +398,9 @@ def resumir(
     cadencia: Callable[[], timedelta],
     at: datetime,
 ) -> bool:
-    """Writes the summary of ``dia`` and prints it, for the journal. Whether nothing is missing."""
+    """Writes the summary of ``dia`` and prints it, for the journal. Whether nothing is missing. Of
+    a day that has not begun, ``DiaPorLlegar``, and nothing is written."""
+    asked = Resumen(None, cuenta, dia, registro, cadencia, at)
     conn: psycopg.Connection | None = None
     try:
         conn = conectar()
@@ -398,7 +408,7 @@ def resumir(
     except psycopg.Error as error:
         print(f"sin la base: {type(error).__name__}: {error}", file=sys.stderr)
     try:
-        text, whole = redactar(Resumen(conn, cuenta, dia, registro, cadencia, at))
+        text, whole = redactar(replace(asked, conn=conn))
     finally:
         if conn is not None:
             conn.close()
@@ -407,4 +417,4 @@ def resumir(
     return whole
 
 
-__all__ = ["RESUMENES", "Resumen", "guardar", "redactar", "resumir"]
+__all__ = ["RESUMENES", "DiaPorLlegar", "Resumen", "guardar", "redactar", "resumir"]

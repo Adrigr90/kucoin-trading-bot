@@ -339,7 +339,7 @@ def test_the_daily_archive_verifies_before_archiving_and_04_checks_it() -> None:
         for line in unit.splitlines()
         if line.startswith("ExecStart=")
     ]
-    assert steps == ["prepare", "seal", "verify", "archive"]
+    assert steps == ["prepare", "seal", "verify", "archive", "feed"]
     verify = (DEPLOY / "install" / "04_verificar.sh").read_text(encoding="utf-8")
     assert "systemctl show -p Result --value kbot-archive-daily.service" in verify
     assert 'if [[ "$result" == "success" ]]; then' in verify

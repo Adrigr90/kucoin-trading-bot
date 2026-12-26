@@ -37,6 +37,7 @@ from kbot.capa import caso as casos
 from kbot.capa import cierre
 from kbot.capa.alimento import Corte, Lectura, corte
 from kbot.capa.caso import MICRO, CasoInvalido, Modelo, Vida
+from kbot.capa.desmentidos import Llegado, desmentidos, llegados, por_index
 from kbot.capa.libro import Seguidor
 from kbot.capa.reducida import dudosos
 from kbot.capa.repeticion import Alimento, Pedido, leer, series
@@ -115,6 +116,8 @@ class Hecho:
     # step that writes a crossing or books something
     calculado: datetime | None = None
     recibidos: dict[str, str] = field(default_factory=dict)
+    desmentidos: tuple[Llegado, ...] = ()  # what the life supposed and is not so (§7.6.6)
+    par: tuple[str, str] | None = None  # its instrument, to tell them
 
 
 def _iso(moment: datetime) -> str:
@@ -216,6 +219,7 @@ class _Envio:
                 "corregidos": sorted(state.corregidos),
                 "libros": sorted(paso.libros),
                 "retenido": paso.retenido,
+                "llegados": [x.dicho() for x in llegados(paso, self.alimento)],
                 "lote": self.alimento.corte.lote,
                 "modelo": self.vida.modelo.registro(),
                 "grupo": None if asentado is None else casos.grupo(asentado),
@@ -559,8 +563,9 @@ def _paso(
 ) -> Hecho:
     times = vida.caso.tiempos
     held = vida.caso.posicion.id
-    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L, held)
-    asked = Pedido(vida.caso, dudosos(states, until.hasta))
+    lectura = Lectura(conn, until, vida.par)
+    states = series(lectura, vida.caso.plan.t_d, times.L, held)
+    asked = Pedido(vida.caso, dudosos(states, until.hasta), frozenset(por_index(states)))
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
@@ -626,6 +631,8 @@ def _paso(
         reached,
         calculado=ended,
         recibidos=send.recibidos,
+        desmentidos=desmentidos(lectura, vida, feed, states, paso),
+        par=vida.par,
     )
 
 

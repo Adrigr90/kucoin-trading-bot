@@ -191,6 +191,21 @@ CREATE TABLE trading.step_confirmations (
         REFERENCES trading.step_times (reservation_id, batch_id)
 );
 
+-- What contradicts something that the result of a released life rests on (§7.6.6): the datum that it
+-- supposed or that the owner declared, and the first fact that says otherwise, whole, so that it
+-- outlives the pruning of the feed. Nothing is booked again: the result is out of the statistics.
+CREATE TABLE trading.result_objections (
+    result_id uuid NOT NULL REFERENCES trading.sim_results (result_id),
+    supposed text NOT NULL CHECK (
+        supposed IN ('lista_sin_saltos', 'minuto_vacio', 'index_25', 'index_5', 'tasa')
+    ),
+    moment timestamptz NOT NULL,
+    source text NOT NULL,
+    fact text NOT NULL,
+    recorded_at timestamptz NOT NULL,
+    PRIMARY KEY (result_id, supposed, moment)
+);
+
 CREATE TRIGGER sessions_solo_insercion
     BEFORE UPDATE OR DELETE ON ops.sessions
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
@@ -208,6 +223,12 @@ CREATE TRIGGER account_rounds_solo_insercion
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER account_rounds_sin_vaciado
     BEFORE TRUNCATE ON trading.account_rounds
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_objections_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.result_objections
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_objections_sin_vaciado
+    BEFORE TRUNCATE ON trading.result_objections
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER late_crossings_solo_insercion
     BEFORE UPDATE OR DELETE ON trading.late_crossings
@@ -1734,6 +1755,210 @@ BEGIN
 END
 $$;
 
+-- What the feed of a day and what is not pruned contradict of the lives already released (§7.6.6):
+-- of each datum that the last evidence of one rests on, the first fact that says otherwise, once. Each
+-- is an alert, in this transaction. It is of the schema that the archiver has (§3.9). While the life is
+-- not released, its steps see the same facts. It returns how many are new.
+CREATE FUNCTION market.object_results(p_day date) RETURNS int4
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = market, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_from timestamptz := p_day::timestamp AT TIME ZONE 'UTC';
+    v_found record;
+    v_count int4 := 0;
+    v_alert uuid;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: object_results runs only in READ COMMITTED';
+    END IF;
+    IF p_day IS NULL THEN
+        RAISE EXCEPTION 'market: object_results needs a day';
+    END IF;
+    PERFORM pg_advisory_xact_lock(9314);
+    FOR v_found IN
+        WITH supposed AS MATERIALIZED (
+            SELECT l.result_id, l.paper_account_id, r.market, r.symbol,
+                s.item ->> 'supuesto' AS kind,
+                (s.item ->> 'minuto')::timestamptz AS moment,
+                (s.item #>> '{intervalo,0}')::numeric AS low,
+                (s.item #>> '{intervalo,1}')::numeric AS high,
+                (s.item ->> 'valor')::numeric AS value
+            FROM trading.life_releases l
+            JOIN trading.risk_reservations r ON r.reservation_id = l.reservation_id
+            CROSS JOIN LATERAL (
+                SELECT v.evidence FROM trading.sim_evidence v
+                WHERE v.result_id = l.result_id
+                ORDER BY v.revision DESC
+                LIMIT 1
+            ) e
+            CROSS JOIN LATERAL jsonb_array_elements(
+                e.evidence::jsonb #> '{final,supuestos}'
+            ) AS s (item)
+            WHERE e.evidence LIKE '%"supuesto"%'  -- most of them rest on none
+        ),
+        quiet AS MATERIALIZED (
+            SELECT s.result_id, s.kind, s.moment, s.market, s.symbol,
+                div(extract(epoch FROM s.moment), 60) AS minute
+            FROM supposed s
+            WHERE s.kind IN ('lista_sin_saltos', 'minuto_vacio')
+        ),
+        facts AS (
+            SELECT q.result_id, q.kind, q.moment, 'feed_trades' AS source, to_jsonb(t) AS fact,
+                t.recibido AS known
+            FROM quiet q
+            JOIN market.feed_trades t ON t.market = q.market AND t.symbol = q.symbol
+                AND div(t.kucoin_time::numeric, 60000000000) = q.minute
+            WHERE t.recibido >= v_from AND t.recibido < v_from + interval '1 day'
+            UNION ALL
+            SELECT q.result_id, q.kind, q.moment, 'candles', to_jsonb(c), c.recorded_at
+            FROM quiet q
+            JOIN market.candles c ON c.series = 'last' AND c.market = q.market
+                AND c.symbol = q.symbol AND c.open_time = q.moment AND c.volume > 0
+            UNION ALL
+            SELECT q.result_id, q.kind, q.moment, 'ws_candles', to_jsonb(w), w.recorded_at
+            FROM quiet q
+            JOIN market.ws_candles w ON w.market = q.market AND w.symbol = q.symbol
+                AND w.open_time = q.moment AND w.traded
+            UNION ALL
+            SELECT q.result_id, q.kind, q.moment, 'late_ws_candles', to_jsonb(w), w.recorded_at
+            FROM quiet q
+            JOIN market.late_ws_candles w ON w.market = q.market AND w.symbol = q.symbol
+                AND w.open_time = q.moment AND w.volume > 0
+            UNION ALL
+            SELECT q.result_id, q.kind, q.moment, 'trading_seen_late', to_jsonb(l), l.recorded_at
+            FROM quiet q
+            JOIN market.trading_seen_late l ON l.market = q.market AND l.symbol = q.symbol
+                AND l.minute_start = q.moment
+            UNION ALL
+            SELECT q.result_id, q.kind, q.moment, 'data_quality_minute', to_jsonb(d), d.recorded_at
+            FROM quiet q
+            JOIN market.data_quality_minute d ON d.market = q.market AND d.symbol = q.symbol
+                AND d.channel = 'trade' AND d.minute_start = q.moment AND d.messages > 0
+            UNION ALL
+            SELECT s.result_id, s.kind, s.moment, 'feed_marks', to_jsonb(m), m.recibido
+            FROM supposed s
+            JOIN market.feed_marks m ON m.symbol = s.symbol
+                AND div(m.kucoin_time::numeric, 60000)
+                    = div(extract(epoch FROM s.moment), 60)
+                AND (s.kind = 'index_25'
+                    OR m.kucoin_time::numeric = extract(epoch FROM s.moment) * 1000)
+                AND (m.value::numeric < s.low OR m.value::numeric > s.high)
+            WHERE s.kind IN ('index_25', 'index_5')
+              AND m.recibido >= v_from AND m.recibido < v_from + interval '1 day'
+            UNION ALL
+            SELECT s.result_id, s.kind, s.moment, 'funding_rates', to_jsonb(f), f.recorded_at
+            FROM supposed s
+            JOIN market.funding_rates f ON f.market = s.market AND f.symbol = s.symbol
+                AND f.kind = 'liquidado' AND f.funding_time = s.moment AND f.rate <> s.value
+            WHERE s.kind = 'tasa'
+        )
+        SELECT DISTINCT ON (f.result_id, f.kind, f.moment)
+            f.result_id, f.kind, f.moment, f.source, f.fact, s.paper_account_id, s.market, s.symbol
+        FROM facts f
+        JOIN supposed s
+            ON s.result_id = f.result_id AND s.kind = f.kind AND s.moment = f.moment
+        WHERE NOT EXISTS (
+            SELECT 1 FROM trading.result_objections o
+            WHERE o.result_id = f.result_id AND o.supposed = f.kind AND o.moment = f.moment
+        )
+        ORDER BY f.result_id, f.kind, f.moment, f.known, f.source, f.fact
+    LOOP
+        INSERT INTO trading.result_objections (
+            result_id, supposed, moment, source, fact, recorded_at
+        )
+        VALUES (
+            v_found.result_id, v_found.kind, v_found.moment, v_found.source, v_found.fact::text,
+            clock_timestamp()
+        );
+        v_alert := ops.emit_event(
+            v_found.paper_account_id, v_found.market, v_found.symbol, 'alerta', 'alertas',
+            'objecion:' || v_found.result_id || ':' || v_found.kind || ':'
+                || extract(epoch FROM v_found.moment)::int8,
+            v_found.result_id::text, NULL,
+            jsonb_build_object('gravedad', 'aviso', 'motivo', 'resultado_objetado',
+                'resultado', v_found.result_id, 'supuesto', v_found.kind,
+                'instante', v_found.moment, 'fuente', v_found.source, 'hecho', v_found.fact)::text,
+            false
+        );
+        v_count := v_count + 1;
+    END LOOP;
+    RETURN v_count;
+END
+$$;
+
+-- The pruning (§7.3.7), after a last look at the day (§7.6.6): a day of the four volume tables goes only
+-- if it has more than 14 days and is before the desde of every open hold. The same lock as
+-- feed_hold_open and feed_hold_close, so neither a hold opens nor a life is released meanwhile. It
+-- returns how many partitions it dropped. The owner of the tables owns it, as the one of 0008.
+CREATE FUNCTION market.feed_prune_day(p_day date) RETURNS int4
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = market, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_table text;
+    v_name text;
+    v_bounds text;
+    v_dropped int4 := 0;
+    v_objected int4;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'market: feed_prune_day runs only in READ COMMITTED';
+    END IF;
+    PERFORM pg_advisory_xact_lock(9311);
+    IF p_day IS NULL OR p_day >= current_date - 14 THEN
+        RAISE EXCEPTION 'market: the feed of % is not older than 14 days', p_day;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM market.feed_holds h
+        WHERE h.kind = 'abierta'
+          AND h.desde < (p_day + 1)::timestamp AT TIME ZONE 'UTC'
+          AND NOT EXISTS (
+              SELECT 1 FROM market.feed_holds c
+              WHERE c.hold_id = h.hold_id AND c.kind = 'cerrada'
+          )
+    ) THEN
+        RAISE EXCEPTION 'market: an open hold keeps the feed of %', p_day;
+    END IF;
+    -- the last look at what it can still say of a life: no hold closes meanwhile
+    v_objected := market.object_results(p_day);
+    v_bounds := format(
+        'FOR VALUES FROM (%L) TO (%L)',
+        p_day::timestamp AT TIME ZONE 'UTC',
+        (p_day + 1)::timestamp AT TIME ZONE 'UTC'
+    );
+    FOREACH v_table IN ARRAY ARRAY['feed_trades', 'feed_marks', 'feed_books', 'feed_proofs']
+    LOOP
+        v_name := v_table || '_p' || to_char(p_day, 'YYYYMMDD');
+        CONTINUE WHEN to_regclass(format('market.%I', v_name)) IS NULL;
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_inherits i
+            JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+            WHERE i.inhrelid = to_regclass(format('market.%I', v_name))
+              AND i.inhparent = to_regclass(format('market.%I', v_table))
+              AND pg_catalog.pg_get_expr(c.relpartbound, c.oid) = v_bounds
+        ) THEN
+            RAISE EXCEPTION 'market: % is not the expected partition', v_name;
+        END IF;
+        EXECUTE format('ALTER TABLE market.%I DETACH PARTITION market.%I', v_table, v_name);
+        EXECUTE format('DROP TABLE market.%I', v_name);
+        v_dropped := v_dropped + 1;
+    END LOOP;
+    RETURN v_dropped;
+END
+$$;
+
+-- The pruning is replaced by the one that looks at the day first (§7.6.6).
+DROP FUNCTION market.feed_drop_day(date);
+
 -- In the tables themselves and not in the functions that write them (§7.7.1): whoever books
 -- something of a life, today or later, leaves the account half settled.
 CREATE TRIGGER events_a_medias
@@ -1781,12 +2006,14 @@ REVOKE ALL ON FUNCTION trading.ask_resolution(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.is_up_to_date(uuid, int8, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.declare_input(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.apply_resolution(int8, text, int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION market.object_results(date) FROM PUBLIC;
+REVOKE ALL ON FUNCTION market.feed_prune_day(date) FROM PUBLIC;
 
 -- kbot_fn_owner: exactly what the functions need.
 GRANT SELECT, INSERT ON TABLE
     ops.sessions, ops.heartbeats, ops.startups, trading.account_rounds, trading.life_steps,
     trading.late_crossings, ops.watchdog_actions, ops.watchdog_action_states, ops.telegram_outbox,
-    trading.crossings, trading.step_times, trading.step_confirmations
+    trading.crossings, trading.step_times, trading.step_confirmations, trading.result_objections
     TO kbot_fn_owner;
 -- what decides a life, besides what its other functions already read (§7.6.6)
 GRANT SELECT ON TABLE market.minute_status, market.feed_rest_checks TO kbot_fn_owner;
@@ -1824,6 +2051,8 @@ GRANT EXECUTE ON FUNCTION ops.unseen_breaches(int8, text[], timestamptz) TO kbot
 GRANT EXECUTE ON FUNCTION ops.watchdog_act(int8, text, text) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION ops.deliver_alert(uuid, int4) TO kbot_watchdog;
 GRANT EXECUTE ON FUNCTION market.record_fees(jsonb), market.last_fees() TO kbot_ingest;
+-- the archiver looks at each day of the feed and prunes the oldest ones: never without looking
+GRANT EXECUTE ON FUNCTION market.object_results(date), market.feed_prune_day(date) TO kbot_archive;
 -- the photo of the account, that svc-watchdog evaluates by itself (§7.7.7), and what the daily
 -- summary counts (§7.7.9)
 GRANT USAGE ON SCHEMA ledger, market TO kbot_watchdog;
@@ -1949,4 +2178,8 @@ GRANT EXECUTE ON FUNCTION trading.declare_input(int8, jsonb) TO kbot_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.apply_resolution(int8, text, int8, jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION market.object_results(date) OWNER TO kbot_fn_owner;
+GRANT EXECUTE ON FUNCTION market.object_results(date) TO kbot_owner;
 SET ROLE kbot_owner;

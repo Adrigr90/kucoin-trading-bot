@@ -27,7 +27,14 @@ from kbot.capa.repeticion import Alimento
 from kbot.capa.riesgo import canonico, huella
 from kbot.market.depth import SLOT_SECONDS, slot_start
 from kbot.market.store import slot_states
-from kbot.sim.clasificador import Clasificacion, Criterio, Criterios, Estado, Rama, clasificar
+from kbot.sim.clasificador import (
+    Clasificacion,
+    Criterio,
+    Criterios,
+    Estado,
+    Rama,
+    clasificar,
+)
 from kbot.sim.libros import ultimo_libro
 from kbot.sim.motor import Asentado, Simulacion
 from kbot.sim.posicion import Posicion, SalidaMercado
@@ -100,7 +107,7 @@ def intervalos(
     return out
 
 
-def _leida(revision: int, said: Mapping[str, Any]) -> Clasificacion:
+def leida(revision: int, said: Mapping[str, Any]) -> Clasificacion:
     def branch(data: Mapping[str, str]) -> Rama:
         return Rama(data["id"], Decimal(data["res"]))
 
@@ -212,7 +219,7 @@ def _anterior(conn: psycopg.Connection, vida: Vida) -> Clasificacion | None:
     row = conn.execute(ANTERIOR, (vida.caso.resultado,)).fetchone()
     if row is None:
         return None
-    return _leida(row[0], json.loads(row[1]) if isinstance(row[1], str) else row[1])
+    return leida(row[0], json.loads(row[1]) if isinstance(row[1], str) else row[1])
 
 
 def clasificacion(
@@ -242,6 +249,7 @@ __all__ = [
     "finales",
     "intervalos",
     "juzgar",
+    "leida",
     "rama",
     "ranuras",
     "renuncia",

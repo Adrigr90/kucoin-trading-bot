@@ -290,6 +290,8 @@ class Alimento:
     # and the rates that the owner declared, each with the audit_id of its declaration (§7.6.6)
     declaradas: dict[datetime, tuple[str, datetime]]
     nivel: int  # the depth of its books: 50, or 5 without that channel
+    # what came of the marks that the index supposes, each value as it was received (§7.6.6)
+    vistos: tuple[tuple[datetime, Decimal], ...] = ()
 
 
 def _instante(kucoin: str, nanosegundos: bool) -> datetime:
@@ -499,6 +501,7 @@ class Pedido:
 
     caso: Caso
     dudas: tuple[datetime, ...] = ()  # the minutes that may give more than one world
+    sin_vela: frozenset[datetime] = frozenset()  # those whose marks the index supposes
 
 
 def leer(
@@ -572,6 +575,13 @@ def leer(
         velas=_velas(lectura, gaps),
         declaradas=tuple(said),
     )
+    supposed = {s.t_k for s in mercado.sin_mark}
+    looked: frozenset[datetime] = pedido.sin_vela if pedido is not None else frozenset()
+    seen = tuple(
+        (tau, value)
+        for tau, value in values
+        if tau in supposed or (looked and tau.replace(second=0, microsecond=0) in looked)
+    )
     marks.sort(key=lambda m: m.tau)
     base = Base(lectura, desde, nivel, liberar)
     if pedido is not None:
@@ -588,7 +598,7 @@ def leer(
             libros=_libros(lectura, nivel, lectura.rows(LIBROS, desde=desde, nivel=nivel)),
             variantes=base.variantes(),
         )
-    return Alimento(corte, mercado, received, tasas, declared, nivel)
+    return Alimento(corte, mercado, received, tasas, declared, nivel, seen)
 
 
 def _sin_mark(lectura: Lectura, tks: Collection[datetime]) -> tuple[SinMark, ...]:

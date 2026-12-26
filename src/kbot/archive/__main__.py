@@ -1,8 +1,12 @@
 """Run the archive: ``python -m kbot.archive
-prepare|seal|verify|archive|check|elegibilidad|retirar`` (02 §3.9).
+prepare|seal|verify|archive|feed|check|elegibilidad|retirar`` (02 §3.9).
 
 On the server (E4) a timer runs it as kbot_archive over the Unix socket with peer
 authentication; ``KBOT_ARCHIVE_DSN`` and ``--root`` change where it connects and writes.
+
+``feed`` looks in each day of the feed of the simulator for what contradicts the results of the
+lives already released, and then prunes the old ones (§7.6.6). It is not in ``prepare``, because
+the recorder does not start without it.
 
 ``check`` is part of the check of ``04_verificar.sh`` (E4C3-33, DC-03), which looks at the
 result of the last run of the unit itself. In UTC, it looks at:
@@ -145,7 +149,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Historical archive of the market data")
     parser.add_argument(
         "step",
-        choices=("prepare", "seal", "archive", "verify", "check", "elegibilidad", "retirar"),
+        choices=(
+            "prepare",
+            "seal",
+            "archive",
+            "verify",
+            "feed",
+            "check",
+            "elegibilidad",
+            "retirar",
+        ),
     )
     parser.add_argument("--root", type=Path, default=Path("/var/lib/kbot/archive"))
     parser.add_argument("--max-age-days", type=int, default=MAX_AGE_DAYS)
@@ -160,7 +173,12 @@ def main(argv: list[str] | None = None) -> int:
         with connect() as conn:
             print(f"partitions created: {archiver.prepare(conn)}")
             print(f"partitions of the feed created: {archiver.prepare_feed(conn)}")
-            dropped, kept = archiver.prune_feed(conn, datetime.now(UTC).date())
+    elif arguments.step == "feed":
+        # apart from ``prepare``, without which the recorder does not start (02 §7.6.6)
+        today = datetime.now(UTC).date()
+        with connect() as conn:
+            print(f"results of released lives objected: {archiver.object_results(conn, today)}")
+            dropped, kept = archiver.prune_feed(conn, today)
         print("days of the feed dropped:", ", ".join(d.isoformat() for d in dropped) or "none")
         if kept is not None:
             print("day of the feed kept by an open hold:", kept.isoformat())

@@ -854,7 +854,10 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
             for table in (*PARTITIONED_TABLES, *ARCHIVE_TABLES)
         ),
         *(Grant("kbot_archive", "insert", TABLE, table) for table in ARCHIVE_WRITABLE),
-        *(Grant("kbot_archive", "execute", FUNCTION, name) for name in ARCHIVE_EXECUTABLE),
+        *(
+            Grant("kbot_archive", "execute", FUNCTION, name)
+            for name in ARCHIVE_EXECUTABLE - DROPPED_FUNCTIONS.keys()
+        ),
         # The retirement (02 §13.1, point 4, E4c-4b): reads, and retires through its function.
         Grant("kbot_retire", "usage", SCHEMA, "market"),
         *(
@@ -950,6 +953,15 @@ def section_9_conflict(grant: Grant) -> str | None:
     if writes and grant.role == "kbot_strategy" and grant.target not in STRATEGY_WRITABLE:
         return f"§9: kbot_strategy only inserts signals and intents, not {grant.target}"
     return None
+
+
+# What a migration granted over a function that a later one dropped: the guard admits it there, and
+# no base at the last head has it.
+DROPPED_GRANTS: frozenset[Grant] = frozenset(
+    Grant(role, "execute", FUNCTION, name)
+    for role, names in EXECUTABLE.items()
+    for name in names & DROPPED_FUNCTIONS.keys()
+)
 
 
 def check_policy(grants: Iterable[Grant] = ALLOWED_GRANTS) -> list[str]:

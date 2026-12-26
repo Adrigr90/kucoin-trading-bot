@@ -216,7 +216,9 @@ def test_a_rate_that_never_came(vieja: Vieja) -> None:
     vieja.deny("no rate", "declared_inputs", first, kind="tasa")
     Settled(desk, vieja.symbol, at=known, announced=False).write_rate()
     vieja.deny("one that came", "dato_conocido", known, "0.0001")
-    late = max(t for k in range(12) if (t := first + k * timedelta(hours=8)) <= desk.now())
+    # the consumption left another announcement, of ten minutes before it, that ends this one
+    ended = desk.now() - 10 * MIN
+    late = max(t for k in range(12) if (t := first + k * timedelta(hours=8)) <= ended)
     vieja.deny("one of its last 24 h", "en_plazo", late, "0.0001")
     for at, value in ((first, "-0.0003"), (second_, "0")):
         said = accepted("R19", value, lambda a=at, v=value: vieja.declare(vieja.request(a, v)))

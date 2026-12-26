@@ -154,13 +154,16 @@ class MarkLiquidacion:
 
 @dataclass(frozen=True, slots=True)
 class FundingTk:
-    """The settlement of ``T_k`` with its rate and the mark of ``T_k`` (§7.2.5)."""
+    """The settlement of ``T_k`` with its rate and the mark of ``T_k`` (§7.2.5). ``supuesto``: its
+    mark never came, and it is an end of the interval that the index leaves (``index_5``,
+    §7.6.5)."""
 
     id: str
     instante: datetime
     tasa: Decimal | None
     mark: Decimal | None
     contable: datetime | None = None
+    supuesto: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,15 +544,19 @@ def _funding(posicion: Posicion, suceso: FundingTk) -> Aplicado:
 _FREE = acc.RESULT | {acc.Kind.CASH_FREE, acc.Kind.DEFICIT_SIMULADO}
 
 
-def estado_residual(posicion: Posicion, vigentes: frozenset[str]) -> tuple:
+def estado_residual(
+    posicion: Posicion, vigentes: frozenset[str], salvo_margen: bool = False
+) -> tuple:
     """Everything two branches must share to have the same residual state: the book but its
     result accounts, ``cash_free`` and ``deficit_simulado``; while open, the memories and the
     live orders; and the liquidity consumed of the books still the last admissible
-    (``vigentes``). It may differ only in what it leaves out."""
+    (``vigentes``). It may differ only in what it leaves out: with ``salvo_margen``, the margin too,
+    which a funding changes (§7.6.5)."""
     book = posicion.book
+    out = {*_FREE, acc.Kind.FUTURES_MARGIN} if salvo_margen else _FREE
     balances = tuple(
         sorted(
-            ((a.key, v) for a, v in book.balances.items() if a.kind not in _FREE and v != 0),
+            ((a.key, v) for a, v in book.balances.items() if a.kind not in out and v != 0),
         )
     )
     futures = tuple(sorted((k, v) for k, v in book.futures.items()))

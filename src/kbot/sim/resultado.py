@@ -29,7 +29,9 @@ minutes are complete lines too: the range is that of all of them, and nothing is
 with a worse world not booked yet is not classified.
 
 **What it supposes** (§7.6.1) goes with it (``Evaluacion.dependencias``): the minutes that a list
-showed without trades, and those of the mark that the index discarded.
+showed without trades, those of the mark that the index discarded, and each T_k settled without its
+mark. The minute of one of these is ``parcial`` if its two ends give a range
+(``kbot.sim.alternativas``), and ``falla`` if not.
 """
 
 from __future__ import annotations
@@ -43,9 +45,9 @@ from typing import TYPE_CHECKING
 
 from kbot.core.decimal import accounting
 from kbot.sim.clasificador import Criterio, Criterios
-from kbot.sim.motor import Mercado, Plan, Simulacion, Tiempos, Vida
+from kbot.sim.motor import Mercado, Plan, Simulacion, Tiempos, Vida, cobros
 from kbot.sim.orden import compite_desde, compite_hasta
-from kbot.sim.posicion import Alcance, FundingTk, Posicion, alcance
+from kbot.sim.posicion import Alcance, Posicion, alcance
 from kbot.sim.ventanas import (
     MINUTE,
     Dimension,
@@ -86,13 +88,17 @@ class Series:
 @dataclass(frozen=True, slots=True)
 class Dependencia:
     """Something supposed that a result rests on (§7.6.6): ``lista_sin_saltos``, that a minute had
-    no trades; ``index_25``, that its marks were within the interval of its candle of the index."""
+    no trades; ``index_25``, that its marks were within the interval of its candle of the index;
+    ``index_5``, that the mark of a T_k was within that of the candles of the two minutes that touch
+    it, with the ``valor`` that it was settled with."""
 
     supuesto: str
-    minuto: datetime
-    registrada: datetime  # when the credit, or the candle, was recorded
+    minuto: datetime  # or the T_k
+    registrada: datetime  # when the credit, or the last candle, was recorded
     vela: tuple[Decimal, Decimal] | None = None  # the ends of the index
     intervalo: tuple[Decimal, Decimal] | None = None
+    velas: tuple[VelaIndex, ...] = ()  # the two of a T_k, in order
+    valor: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,12 +268,10 @@ def descartes(
         return out
     delta = tiempos.delta
     for sim, mercado in lineas:
-        tasas = {f.t_k: f.tasa for f in mercado.funding}
-        marks = {m.tau: m.valor for m in mercado.marks if m.tau in tasas}
-        cobros = [
-            (compite_desde(t, delta), FundingTk(f"funding:{_sello(t)}", t, tasas[t], marks[t]))
-            for t in sorted(marks)
-        ]
+        if not sim.asentados:
+            continue
+        due = cobros(sim.posicion.direccion, mercado, sim.asentados[0].t_eco, hasta)
+        since = {c.id: compite_desde(c.instante, delta) for c in due}
         for vida in sim.vidas:
             fin = vida.fin(hasta, delta)
             for desde, until, posicion, hechos in _tramos(sim, vida, delta, fin):
@@ -276,7 +280,7 @@ def descartes(
                     if not _floor(desde) <= m <= until:
                         continue
                     end = m + MINUTE
-                    pend = [c for since, c in cobros if since < end and c.id not in hechos]
+                    pend = [c for c in due if since[c.id] < end and c.id not in hechos]
                     if len(pend) not in reaches:  # they only grow with the minute
                         reaches[len(pend)] = alcance(posicion, plan.r_mod, pend)
                     reach = reaches[len(pend)]
@@ -292,16 +296,27 @@ def descartes(
 _PEOR = (Minuto.CUMPLE, Minuto.ESPERA, Minuto.FALLA)
 
 
-def _sello(moment: datetime) -> str:
-    return moment.strftime("%Y%m%dT%H%M%S%fZ")
+def sin_mark(sim: Simulacion) -> dict[datetime, Decimal]:
+    """The T_k that any of its lines and branches settles without their mark (§7.6.5), each with
+    the value used."""
+    return {
+        s.instante: s.mark
+        for vida in sim.vidas
+        for a in vida.asentados
+        for s in a.supuestos
+        if s.mark is not None
+    }
 
 
 def dependencias(
-    tabla: tuple[Ventana, ...], series: Series, descartados: Descartes
+    tabla: tuple[Ventana, ...],
+    series: Series,
+    descartados: Descartes,
+    lineas: Iterable[tuple[Simulacion, Mercado]] = (),
 ) -> tuple[Dependencia, ...]:
     """What the minutes of the windows are supposed to be: the credited ones, from the first window
-    to the last, because one of a gap also lets what comes after it be processed; and those of the
-    mark that fulfil by the index."""
+    to the last, because one of a gap also lets what comes after it be processed; those of the
+    mark that fulfil by the index; and each T_k that any of the lines settles without its mark."""
     if not tabla:
         return ()
     first, last = _floor(min(v.desde for v in tabla)), max(v.hasta for v in tabla)
@@ -315,13 +330,25 @@ def dependencias(
         if state is Minuto.CUMPLE and index is not None:
             ends = index.bajo, index.alto
             out.append(Dependencia("index_25", m, index.registrada, ends, index.intervalo()))
-    return tuple(out)
+    used: dict[datetime, Dependencia] = {}
+    for sim, mercado in lineas:
+        around = {s.t_k: s for s in mercado.sin_mark}
+        for t_k, value in sin_mark(sim).items():
+            if t_k in used:
+                continue  # the value of the line that is followed, which comes first
+            s = around[t_k]
+            ends = min(v.bajo for v in s.velas), max(v.alto for v in s.velas)
+            used[t_k] = Dependencia(
+                "index_5", t_k, s.registrada, ends, s.intervalo(), s.velas, value
+            )
+    return (*out, *(used[t_k] for t_k in sorted(used)))
 
 
 def _minutos(
-    ventana: Ventana, series: Series, descartados: Descartes
+    ventana: Ventana, series: Series, descartados: Descartes, sin: Mapping[datetime, Minuto]
 ) -> list[tuple[datetime, Minuto]]:
-    """The state of each minute of the window, with its minute."""
+    """The state of each minute of the window, with its minute. ``sin``: those of the T_k without
+    their mark, whatever else came of the minute."""
     out: list[tuple[datetime, Minuto]] = []
     liquidacion = ventana.motivo == "liquidacion" and ventana.uso is Uso.DESCARTE
     for minute in ventana.minutos():
@@ -339,6 +366,8 @@ def _minutos(
             if mark is None:
                 raise SinClasificar(f"no state for the minute {minute:%H:%M} of the mark")
             state = minuto_mark(mark)
+            if ventana.motivo == "funding":
+                state = sin.get(minute, state)
             out.append((minute, descartados.get(minute, state) if liquidacion else state))
     return out
 
@@ -360,11 +389,17 @@ def f2_vela(
     """The minutes of the windows (``tabla``: those of the line of every world). Each alternative
     minute needs its versions simulated, in the joint worlds of the result
     (``kbot.sim.alternativas``), and these a bound, and the precautionary exit its own: then
-    ``parcial``; without a bound, or not simulated, ``falla``."""
+    ``parcial``; without a bound, or not simulated, ``falla``. A T_k without its mark, the same
+    with its two ends (``Mundos.mejor``)."""
+    lines = (sim, *(w.linea for w in (mundos.todos if mundos else ())))
+    con = mundos is not None and mundos.mejor is not None
+    sin = {
+        _floor(t): Minuto.ALTERNATIVA if con else Minuto.FALLA for x in lines for t in sin_mark(x)
+    }
     minutos: list[Minuto] = []
     pedidas: set[tuple[datetime, str]] = set()
     for v in tabla:
-        for m, s in _minutos(v, series, descartados):
+        for m, s in _minutos(v, series, descartados, sin):
             clave = (m, v.motivo)
             # One with the same extreme in both versions, that a version of its own changes.
             abierto = s is Minuto.CUMPLE and mundos is not None and clave in mundos.dudosos
@@ -495,9 +530,9 @@ def evaluar(
     if reason is not None:
         raise SinClasificar(f"provisional: {reason}")
     own = ventanas(sim, plan, tiempos, futuros, hasta, mercado)
-    others = (v for w in mundos.mundos for v in w.tabla) if mundos is not None else ()
+    others = (v for w in mundos.todos for v in w.tabla) if mundos is not None else ()
     tabla = tuple(dict.fromkeys((*own, *others)))  # each once, those of ``sim`` first
-    lines = [(sim, mercado), *((w.linea, w.mercado) for w in (mundos.mundos if mundos else ()))]
+    lines = [(sim, mercado), *((w.linea, w.mercado) for w in (mundos.todos if mundos else ()))]
     found = descartes(lines, plan, tiempos, hasta, series) if futuros else {}
     f2 = f2_vela(sim, tabla, series, mundos, found)
     books = libros_de(sim, mundos, asentados)
@@ -505,7 +540,7 @@ def evaluar(
     # a range only for acotada: partial and nothing fails (§7.1); a failure is no_verificable
     parcial = Criterio.PARCIAL in criterios.all() and Criterio.FALLA not in criterios.all()
     ends = mundos.rango if mundos is not None else rango(sim)
-    rests = dependencias(tabla, series, found)
+    rests = dependencias(tabla, series, found, lines)
     return Evaluacion(criterios, ends if parcial else None, tabla, rests)
 
 
@@ -525,5 +560,6 @@ __all__ = [
     "libros_de",
     "provisional",
     "rango",
+    "sin_mark",
     "ventanas",
 ]

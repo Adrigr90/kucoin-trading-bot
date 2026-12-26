@@ -19,6 +19,7 @@ PROCESOS = ("bucles", "tareas", "tareas_broker", "vigilante", "registro", "actua
 DATOS = {  # those of the data that are missing (§7.6.7)
     **dict.fromkeys(("silencios", "silencios_db"), "G5"),
     **dict.fromkeys(("acreditados", "acreditados_db"), "S4[89]"),
+    "index": "S50",
 }
 ALL = tuple((group, m) for group, mutants in tool.GROUPS.items() for m in mutants)
 

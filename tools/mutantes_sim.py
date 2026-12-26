@@ -101,6 +101,7 @@ SEARCH = [
     CONTEXTO + "test_no_live_step_depends_on_it",
     "tests/unit/sim/test_acreditados.py",
     "tests/unit/sim/test_descartes.py",
+    "tests/unit/sim/test_index_5.py",
 ]
 
 MUTANTS = (
@@ -504,8 +505,8 @@ MUTANTS = (
         (
             Edit(
                 POSICION,
-                "if a.kind not in _FREE and v != 0),",
-                "if a.kind not in _FREE | {acc.Kind.FUTURES_MARGIN} and v != 0),",
+                "if a.kind not in out and v != 0),",
+                "if a.kind not in out | {acc.Kind.FUTURES_MARGIN} and v != 0),",
             ),
         ),
     ),
@@ -899,10 +900,10 @@ MUTANTS = (
         (
             Edit(
                 MOTOR,
-                "        rate, mark = rates.get(t_k), by_tau.get(t_k)\n",
-                "        rate, mark = rates.get(t_k), by_tau.get(t_k)\n"
+                "        tasa = rate.tasa if rate is not None else None\n",
                 "        if rate is None or mark is None:\n"
-                "            continue\n",
+                "            continue\n"
+                "        tasa = rate.tasa if rate is not None else None\n",
             ),
         ),
     ),
@@ -2036,7 +2037,7 @@ MUTANTS = (
         (
             Edit(
                 RESULTADO,
-                "    others = (v for w in mundos.mundos for v in w.tabla) if mundos is"
+                "    others = (v for w in mundos.todos for v in w.tabla) if mundos is"
                 " not None else ()\n",
                 "    others = ()\n",
             ),

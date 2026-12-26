@@ -337,6 +337,7 @@ jobs:
               uv run python -m tools.mutantes_capa --grupo acreditados
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo acreditados_db
+              && uv run python -m tools.mutantes_capa --grupo index
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

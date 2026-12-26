@@ -41,7 +41,7 @@ from types import MappingProxyType
 
 from kbot.core.decimal import RoundingEvent, accounting
 from kbot.ledger.book import Book, aplicar
-from kbot.ledger.events import Event
+from kbot.ledger.events import Event, Liquidacion
 from kbot.sim.libros import (
     Desconexion,
     LibroRecibido,
@@ -94,6 +94,7 @@ from kbot.sim.ramas import Rama, Resolucion, resolver
 from kbot.sim.ramas import simular as simular_rama
 from kbot.sim.tiempos import Recorrido, Tiempos
 from kbot.sim.trabajo import Trabajo
+from kbot.sim.ventanas import INDEX_5, VelaIndex
 
 ZERO = Decimal(0)
 
@@ -114,6 +115,31 @@ class TasaFunding:
     t_k: datetime
     tasa: Decimal
     t_lib: datetime | None = None  # its release; None: at T_k
+
+
+@dataclass(frozen=True, slots=True)
+class SinMark:
+    """The candles of the index of the two minutes that touch a T_k: the one that ends at it and the
+    one that begins (02 §7.6.5). If the mark goes past T_k without its value, that value is supposed
+    within a 5 % of them (``index_5``)."""
+
+    t_k: datetime
+    velas: tuple[VelaIndex, VelaIndex]
+
+    @property
+    def registrada(self) -> datetime:
+        return max(v.registrada for v in self.velas)
+
+    def intervalo(self) -> tuple[Decimal, Decimal]:
+        with accounting():  # exact, never in the caller's context
+            low, high = min(v.bajo for v in self.velas), max(v.alto for v in self.velas)
+            return low * (1 - INDEX_5), high * (1 + INDEX_5)
+
+    def valor(self, paga: bool, mejor: bool) -> Decimal:
+        """The end that the position settles with: the one that takes the most from it, or that
+        gives it the least; with ``mejor``, the other one."""
+        bajo, alto = self.intervalo()
+        return alto if paga is not mejor else bajo
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +194,10 @@ class Mercado:
     # All the versions of the operations that came with more than one (F5E5B-09). Only the first
     # one received is in ``operaciones``, and nothing says which of them is true.
     variantes: tuple[Variante, ...] = ()
+    # The index around the T_k whose mark may not come (02 §7.6.5). A funding is settled with the
+    # worst end of its interval, or in the replay that gives the best end of the range, the best.
+    sin_mark: tuple[SinMark, ...] = ()
+    mejor_index: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "libros", Libros(self.libros))
@@ -190,6 +220,7 @@ class Mercado:
             desconexiones=tuple(d for d in self.desconexiones if d.disponible_en <= hasta),
             canales=Canales(c.conocido(hasta) for c in self.canales),
             variantes=contradichas(v for v in self.variantes if v.disponible_en <= hasta),
+            sin_mark=tuple(s for s in self.sin_mark if s.registrada <= hasta),
         )
 
 
@@ -266,11 +297,13 @@ class Visto:
 class Fijado:
     """What is booked already, as it was: an event alone or a component, in the order of its
     branch, each with its economic instant and whether it had an effect, and when it was known:
-    what comes later never changes that date."""
+    what comes later never changes that date. ``supuestos``: the fundings settled without their
+    mark, each with the value used (02 §7.6.5), which the true one does not change either."""
 
     sucesos: tuple[tuple[str, datetime, bool], ...]
     t_con: datetime
     eventos: tuple[Event, ...]
+    supuestos: tuple[tuple[str, Decimal], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,7 +327,18 @@ class Asentado:
 
     def fijado(self) -> Fijado:
         events = tuple((p.suceso.id, p.suceso.instante, p.efecto) for p in self.partes)
-        return Fijado(events, self.t_con, self.eventos)
+        supuestos = tuple(
+            (s.id, s.mark)
+            for s in (p.suceso for p in self.partes if p.efecto)
+            if isinstance(s, FundingTk) and s.supuesto and s.mark is not None
+        )
+        return Fijado(events, self.t_con, self.eventos, supuestos)
+
+    @property
+    def supuestos(self) -> tuple[FundingTk, ...]:
+        """The fundings of it settled without their mark (02 §7.6.5)."""
+        found = (p.suceso for p in self.partes)
+        return tuple(s for s in found if isinstance(s, FundingTk) and s.supuesto)
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,6 +398,8 @@ class Simulacion:
     soporte: frozenset[str] = frozenset()
     # Whether an attempt of the exit leaves something open, in any of them.
     parcial: bool = False
+    # Whether a mark liquidates the position in any of them.
+    liquidada: bool = False
     miradas: tuple[Mirada, ...] = ()  # the first, when its supervision begins
     # The lines and the branches that its result rests on and it does not follow: the other line
     # of a precautionary exit, and each branch that goes on by itself (§7.2.12).
@@ -701,24 +747,10 @@ def _market_items(
     marks = sorted(
         (m for m in mercado.marks if m.t_lib <= hasta and m.tau >= t_x0), key=lambda m: m.tau
     )
-    by_tau = {m.tau: m for m in marks}
-    rates = {f.t_k: f for f in mercado.funding if _lib(f) <= hasta}
     previous: frozenset[str] = frozenset()
     cobros: list[FundingTk] = []
-    for t_k in sorted({*mercado.tks, *(f.t_k for f in mercado.funding)}):
-        if t_k <= t_x0 or t_k > hasta:
-            continue  # before the first execution, or not due yet
-        # A T_k due without its rate or its mark is kept, and leaves the position in suspense
-        # at T_k until they are released (F5E2A-11, §7.2.8).
-        rate, mark = rates.get(t_k), by_tau.get(t_k)
-        sid = f"funding:{_stamp(t_k)}"
-        released = max(_lib(rate), mark.t_lib) if rate is not None and mark is not None else t_k
-        cobro = FundingTk(
-            sid,
-            t_k,
-            rate.tasa if rate is not None else None,
-            mark.valor if mark is not None else None,
-        )
+    for cobro, released in _cobros(posicion.direccion, mercado, marks, t_x0, hasta, fijos):
+        sid, t_k = cobro.id, cobro.instante
         cobros.append(cobro)
         vistos.append(Visto(sid, t_k, _visto_mark(marks, t_k)))
         # each T_k after the one before (C25)
@@ -736,6 +768,57 @@ def _market_items(
         )
         vistos.append(Visto(sid, m.tau, _visto_mark(marks, m.tau)))
     return items, tuple(vistos)
+
+
+def _cobros(
+    direccion: int,
+    mercado: Mercado,
+    marks: Sequence[ValorMark],
+    t_x0: datetime,
+    hasta: datetime,
+    fijos: _Fijos,
+) -> list[tuple[FundingTk, datetime]]:
+    """The settlements due after the first execution, each with the release of the last of what it
+    needs. One due without its rate or its mark is kept, and leaves the position in suspense at T_k
+    until they are released (F5E2A-11, §7.2.8).
+
+    A mark that never came is supposed (02 §7.6.5) once the channel is known to have gone past T_k
+    without it and the index around it is recorded: with the end that leaves the least margin, which
+    only its rate says. If the true one comes later, it is what the evidence says from then on, but
+    what is booked keeps the value it was booked with."""
+    by_tau = {m.tau: m for m in marks}
+    rates = {f.t_k: f for f in mercado.funding if _lib(f) <= hasta}
+    index = {s.t_k: s for s in mercado.sin_mark if s.registrada <= hasta}
+    out = []
+    for t_k in sorted({*mercado.tks, *(f.t_k for f in mercado.funding)}):
+        if t_k <= t_x0 or t_k > hasta:
+            continue  # before the first execution, or not due yet
+        sid, rate, mark = f"funding:{_stamp(t_k)}", rates.get(t_k), by_tau.get(t_k)
+        tasa = rate.tasa if rate is not None else None
+        around, passed = index.get(t_k), _visto_mark(marks, t_k)
+        if mark is None or sid in fijos.supuestos:
+            if rate is None or around is None or passed is None:
+                out.append((FundingTk(sid, t_k, tasa, None), t_k))
+                continue
+            paga = direccion * rate.tasa > 0
+            value = fijos.supuestos.get(sid, around.valor(paga, mercado.mejor_index))
+            released = max(_lib(rate), around.registrada, passed)
+            out.append((FundingTk(sid, t_k, tasa, value, supuesto=True), released))
+            continue
+        released = max(_lib(rate), mark.t_lib) if rate is not None and mark is not None else t_k
+        out.append((FundingTk(sid, t_k, tasa, mark.valor if mark is not None else None), released))
+    return out
+
+
+def cobros(
+    direccion: int, mercado: Mercado, t_x0: datetime, hasta: datetime
+) -> tuple[FundingTk, ...]:
+    """The settlements that can be worked out with what is released by ``hasta``."""
+    marks = sorted(
+        (m for m in mercado.marks if m.t_lib <= hasta and m.tau >= t_x0), key=lambda m: m.tau
+    )
+    found = _cobros(direccion, mercado, marks, t_x0, hasta, _Fijos())
+    return tuple(c for c, _ in found if c.tasa is not None and c.mark is not None)
 
 
 def _lib(rate: TasaFunding) -> datetime:
@@ -944,6 +1027,7 @@ def simular(
         distancia,
         frozenset(soporte if entry_book is None else {entry_book, *soporte}),
         any(linea.parcial for linea in lineas),
+        any(linea.liquidada for linea in lineas),
         miradas,
         tuple(otras),
     )
@@ -1017,12 +1101,15 @@ class _Fijos:
     grupos: tuple[Fijado, ...] = ()
     ids: frozenset[str] = frozenset()
     ultimo: datetime | None = None
+    supuestos: Mapping[str, Decimal] = field(default_factory=dict)  # (02 §7.6.5)
 
     @staticmethod
     def de(grupos: tuple[Fijado, ...]) -> _Fijos:
         events = [s for g in grupos for s in g.sucesos]
         moments = [t for _, t, effect in events if effect]
-        return _Fijos(grupos, frozenset(i for i, _, _ in events), max(moments, default=None))
+        supuestos = dict(s for g in grupos for s in g.supuestos)
+        ids = frozenset(i for i, _, _ in events)
+        return _Fijos(grupos, ids, max(moments, default=None), supuestos)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1074,6 +1161,7 @@ class _Run:
     # leaves something open.
     soporte: set[str] = field(default_factory=set)
     parcial: bool = False
+    liquidada: bool = False  # whether a mark liquidates in any of them
     otras: list[Vida] = field(default_factory=list)  # each branch that went on by itself
 
     def vida(self) -> Vida:
@@ -1262,6 +1350,7 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
         ramas = (alone,) if res is None else res.ramas or ()
         run.soporte |= _tomados(ramas)
         run.parcial = run.parcial or any(_deja_abierto(r) for r in ramas)
+        run.liquidada = run.liquidada or any(_liquidada(r) for r in ramas)
         before, puestas = _colocada(st, ctx, group)
         _quitar(st, {i.suceso.id for i in group})
         _dejar_atras(st, ctx, group)
@@ -1303,6 +1392,7 @@ def _seguir(st: _Estado, ctx: _Ctx) -> _Run:
                 run.otras += (child.run.vida(), *child.run.otras)
                 run.soporte |= child.run.soporte
                 run.parcial = run.parcial or child.run.parcial
+                run.liquidada = run.liquidada or child.run.liquidada
             run.abiertas.append((k, choice, otras))
         run.resoluciones.append(replace(res, eleccion=choice))
         run.sin_cota = run.sin_cota or not res.acotada
@@ -1482,6 +1572,10 @@ def _deja_abierto(rama: Rama) -> bool:
     """Whether its last attempt leaves something open: then another is decided."""
     last = [p for p in rama.pasos if isinstance(p.suceso, SalidaMercado)]
     return bool(last) and last[-1].posicion.abierto != 0
+
+
+def _liquidada(rama: Rama) -> bool:
+    return any(isinstance(e, Liquidacion) for p in rama.pasos for e in p.eventos)
 
 
 def _proximo(st: _Estado, ctx: _Ctx, group: Sequence[_Item]) -> _Item | None:
@@ -1835,10 +1929,12 @@ __all__ = [
     "Plan",
     "SalidaPlan",
     "Simulacion",
+    "SinMark",
     "TasaFunding",
     "ValorMark",
     "Variante",
     "Visto",
+    "cobros",
     "contradichas",
     "simular",
     "visto_last",

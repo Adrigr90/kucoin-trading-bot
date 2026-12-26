@@ -31,6 +31,8 @@ from kbot.sim.clasificador import Criterio
 MINUTE = timedelta(minutes=1)
 # How far the mark of a minute without its candle is supposed from the index (``index_25``, §7.6.5)
 INDEX_25: Final = Decimal("0.25")
+# And that of a T_k without its mark, from the two minutes that touch it (``index_5``)
+INDEX_5: Final = Decimal("0.05")
 
 
 class VentanasError(ValueError):
@@ -274,6 +276,7 @@ def f2v(minutos: Iterable[Minuto], alternativas_con_rango: bool) -> Criterio:
 
 
 __all__ = [
+    "INDEX_5",
     "INDEX_25",
     "Dimension",
     "Minuto",

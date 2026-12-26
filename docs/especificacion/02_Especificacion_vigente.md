@@ -5791,6 +5791,16 @@ Si no, el minuto `falla`, como hoy. Los valores del mark que sí llegaron se pro
 
 **El coste del intervalo:** con una tasa del 0,01 %, los dos extremos se separan cerca de un 0,001 % del nocional más lo que se mueva el index en esos dos minutos. El 5 % es más que la mayor separación medida (3,83 %), pero no la multiplica como el 25 %: aquí un margen mayor sí cambia lo que se asienta. **Es una convención del modelo, no una cota demostrada.**
 
+**Lo que precisa el código de F5-E2d, parte 2, de un $T_k$ sin su mark:**
+1. **Hay otra incertidumbre** si la vida tiene más de un mundo, otra línea (la de una salida precautoria o la de una rama que sigue por su cuenta) o una componente cuyos órdenes no dan lo mismo. Una componente cuyos órdenes dan el mismo resultado y el mismo estado no cuenta (§7.2.6).
+2. **Cuenta también la que solo aparece con el mejor extremo:** por los redondeos, un cobro que vale cero con uno puede no valer cero con el otro. No hay rango, y la cota se queda si con el peor nadie se liquida.
+3. **Las ejecuciones se comparan enteras:** cada suceso con su instante y lo que asienta, menos los cobros; lo que espera la vida, si espera algo; y el estado residual sin el margen.
+4. **La repetición con el mejor extremo gasta del mismo límite de trabajo** que los mundos. Si no llega, `sin_cota`.
+5. **Su minuto es `parcial` o `falla`, nunca `cumple`,** diga lo que diga su vela del mark. Con rango, las ventanas del resultado son las de las dos repeticiones.
+6. **El descarte con el index resta también estos cobros,** con el extremo con el que se asientan.
+7. **El mark de verdad que llega con la posición abierta** deja otro margen en la línea libre, así que las dos no se pueden comparar: `sin_cota` hasta que se cierre, y entonces decide la tabla.
+8. **Un funding asentado repite el valor con el que se asentó,** aunque la convención cambie después: lo guarda la evidencia, no se vuelve a calcular.
+
 #### 7.6.6 Lo que resuelve el propietario (F5-E5c; cierra lo pendiente de §7.2.11)
 
 Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepante` que cruza un nivel, y los datos que nunca llegan. Dos acciones, solo para `kbot_owner`, con un `audit_id` y un motivo escrito:
@@ -5884,6 +5894,14 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 | `tests/db/test_acreditados_db.py` | lo que se lee de la base: cada minuto en cada corte, la espera del index hasta su último instante, los huecos con sus acreditaciones, las velas antes de conocerse el hueco y una vida entera que acaba apoyada en los dos supuestos |
 
 - **Mutantes:** los grupos `acreditados` (29) y `acreditados_db` (14) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla. **Un grupo sin base de datos repite al final las pruebas sin mutante:** Hypothesis prueba primero los ejemplos que guardó, y uno que falla también sin mutante pasaría por cazarlos a todos. Se vio al medir este grupo: la comprobación de la operación tardía era demasiado estricta en tres casos raros, y el motor quitaba la cota a un minuto cuya acreditación no había dejado pasar nada.
+
+**Lo que prueba el código de F5-E2d, parte 2 (S50):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/sim/test_index_5.py` | vidas enteras al azar, con cierres parciales, objetivos, liquidaciones, minutos dudosos y uno o varios $T_k$ sin mark: el resultado contra la repetición con cada mark, los dos extremos y otros de dentro. Las trazas del diseño, una a una. Cuándo se conoce el cobro, con cualquiera de sus insumos el último. Qué se juzga y en qué se apoya. El mark de verdad que llega después, dentro y fuera del intervalo, con la posición cerrada y abierta. Y vidas al azar paso a paso: ninguno cambia lo que otro dejó asentado |
+
+- **Mutantes:** el grupo `index` (28) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
 
 Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`. Hecho el 26 de diciembre de 2026, con el grabador 45 minutos en marcha: a las 00:00 UTC entró un contrato, no se cortó ninguna conexión y el minuto de las 00:00 quedó S1 en todos los canales menos en los tres del contrato nuevo. Después se mide en el servidor ese minuto los tres primeros días.
 
@@ -10351,3 +10369,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 26 dic 2026 | **Código de F5-E3e: el minuto sin operaciones, acreditado** (§7.6.4). Una vuelta por minuto pide la lista pública de los instrumentos con minutos sin explicar; el paso del grabador registra los que una lista muestra, en `market.quiet_minutes`, con la respuesta entera en `market.quiet_lists`; la base repite la comprobación, y `kbot.capa.acreditados` dice cuáles valen en un corte. Todavía no lo usa el motor (F5-E2d). Lo que precisa del diseño está en §7.6.4, y lo que prueba, en §7.6.7. Pendiente de su revisión |
 | 26 dic 2026 | **Primera revisión del código de F5-E6a, parte 2 (`6b9e7c4`): APROBABLE CON CORRECCIONES.** Tres hallazgos. **F5E6A-02** (MEDIO): varias salidas que siguen esperando dejaban sin evaluación de la cuenta, sin barrido y sin latido a `svc-risk`. Al corregirlo vi que, con ocho o más, algunas salidas tampoco se probaban nunca. Ahora todo tiene su turno (§7.7.4). **F5E6A-03** (MEDIO): el paso que asienta la entrada daba por procesado lo posterior sin su objetivo, que nace con ella. El siguiente podía encontrar su cruce detrás de la marca y parar la cuenta sin motivo (§7.7.1). **F5E6A-04** (BAJO): un tiempo que no se puede representar terminaba con el código 1, y systemd reintentaba. Corregidos, pendientes de la segunda revisión |
 | 26 dic 2026 | **Código de F5-E2d, parte 1: el minuto acreditado y el descarte con el index** (§7.6.4 y §7.6.5; S48 y S49). El motor, la repetición y la clasificación usan los minutos acreditados, en S1 y en un hueco; un minuto sin la vela del mark cumple si ni un 25 % más allá del index se liquida lo que había abierto; y la evidencia dice en qué supuestos se apoya cada resultado. Lo que precisa del diseño está en los mismos apartados. Corrige un defecto de F5-E5b, parte 4: la vela de un hueco se liberaba antes de conocerse el hueco. El $T_k$ sin mark (`index_5`, S50) va en la parte 2. Pendiente de su revisión |
+| 26 dic 2026 | **Código de F5-E2d, parte 2: el $T_k$ sin su mark** (`index_5`, §7.6.5; S50). El motor asienta el funding con el peor extremo que admite el index, cuando se conocen el paso del canal, las dos velas y la tasa. Los mundos repiten la vida con el mejor: con las mismas ejecuciones y sin liquidación hay rango; si los extremos hacen cosas distintas, no hay cota; y con otra incertidumbre no hay rango, y la cota se queda solo si nadie se liquida. Lo que precisa del diseño está en ocho puntos en §7.6.5. La lectura de la base, la evidencia guardada y sus comprobaciones van en F5-E5c. Pendiente de su revisión |

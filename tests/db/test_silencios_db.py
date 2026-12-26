@@ -361,6 +361,11 @@ def test_a_cut_says_always_the_same(mundo: Mundo, connect: Connect, kind: str) -
             check("G5", at(before) == {}, f"{what}: credited before its row: {at(before)}")
             check("G5", set(at(between)) == {m, mundo.minute(5)}, f"{what}: {at(between)}")
             check("G5", set(at(later)) == {mundo.minute(5)}, f"{what}, undone: {at(later)}")
+            # nor does it say what no reader of that cut could know yet
+            for cut in (before, between):
+                known = creditos(Lectura(broker, cut, pair), mundo.minute(0), mundo.minute(11))
+                early = all(x.hasta is None and x.desde <= cut.hasta for x in known)
+                check("G5", early or kind in PREVIAS, f"{what}: before it is known: {known}")
         known = at(between)[m]
         check("G5", before.hasta < known <= between.hasta, f"known at {known}")
         inside = acreditados(Lectura(broker, between, pair), m, m)

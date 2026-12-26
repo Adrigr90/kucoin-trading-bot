@@ -131,6 +131,10 @@ def test_a_round_leaves_the_account_whole_and_its_watermark(turno: Turno) -> Non
 def test_a_round_looks_at_the_batch_that_it_began_with(turno: Turno) -> None:
     """What comes while it goes is of the next one: if not, no round would be whole."""
     life = turno.nace()
+    for _ in range(12):
+        turno.ronda()
+        if life.lots():
+            break
     turno.alimenta()
     plan = turno.tareas.plan()
     assert plan is not None
@@ -140,6 +144,35 @@ def test_a_round_looks_at_the_batch_that_it_began_with(turno: Turno) -> None:
     step = turno.paso_de(life)
     check("PR4", step is not None and step[0] == plan.lote.lote, f"{step}, and the plan {plan}")
     check("PR4", turno.tareas.supervisar(plan.lote), "the round of its batch is not whole")
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_what_is_born_with_the_entry_is_of_the_next_step(turno: Turno, again: bool) -> None:
+    """F5E6A-03: the first cut has the entry, and a trade that crosses its target. The step that
+    books the entry was played without that target, so its round is not whole and the mark does
+    not go past the crossing. The next step, also of another process, settles it once, and
+    nothing says that it came late."""
+    life = turno.nace()
+    crossing = turno.desk.now()
+    for price in ("100", "100", "111", "100", "100", "100", "100", "100"):
+        life.feed(price, "100", ("99.9", "100"))
+    turno.bucle.ronda()
+    check("PR1", [lot[0] for lot in life.lots()] == ["entrada"], f"{life.lots()}")
+    mark = turno.marca()
+    check("PR3", mark is None or mark < crossing, f"the mark at {mark}, and its crossing after")
+    check("PR4", turno.medias() and turno.estado() == "a_medias", "whole without its target")
+    if again:
+        turno.tareas = TareasBroker(turno.sesion, turno.tareas.servicio, 20 * SEC / 1000)
+        turno.bucle = Bucle(turno.tareas, turno.ahora, turno.averias, lambda _: None)
+    for _ in range(3):
+        turno.ronda()
+        check("PR1", [k[0] for k in life.lots()] == ["entrada", "objetivo"], f"{life.lots()}")
+    check("PR4", not turno.medias() and turno.estado() == "completa", "after its target")
+    late = (
+        "SELECT count(*) FROM ops.halt_flags WHERE paper_account_id = %s AND kind = 'cruce_tardio'"
+    )
+    check("PR3", call(turno.desk.conn, late, turno.desk.paper) == 0, "a crossing that came late")
+    check("PR1", not turno.averias.dichas, f"{turno.averias.dichas}")
 
 
 def test_a_life_that_fails_does_not_stop_the_others(

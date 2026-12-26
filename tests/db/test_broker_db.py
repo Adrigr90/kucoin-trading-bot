@@ -784,9 +784,13 @@ def limited(life: Operativa, limit: int) -> None:
 
 def test_each_step_says_how_far_it_got(desk: Mesa) -> None:
     life = Operativa(desk)
+    done = life.enter()
+    mark = reached(life)
+    want = (last_batch(desk), done.asentada, False, False)
+    check("R16", mark == want, f"its entry, without what is born with it: {mark}, {done}")
     before = None
-    for act in (life.enter, *[life.after_a_batch] * 3):
-        done = act()
+    for _ in range(4):
+        done = life.after_a_batch()
         mark = reached(life)
         check("R16", mark == (last_batch(desk), done.asentada, False, True), f"{mark}, {done}")
         check("R16", done.asentada == done.paso.linea.procesado_hasta, f"another mark: {done}")

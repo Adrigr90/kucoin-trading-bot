@@ -6980,6 +6980,15 @@ INDEX = (
         "nothing_is_supposed",
     ),
     M(
+        "MX-31",
+        "la recuperación que no quita el mark que el corte ya tenía",
+        "S50",
+        VIVO_PY,
+        "_asentada(caso, _sin_los_llegados(mercado, hasta, fijado), hasta, fijado)",
+        "_asentada(caso, mercado, hasta, fijado)",
+        "taken_up",
+    ),
+    M(
         "MX-30",
         "lo asentado se olvida cuando llega el de verdad",
         "S50",

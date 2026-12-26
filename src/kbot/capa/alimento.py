@@ -212,9 +212,11 @@ def unidos(
     return done
 
 
-def huecos(lectura: Lectura, desde: datetime, L: timedelta) -> tuple[Hueco, ...]:
+def huecos(
+    lectura: Lectura, desde: datetime, L: timedelta, posicion: str | None = None
+) -> tuple[Hueco, ...]:
     """The gaps of the channel of the last that reach beyond ``desde``, with the candles and the
-    credits known."""
+    credits known, and what was declared of ``posicion``."""
     found = lectura.rows(DESCONEXIONES, desde=desde) + lectura.rows(PERDIDOS, desde=desde)
     gaps = []
     for a, d, r in unidos([(a, d, r) for a, d, r in found]):
@@ -225,7 +227,8 @@ def huecos(lectura: Lectura, desde: datetime, L: timedelta) -> tuple[Hueco, ...]
             gaps.append(Hueco(a, d, r))
             continue
         velas = tuple(lectura.rows(VELAS, primero=primero, ultimo=ultimo))
-        gaps.append(Hueco(a, d, r, velas, creditos(lectura, primero, ultimo)))  # type: ignore[arg-type]
+        credited = creditos(lectura, primero, ultimo, posicion)
+        gaps.append(Hueco(a, d, r, velas, credited))  # type: ignore[arg-type]
     return tuple(gaps)
 
 

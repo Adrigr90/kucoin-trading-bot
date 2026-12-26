@@ -156,7 +156,8 @@ class MarkLiquidacion:
 class FundingTk:
     """The settlement of ``T_k`` with its rate and the mark of ``T_k`` (§7.2.5). ``supuesto``: its
     mark never came, and it is an end of the interval that the index leaves (``index_5``,
-    §7.6.5)."""
+    §7.6.5). ``declarada``: its rate never came, and it is the one that the owner declared
+    (§7.6.6)."""
 
     id: str
     instante: datetime
@@ -164,6 +165,7 @@ class FundingTk:
     mark: Decimal | None
     contable: datetime | None = None
     supuesto: bool = False
+    declarada: bool = False
 
 
 @dataclass(frozen=True, slots=True)

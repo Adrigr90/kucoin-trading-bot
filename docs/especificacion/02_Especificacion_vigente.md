@@ -3566,7 +3566,7 @@ Así, un objetivo largo necesita el máximo para su cruce y el mínimo para desc
 #### 7.2.8 Los huecos de datos (C24) y los asientos correctivos (F5E2-10)
 
 - **En suspenso:** una posición sin las entradas de su supervisión (`procesado_hasta` viejo, velas sin cerrar en sus minutos, el mark de un $T_k$, o sucesos que compiten sin ninguna rama con resultado) queda en suspenso: valoración prudente (§6.9.7), entradas bloqueadas en el instrumento (§6.10.3) y sus órdenes esperando. No se inventa ninguna ejecución.
-- **El relleno, durante 24 h:** las velas de last por REST y el index desde Classic (§3.7). El mark y los libros no se recuperan. Si el relleno muestra que el stop o el objetivo se atravesó durante el hueco, el disparo se decide cuando se libera esa evidencia, en $t_d = t_{lib} + q$, y se ejecuta en $t_x$ con el libro admisible de entonces. **Nunca hay una ejecución con fecha pasada.** El resultado lleva el hueco en F2-V, así que es `no_verificable`. Mientras el relleno no resuelva un minuto de una ventana de la tabla (§7.2.7), sus alternativas no tienen resultado y la incertidumbre queda sin cota (§7.2.6); pasadas las 24 h, ya solo la resuelve el propietario.
+- **El relleno, durante 24 h:** las velas de last por REST y el index desde Classic (§3.7). El mark y los libros no se recuperan. Si el relleno muestra que el stop o el objetivo se atravesó durante el hueco, el disparo se decide cuando se libera esa evidencia, en $t_d = t_{lib} + q$, y se ejecuta en $t_x$ con el libro admisible de entonces. **Nunca hay una ejecución con fecha pasada.** El resultado lleva el hueco en F2-V, así que es `no_verificable`. Mientras el relleno no resuelva un minuto de una ventana de la tabla (§7.2.7), sus alternativas no tienen resultado y la incertidumbre queda sin cota (§7.2.6); pasadas las 24 h, ya solo la resuelve el propietario, que puede declarar el minuto sin operaciones (§7.6.6).
 - **Un $T_k$ sin mark:** el funding espera, como el resto de la posición. Si a las 24 h sigue sin mark (que no se recupera), la posición se queda en suspenso y abre un incidente con alerta; resolverlo necesita su propio diseño.
 
 **Los asientos correctivos** son para el caso de §3.6: una evidencia nueva cambia la rama asentada de una posición a otra peor (§7.2.7), o da cota a una incertidumbre cuya peor rama no es la asentada (§7.2.6). Se hacen con un evento **`correccion`**, un tipo nuevo de la lista cerrada de §5.8.3 (F5-E2a):
@@ -4642,6 +4642,7 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 |---|---|---|
 | `trading.fee_observations` | Cada respuesta oficial de comisiones (§6.11.7): fuente, hora de recepción, el texto tal como llegó y su huella, y por par los campos exactos de su identidad de comisión (§7.5.9) | (fuente, recepción); (par, recepción) |
 | `trading.result_resolutions` y `trading.result_resolution_ends` | Lo que pide el propietario de un resultado sin cota, con lo que se le enseñó, y su único final (§7.6.6) | `audit_id` |
+| `trading.declared_inputs` | Lo que declara el propietario de un dato que nunca llegó: un minuto sin operaciones o una tasa, para una sola posición (§7.6.6) | `audit_id`; una por posición, clase e instante |
 | `market.quiet_lists` y `market.quiet_minutes` | Las listas públicas que muestran un minuto sin operaciones, enteras, y esos minutos (§7.6.4) | (instrumento, recepción); (instrumento, minuto) |
 | `ops.halt_flags` | Las paradas que no son del estado de riesgo (§7.5.9): cada fila pone o quita un tipo, con su causa, su origen y su ámbito | `seq`; un tipo se quita solo si está puesto, y solo lo quita quien puede (§7.5.9) |
 | `ops.events` | Los eventos persistentes (§4.1): `event_id` (UUIDv7), tipo, consumidor, `dedupe_key`, `correlation_id`, la cuenta y el instrumento si los hay, el evento del que nace si lo hay (`origen`), la carga en JCS y si es de riesgo | `event_id`; `dedupe_key`, que empieza siempre por el espacio de su productor (§7.5.10) |
@@ -5859,8 +5860,8 @@ Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepa
 | `lista_sin_saltos` | el instrumento, el minuto y la fila de `quiet_minutes` | una operación del alimento o una vela con volumen en ese minuto |
 | `index_25` | el minuto, la vela del index y su intervalo, de $0{,}75$ por el mínimo a $1{,}25$ por el máximo | un mark de ese minuto fuera del intervalo |
 | `index_5` | el $T_k$, las dos velas del index y su intervalo | el mark de $T_k$ fuera del intervalo |
-| `minuto_vacio`, declarado | el minuto y la declaración | lo mismo que en `lista_sin_saltos` |
-| `tasa`, declarada | el $T_k$ y el valor declarado | una tasa liquidada de ese $T_k$ con otro valor |
+| `minuto_vacio`, declarado | el minuto y desde cuándo está declarado, que con la posición es una sola declaración | lo mismo que en `lista_sin_saltos` |
+| `tasa`, declarada | el $T_k$, desde cuándo está declarada y su valor | una tasa liquidada de ese $T_k$ con otro valor |
 
 - **Quién lo mira:** el archivador, con su rol, en su paso diario y **antes de podar** (§7.3.12). Llama a `trading.object_results(día)`, SECURITY DEFINER, para cada día del alimento que sigue en la base. Las velas y las tasas no se podan, y se miran siempre.
 - **Un día no se poda sin haberlo mirado después de acabar.** `feed_drop_day` lo comprueba. Cada día se mira así más de diez veces antes de borrarse, y una tarea parada no pierde nada: tampoco se poda.
@@ -5876,6 +5877,15 @@ Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepa
 La función toma la cuenta con la clase `propietario` y comprueba que el dato sigue faltando y que han pasado las 24 h. Vale solo para esa posición, desde la hora en que se registra, y su ventana `falla` en F2-V: el resultado es `no_verificable`.
 
 **El dato de verdad manda siempre,** desde el primer corte que lo conoce. Lo declarado solo se usa en los cortes en los que falta. Si llega y con él la vida hace otra cosa, es el mismo caso que el mark de verdad de §7.6.5: `corregida`, `conservada` o `sin_cota`. El resultado sigue `no_verificable`, porque lo retenido nunca mejora.
+
+**Lo que precisa el código de lo declarado (F5-E5c, parte 3; R19).**
+1. **La solicitud es un solo documento** (`declare_input(cuenta, solicitud)`), como la de la renuncia, y la respuesta dice desde cuándo vale lo declarado.
+2. **Las 24 h de un minuto** se cuentan desde su final; las de una tasa, desde su $T_k$. Una vela o una lista que llega pasado ese plazo ya no resuelve el minuto (§3.7), así que tampoco impide declararlo. **Una operación conocida lo impide siempre.**
+3. **Un minuto declarado cuenta como uno acreditado,** con las mismas condiciones: solo dentro de un hueco, desde su registro y mientras ninguna operación lo contradiga. La diferencia es el juicio: su ventana `falla` en F2-V, en vez de cumplir. Vale para los de un hueco de hasta 24 h antes de la entrada, que son los que mira la vida.
+4. **Una tasa declarada se asienta como una publicada,** con su $T_k$ y su mark. Si el mark también falta, con el supuesto de §7.6.5 calculado con ella. La fila del funding dice qué declaración usó (`funding_bookings.declared`), y la base comprueba que es de esa posición y ese $T_k$, con ese valor y desde esa hora, y que el corte no conoce la de verdad.
+5. **Lo que ya está en el corte y el motor todavía no ve** ($c$ antes del corte) tampoco se declara: ese paso espera a verlo, como con el mark de verdad.
+6. **Cada dato se declara una vez** y no se corrige ni se retira. Un valor equivocado se queda; el resultado ya es `no_verificable`.
+7. **Declarar no necesita un lote nuevo.** La renuncia a una cota espera a que un paso haya visto lo último que se declaró de esa vida.
 
 Las dos escriben en tablas de solo inserción, como el resto (`trading.result_resolutions`, con su final en `trading.result_resolution_ends`, y `trading.declared_inputs`). Repetir una con el mismo `audit_id` y la misma solicitud, comparada entera, devuelve lo que se hizo, también si la respuesta se perdió; con otra solicitud es `conflicto_idempotencia`.
 
@@ -5940,7 +5950,17 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 | `tests/unit/capa/test_finales.py` | el peor final conocido y las continuaciones sin final |
 | `tests/unit/procesos/test_broker.py` | las peticiones, en el mundo simulado del bucle: ninguna se queda sin intentar con un lote nuevo (PR1) |
 
-- **Mutantes:** el grupo `renuncia` (50) de `tools/mutantes_riesgo_db.py`, y los grupos `renuncia` (13), `finales` (7) y `peticiones` (3) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+- **Mutantes:** el grupo `renuncia` (52, con los dos que añade la parte 3) de `tools/mutantes_riesgo_db.py`, y los grupos `renuncia` (13), `finales` (7) y `peticiones` (3) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+
+**Lo que prueba el código de F5-E5c, parte 3 (R19: lo que declara el propietario):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/sim/test_declarados.py` | en el motor, con mundos al azar: un minuto declarado da lo mismo que uno acreditado, y una tasa declarada lo mismo que una publicada, salvo que el resultado nunca es verificable y dice en qué se apoya. La operación o la tasa que se conocen después corrigen solo a peor, y ningún paso cambia lo asentado |
+| `tests/db/test_declaraciones_db.py` | lo que no se puede declarar, una exigencia a la vez, y quién puede. Lo que lee cada corte. Lo que la base rechaza al asentar una tasa declarada. Y vidas enteras: con la tasa declarada, con la de verdad después, con la de verdad en ese margen, y una que sigue tras un minuto que nunca llegó |
+| `tests/unit/capa/test_reducida.py` | la lectura de un paso da lo mismo que el alimento entero, también con tasas declaradas y con la de verdad que llega después (R17) |
+
+- **Mutantes:** el grupo `declaraciones` (35) de `tools/mutantes_riesgo_db.py`, y los grupos `declaradas` (15), `declaradas_db` (12) y `reducida` (uno más) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
 
 Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`. Hecho el 26 de diciembre de 2026, con el grabador 45 minutos en marcha: a las 00:00 UTC entró un contrato, no se cortó ninguna conexión y el minuto de las 00:00 quedó S1 en todos los canales menos en los tres del contrato nuevo. Después se mide en el servidor ese minuto los tres primeros días.
 
@@ -10411,3 +10431,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 26 dic 2026 | **Código de F5-E2d, parte 2: el $T_k$ sin su mark** (`index_5`, §7.6.5; S50). El motor asienta el funding con el peor extremo que admite el index, cuando se conocen el paso del canal, las dos velas y la tasa. Los mundos repiten la vida con el mejor: con las mismas ejecuciones y sin liquidación hay rango; si los extremos hacen cosas distintas, no hay cota; y con otra incertidumbre no hay rango, y la cota se queda solo si nadie se liquida. Lo que precisa del diseño está en ocho puntos en §7.6.5. La lectura de la base, la evidencia guardada y sus comprobaciones van en F5-E5c. Pendiente de su revisión |
 | 26 dic 2026 | **Código de F5-E5c, parte 1: lo que la base comprueba de un $T_k$ sin su mark** (R18, §7.6.5). La capa lee el index alrededor de cada $T_k$, pide el funding con su supuesto y guarda el valor en la evidencia; la base lo calcula de nuevo con lo que había en el corte y solo asienta si coincide. El motor deja de suponer un mark en cuanto el corte tiene el de verdad, aunque todavía no lo vea. F5-E5c va en tres partes: siguen lo que resuelve y declara el propietario (R19) y las objeciones (R20). Pendiente de su revisión |
 | 26 dic 2026 | **Código de F5-E5c, parte 2: la renuncia del propietario a una cota** (R19, §7.6.6). `ask_resolution` la pide con lo que se le enseñó y el bróker la aplica en un paso suyo, con el último lote leído con la cuenta tomada. Cambia el diseño en un punto: un resultado sin cota ya no se clasifica solo (§7.2.7), porque con una continuación abierta nunca llegaba a estarlo y no se habría podido resolver. Lo que declara el propietario pasa a una parte propia. |
+| 26 dic 2026 | **Código de F5-E5c, parte 3: lo que declara el propietario** (R19, §7.6.6). `declare_input` da por vacío un minuto de un hueco, o pone la tasa de un $T_k$ que KuCoin nunca publicó, pasadas 24 h y solo para una vida. El motor lo usa mientras falte el dato de verdad y el resultado queda `no_verificable`. |

@@ -6,7 +6,10 @@ its mark. Nobody writes that it stopped: the trade itself says when. So a cut of
 goes on saying the same, and the first one that has it already says the other.
 
 **What a later cut says of an earlier instant is what was said then:** each credit comes with its
-two instants, and the engine asks for the one that it needs (``kbot.sim.marca.Acreditado``)."""
+two instants, and the engine asks for the one that it needs (``kbot.sim.marca.Acreditado``).
+
+**What the owner declared empty is read like them** (§7.6.6), but only by the life of its position:
+nobody has shown it, and nothing else may rest on it."""
 
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ if TYPE_CHECKING:
 # known. The trades of a minute are looked up around it by their reception, and the few that came
 # more than five minutes before or after their time by their own indexes (``0008`` and ``0009``): a
 # step reads this every second, and goes through no other trade.
+_FUENTE: Final = "market.quiet_minutes q"
 ACREDITADOS: Final = """
 SELECT q.minute, q.recorded_at, least(
     (
@@ -79,13 +83,29 @@ WHERE q.market = %(market)s AND q.symbol = %(symbol)s
   AND q.minute BETWEEN %(primero)s AND %(ultimo)s AND q.recorded_at <= %(hasta)s
 ORDER BY q.minute
 """
+DECLARADOS: Final = ACREDITADOS.replace(
+    _FUENTE,
+    """(
+    SELECT %(market)s::text AS market, %(symbol)s::text AS symbol, d.moment AS minute,
+           d.recorded_at
+    FROM trading.declared_inputs d
+    WHERE d.position_id = %(posicion)s AND d.kind = 'minuto_vacio'
+) q""",
+)
 
 
-def creditos(lectura: Lectura, primero: datetime, ultimo: datetime) -> tuple[Acreditado, ...]:
+def creditos(
+    lectura: Lectura, primero: datetime, ultimo: datetime, posicion: str | None = None
+) -> tuple[Acreditado, ...]:
     """The credits recorded by the cut of the minutes of an instrument that start from ``primero``
-    to ``ultimo``, each with the first trade of its minute known by the cut."""
+    to ``ultimo``, each with the first trade of its minute known by the cut; and what the owner
+    declared of ``posicion``."""
     rows = lectura.rows(ACREDITADOS, primero=primero, ultimo=ultimo)
-    return tuple(Acreditado(*row) for row in rows)
+    found = [Acreditado(*row) for row in rows]
+    if posicion is not None:
+        rows = lectura.rows(DECLARADOS, primero=primero, ultimo=ultimo, posicion=posicion)
+        found += [Acreditado(*row, declarado=True) for row in rows]
+    return tuple(found)
 
 
 def acreditados(lectura: Lectura, primero: datetime, ultimo: datetime) -> dict[datetime, datetime]:
@@ -95,4 +115,4 @@ def acreditados(lectura: Lectura, primero: datetime, ultimo: datetime) -> dict[d
     return {x.minuto: x.desde for x in creditos(lectura, primero, ultimo) if x.vale(hasta)}
 
 
-__all__ = ["ACREDITADOS", "acreditados", "creditos"]
+__all__ = ["ACREDITADOS", "DECLARADOS", "acreditados", "creditos"]

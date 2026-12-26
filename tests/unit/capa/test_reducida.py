@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
@@ -48,6 +48,7 @@ from tests.unit.sim.azar import (
     estados_de,
     libro,
 )
+from tests.unit.sim.test_declarados import con_tasa, con_tasas
 from tests.unit.sim.test_index_5 import CORTO, con_tardios, corto
 from tests.unit.sim.test_motor import TIEMPOS, at, op, position
 
@@ -345,10 +346,29 @@ def test_the_live_steps_are_the_same(parte: int) -> None:
 @pytest.mark.parametrize("parte", range(3))
 def test_the_steps_of_a_life_without_a_mark_are_the_same(parte: int) -> None:
     """With T_k without their mark (02 §7.6.5), and some of them with the true one later."""
+    seen = _pasos(f"{parte}", casos(12), con_tardios)
+    assert min(seen[k] for k in ("fuera", "supuestos", "liquidadas")) > 0, seen
+
+
+def _con_tasas(rng: random.Random) -> tuple[Any, Any, Mercado, Any]:
+    p, plan, m, tiempos = con_tardios(rng)
+    return p, plan, con_tasas(rng, m), tiempos
+
+
+@pytest.mark.parametrize("parte", range(3))
+def test_the_steps_of_a_life_with_declared_rates_are_the_same(parte: int) -> None:
+    """And with rates that the owner declared (§7.6.6), some with the true one later."""
+    seen = _pasos(f"tasas-{parte}", casos(30), _con_tasas)
+    assert min(seen[k] for k in ("fuera", "declaradas", "liquidadas")) > 0, seen
+
+
+def _pasos(
+    parte: str, n_max: int, mundo_: Callable[[random.Random], tuple[Any, Any, Mercado, Any]]
+) -> Counter[str]:
     seen: Counter[str] = Counter()
-    for n in range(casos(12)):
+    for n in range(n_max):
         rng = random.Random(f"{parte}-{n}")
-        p, plan, m, tiempos = con_tardios(rng)
+        p, plan, m, tiempos = mundo_(rng)
         caso = live.Caso(p, plan, tiempos, Q, 24, "r-p", b_trabajo=TRABAJO)
         state, at = None, 1.3
         while at < 340:
@@ -367,9 +387,10 @@ def test_the_steps_of_a_life_without_a_mark_are_the_same(parte: int) -> None:
             igual(a, b, f"{parte}-{n} at {at:.3f}, the step")
             seen["fuera"] += len(now.marks) - len(red.marks)
             seen["supuestos"] += any(x.supuestos for x in a.linea.asentados)
+            seen["declaradas"] += any(x.declaradas for x in a.linea.asentados)
             seen["liquidadas"] += a.linea.liquidada
             state = a.vivo
-    assert min(seen[k] for k in ("fuera", "supuestos", "liquidadas")) > 0, seen
+    return seen
 
 
 def test_a_true_mark_out_of_its_interval_widens_what_is_read() -> None:
@@ -386,4 +407,21 @@ def test_a_true_mark_out_of_its_interval_widens_what_is_read() -> None:
     now, red = m.conocido(at(300)), leida(m, p, CORTO, TIEMPOS, at(300))
     c, d = (live.avanzar(a.vivo, caso, x, at(300)) for x in (now, red))
     assert c.retenido == -100, f"the true mark does not liquidate it: {c.retenido}"
+    igual(c, d, "with the true one")
+
+
+def test_a_true_rate_does_not_narrow_what_is_read() -> None:
+    """The short was settled with a declared rate of 10 %, and a mark of 193 liquidates it. With
+    the true one, of 0, that comes before that mark, it would not."""
+    m = corto(marks=((200, "193"),), ops=(op(1, 250, "105"),))
+    m = con_tasa(m, "-0.10", 130, ("0", 150))
+    p = position(direction=-1)
+    caso = live.Caso(p, CORTO, TIEMPOS, Q, 24, "r-p", b_trabajo=TRABAJO)
+    now, red = m.conocido(at(140)), leida(m, p, CORTO, TIEMPOS, at(140))
+    a, b = (live.iniciar(caso, x, at(140)) for x in (now, red))
+    igual(a, b, "with the declared one")
+    now, red = m.conocido(at(300)), leida(m, p, CORTO, TIEMPOS, at(300))
+    c, d = (live.avanzar(a.vivo, caso, x, at(300)) for x in (now, red))
+    said = c.linea.liquidada, c.libre is not None and c.libre.liquidada
+    assert said == (True, False), f"it is liquidated with {said}"
     igual(c, d, "with the true one")

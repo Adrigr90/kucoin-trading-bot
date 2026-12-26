@@ -24,7 +24,8 @@
 * **A credited minute of a gap** (02 §7.6.4) is resolved too, without operations, from when its
   credit was recorded. If a trade of it is known later, it is unresolved again from then on, as if
   it had never been credited, until its candle comes. What the progress had reached stays: it never
-  goes back, and what was released with it was booked.
+  goes back, and what was released with it was booked. One that the owner declared empty (02 §7.6.6)
+  is resolved like it, for one position, and it only can be once the 24 h of its candle are over.
 """
 
 from __future__ import annotations
@@ -56,15 +57,22 @@ def _minuto(t: datetime) -> datetime:
 
 @dataclass(frozen=True, slots=True)
 class Acreditado:
-    """A minute that the public list shows without trades (02 §7.6.4): from when it counts, and
-    until when, if a trade of it was known later."""
+    """A minute that the public list shows without trades (02 §7.6.4), or that the owner declared
+    so (``declarado``, §7.6.6): from when it counts, and until when, if a trade of it was known
+    later."""
 
     minuto: datetime
     desde: datetime
     hasta: datetime | None = None
+    declarado: bool = False
 
     def vale(self, t: datetime) -> bool:
         return self.desde <= t and (self.hasta is None or t < self.hasta)
+
+    @property
+    def a_tiempo(self) -> bool:
+        """A list, as a candle, only counts within 24 h. What the owner declares, after them."""
+        return self.declarado or admitida(self.minuto, self.desde)
 
     @property
     def desmentido(self) -> datetime | None:
@@ -103,7 +111,7 @@ class Hueco:
         """The end of the last minute resolved at ``t`` without a jump from the first."""
         first, last = self.minutos(L)
         released = self._con_vela(t) | {
-            x.minuto for x in self.acreditados if x.vale(t) and admitida(x.minuto, x.desde)
+            x.minuto for x in self.acreditados if x.vale(t) and x.a_tiempo
         }
         minute, end = first, None
         while minute in released and (last is None or minute <= last):
@@ -128,8 +136,9 @@ class Hueco:
         first, last = self.minutos(L)
         if last is None or self.r is None:
             return None, datetime.max.replace(tzinfo=self.a.tzinfo)
-        given = [*self.velas, *((x.minuto, x.desde) for x in self.acreditados if x.hasta is None)]
-        came = {m: d for m, d in sorted(given, reverse=True) if admitida(m, d)}
+        given = [v for v in self.velas if admitida(*v)]
+        given += [(x.minuto, x.desde) for x in self.acreditados if x.hasta is None and x.a_tiempo]
+        came = dict(sorted(given, reverse=True))  # the first one of each
         minutes = [first + k * MINUTO for k in range((last - first) // MINUTO + 1)]
         whole = all(m in came for m in minutes)
         return max(self.r, *(came[m] for m in minutes)) if whole else None, last + MINUTO

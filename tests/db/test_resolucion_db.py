@@ -486,6 +486,16 @@ def test_it_waits_for_all_that_is_known(desk: Mesa, monkeypatch: pytest.MonkeyPa
             )
             check("R19", call(*now, batch) is False, f"it leaves out what came to {table}")
         check("R19", call(*now, batch) is True, f"after {table}")
+    for who, counts in ((life.position, True), ("otra", False)):
+        with undone(desk.conn):  # and what its owner declared, that is of no instrument
+            desk.conn.execute("SET LOCAL session_replication_role = replica")
+            desk.conn.execute(
+                "INSERT INTO trading.declared_inputs (audit_id, paper_account_id, position_id,"
+                " kind, moment, reason, recorded_by, recorded_at) VALUES (gen_random_uuid()::text,"
+                " %s, %s, 'minuto_vacio', now(), 'x', 'x', clock_timestamp())",
+                (desk.paper, who),
+            )
+            check("R19", call(*now, batch) is not counts, f"with what was declared of {who}")
     for name, change in UNFINISHED.items():
         with undone(desk.conn):
             desk.conn.execute(

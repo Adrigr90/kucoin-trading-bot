@@ -198,6 +198,9 @@ class Mercado:
     # worst end of its interval, or in the replay that gives the best end of the range, the best.
     sin_mark: tuple[SinMark, ...] = ()
     mejor_index: bool = False
+    # The rates that the owner declared (02 §7.6.6), also of a T_k whose true one came later: it may
+    # have been settled with it.
+    declaradas: tuple[TasaFunding, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "libros", Libros(self.libros))
@@ -221,6 +224,7 @@ class Mercado:
             canales=Canales(c.conocido(hasta) for c in self.canales),
             variantes=contradichas(v for v in self.variantes if v.disponible_en <= hasta),
             sin_mark=tuple(s for s in self.sin_mark if s.registrada <= hasta),
+            declaradas=tuple(f for f in self.declaradas if _lib(f) <= hasta),
         )
 
 
@@ -298,12 +302,14 @@ class Fijado:
     """What is booked already, as it was: an event alone or a component, in the order of its
     branch, each with its economic instant and whether it had an effect, and when it was known:
     what comes later never changes that date. ``supuestos``: the fundings settled without their
-    mark, each with the value used (02 §7.6.5), which the true one does not change either."""
+    mark, each with the value used (02 §7.6.5), which the true one does not change either; and
+    ``declaradas``, those settled with a rate that the owner declared (§7.6.6), each with it."""
 
     sucesos: tuple[tuple[str, datetime, bool], ...]
     t_con: datetime
     eventos: tuple[Event, ...]
     supuestos: tuple[tuple[str, Decimal], ...] = ()
+    declaradas: tuple[tuple[str, Decimal], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,18 +333,24 @@ class Asentado:
 
     def fijado(self) -> Fijado:
         events = tuple((p.suceso.id, p.suceso.instante, p.efecto) for p in self.partes)
-        supuestos = tuple(
-            (s.id, s.mark)
-            for s in (p.suceso for p in self.partes if p.efecto)
-            if isinstance(s, FundingTk) and s.supuesto and s.mark is not None
-        )
-        return Fijado(events, self.t_con, self.eventos, supuestos)
+        done = [s for s in (p.suceso for p in self.partes if p.efecto) if isinstance(s, FundingTk)]
+        supuestos = tuple((s.id, s.mark) for s in done if s.supuesto and s.mark is not None)
+        declaradas = tuple((s.id, s.tasa) for s in done if s.declarada and s.tasa is not None)
+        return Fijado(events, self.t_con, self.eventos, supuestos, declaradas)
 
     @property
     def supuestos(self) -> tuple[FundingTk, ...]:
         """The fundings of it settled without their mark (02 §7.6.5)."""
+        return tuple(s for s in self._cobros() if s.supuesto)
+
+    @property
+    def declaradas(self) -> tuple[FundingTk, ...]:
+        """The fundings of it settled with a declared rate (02 §7.6.6)."""
+        return tuple(s for s in self._cobros() if s.declarada)
+
+    def _cobros(self) -> tuple[FundingTk, ...]:
         found = (p.suceso for p in self.partes)
-        return tuple(s for s in found if isinstance(s, FundingTk) and s.supuesto)
+        return tuple(s for s in found if isinstance(s, FundingTk))
 
 
 @dataclass(frozen=True, slots=True)
@@ -789,29 +801,34 @@ def _cobros(
 
     A mark that never came is supposed (02 §7.6.5) once the channel is known to have gone past T_k
     without it and the index around it is recorded: with the end that leaves the least margin, which
-    only its rate says. If the true one comes later, it is what the evidence says from then on, but
-    what is booked keeps the value it was booked with."""
+    only its rate says. A rate that never came is the one that the owner declared (§7.6.6). If the
+    true one comes later, it is what the evidence says from then on, but what is booked keeps the
+    value it was booked with."""
     by_tau = {m.tau: m for m in marks}
-    rates = {f.t_k: f for f in mercado.funding if _lib(f) <= hasta}
+    came = {f.t_k: f for f in mercado.funding if _lib(f) <= hasta}
+    said = {f.t_k: f for f in mercado.declaradas if _lib(f) <= hasta}
     index = {s.t_k: s for s in mercado.sin_mark if s.registrada <= hasta}
     out = []
     for t_k in sorted({*mercado.tks, *(f.t_k for f in mercado.funding)}):
         if t_k <= t_x0 or t_k > hasta:
             continue  # before the first execution, or not due yet
-        sid, rate, mark = id_cobro(t_k), rates.get(t_k), by_tau.get(t_k)
+        sid, mark = id_cobro(t_k), by_tau.get(t_k)
+        declared = t_k in said and (t_k not in came or sid in fijos.declaradas)
+        rate = said[t_k] if declared else came.get(t_k)
         tasa = rate.tasa if rate is not None else None
         around, passed = index.get(t_k), _visto_mark(marks, t_k)
         if mark is None or sid in fijos.supuestos:
             if rate is None or around is None or passed is None:
-                out.append((FundingTk(sid, t_k, tasa, None), t_k))
+                out.append((FundingTk(sid, t_k, tasa, None, declarada=declared), t_k))
                 continue
             paga = direccion * rate.tasa > 0
             value = fijos.supuestos.get(sid, around.valor(paga, mercado.mejor_index))
             released = max(_lib(rate), around.registrada, passed)
-            out.append((FundingTk(sid, t_k, tasa, value, supuesto=True), released))
+            cobro = FundingTk(sid, t_k, tasa, value, supuesto=True, declarada=declared)
+            out.append((cobro, released))
             continue
-        released = max(_lib(rate), mark.t_lib) if rate is not None and mark is not None else t_k
-        out.append((FundingTk(sid, t_k, tasa, mark.valor if mark is not None else None), released))
+        released = max(_lib(rate), mark.t_lib) if rate is not None else t_k
+        out.append((FundingTk(sid, t_k, tasa, mark.valor, declarada=declared), released))
     return out
 
 
@@ -1107,6 +1124,7 @@ class _Fijos:
     ids: frozenset[str] = frozenset()
     ultimo: datetime | None = None
     supuestos: Mapping[str, Decimal] = field(default_factory=dict)  # (02 §7.6.5)
+    declaradas: Mapping[str, Decimal] = field(default_factory=dict)  # (02 §7.6.6)
 
     @staticmethod
     def de(grupos: tuple[Fijado, ...]) -> _Fijos:
@@ -1114,7 +1132,8 @@ class _Fijos:
         moments = [t for _, t, effect in events if effect]
         supuestos = dict(s for g in grupos for s in g.supuestos)
         ids = frozenset(i for i, _, _ in events)
-        return _Fijos(grupos, ids, max(moments, default=None), supuestos)
+        declaradas = dict(d for g in grupos for d in g.declaradas)
+        return _Fijos(grupos, ids, max(moments, default=None), supuestos, declaradas)
 
 
 @dataclass(frozen=True, slots=True)

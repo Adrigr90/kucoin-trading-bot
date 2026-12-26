@@ -352,6 +352,13 @@ jobs:
             orden: >-
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
               --grupo renuncia
+          - nombre: lo que declara el propietario
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo declaradas
+              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo declaraciones
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo declaradas_db
           - nombre: la renuncia a una cota, en la capa
             orden: >-
               uv run python -m tools.mutantes_capa --grupo finales

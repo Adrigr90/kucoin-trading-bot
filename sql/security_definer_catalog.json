@@ -237,7 +237,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "55e91eb6c851f408319e891fceb730a7f426fc2deb59bb4ea58a71c38a24d406"
+    "body_sha256": "7008c9af14be091c3319c981c686204b75b1043ed1060f87b489367a71ca892b"
   },
   {
     "signature": "market.require_proof()",
@@ -268,6 +268,16 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "73afd6f22e757123330c08f85732933e96ffae85ebb67afd94727c378f5d6f27"
+  },
+  {
+    "signature": "market.trade_known(text,text,timestamp with time zone,bigint)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "3647c511faf87baa0b953ef0501414fb99f2472ae99d90b161a9872893df1002"
   },
   {
     "signature": "ops.applied_action(bigint)",
@@ -780,6 +790,26 @@
     "body_sha256": "13f3aa3c6f21b70c6d2ccfc7cc99f0a12183d68e2e0b91be754ad1b4aad7673b"
   },
   {
+    "signature": "trading.declare_input(bigint,jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "5eae92e4c283938377f956ba428fa49d537bc39f71c5a623b793430e1079af00"
+  },
+  {
+    "signature": "trading.declared_view(text)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "f0a1f2b11ea4dbd1cf81bb88024648c53c791eb1d1fce7aebdf23fa9f8608541"
+  },
+  {
     "signature": "trading.expire_reservation(bigint,uuid)",
     "owner": "kbot_fn_owner",
     "config": [
@@ -897,7 +927,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "3180e73472d1dad49f07ec59a7e7182e26647f4b866957a93d69f7599e15a983"
+    "body_sha256": "a918c7daefbe06cd9d0d4890de45a274c70b7eb5c0f852bb9b154c262f58b9da"
   },
   {
     "signature": "trading.judge_step(uuid,bigint)",
@@ -1267,7 +1297,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "7f8d22ba20600d7291865e5b51b294c4143337df96120194ab529a46810de1de"
+    "body_sha256": "0da6b49d994a75acfb7105cd454684d0c985b3fdb02a9db30a71d10d61cbdd4f"
   },
   {
     "signature": "trading.write_lot(bigint,timestamp with time zone,uuid,jsonb)",

@@ -201,9 +201,10 @@ def supuesto(d: Dependencia) -> dict[str, Any]:
     }
     if d.vela is not None and d.intervalo is not None:
         said |= {"vela": list(d.vela), "intervalo": list(d.intervalo)}
-    if d.valor is not None:  # that of a T_k, with the two candles that touch it
-        candles = [[v.bajo, v.alto, v.registrada.isoformat()] for v in d.velas]
-        said |= {"velas": candles, "valor": d.valor}
+    if d.valor is not None:  # what a T_k was settled with
+        said["valor"] = d.valor
+    if d.velas:  # its mark, from the two candles that touch it
+        said["velas"] = [[v.bajo, v.alto, v.registrada.isoformat()] for v in d.velas]
     return said
 
 

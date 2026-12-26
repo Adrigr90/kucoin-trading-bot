@@ -33,6 +33,7 @@ from tests.db.test_asiento_db import SECOND, locked
 from tests.db.test_asiento_reglas_db import MINUTE
 from tests.db.test_broker_db import MODELO, Mesa, Operativa, last_batch, said
 from tests.db.test_broker_db import conectados as conectados
+from tests.db.test_index_5_db import SUPPOSED, SinMark, next_minute, quiet
 from tests.db.test_resultados import call, check
 from tests.db.test_tareas_broker_db import Turno
 from tests.db.test_tareas_broker_db import turno as turno
@@ -289,6 +290,45 @@ def test_the_owner_gives_up_the_bound(desk: Mesa, connect: Connect) -> None:
     check("R19", following(life).liberada and life.released(), "it is not released")
     check("R19", life.written()[:3] == (events, evidence, judged), "its release wrote more")
     refused("R19", "one released", lambda: life.ask(life.petition()), because="sin_vida")
+
+
+class Supuesta(Resuelta, SinMark):
+    """The same, with a T_k whose mark does not come in time."""
+
+
+def test_the_worst_end_looks_at_the_money_of_each_line(desk: Mesa, connect: Connect) -> None:
+    """F5E5C-02: the true mark of a funding that was supposed comes when the life has no bound. The
+    two lines have the same events, and the one that is not booked ends worse."""
+    life = Supuesta(desk, early=True)
+    at = next_minute(desk, 2)
+    desk.announce(life.symbol, at, at - MINUTE)
+    quiet(at - 4 * SECOND, life)
+    life.comes(at)
+    life.settled.write_rate()
+    life.candles()
+    life.until("the funding", **life.quiet)
+    life.twice("94")
+    life.feed(mark="120", tau=life.due)
+    life.closes()
+    paso = life.after_a_batch(**QUIET).paso
+    assert paso is not None
+    worst = paso.retenido - Decimal("0.0003") * (Decimal("120") - Decimal("106.05"))
+    check("R19", life.booked() == SUPPOSED and life.blocked(), f"what is booked: {life.booked()}")
+    check("R19", finales(paso) == (worst, 0), f"{finales(paso)}, and not {worst}")
+    check("R19", life.ends() == (str(worst), 0), f"what a tool shows: {life.ends()}")
+    before = life.written()
+    better = life.petition(worst=str(paso.retenido))
+    refused("R19", "the one booked", lambda: life.ask(better), because="otros_finales")
+    request = life.petition()
+    view = accepted("R19", "a petition", lambda: life.ask(request))
+    check("R19", Decimal(view["worst"]) == worst, f"what is kept of what was shown: {view}")
+    life.feed(**QUIET)
+    with connect("kbot_broker") as again:  # another process, that simulates it from the start
+        done = life.resolve(request["audit_id"], again)
+    check("R19", done == "aplicada", f"it is not applied: {done}")
+    view = accepted("R19", "it again", lambda: life.ask(request))
+    check("R19", Decimal(view["worst"]) == worst, f"its answer, applied: {view}")
+    check("R19", life.written()[0] == before[0], "giving up a bound booked something")
 
 
 def stays(conn: psycopg.Connection, audit: str) -> None:

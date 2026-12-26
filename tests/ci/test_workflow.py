@@ -77,7 +77,10 @@ def test_every_test_of_postgresql_runs_in_one_job(
 ) -> None:
     """The jobs that share them name every part, once, and each file is in one of them."""
     text = "".join(workflows.values())
-    asked = sorted(re.findall(r"tools\.partes_db (\d+)/(\d+)\)", text))
+    named = re.findall(r"tools\.partes_db (\d+/\d+)\)", text)
+    if "tools.partes_db ${{ matrix.parte }})" in text:
+        named += re.findall(r"\d+/\d+", "".join(re.findall(r"^ +parte: \[(.*)\]$", text, re.M)))
+    asked = sorted(tuple(part.split("/")) for part in named)
     n = len(asked)
     assert n and asked == [(str(k), str(n)) for k in range(1, n + 1)], asked
     monkeypatch.chdir(repo_root)

@@ -826,6 +826,11 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_upload", "execute", FUNCTION, name) for name in UPLOAD_EXECUTABLE),
         Grant("kbot_backup", "usage", SCHEMA, "market"),
         *(Grant("kbot_backup", "execute", FUNCTION, name) for name in BACKUP_EXECUTABLE),
+        # Whose base it is, before they act (02 §7.11.2, KI1); kbot_backup reads it all already.
+        *(
+            Grant(role, "select", TABLE, EXCHANGE)
+            for role in ("kbot_archive", "kbot_retire", "kbot_upload")
+        ),
         # svc-strategy (02 §12.6.3): reads, and inserts its signals.
         *(Grant("kbot_strategy", "usage", SCHEMA, s) for s in ("market", "trading", "config")),
         *(Grant("kbot_strategy", "select", TABLE, table) for table in STRATEGY_READS),
@@ -883,8 +888,8 @@ def section_9_conflict(grant: Grant) -> str | None:
         return "kbot_backup reads through pg_read_all_data only and never writes"
     if grant.role in (roles.RETIRE, roles.UPLOAD) and (schema != "market" or writes):
         return f"{grant.role} only reads market and executes its functions (E4c-4b)"
-    if grant.role == roles.UPLOAD and grant.kind == TABLE:
-        return "kbot_upload reads no table: only what its functions return (E4c-4b)"
+    if grant.role == roles.UPLOAD and grant.kind == TABLE and grant.target != EXCHANGE:
+        return "kbot_upload reads only whose base it is, and what its functions return (E4c-4b)"
     if grant.role == roles.ARCHIVE:
         if schema != "market":
             return "kbot_archive has nothing outside market (02 §3.9)"

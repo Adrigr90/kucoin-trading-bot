@@ -7044,7 +7044,7 @@ La UE prohíbe desde el 18 dic 2026 las transacciones con KuCoin Global, y el pr
 | Mark e index | juntos, 60 valores del canal; el index se rehace de Classic | por separado: el mark, de la historia; el index, su vela. El canal nunca da S1 |
 | Hora del mark en ns | no la guarda | `feed_marks.hora_ns`, obligatoria |
 
-- **Lo que cambia en la base, en la misma migración:** `market.exchange` y su disparador; las dos evidencias de `candles` y sus combinaciones; `feed_marks.hora_ns`; y `funding_rates.origen`. `feed_rest_checks` no cambia: guarda los agregados de las operaciones y los motivos, y su disparador comprueba la vela y el corte, no la regla. Las funciones de cobros, minutos acreditados y resoluciones no se tocan: son de `trading`, y en esta base no hay cuentas.
+- **Lo que cambia en la base, en la misma migración:** `market.exchange` y su disparador; las dos evidencias de `candles` y sus combinaciones; `feed_marks.hora_ns`; y `funding_rates.origen`. `feed_rest_checks` no cambia: guarda los agregados de las operaciones y los motivos, y su disparador comprueba la vela y el corte, no la regla. Las funciones de cobros, minutos acreditados y resoluciones no se tocan: son de `trading`, y en esta base no hay cuentas. *Precisión de K1b:* `kbot_archive`, `kbot_retire` y `kbot_upload` pueden leer `market.exchange`, para saber de quién es la base antes de actuar (§7.11.2, en su propia ronda). Para `kbot_upload`, que hasta ahora no leía ninguna tabla, es la única: una fila, sin datos de mercado.
 
 #### 7.10.9 Lo que queda abierto
 

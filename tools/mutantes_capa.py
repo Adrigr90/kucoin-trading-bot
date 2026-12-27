@@ -5921,8 +5921,8 @@ SILENCIOS = (
         "el grabador no empieza ninguna vuelta",
         "G5",
         SERVICE_PY,
-        "        self._silencios = Silencios(self._require_rest(), clock, CANDLES_WEIGHT)\n",
-        "",
+        "        return Silencios(self._require_rest(), clock, CANDLES_WEIGHT)\n",
+        "        return None\n",
         "",
     ),
     M(

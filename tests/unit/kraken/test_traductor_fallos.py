@@ -197,7 +197,7 @@ OPERACIONES = st.lists(
 @given(OPERACIONES)
 def test_a_lost_trade_never_leaves_a_candle_that_passes_for_whole(operaciones: Any) -> None:
     translator = Traductor([Contrato("PFXBTUSD", PRECIO, CANTIDAD, False)])
-    ns, ticks, holes, candles = 0, 1_000, [], {}
+    ns, ticks, holes, candles, published = 0, 1_000, [], {}, 0
     trades: list[tuple[datetime, Decimal, Decimal]] = []  # all those that Kraken had
     lost: list[datetime] = []
     numbers = 0
@@ -216,6 +216,8 @@ def test_a_lost_trade_never_leaves_a_candle_that_passes_for_whole(operaciones: A
             holes += out.saltos
             for item in out.mensajes:
                 if item["T"] == "kline.FUTURES":
+                    assert item["P"] // 1000 > published  # the last one given has every trade
+                    published = item["P"] // 1000
                     candles[item["d"]["O"]] = item["d"]
     first = next((i for i, o in enumerate(operaciones) if o[3] != "se pierde"), None)
     if first is None:

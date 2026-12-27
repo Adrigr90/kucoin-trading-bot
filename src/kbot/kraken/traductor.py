@@ -165,6 +165,7 @@ class _Estado:
         self.trade: tuple[object, ...] | None = None
         self.ultima: tuple[datetime, Decimal] | None = None  # its minute and its price
         self.vela: _Vela | None = None
+        self.vela_ns = 0  # the time given to the last candle
         self.tasa: Tasa | None = None
 
     @property
@@ -371,7 +372,7 @@ class Traductor:
             candle.a += price * size
         candle.hora = hora
         if candle.abierta:
-            out.mensajes.append(_kline(state.contrato.symbol, candle))
+            out.mensajes.append(_kline(state, candle))
 
     def esperan(self) -> list[tuple[str, datetime]]:
         """The contracts whose first candle waits for the close of the minute before, with it."""
@@ -396,7 +397,7 @@ class Traductor:
         if candle is not None and not candle.abierta and candle.minuto == minuto + MINUTE:
             candle.o, candle.abierta = precio, True
             candle.h, candle.low = max(candle.h, precio), min(candle.low, precio)
-            out.mensajes.append(_kline(symbol, candle))
+            out.mensajes.append(_kline(state, candle))
         return out
 
     def _mark(self, state: _Estado, row: Mapping[str, Any], out: Salida) -> None:
@@ -426,13 +427,17 @@ class Traductor:
         )
 
 
-def _kline(symbol: str, candle: _Vela) -> dict[str, Any]:
+def _kline(state: _Estado, candle: _Vela) -> dict[str, Any]:
+    """With the time of its last trade, or a µs more than the candle before if that is later: of
+    a minute, the candle with the latest time is kept, and it has to be the last one given, which
+    has every trade. Two trades may have the same time (seen on 27 December 2026)."""
+    state.vela_ns = max(candle.hora, (state.vela_ns // 1000 + 1) * 1000)
     start = int((candle.minuto - _EPOCA) // timedelta(seconds=1))
-    data = {"s": symbol, "O": start, "C": start + 60}
+    data = {"s": state.contrato.symbol, "O": start, "C": start + 60}
     values = {"o": candle.o, "h": candle.h, "l": candle.low, "c": candle.c}
     values |= {"v": candle.v, "a": candle.a}
     data |= {key: format(value, "f") for key, value in values.items()}
-    return {"T": f"kline.{MARKET}", "P": candle.hora, "d": data}
+    return {"T": f"kline.{MARKET}", "P": state.vela_ns, "d": data}
 
 
 def _mensaje(topic: str, data: dict[str, Any]) -> dict[str, Any]:

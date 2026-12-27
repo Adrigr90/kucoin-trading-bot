@@ -85,7 +85,7 @@ class Plaza:
         return [
             Op(
                 first + j,
-                (k * 60 + 5 + 17 * j) * S + 123_456_789 + j,
+                (k * 60 + 5 + 17 * min(j, 1)) * S + 123_456_789,  # the last two of three, at once
                 10_000 + (k * 7 + j * 5 + shift) % 13 - 6,
                 1 + (k + j + shift) % 5,
                 "buy" if (k + j) % 2 else "sell",

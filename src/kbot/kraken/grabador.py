@@ -210,7 +210,7 @@ class GrabadorKraken(Recorder):
         self._mirar_historia = False  # whether to look again for the hours without a rate
         self._hora_escrita: dict[str, datetime] = {}  # the last hour whose rate is written
         self._hora_vista: datetime | None = None  # the last hour that began
-        self._siguiente_prevista: datetime | None = None
+        self._siguiente_prevista: dict[str, datetime] = {}  # by contract
         self._comparado: datetime | None = None  # the last day compared with the history
         self._esperas: deque[tuple[float, float]] = deque()  # when each one ended, and how long
         self._aviso = -MINUTO_S  # when it was last told that something was left for later
@@ -449,11 +449,14 @@ class GrabadorKraken(Recorder):
             if due:
                 await self._escribe([_liquidada(t.symbol, hour, t.valor, "vigente") for t in due])
                 self._hora_escrita.update({t.symbol: hour for t in due})
-        if self._siguiente_prevista is None or now >= self._siguiente_prevista:
-            rows = [_prevista(t) for t in current if t.prevista is not None]
-            if rows:
-                await self._db(self.sink.write_funding, rows)
-                self._siguiente_prevista = now + PREVISTA_CADA
+        rows = [
+            _prevista(t)
+            for t in current
+            if t.prevista is not None and now >= self._siguiente_prevista.get(t.symbol, now)
+        ]
+        if rows:
+            await self._db(self.sink.write_funding, rows)
+            self._siguiente_prevista |= {row.symbol: now + PREVISTA_CADA for row in rows}
         if self._mirar_historia:
             await self._que_falta(hour)
         await self._pide_historia(now)

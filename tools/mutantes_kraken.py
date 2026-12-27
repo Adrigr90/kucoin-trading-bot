@@ -333,6 +333,22 @@ MUTANTES = (
         "            if before is not None and not stale:",
         (T + "a_lost_trade_is_seen_and_its_minute_has_no_candle",),
     ),
+    M(
+        "dos velas con la misma hora",
+        "KR6",
+        TRADUCTOR,
+        "    state.vela_ns = max(candle.hora, (state.vela_ns // 1000 + 1) * 1000)",
+        "    state.vela_ns = max(candle.hora, state.vela_ns)",
+        (T + "the_candle_with_every_trade_is_the_one_that_is_kept",),
+    ),
+    M(
+        "una vela un ns después, y no un µs",
+        "KR6",
+        TRADUCTOR,
+        "    state.vela_ns = max(candle.hora, (state.vela_ns // 1000 + 1) * 1000)",
+        "    state.vela_ns = max(candle.hora, state.vela_ns + 1)",
+        (T + "the_candle_with_every_trade_is_the_one_that_is_kept",),
+    ),
     # --- KR12: the numbers and the times
     M(
         "los números, por coma flotante",

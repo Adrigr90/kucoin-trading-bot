@@ -451,6 +451,26 @@ def test_the_rate_of_an_hour_is_written_30_seconds_after_it_begins() -> None:
     corre(scenario())
 
 
+def test_the_prediction_of_a_contract_does_not_wait_for_that_of_the_others() -> None:
+    """At the start some tickers come some seconds after the first ones (seen live)."""
+
+    async def scenario() -> None:
+        run, _, sink = _nueva([BTC, ETH])
+        await run.arranca()
+        translator = run.corriente.traductor
+        rates = translator.tasas
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(translator, "tasas", lambda: [t for t in rates() if "XBT" in t.symbol])
+            await run.avanza(T0 + MINUTO)
+        predicted = [r.symbol for r in sink.funding if r.kind == "previsto"]
+        assert predicted == ["PFXBTUSD"]
+        await run.avanza(T0 + 2 * MINUTO)
+        predicted = [r.symbol for r in sink.funding if r.kind == "previsto"]
+        assert predicted == ["PFXBTUSD", "PFETHUSD"]
+
+    corre(scenario())
+
+
 def test_the_rate_of_an_hour_waits_for_the_ticker_that_says_it() -> None:
     """Without a ticker of the new hour nothing is written: the old one is of another hour."""
 

@@ -64,6 +64,15 @@ def load(path: Path) -> dict[str, Any] | None:
     return value
 
 
+def load_or_new(path: Path) -> dict[str, Any]:
+    """The state, or an empty one where there was none. One that is there and cannot be read is
+    an error: it may say what is in the air (02 §7.11.5), and that is not forgotten."""
+    known = load(path)
+    if known is None and path.exists():
+        raise durable.PersistenceError(f"{path}: it is there and cannot be read")
+    return known or empty()
+
+
 def usable_listing(state: dict[str, Any] | None, now: datetime) -> dict[str, Any] | None:
     """The listing that may authorise omissions, or None (E4C2-02): it must be the last
     attempt and have finished well, and it must have started less than an hour ago. That

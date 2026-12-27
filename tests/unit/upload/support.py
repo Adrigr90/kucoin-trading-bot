@@ -77,6 +77,10 @@ class FakeObjectStorage:
     lose_response: set[str] = field(default_factory=set)  # PutObject done, answer lost
     refuse: set[str] = field(default_factory=set)  # PutObject refused for these names
     corrupt: set[str] = field(default_factory=set)  # PutObject stores other bytes
+    # PutObject whose end the client never knows: what it sent waits in ``limbo`` until it
+    # lands, and the client gets this, a lost answer or its own death (02 §7.11.5).
+    late: dict[str, BaseException] = field(default_factory=dict)
+    limbo: list[tuple[str, bytes]] = field(default_factory=list)
     objects: dict[str, list[_Stored]] = field(default_factory=dict)
     _next_id: int = 0
 
@@ -135,10 +139,24 @@ class FakeObjectStorage:
             raise AlreadyExists(f"412: {name} exists")
         self._need("OBJECT_CREATE")
         data = path.read_bytes()
+        if (ending := self.late.get(name) or self.late.get("*")) is not None:
+            self.limbo.append((name, data))
+            raise ending
         self._add(name, data + b"!" if name in self.corrupt else data)
         if name in self.lose_response:
             self.lose_response.discard(name)
             raise Transient("the connection closed before the answer")
+
+    def land(self) -> None:
+        """What was in limbo appears, much later; a name in use is still never overwritten."""
+        for name, data in self.limbo:
+            if self._current(name) is None:
+                self._add(name, data)
+        self.limbo.clear()
+
+    @property
+    def used(self) -> int:
+        return sum(len(v.data or b"") for versions in self.objects.values() for v in versions)
 
     def read(self, namespace: str, name: str) -> tuple[str | None, Iterator[bytes]]:
         self._request("GetObject", name)

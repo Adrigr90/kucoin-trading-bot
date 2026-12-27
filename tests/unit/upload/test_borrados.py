@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from kbot.upload import service
+from kbot.upload import nombres
 from kbot.upload import state as upload_state
 from kbot.upload.store import Transient
 from tests.unit.upload.support import START, hot_name, publish
@@ -18,7 +18,7 @@ from tests.unit.upload.test_service import Setup, relying_on
 
 D = date(2026, 11, 27)
 S = "dia-2026-11-27"
-DUMP, MANIFEST = service.objects_of(S)
+DUMP, MANIFEST = nombres.objects_of(S)
 CLASS_2 = [{"dia": D.isoformat(), "copia_de_dia": None, "generacion": "G1"}]
 
 

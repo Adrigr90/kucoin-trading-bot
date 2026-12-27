@@ -406,6 +406,26 @@ jobs:
           ORDEN: ${{ matrix.orden }}
         run: bash ci/step.sh "mutantes" bash -c "$ORDEN"
 
+  # The two installations on one machine, with systemd and their own clusters (02 §7.11.9).
+  dos-instalaciones:
+    name: Instalar Kraken junto a KuCoin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Descargar el repositorio con todo su historial
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tag that the server runs
+          persist-credentials: false
+
+      - name: Instalar uv 0.13.7
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+
+      - name: Las dos instalaciones, un ciclo de cada una y la vuelta atras
+        run: bash ci/step.sh "dos instalaciones" bash ci/dos_instalaciones.sh
+
   indicators-aarch64:
     name: F3-A3 - indicadores contra TA-Lib en aarch64
     runs-on: ubuntu-24.04-arm

@@ -60,8 +60,9 @@ def written(
         conn.execute("SET LOCAL session_replication_role = replica")
         return conn.execute(
             "INSERT INTO trading.declared_inputs (audit_id, paper_account_id, position_id, kind,"
-            " moment, value, reason, recorded_by, recorded_at) VALUES (%s, %s, %s, %s, %s, %s,"
-            " 'no llegó', 'kbot_owner', clock_timestamp()) RETURNING audit_id, recorded_at",
+            " moment, value, reason, request_sha256, recorded_by, recorded_at) VALUES (%s, %s, %s,"
+            " %s, %s, %s, 'no llegó', repeat('0', 64), 'kbot_owner', clock_timestamp())"
+            " RETURNING audit_id, recorded_at",
             (str(uuid.uuid4()), who.get("paper", 1), who["position"], kind, at, value),
         ).fetchone()
 
@@ -219,8 +220,12 @@ def test_a_rate_that_never_came(vieja: Vieja) -> None:
     ended = desk.now() - 10 * MIN
     late = max(t for k in range(12) if (t := first + k * timedelta(hours=8)) <= ended)
     vieja.deny("one of its last 24 h", "en_plazo", late, "0.0001")
-    for at, value in ((first, "-0.0003"), (second_, "0")):
-        said = accepted("R19", value, lambda a=at, v=value: vieja.declare(vieja.request(a, v)))
+    for at, value, same in ((first, "-0.0003", "-0.00030"), (second_, "0", "0.0")):
+        data = vieja.request(at, value)
+        said = accepted("R19", value, lambda d=data: vieja.declare(d))
+        again = data | {"value": same}  # the same number, and not the same petition
+        refused("R19", f"again with {same}", lambda d=again: vieja.declare(d), True)
+        check("R19", vieja.declare(data) == said, "the same petition has another answer")
         check("R19", said["value"] == value, f"its answer is {said}")
         check("R19", vieja.kept()[-1][:3] == ("tasa", at, value), f"{vieja.kept()}")
         vieja.deny("the same one, with another value", "ya_declarado", at, "0.0002")
@@ -247,6 +252,13 @@ def test_it_is_declared_once(vieja: Vieja) -> None:
     for field, value in others.items():
         again = changed(data, field, value)
         refused("R19", f"with another {field}", lambda again=again: vieja.declare(again), True)
+    # nor with another document that says the same: it is compared whole
+    same = {"moment": f"{data['moment'][:10]} {data['moment'][11:]}", "nota": "de más"}
+    for field, value in same.items():
+        again = data | {field: value}
+        refused("R19", f"the same, with {field}", lambda again=again: vieja.declare(again), True)
+    turned = dict(reversed(data.items()))
+    check("R19", vieja.declare(turned) == said, "the order of its keys counts")
     other = Desk(vieja.desk.conn)
     refused("R19", "of another account", lambda: vieja.declare(data, other.paper), True)
     check("R19", len(vieja.kept()) == 1, f"{vieja.kept()}")

@@ -217,7 +217,9 @@ def test_only_what_has_no_bound_can_be_given_up(desk: Mesa, connect: Connect) ->
     check("R19", (first["worst"], first["open"]) == (worst, open_), f"what was shown: {first}")
     check("R19", first["outcome"] is None and life.blocked(), f"applied by asking: {first}")
     check("R19", accepted("R19", "again", lambda: life.ask(request)) == first, "another answer")
-    for field, value in {"reason": "otro", "revision": revision + 1, "open": 99}.items():
+    others = {"reason": "otro", "revision": revision + 1, "open": 99}
+    same = {"worst": f"{worst}0" if "." in worst else f"{worst}.0", "nota": "de más"}
+    for field, value in (others | same).items():  # also one that says the same: compared whole
         refused(
             "R19",
             f"the same petition with another {field}",
@@ -531,8 +533,9 @@ def test_it_waits_for_all_that_is_known(desk: Mesa, monkeypatch: pytest.MonkeyPa
             desk.conn.execute("SET LOCAL session_replication_role = replica")
             desk.conn.execute(
                 "INSERT INTO trading.declared_inputs (audit_id, paper_account_id, position_id,"
-                " kind, moment, reason, recorded_by, recorded_at) VALUES (gen_random_uuid()::text,"
-                " %s, %s, 'minuto_vacio', now(), 'x', 'x', clock_timestamp())",
+                " kind, moment, reason, request_sha256, recorded_by, recorded_at) VALUES"
+                " (gen_random_uuid()::text, %s, %s, 'minuto_vacio', now(), 'x', repeat('0', 64),"
+                " 'x', clock_timestamp())",
                 (desk.paper, who),
             )
             check("R19", call(*now, batch) is not counts, f"with what was declared of {who}")

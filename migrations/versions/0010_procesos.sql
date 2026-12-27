@@ -1405,6 +1405,7 @@ DECLARE
     v_audit text := p_request ->> 'audit_id';
     v_result uuid := (p_request ->> 'result_id')::uuid;
     v_revision int4 := (p_request ->> 'revision')::int4;
+    v_sha256 text := encode(sha256(convert_to(p_request::text, 'UTF8')), 'hex');
     v_existing trading.result_resolutions%ROWTYPE;
     v_step trading.life_steps%ROWTYPE;
     v_last int4;
@@ -1414,11 +1415,7 @@ BEGIN
     SELECT * INTO v_existing FROM trading.result_resolutions r WHERE r.audit_id = v_audit;
     IF FOUND THEN
         IF v_existing.paper_account_id <> p_paper_account
-            OR v_existing.result_id IS DISTINCT FROM v_result
-            OR v_existing.revision IS DISTINCT FROM v_revision
-            OR v_existing.reason IS DISTINCT FROM p_request ->> 'reason'
-            OR v_existing.worst_known IS DISTINCT FROM (p_request ->> 'worst')::numeric
-            OR v_existing.open_ends IS DISTINCT FROM (p_request ->> 'open')::int4
+            OR v_existing.request_sha256 <> v_sha256
         THEN
             RAISE EXCEPTION 'conflicto_idempotencia'
                 USING DETAIL = format('the petition %s is recorded with another content', v_audit);
@@ -1474,12 +1471,12 @@ BEGIN
     END IF;
     INSERT INTO trading.result_resolutions (
         audit_id, paper_account_id, result_id, revision, reason, worst_known, open_ends,
-        batch_id, recorded_by, asked_at, expires_at
+        batch_id, request_sha256, recorded_by, asked_at, expires_at
     )
     VALUES (
         v_audit, p_paper_account, v_result, v_revision, p_request ->> 'reason',
-        v_step.worst_known, v_step.open_ends, v_step.batch_id, session_user::text, v_at,
-        v_at + interval '5 minutes'
+        v_step.worst_known, v_step.open_ends, v_step.batch_id, v_sha256, session_user::text,
+        v_at, v_at + interval '5 minutes'
     );
     RETURN trading.resolution_view(v_audit, v_at);
 END
@@ -1582,6 +1579,7 @@ DECLARE
     v_kind text := p_request ->> 'kind';
     v_moment timestamptz := (p_request ->> 'moment')::timestamptz;
     v_value numeric := (p_request ->> 'value')::numeric;
+    v_sha256 text := encode(sha256(convert_to(p_request::text, 'UTF8')), 'hex');
     v_existing trading.declared_inputs%ROWTYPE;
     v_market text;
     v_symbol text;
@@ -1592,11 +1590,7 @@ BEGIN
     SELECT * INTO v_existing FROM trading.declared_inputs d WHERE d.audit_id = v_audit;
     IF FOUND THEN
         IF v_existing.paper_account_id <> p_paper_account
-            OR v_existing.position_id IS DISTINCT FROM v_position
-            OR v_existing.kind IS DISTINCT FROM v_kind
-            OR v_existing.moment IS DISTINCT FROM v_moment
-            OR v_existing.value IS DISTINCT FROM v_value
-            OR v_existing.reason IS DISTINCT FROM p_request ->> 'reason'
+            OR v_existing.request_sha256 <> v_sha256
         THEN
             RAISE EXCEPTION 'conflicto_idempotencia'
                 USING DETAIL = format('the datum %s is declared with another content', v_audit);
@@ -1657,12 +1651,12 @@ BEGIN
         RAISE EXCEPTION 'ya_declarado: % % of %', v_kind, v_moment, v_position;
     END IF;
     INSERT INTO trading.declared_inputs (
-        audit_id, paper_account_id, position_id, kind, moment, value, reason, recorded_by,
-        recorded_at
+        audit_id, paper_account_id, position_id, kind, moment, value, reason, request_sha256,
+        recorded_by, recorded_at
     )
     VALUES (
         v_audit, p_paper_account, v_position, v_kind, v_moment, v_value, p_request ->> 'reason',
-        session_user::text, v_at
+        v_sha256, session_user::text, v_at
     );
     RETURN trading.declared_view(v_audit);
 END

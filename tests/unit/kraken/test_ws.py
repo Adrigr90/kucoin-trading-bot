@@ -17,7 +17,6 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from websockets.asyncio.client import connect as websocket_connect
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
 
@@ -118,13 +117,21 @@ class Servidor:
     rechaza: str | None = None  # the channel whose subscriptions it refuses
     calla: str | None = None  # the channel whose subscriptions it does not answer
     niega: int = 0  # handshakes refused before the first one accepted
+    desvia: tuple[int, str] | None = None  # the first handshake: a redirect, and where
     corta_en: int = 0  # it closes the first connection after so many messages
     extra: list[str] = field(default_factory=list)  # sent after the status
     saludos: int = 0
+    rutas: list[str] = field(default_factory=list)  # of each handshake
     recibido: list[list[dict[str, Any]]] = field(default_factory=list)
 
-    def acepta(self, connection: ServerConnection, _request: Request) -> Response | None:
+    def acepta(self, connection: ServerConnection, request: Request) -> Response | None:
         self.saludos += 1
+        self.rutas.append(request.path)
+        if self.desvia is not None and self.saludos == 1:
+            status, where = self.desvia
+            answer = connection.respond(HTTPStatus(status), "elsewhere\n")
+            answer.headers["Location"] = where
+            return answer
         if self.saludos <= self.niega:
             return connection.respond(HTTPStatus.BAD_REQUEST, "refused\n")
         return None
@@ -203,6 +210,7 @@ def corre(
 ) -> Visto:
     """The connection against the server until ``until``; ``act`` is called once connected."""
     seen = Visto()
+    abre = modulo._open_connection  # as it is, only to another address
 
     async def go() -> None:
         async with serve(
@@ -212,7 +220,7 @@ def corre(
 
             def local(url: str, **kwargs: Any) -> Any:
                 seen.destinos.append(url)
-                return websocket_connect(f"ws://127.0.0.1:{port}", **kwargs)
+                return abre(f"ws://127.0.0.1:{port}/v2/public", **kwargs)
 
             with patch.object(modulo, "_open_connection", local):
                 stop = asyncio.Event()
@@ -295,6 +303,48 @@ def test_every_failure_is_a_disconnection_and_it_tries_again(
     detail = next(d for state, _, d in seen.estados if state == "disconnected")
     assert why in detail
     assert len(seen.destinos) >= 2
+
+
+@pytest.mark.parametrize("status", [300, 301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "where",
+    [
+        "ws://127.0.0.1:{puerto}/v2/public",
+        "ws://localhost:{puerto}/otra",
+        "/privada",
+        "//localhost",
+    ],
+    ids=["port", "host", "path", "scheme-less"],
+)
+def test_a_redirect_is_not_followed(status: int, where: str) -> None:
+    """Nothing is opened where it says: it is one more failure, and the address is the same."""
+    intentos = 0
+
+    def cuenta(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal intentos
+        intentos += 1
+        writer.close()
+
+    async def go() -> tuple[Servidor, list[str]]:
+        async with await asyncio.start_server(cuenta, "127.0.0.1", 0) as otra:
+            puerto = otra.sockets[0].getsockname()[1]
+            server = Servidor(desvia=(status, where.format(puerto=puerto)))
+            seen = await asyncio.to_thread(corre, server, lambda v: "connected" in v.nombres)
+            return server, [d for state, _, d in seen.estados if state == "disconnected"]
+
+    server, details = asyncio.run(go())
+    assert intentos == 0
+    assert server.rutas == ["/v2/public"] * 2  # refused, and its normal start
+    assert [f"HTTP {status}" in d for d in details] == [True]
+
+
+def test_no_proxy_of_the_environment_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "WSS_PROXY", "WS_PROXY", "SOCKS_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "")
+    server = Servidor()
+    seen = corre(server, lambda v: "connected" in v.nombres)
+    assert "disconnected" not in seen.nombres and server.saludos == 1
 
 
 def test_it_is_down_since_its_last_proof_of_life() -> None:

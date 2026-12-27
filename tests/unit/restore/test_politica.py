@@ -169,8 +169,16 @@ def test_a_copy_of_0010_has_its_own_without_the_exchange() -> None:
     assert policy.login_roles == LOGIN_ROLES and policy.tolerated == {}
     installed = set(pgcheck.policy_grants(REPO))
     assert installed - set(policy.grants) == {
-        ("kbot_ingest", "select", "table", "market.exchange"),
-        ("kbot_fn_owner", "select", "table", "market.exchange"),
+        *(
+            (role, "select", "table", "market.exchange")
+            for role in (
+                "kbot_ingest",
+                "kbot_archive",
+                "kbot_retire",
+                "kbot_upload",
+                "kbot_fn_owner",
+            )
+        ),
         ("kbot_fn_owner", "execute", "function", "trading.reject_foreign_account()"),
     }
     assert set(policy.grants) <= installed

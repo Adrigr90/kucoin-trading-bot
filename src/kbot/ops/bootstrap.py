@@ -21,7 +21,8 @@ from pathlib import Path
 
 import psycopg
 
-from kbot.db.roles import SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db import conexion, roles
 
 _CREATE = re.compile(r"^CREATE\s+(ROLE|DATABASE)\s+([a-z_][a-z0-9_]*)\b", re.IGNORECASE)
 _EXISTS = {
@@ -65,9 +66,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="apply sql/roles.sql, resumable")
     parser.add_argument("file", type=Path)
     arguments = parser.parse_args(argv)
-    dsn = os.environ.get("KBOT_ADMIN_DSN", f"host={SOCKET_DIR} dbname=postgres user=postgres")
+    given = os.environ.get("KBOT_ADMIN_DSN")
+    dsn = given or INSTANCE.dsn("postgres").replace(f"={INSTANCE.database} ", "=postgres ")
     with psycopg.connect(dsn, autocommit=True) as conn:
-        for line in apply(conn, arguments.file.read_text(encoding="utf-8")):
+        if given is None:  # the tests give theirs, and it is no installation
+            conexion.check_cluster(conn)
+        for line in apply(conn, roles.database_of(arguments.file.read_text(encoding="utf-8"))):
             print(line)
     return 0
 

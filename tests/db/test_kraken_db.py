@@ -22,6 +22,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from kbot.db import conexion
 from kbot.ingest import __main__ as entrada_kucoin
 from kbot.ingest.alimentador import Alimentador
 from kbot.ingest.alimento import Alimento
@@ -596,17 +597,17 @@ def test_an_instant_goes_and_comes_back_whole(
 def test_a_base_says_of_which_exchange_it_is(
     ingest: psycopg.Connection, jefe: psycopg.Connection, connect: Connect
 ) -> None:
-    store.check_exchange(ingest, "kraken")
+    conexion.check_exchange(ingest, "kraken")
     assert jefe.execute("SELECT name, book_levels FROM market.exchange").fetchone() == (
         "kraken",
         10,
     )
-    with rechaza("KR11", store.ForeignDatabase, "'kraken', not of 'kucoin'"):
-        store.check_exchange(ingest, "kucoin")
+    with rechaza("KR11", conexion.ForeignDatabase, "'kraken', not of 'kucoin'"):
+        conexion.check_exchange(ingest, "kucoin")
     with connect("kbot_ingest") as kucoin:
-        store.check_exchange(kucoin, "kucoin")
-        with rechaza("KR11", store.ForeignDatabase, "'kucoin', not of 'kraken'"):
-            store.check_exchange(kucoin, "kraken")
+        conexion.check_exchange(kucoin, "kucoin")
+        with rechaza("KR11", conexion.ForeignDatabase, "'kucoin', not of 'kraken'"):
+            conexion.check_exchange(kucoin, "kraken")
     for change in (
         "UPDATE market.exchange SET name = 'kucoin', book_levels = 50",
         "DELETE FROM market.exchange",
@@ -623,14 +624,14 @@ def test_the_tools_of_the_copies_can_see_whose_base_it_is(base: str, connect: Co
     for role in ("kbot_ingest", "kbot_archive", "kbot_retire", "kbot_upload", "kbot_backup"):
         for dbname, name in ((base, "kraken"), ("kbot", "kucoin")):
             with connect(role, dbname=dbname) as conn:
-                store.check_exchange(conn, name)
+                conexion.check_exchange(conn, name)
                 with rechaza("KR2", psycopg.errors.InsufficientPrivilege):
                     conn.execute("INSERT INTO market.exchange (name, book_levels) VALUES ('x', 5)")
     with (
         connect("kbot_strategy", dbname=base) as conn,
         rechaza("KR2", psycopg.errors.InsufficientPrivilege),
     ):
-        store.check_exchange(conn, "kraken")
+        conexion.check_exchange(conn, "kraken")
 
 
 def test_each_service_starts_only_with_its_own_base(
@@ -650,7 +651,7 @@ def test_each_service_starts_only_with_its_own_base(
         ("kbot", base, "KBOT_INGEST_DSN", lambda: entrada_kucoin._main(options)),
     ):
         monkeypatch.setenv(name, dsn + foreign)
-        with rechaza("KR11", store.ForeignDatabase, "the database is of"):
+        with rechaza("KR11", conexion.ForeignDatabase, "the database is of"):
             asyncio.run(start())
         assert started == []
         monkeypatch.setenv(name, dsn + own)

@@ -23,7 +23,7 @@ from typing import Any
 
 import psycopg
 
-from kbot.db.roles import SOCKET_DIR
+from kbot.core.instancia import INSTANCES
 from kbot.restore import inputs, pedidos, politica, steps
 from kbot.restore.cluster import Cluster
 
@@ -33,27 +33,33 @@ PLAN_FORMAT = "kbot-plan-1"
 REHEARSAL_ID = re.compile(r"ensayo-[0-9]{8}T[0-9]{6}Z")
 PROBE_ID = "sonda"
 PROBE_FILE = "prueba"
-PRODUCTION_DSN = f"host={SOCKET_DIR} dbname=kbot user=kbot_restore connect_timeout=3"
+PRODUCTION_DSNS = tuple(
+    f"{instance.dsn('kbot_restore')} connect_timeout=3" for instance in INSTANCES.values()
+)
 NETWORK = ("1.1.1.1", 443)
-HIDDEN = tuple(
-    Path(p)
-    for p in (
-        "/run/postgresql",
-        "/srv/kbot/postgresql",
-        "/srv/kbot/backups",
-        "/srv/kbot/archive",
-        "/srv/kbot/ensayo",
-        "/srv/kbot/subidas",
-        "/srv/kbot/externo",
-        "/srv/kbot/sftp/copias",
-        "/srv/kbot/sftp/archivo",
-        "/srv/kbot/sftp/desafios",
-        "/srv/kbot/sftp/recibos",
-        "/srv/kbot/sftp/restauracion/subidas",
-        "/srv/kbot/sftp/restauracion/resultados",
-        "/srv/kbot/restore/pedidos",
-        "/srv/kbot/restore/resultados",
-    )
+# Of every installation: a restore of one sees neither the other's nor its own.
+HIDDEN = (
+    Path("/run/postgresql"),
+    *(
+        instance.data / name
+        for instance in INSTANCES.values()
+        for name in (
+            "postgresql",
+            "backups",
+            "archive",
+            "ensayo",
+            "subidas",
+            "externo",
+            "sftp/copias",
+            "sftp/archivo",
+            "sftp/desafios",
+            "sftp/recibos",
+            "sftp/restauracion/subidas",
+            "sftp/restauracion/resultados",
+            "restore/pedidos",
+            "restore/resultados",
+        )
+    ),
 )
 
 
@@ -152,12 +158,12 @@ def probe(paths: pedidos.Paths | None = None) -> list[str]:
         except OSError:
             continue
         problems.append(f"{path} is visible")
-    try:
-        with psycopg.connect(PRODUCTION_DSN):
-            pass
-    except psycopg.Error:
-        pass
-    else:
+    for dsn in PRODUCTION_DSNS:
+        try:
+            with psycopg.connect(dsn):
+                pass
+        except psycopg.Error:
+            continue
         problems.append("it connects to the database of production")
     try:
         socket.create_connection(NETWORK, timeout=3).close()

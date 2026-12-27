@@ -23,10 +23,11 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from kbot.core.instancia import INSTANCE
 from kbot.upload import durable
 
-CAP = 45_000
-SAVING = 40_000  # above it, only the essential: the listing and the sealed-day copies
+CAP = INSTANCE.requests
+SAVING = INSTANCE.saving  # above it, only the essential: the listing and the sealed-day copies
 WINDOW_DAYS = 32
 FORMAT = "kbot-peticiones-1"
 

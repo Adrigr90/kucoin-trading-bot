@@ -51,18 +51,6 @@ from kbot.market.universe import UniverseEntry
 _log = structlog.get_logger()
 
 
-class ForeignDatabase(RuntimeError):
-    """The database is not that of the exchange that the service records."""
-
-
-def check_exchange(conn: psycopg.Connection, exchange: str) -> None:
-    """Each recorder, at its start: the base says of which exchange it is (02 §7.10.3)."""
-    row = conn.execute("SELECT name FROM market.exchange").fetchone()
-    found = None if row is None else row[0]
-    if found != exchange:
-        raise ForeignDatabase(f"the database is of {found!r}, not of {exchange!r}")
-
-
 def depth_channel_name(depth: int) -> str:
     return f"obu{depth}"
 

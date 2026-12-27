@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-DATABASE = "kbot"
-SOCKET_DIR = "/var/run/postgresql"
+from collections.abc import Sequence
+
+from kbot.core import instancia
+
+DATABASE = instancia.INSTANCE.database
+SOCKET_DIR = instancia.SOCKET_DIR
+
+CREATE_DATABASE = "CREATE DATABASE kbot "
 
 SCHEMAS = frozenset({"market", "trading", "ledger", "news", "ai", "ops", "config"})
 
@@ -36,3 +42,32 @@ UPLOAD = "kbot_upload"
 OWNER_ROLES: tuple[str, ...] = (OWNER, FUNCTION_OWNER)
 LOGIN_ROLES: tuple[str, ...] = (*SERVICE_ROLES, BACKUP, ARCHIVE, RETIRE, UPLOAD)
 PROJECT_ROLES: tuple[str, ...] = (*OWNER_ROLES, *LOGIN_ROLES)
+
+# Who may connect to the database of each installation (02 §7.11.3, KI5): Kraken's has no
+# simulated, no news and nobody who looks at it from outside.
+KRAKEN_ROLES: tuple[str, ...] = ("kbot_ingest", BACKUP, ARCHIVE, RETIRE, UPLOAD)
+
+
+def connect_roles(
+    login_roles: Sequence[str] = LOGIN_ROLES, instance: instancia.Instance = instancia.INSTANCE
+) -> tuple[str, ...]:
+    """Of the login roles of a head, those with CONNECT to the database of the installation."""
+    if instance.name == instancia.KUCOIN:
+        return tuple(login_roles)
+    return tuple(role for role in login_roles if role in KRAKEN_ROLES)
+
+
+def database_of(roles_sql: str, instance: instancia.Instance = instancia.INSTANCE) -> str:
+    """``roles.sql``, which creates KuCoin's database, for the one of this installation: the
+    same roles, and its database with its CONNECT. KuCoin's comes out as it is."""
+    start = roles_sql.find(CREATE_DATABASE)
+    if start < 0:
+        raise ValueError("roles.sql does not create the database kbot")
+    if instance.name == instancia.KUCOIN:
+        return roles_sql
+    name = instance.database
+    return (
+        f"{roles_sql[:start]}CREATE DATABASE {name} OWNER {OWNER};\n"
+        f"REVOKE ALL ON DATABASE {name} FROM PUBLIC;\n"
+        f"GRANT CONNECT ON DATABASE {name} TO {', '.join(connect_roles(instance=instance))};\n"
+    )

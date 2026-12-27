@@ -14,7 +14,15 @@ from collections.abc import Iterable
 
 import psycopg
 
-from kbot.db.roles import BACKUP, DATABASE, FUNCTION_OWNER, LOGIN_ROLES, OWNER, SCHEMAS
+from kbot.db.roles import (
+    BACKUP,
+    DATABASE,
+    FUNCTION_OWNER,
+    LOGIN_ROLES,
+    OWNER,
+    SCHEMAS,
+    connect_roles,
+)
 
 # (role, privilege, kind, target), as tools.grant_policy.Grant.
 Grant = tuple[str, str, str, str]
@@ -185,7 +193,7 @@ def database_problems(
         """,
         (_checked(conn), DATABASE),
     ).fetchall()
-    expected = {(role, "CONNECT") for role in login_roles}
+    expected = {(role, "CONNECT") for role in connect_roles(tuple(login_roles))}
     return _difference("database privilege", {tuple(row) for row in rows}, expected)
 
 

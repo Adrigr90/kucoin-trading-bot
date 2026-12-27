@@ -27,7 +27,7 @@ import psycopg
 
 from kbot.archive import archiver
 from kbot.backup import local
-from kbot.db.roles import LOGIN_ROLES
+from kbot.db.roles import DATABASE, LOGIN_ROLES, database_of
 from kbot.ops import pgcheck, privileges
 from kbot.restore import days
 from kbot.restore import inputs as auth
@@ -77,10 +77,8 @@ def database_sql(roles_sql: str) -> str:
     """The part of ``roles.sql`` that creates the database with its rights. The integral
     restore takes the roles from the copy of the global objects, which has no database, and
     the database from here, as production made it."""
-    start = roles_sql.find("CREATE DATABASE kbot")
-    if start < 0:
-        raise ValueError("roles.sql does not create the database kbot")
-    return roles_sql[start:]
+    text = database_of(roles_sql)
+    return text[text.index(f"CREATE DATABASE {DATABASE} ") :]
 
 
 # pg_dumpall writes every membership with its grantor. Production granted its memberships as
@@ -332,7 +330,7 @@ def _load_day_copy(cluster: Cluster, day: date, copy: DayCopy, work: Path) -> No
         raise StepFailed(3, data.stderr.decode("utf-8", "replace").strip()[-2000:])
     script = _seal_sql(day, add=False).encode() + data.stdout + _seal_sql(day, add=True).encode()
     try:
-        _psql(cluster, "kbot", ["--single-transaction"], stdin=script)
+        _psql(cluster, DATABASE, ["--single-transaction"], stdin=script)
     except RuntimeError as error:
         raise StepFailed(3, f"{day}: {error}") from None
 
@@ -592,7 +590,7 @@ def run(
                 _roles(cluster, connect, i)
             with _step(result, 2, "volcado"):
                 _dump(cluster, i)
-            with connect("kbot") as conn:
+            with connect(DATABASE) as conn:
                 with _step(result, 3, "dias"):
                     result["dias"] = _days(cluster, conn, i, work, guard)
                 with _step(result, 4, "catalogo"):

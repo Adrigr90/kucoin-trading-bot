@@ -14,15 +14,12 @@ import os
 import signal
 import sys
 
-import psycopg
 import structlog
 
-from kbot.db.roles import SOCKET_DIR
+from kbot.core.instancia import INSTANCES, KRAKEN
+from kbot.db import conexion
 from kbot.kraken.almacen import AlmacenDB
 from kbot.kraken.grabador import GrabadorKraken
-from kbot.market import store
-
-BASE = "kbot_kraken"
 
 
 def _configure_logging() -> None:
@@ -44,9 +41,8 @@ async def _main(minutes: float) -> None:
             loop.add_signal_handler(signum, stop.set)
     if minutes:
         loop.call_later(minutes * 60, stop.set)
-    dsn = os.environ.get("KBOT_KRAKEN_DSN", f"host={SOCKET_DIR} dbname={BASE} user=kbot_ingest")
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        store.check_exchange(conn, GrabadorKraken.reglas.exchange)
+    dsn = os.environ.get("KBOT_KRAKEN_DSN", INSTANCES[KRAKEN].dsn("kbot_ingest"))
+    with conexion.connect(dsn, autocommit=True, instance=INSTANCES[KRAKEN]) as conn:
         await GrabadorKraken(AlmacenDB(conn)).run(stop)
 
 

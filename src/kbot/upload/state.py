@@ -25,9 +25,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from kbot.core.instancia import INSTANCE
 from kbot.upload import durable
 
-UPLOAD_DIR = Path("/srv/kbot/subidas")
+UPLOAD_DIR = INSTANCE.data / "subidas"
 STATE = "estado.json"
 COUNTER = "peticiones.json"
 DEPENDENCIES = "dependencias.json"

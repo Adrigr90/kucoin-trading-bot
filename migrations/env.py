@@ -10,13 +10,17 @@ import os
 from alembic import context
 from sqlalchemy import create_engine, pool
 
-DEFAULT_ADMIN_URL = "postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql"
+from kbot.core.instancia import INSTANCE
+from kbot.db.conexion import check_cluster
 
 
 def run_migrations_online() -> None:
-    url = os.environ.get("KBOT_DB_ADMIN_URL", DEFAULT_ADMIN_URL)
+    given = os.environ.get("KBOT_DB_ADMIN_URL")
+    url = given or INSTANCE.admin_url
     engine = create_engine(url, poolclass=pool.NullPool)
     with engine.begin() as connection:
+        if given is None:  # the tests give theirs, and it is no installation
+            check_cluster(connection.connection.driver_connection)
         connection.exec_driver_sql("SET ROLE kbot_owner")
         context.configure(connection=connection, target_metadata=None)
         with context.begin_transaction():

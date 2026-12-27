@@ -70,14 +70,16 @@ from psycopg import sql
 import kbot
 from kbot.archive import archiver, parquet
 from kbot.archive.canonical import Fingerprint, decimal_text, json_text
+from kbot.core.instancia import INSTANCE
 from kbot.core.jcs import MAX_SAFE_INTEGER
-from kbot.db.roles import DATABASE, SOCKET_DIR
+from kbot.db.conexion import connect
 from kbot.upload import borrados, durable
 from kbot.upload import retention as copy_rules
 from kbot.upload import state as upload_state
 
-DSN = f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_backup"
-BACKUP_DIR = Path("/srv/kbot/backups")
+DSN = INSTANCE.dsn("kbot_backup")
+GLOBALS_DSN = INSTANCE.dsn("postgres")
+BACKUP_DIR = INSTANCE.data / "backups"
 GLOBALS_DIR = BACKUP_DIR / "globales"
 RECIPIENTS = Path("/etc/kbot/age-recipients.txt")
 UPLOAD_STATE = upload_state.UPLOAD_DIR / upload_state.STATE
@@ -96,7 +98,7 @@ GLOBALS_PREFIX = "globales-"
 PREVIA_PREFIX = "previa-"
 COPY_PREFIXES = (HOT_PREFIX, DAY_PREFIX, GLOBALS_PREFIX, PREVIA_PREFIX)
 # The monthly rehearsal (E4c-4a, point 5): its own directory, never uploaded nor synced.
-REHEARSAL_DIR = Path("/srv/kbot/ensayo")
+REHEARSAL_DIR = INSTANCE.data / "ensayo"
 REHEARSAL_PREFIX = "ensayo-"
 HOT_KEEP = 3  # the last three hourly copies, plus the last daily one (02 §13.1, point 4)
 GLOBALS_KEEP = 2
@@ -441,7 +443,7 @@ def _snapshot(conn: psycopg.Connection) -> tuple[str, datetime]:
 
 
 def _connect(dsn: str) -> psycopg.Connection:
-    conn = psycopg.connect(dsn)
+    conn = connect(dsn)
     conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
     conn.read_only = True
     return conn
@@ -573,7 +575,8 @@ def _finish(directory: Path, temporary: Path, final: Path, manifest: dict[str, A
     """Writes the manifest, registers the copy with the SHA-256 of its dumps and of the
     manifest itself, and only then publishes it, by renaming its directory (E4c1-04). A
     failure before the rename leaves at most an entry without a copy, which authenticates
-    nothing that exists."""
+    nothing that exists. It says of which installation it is (02 §7.11.2)."""
+    manifest = {**manifest, "instancia": INSTANCE.name}
     with (temporary / MANIFEST).open("w", encoding="utf-8", newline="\n") as handle:
         json.dump(manifest, handle, ensure_ascii=False, indent=1, sort_keys=True)
         handle.write("\n")
@@ -695,7 +698,7 @@ def begin_run(dsn: str, name: str) -> int:
     """``market.begin_backup_copy`` (point 7): the copy is ``en_curso``, any earlier one
     still ``en_curso`` is ``fallida``, and no intention of deletion is confirmed until it
     ends. Committed before the snapshot is taken; returns the number of the copy."""
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    with connect(dsn, autocommit=True) as conn:
         row = conn.execute("SELECT market.begin_backup_copy(%s)", (name,)).fetchone()
     if row is None:
         raise BackupError(f"{name}: the base gave it no number")
@@ -705,7 +708,7 @@ def begin_run(dsn: str, name: str) -> int:
 def end_run(dsn: str, run: int, state: str, objects: Sequence[str]) -> str:
     """``market.end_backup_copy``: ``publicada`` only if none of the bucket objects the copy
     fixes by class 1 has an intention of deletion; else ``fallida``."""
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    with connect(dsn, autocommit=True) as conn:
         row = conn.execute(
             "SELECT market.end_backup_copy(%s, %s, %s)", (run, state, list(objects))
         ).fetchone()
@@ -999,9 +1002,9 @@ def _dependency(copy: Copy) -> dict[str, Any]:
     """The identity of a day copy, as a hot copy fixes it for an excluded day."""
     return {
         "copia": copy.path.name,
-        "objeto": f"dia/{copy.path.name}/{DUMP}",
+        "objeto": bucket_objects(copy.path.name)[0],
         "sha256": copy.manifest["volcado"]["sha256_cifrado"],
-        "objeto_manifiesto": f"dia/{copy.path.name}/{MANIFEST}",
+        "objeto_manifiesto": bucket_objects(copy.path.name)[1],
         "sha256_manifiesto": sha256_file(copy.path / MANIFEST),
         "verificada": None,  # a copy of the rehearsal is never in the bucket
     }
@@ -1119,14 +1122,16 @@ def sealed_day_copy(
 
 
 def globals_copy(
-    directory: Path, recipients_file: Path, *, now: datetime, host: str = SOCKET_DIR
+    directory: Path, recipients_file: Path, *, now: datetime, dsn: str = GLOBALS_DSN
 ) -> Copy:
-    """The global objects (roles and their memberships), as postgres, once a week."""
+    """The global objects of the cluster (roles and their memberships), as postgres, once a
+    week. They are of no database, so it looks at that of this installation first (KI1)."""
     keys = recipients(recipients_file)
+    connect(dsn).close()
     name = f"{GLOBALS_PREFIX}{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
     with _attempt(directory, name) as (temporary, final):
         plain = temporary / "volcado.sql"
-        _run([_tool("pg_dumpall"), "--globals-only", f"--host={host}", f"--file={plain}"])
+        _run([_tool("pg_dumpall"), "--globals-only", f"--dbname={dsn}", f"--file={plain}"])
         manifest = {
             "formato": FORMAT,
             "clase": "globales",
@@ -1173,7 +1178,7 @@ def eligible_days(dsn: str = DSN) -> set[date]:
     """Days with a generation ``elegible_para_exclusion_backup`` (02 §3.9), whatever its
     external copy: such a day never needs a new sealed-day copy. The state is never undone,
     and every intention of deleting a day copy was authorized with its day eligible."""
-    with psycopg.connect(dsn) as conn:
+    with connect(dsn) as conn:
         rows = conn.execute(
             "SELECT DISTINCT g.day FROM market.archive_generations g"
             " JOIN market.archive_generation_states s ON s.generation_id = g.generation_id"
@@ -1201,7 +1206,7 @@ def server_objects(name: str) -> list[str]:
 
 def bucket_objects(name: str) -> list[str]:
     """The objects of a day copy in the bucket (kbot.upload.service.objects_of)."""
-    return [f"dia/{name}/{DUMP}", f"dia/{name}/{MANIFEST}"]
+    return [f"{INSTANCE.prefix}dia/{name}/{DUMP}", f"{INSTANCE.prefix}dia/{name}/{MANIFEST}"]
 
 
 def has_deletion_intent(dsn: str, name: str) -> bool:
@@ -1342,7 +1347,7 @@ def previa_retention(directory: Path) -> list[Path]:
 def pending_sealed_days(directory: Path, eligible: set[date], dsn: str = DSN) -> list[date]:
     """Sealed days without a registered copy that still need one: not yet eligible, and
     whose name has no intention of deletion (never made again)."""
-    with psycopg.connect(dsn) as conn:
+    with connect(dsn) as conn:
         sealed = [
             row[0]
             for row in conn.execute(

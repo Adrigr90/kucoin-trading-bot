@@ -444,7 +444,9 @@ def test_the_global_objects_decrypt_to_the_roles_of_the_cluster(
     monkeypatch.setenv("PGUSER", "postgres")  # on the server the service runs as postgres
     directory = tmp_path / "globales"
     directory.mkdir()
-    copy = local.globals_copy(directory, recipients, now=NOW, host=pghost)
+    copy = local.globals_copy(
+        directory, recipients, now=NOW, dsn=f"host={pghost} dbname=kbot user=postgres"
+    )
     plain = decrypt(keys[1], copy.path / local.DUMP, tmp_path / "globals.sql")
     assert local.sha256_file(plain) == copy.manifest["volcado"]["sha256_claro"]
     text = plain.read_text(encoding="utf-8")

@@ -6169,7 +6169,12 @@ DECLARED_MUTANTS = (
         "se conoce desde su instante",
         "R19",
         DECLARE,
-        (("        session_user::text, v_at\n", "        session_user::text, v_moment\n"),),
+        (
+            (
+                "        v_sha256, session_user::text, v_at\n",
+                "        v_sha256, session_user::text, v_moment\n",
+            ),
+        ),
         only="minute_that_never",
     ),
     Mutant(

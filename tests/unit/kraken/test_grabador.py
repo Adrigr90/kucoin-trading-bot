@@ -8,20 +8,28 @@ from collections.abc import Coroutine, Iterable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
+import httpx
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from structlog.testing import capture_logs
 
 from kbot.ingest.service import Recorder
 from kbot.ingest.sinks import MemorySink
-from kbot.kraken import grabador
+from kbot.kraken import grabador, rest
 from kbot.kraken.almacen import HORA, Distinta, Tasas
 from kbot.kraken.grabador import GrabadorKraken
 from kbot.kraken.referencia import VelaRest
+from kbot.kraken.rest import Respuesta
+from kbot.kucoin.ratelimit import RestRateLimiter
 from kbot.market.last_candles import CandleState
 from kbot.market.mark_candles import Evidence, FlowState
 from kbot.market.reference import FundingRow
+from tests.unit.kraken.bucle import corre_sin_reloj
 from tests.unit.kraken.grabacion import CorrienteMuda, Grabacion
 from tests.unit.kraken.kraken_falso import T0
 from tests.unit.kraken.plaza import MINUTO, Plaza
@@ -382,7 +390,7 @@ def test_kraken_without_rest_for_an_hour_loses_nothing() -> None:
 
 
 def test_a_slow_kraken_never_holds_a_step_for_long() -> None:
-    """9 s in each answer: in any minute it waits 40 s and an answer, at most."""
+    """9 s in each answer: a step waits 40 s at most, and what was left is asked later."""
 
     async def scenario() -> None:
         names = [BTC, ETH, *(f"PF_C{k}USD" for k in range(8))]
@@ -393,7 +401,7 @@ def test_a_slow_kraken_never_holds_a_step_for_long() -> None:
             for _ in range(24):
                 before = plaza.gastado
                 await run.avanza(plaza.ahora + timedelta(seconds=5))
-                assert plaza.gastado - before <= 49
+                assert plaza.gastado - before <= 40
         told = [e for e in logs if e["event"] == "rest_left_for_later"]
         assert told and len(told) <= 24
         plaza.tarda = 0.0
@@ -401,7 +409,141 @@ def test_a_slow_kraken_never_holds_a_step_for_long() -> None:
         for name in names:
             assert T0 + 2 * MINUTO in _velas(sink, name.replace("_", ""))
 
-    corre(scenario())
+    corre_sin_reloj(scenario())
+
+
+class Lenta:
+    """A Kraken that takes the seconds it is told in each answer."""
+
+    def __init__(self, *tarda: float) -> None:
+        self.tarda = list(tarda)
+        self.limitador = SimpleNamespace(blocked_until=float("-inf"))
+
+    async def pide(self, ruta: str, **_: Any) -> Respuesta:
+        await asyncio.sleep(self.tarda.pop(0))
+        return Respuesta(ruta, "", {}, T0, "")
+
+
+def _que_pide(rest: Any) -> GrabadorKraken:
+    return GrabadorKraken(Memoria(), rest=rest, reloj=asyncio.get_running_loop().time)
+
+
+def _esperado(recorder: GrabadorKraken) -> float:
+    return sum(waited for _, waited in recorder._esperas)
+
+
+@pytest.mark.parametrize("tope", [40.0, 20.0])
+@pytest.mark.parametrize(
+    ("falta", "tarda", "asked", "answered"),
+    [
+        (1.0, 9.0, True, False),  # the two of the review: 39 of 40 and 19 of 20
+        (1.0, 1.25, True, False),
+        (1.0, 0.75, True, True),
+        (9.0, 9.25, True, False),
+        (0.25, 9.0, True, False),
+        (0.0, 0.25, False, False),  # nothing is left
+        (-1.0, 0.25, False, False),
+    ],
+)
+def test_what_is_left_of_the_minute_is_the_deadline_of_a_request(
+    tope: float, falta: float, tarda: float, asked: bool, answered: bool
+) -> None:
+    """F5K1-11: it was looked at before asking, and the answer could take what it wanted."""
+
+    async def scenario() -> None:
+        kraken = Lenta(tarda, 0.5)
+        recorder = _que_pide(kraken)
+        recorder._esperas.append((0.0, tope - falta))
+        try:
+            answer = await recorder._pide("instruments", tope=tope)
+        except TimeoutError as exc:
+            raise AssertionError("a request that was cut stops the service") from exc
+        assert (len(kraken.tarda) == 1, answer is not None) == (asked, answered)
+        waited = min(tarda, falta) if asked else 0.0
+        assert asyncio.get_running_loop().time() == waited
+        assert _esperado(recorder) == tope - falta + waited
+        await asyncio.sleep(60)  # and a minute later it is asked again, with its answer
+        assert await recorder._pide("instruments", tope=tope) is not None
+
+    corre_sin_reloj(scenario())
+
+
+@pytest.mark.parametrize(("llena", "tarda"), [(True, 0.0), (False, 30.0)])
+def test_the_deadline_has_the_wait_for_the_budget_and_for_the_answer(
+    llena: bool, tarda: float
+) -> None:
+    """With the real client: the seconds of the limiter are waited too, and it is not sent."""
+    sent: list[str] = []
+
+    async def kraken(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path)
+        await asyncio.sleep(tarda)
+        return httpx.Response(200, json={"result": "success"})
+
+    async def scenario() -> None:
+        clock = asyncio.get_running_loop().time
+        budget = RestRateLimiter(pool_weight=1, window_seconds=30.0, share=1.0, clock=clock)
+        with (
+            patch.object(rest, "_transporte", lambda: httpx.MockTransport(kraken)),
+            patch.object(rest, "limitador", lambda: budget),
+        ):
+            client = rest.Rest()
+        if llena:
+            await budget.acquire(1)
+        recorder = _que_pide(client)
+        recorder._esperas.append((0.0, 30.0))
+        assert await recorder._pide("instruments") is None
+        assert (clock(), _esperado(recorder), len(sent)) == (10.0, 40.0, 0 if llena else 1)
+        await asyncio.sleep(60)
+        assert budget.room() == 1.0  # what was cut does not keep the budget
+        await client.aclose()
+
+    corre_sin_reloj(scenario())
+
+
+def test_the_start_waits_for_what_it_needs() -> None:
+    """Nothing is recorded yet: what it asks has no deadline, and does not count afterwards."""
+
+    async def scenario() -> None:
+        recorder = _que_pide(Lenta(100.0, 39.0))
+        assert await recorder._pide("instruments", intentos=4) is not None
+        assert _esperado(recorder) == 0
+        assert await recorder._pide("instruments") is not None
+        assert _esperado(recorder) == 39
+
+    corre_sin_reloj(scenario())
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    st.lists(
+        st.tuples(st.integers(0, 30), st.sampled_from([40.0, 20.0]), st.integers(0, 60)),
+        min_size=1,
+        max_size=25,
+    )
+)
+def test_no_minute_waits_more_than_its_limit(asked: list[tuple[int, float, int]]) -> None:
+    """Whatever is asked and whenever: the waits of any 60 s, added one by one, and those of the
+    60 s that end with a request of the history."""
+
+    async def scenario() -> None:
+        clock = asyncio.get_running_loop().time
+        recorder = _que_pide(Lenta(*(float(takes) for _, _, takes in asked)))
+        waits: list[tuple[float, float]] = []
+
+        def waited(since: float) -> float:
+            return sum(max(0.0, min(b, since + 60) - max(a, since)) for a, b in waits)
+
+        for pause, tope, _ in asked:
+            await asyncio.sleep(pause)
+            began = clock()
+            await recorder._pide("instruments", tope=tope)
+            if clock() > began:
+                waits.append((began, clock()))
+                assert waited(clock() - 60) <= tope
+        assert all(waited(edge) <= 40 for a, b in waits for edge in (a, b, a - 60, b - 60))
+
+    corre_sin_reloj(scenario())
 
 
 def test_nothing_is_asked_while_kraken_is_left_alone() -> None:

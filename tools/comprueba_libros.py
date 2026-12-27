@@ -212,11 +212,6 @@ class Fuente:
         self.comparador.pierde(self.lado, contrato)
 
 
-def _decimales(value: Any) -> int:
-    exponent = Decimal(str(value)).normalize().as_tuple().exponent
-    return max(0, -int(exponent))
-
-
 def _pide(que: str) -> dict[str, Any]:
     url = f"https://futures.kraken.com/derivatives/api/v3/{que}"
     with urllib.request.urlopen(url, timeout=20) as answer:
@@ -240,7 +235,7 @@ def _contratos(nombres: list[str]) -> dict[str, tuple[int, int]]:
     listed = {i["symbol"]: i for i in _pide("instruments")["instruments"]}
     return {
         n: (
-            _decimales(listed[n]["tickSize"]),
+            referencia.decimales(Decimal(str(listed[n]["tickSize"]))),
             max(0, int(listed[n]["contractValueTradePrecision"])),
         )
         for n in nombres
@@ -248,9 +243,9 @@ def _contratos(nombres: list[str]) -> dict[str, tuple[int, int]]:
 
 
 async def mide(nombres: list[str], segundos: float) -> tuple[dict[str, Medida], list[Fuente]]:
-    decimales = _contratos(nombres)
-    comparador = Comparador(decimales)
-    fuentes = [Fuente(lado, decimales, comparador) for lado in LADOS]
+    precisiones = _contratos(nombres)
+    comparador = Comparador(precisiones)
+    fuentes = [Fuente(lado, precisiones, comparador) for lado in LADOS]
     stop = asyncio.Event()
     async with asyncio.TaskGroup() as tasks:
         for fuente in fuentes:

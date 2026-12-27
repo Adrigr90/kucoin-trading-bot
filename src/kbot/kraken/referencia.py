@@ -179,9 +179,13 @@ def universo(
 
 
 def decimales(paso: Decimal) -> int:
-    """How many decimals a price or a size has, by its step."""
-    exponent = paso.normalize().as_tuple().exponent
-    return max(0, -exponent) if isinstance(exponent, int) else 0
+    """How many decimals a price or a size has, by its step. Read from its digits, that no context
+    rounds (F5K1-12)."""
+    _, digits, exponent = paso.as_tuple()
+    if not isinstance(exponent, int) or not paso:
+        return 0
+    zeros = len(digits) - len("".join(map(str, digits)).rstrip("0"))
+    return max(0, -exponent - zeros)
 
 
 def paso_de_cantidad(row: Mapping[str, Any]) -> Decimal:
@@ -189,7 +193,7 @@ def paso_de_cantidad(row: Mapping[str, Any]) -> Decimal:
     precision = _entero(row.get("contractValueTradePrecision"))
     if not -9 <= precision <= 18:
         raise DatoError(f"a precision out of range: {precision}")
-    return Decimal(1).scaleb(-precision)
+    return Decimal((0, (1,), -precision))
 
 
 def instrumento(symbol: str, row: Mapping[str, Any]) -> InstrumentRow | None:
@@ -227,6 +231,12 @@ def _estado(row: Mapping[str, Any]) -> str:
     return "post_only" if row.get("postOnly") is True else "tradeable"
 
 
+def apalancamiento(initial: Decimal) -> int:
+    """The whole times that the margin fits in the position, with the exact ratio: 0.15 are 6."""
+    over, under = initial.as_integer_ratio()
+    return under // over
+
+
 def tramos(symbol: str, row: Mapping[str, Any]) -> list[RiskTierRow] | None:
     """The margins of a retail client in Europe, or None if the contract has none. The last one
     has no ceiling, and says so with ``Infinity``."""
@@ -258,7 +268,7 @@ def tramos(symbol: str, row: Mapping[str, Any]) -> list[RiskTierRow] | None:
             level=level,
             min_risk_limit=floor,
             max_risk_limit=ceiling,
-            max_leverage=int(1 / initial),
+            max_leverage=apalancamiento(initial),
             initial_margin=initial,
             maintain_margin=maintain,
         )

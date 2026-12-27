@@ -79,7 +79,8 @@ PAGINAS = 3  # of one question, at most: what does not fit is asked again
 MINUTOS_DE_HISTORIA = 15  # of marks, one a second: a page
 # While a request is waited for, the feed is not written: in any minute it waits this long at
 # most, and less for what is of the past, whose pages have taken up to 9 s (measured on 27
-# December 2026). What is left is asked for later.
+# December 2026). What is left of it is the deadline of the next request, whole (F5K1-11), and what
+# was not answered is asked for later.
 ESPERA_S, ESPERA_HISTORIA_S = 40.0, 20.0
 
 
@@ -228,28 +229,34 @@ class GrabadorKraken(Recorder):
     async def _pide(
         self, ruta: str, *, tope: float = ESPERA_S, intentos: int = 1, **options: Any
     ) -> Respuesta | None:
-        """An answer, or None: a request that failed, or that was not sent, says nothing, and
-        whoever asked tries again later. It is not sent while Kraken is left alone after a
-        refusal, nor once the last minute was spent waiting for answers."""
+        """An answer, or None: a request that failed, that was not sent or that was cut says
+        nothing, and whoever asked tries again later. It is not sent while Kraken is left alone
+        after a refusal, nor once the last minute was spent waiting for answers; and it is cut
+        when the wait of the last minute, its own included, gets to ``tope``. At the start, with
+        more than one try, nothing is recorded yet and nobody waits for this step: no limit."""
         if self._kraken is None:
             raise RuntimeError("the recorder has not started")
         now = self._reloj()
         while self._esperas and now - self._esperas[0][0] >= MINUTO_S:
             self._esperas.popleft()
-        refused = intentos == 1 and self._kraken.limitador.blocked_until > now
-        if refused or sum(waited for _, waited in self._esperas) >= tope:
+        starts = intentos > 1
+        refused = not starts and self._kraken.limitador.blocked_until > now
+        left = tope - sum(waited for _, waited in self._esperas)
+        if not starts and (refused or left <= 0):
             if now - self._aviso >= MINUTO_S:
                 self._aviso = now
                 log.warning("rest_left_for_later", route=ruta, refused=refused)
             return None
         try:
-            return await self._kraken.pide(ruta, intentos=intentos, **options)
-        except (KrakenError, httpx.HTTPError) as exc:
+            async with asyncio.timeout(None if starts else left):
+                return await self._kraken.pide(ruta, intentos=intentos, **options)
+        except (KrakenError, httpx.HTTPError, TimeoutError) as exc:
             log.warning("rest_error", route=ruta, error=f"{type(exc).__name__}: {exc}"[:300])
             return None
         finally:
-            ended = self._reloj()
-            self._esperas.append((ended, ended - now))
+            if not starts:
+                ended = self._reloj()
+                self._esperas.append((ended, ended - now))
 
     async def _lee[T](
         self, ruta: str, lee: Callable[[Mapping[str, Any]], T], **options: Any

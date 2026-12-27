@@ -631,6 +631,35 @@ CREATE TABLE trading.life_releases (
         REFERENCES trading.sim_classifications (result_id, seq)
 );
 
+-- What the owner asks about a result without a bound (§7.6.6): that the account goes on with what
+-- is booked. It is of one revision of its evidence, with what was shown: the worst end known and
+-- how many continuations had none, by which batch.
+CREATE TABLE trading.result_resolutions (
+    audit_id text NOT NULL PRIMARY KEY CHECK (audit_id <> ''),
+    paper_account_id int8 NOT NULL,
+    result_id uuid NOT NULL,
+    revision int4 NOT NULL,
+    reason text NOT NULL CHECK (reason <> ''),
+    worst_known numeric NOT NULL,
+    open_ends int4 NOT NULL CHECK (open_ends >= 0),
+    batch_id int8 NOT NULL REFERENCES market.feed_batches (batch_id),
+    recorded_by text NOT NULL,
+    asked_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL CHECK (expires_at > asked_at),
+    FOREIGN KEY (result_id, paper_account_id)
+        REFERENCES trading.sim_results (result_id, paper_account_id),
+    FOREIGN KEY (result_id, revision) REFERENCES trading.sim_evidence (result_id, revision)
+);
+
+-- The one end of each, with the cut that it was applied at.
+CREATE TABLE trading.result_resolution_ends (
+    audit_id text NOT NULL PRIMARY KEY REFERENCES trading.result_resolutions (audit_id),
+    outcome text NOT NULL CHECK (outcome IN ('aplicada', 'rechazada', 'caducada')),
+    batch_id int8 REFERENCES market.feed_batches (batch_id),
+    ended_at timestamptz NOT NULL,
+    CHECK (outcome <> 'aplicada' OR batch_id IS NOT NULL)
+);
+
 -- The record of the bridge (§7.5.8): each evaluation, with what it read and decided.
 CREATE TABLE trading.bridge_evaluations (
     paper_account_id int8 NOT NULL REFERENCES trading.paper_accounts (paper_account_id),
@@ -957,6 +986,18 @@ CREATE TRIGGER life_releases_solo_insercion
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER life_releases_sin_vaciado
     BEFORE TRUNCATE ON trading.life_releases
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolutions_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.result_resolutions
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolutions_sin_vaciado
+    BEFORE TRUNCATE ON trading.result_resolutions
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolution_ends_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.result_resolution_ends
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolution_ends_sin_vaciado
+    BEFORE TRUNCATE ON trading.result_resolution_ends
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER bridge_evaluations_solo_insercion
     BEFORE UPDATE OR DELETE ON trading.bridge_evaluations
@@ -4664,10 +4705,30 @@ BEGIN
 END
 $$;
 
+-- Whether the owner gave up the bound of a result, in that revision of its evidence (§7.6.6):
+-- with another one it is worth nothing. Nobody executes it.
+CREATE FUNCTION trading.is_resolved(p_result uuid, p_revision int4) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    RETURN EXISTS (
+        SELECT 1
+        FROM trading.result_resolutions r
+        JOIN trading.result_resolution_ends e ON e.audit_id = r.audit_id
+        WHERE r.result_id = p_result AND r.revision = p_revision AND e.outcome = 'aplicada'
+    );
+END
+$$;
+
 -- The release of what a life retains (F5E5-04), once: only when it holds nothing open and its
 -- result is resolved: its last revision is classified, and its evidence names the components
 -- booked and says that no uncertainty is left without a bound (sin_cota). Evidence that does not
--- say it does not release anything.
+-- say it does not release anything. The owner may give up the bound (trading.is_resolved): then
+-- it is released 49 h after its closing.
 CREATE FUNCTION trading.release_life(p_paper_account int8, p_reservation uuid) RETURNS bool
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -4683,6 +4744,8 @@ DECLARE
     v_seq int4;
     v_f1 text;
     v_evidence text;
+    v_resolved bool;
+    v_closed_at timestamptz;
     v_low int8;
     v_closed text;
 BEGIN
@@ -4711,10 +4774,23 @@ BEGIN
     SELECT c.seq, c.f1 INTO v_seq, v_f1
     FROM trading.sim_classifications c
     WHERE c.result_id = v_result AND c.revision = v_revision;
-    IF v_f1 IS NULL OR v_f1 = 'falla' OR v_evidence::jsonb ->> 'sin_cota' IS DISTINCT FROM 'false'
+    v_resolved := trading.is_resolved(v_result, v_revision);
+    IF v_f1 IS NULL
         OR NOT trading.names_components(p_paper_account, v_reservation.position_id, v_evidence)
+        OR (NOT v_resolved AND (
+            v_f1 = 'falla' OR v_evidence::jsonb ->> 'sin_cota' IS DISTINCT FROM 'false'
+        ))
     THEN
         RAISE EXCEPTION 'resultado_pendiente: the result of % is not resolved', p_reservation;
+    END IF;
+    IF v_resolved THEN  -- once no source that repeats can bring anything else (§7.3.13)
+        SELECT max(s.recorded_at) INTO v_closed_at
+        FROM trading.position_states s
+        WHERE s.paper_account_id = p_paper_account
+          AND s.position_id = v_reservation.position_id AND s.status = 'cerrada';
+        IF v_at < v_closed_at + interval '49 hours' THEN
+            RAISE EXCEPTION 'resolucion_reciente: % closed at %', p_reservation, v_closed_at;
+        END IF;
     END IF;
     v_low := market.feed_interest_set(
         v_reservation.market, v_reservation.symbol, 'intencion',
@@ -5351,6 +5427,7 @@ REVOKE ALL ON FUNCTION trading.book_funding(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_component_event(uuid, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.component_view(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.settle_component(int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.is_resolved(uuid, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.release_life(int8, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_bridge(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_fees(jsonb) FROM PUBLIC;
@@ -5375,7 +5452,7 @@ GRANT SELECT, INSERT ON TABLE
     trading.lots, trading.close_reservation_moves, trading.reservation_ends,
     trading.lot_events, trading.stop_crossings, trading.funding_bookings, trading.components,
     trading.component_events, trading.stop_watermarks, trading.life_releases,
-    trading.bridge_evaluations,
+    trading.result_resolutions, trading.result_resolution_ends, trading.bridge_evaluations,
     trading.bridge_signal_states, trading.bridge_cursors, trading.bridge_readings,
     trading.bridge_effects, trading.fee_observations, trading.fee_observation_pairs,
     market.quiet_lists, market.quiet_minutes
@@ -5444,7 +5521,8 @@ GRANT SELECT ON TABLE
     trading.close_reservations, trading.lots, trading.close_reservation_moves,
     trading.reservation_ends, trading.lot_events, trading.stop_crossings,
     trading.funding_bookings, trading.components, trading.component_events,
-    trading.stop_watermarks, trading.life_releases,
+    trading.stop_watermarks, trading.life_releases, trading.result_resolutions,
+    trading.result_resolution_ends,
     trading.bridge_evaluations, trading.bridge_signal_states, trading.bridge_cursors,
     trading.bridge_readings, trading.bridge_effects, trading.fee_observations,
     trading.fee_observation_pairs, market.feed_batches, market.feed_trades, market.feed_marks,
@@ -5649,6 +5727,9 @@ ALTER FUNCTION trading.component_view(uuid) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.settle_component(int8, jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION trading.is_resolved(uuid, int4) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.release_life(int8, uuid) OWNER TO kbot_fn_owner;

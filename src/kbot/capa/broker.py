@@ -70,6 +70,18 @@ FROM trading.life_steps s
 WHERE s.reservation_id = %s
 """
 
+# What the owner asks about a result without a bound: its life, the revision, until when and its
+# end, if it has one.
+PETICION: Final = """
+SELECT v.reservation_id::text, r.revision, r.expires_at, e.outcome
+FROM trading.result_resolutions r
+JOIN trading.sim_results s ON s.result_id = r.result_id
+JOIN trading.risk_reservations v ON v.paper_account_id = s.paper_account_id
+  AND v.position_id = s.position_id
+LEFT JOIN trading.result_resolution_ends e ON e.audit_id = r.audit_id
+WHERE r.paper_account_id = %s AND r.audit_id = %s
+"""
+
 AHORA: Final = "SELECT clock_timestamp()"
 ENTRADA: Final = "entrada"  # the name of what the engine books first
 
@@ -440,6 +452,9 @@ class _Envio:
 
     # the end
 
+    def soltar(self) -> bool:
+        return bool(self.pedir("trading.release_life", self.vida.reserva))
+
     def terminar(self, juicio: Evaluacion) -> bool:
         """The classification of the result, in a revision of the evidence that says what it
         rests on, and the release of the life if nothing keeps it. Whether it is released."""
@@ -450,9 +465,7 @@ class _Envio:
             n, sha = said["revision"], said["evidence_sha256"]
             asked = cierre.clasificacion(self.conn, self.vida, juicio, self.paso, n, sha)
             self.pedir("trading.classify_result", said["result_id"], n, asked)
-        if self.paso.vivo.bloqueada or juicio.criterios.f1 is Criterio.FALLA:
-            return False
-        return bool(self.pedir("trading.release_life", self.vida.reserva))
+        return juicio.criterios.f1 is not Criterio.FALLA and self.soltar()
 
 
 def _tramos(conn: psycopg.Connection, vida: Vida) -> str:
@@ -520,9 +533,12 @@ def _llega(
     until: Corte,
     settled: datetime | None,
     exhausted: bool,
+    ends: tuple[Decimal | None, int] | None = None,
 ) -> None:
-    sql = "SELECT trading.record_step(%s, %s, %s, %s, %s)"
-    _pedir(conn, sql, servicio.cuenta, reserva, until.lote, settled, exhausted)
+    """``ends``: what a step that simulated the life knows of its ends (``cierre.finales``)."""
+    sql = "SELECT trading.record_step(%s, %s, %s, %s, %s, %s, %s)"
+    given = (servicio.cuenta, reserva, until.lote, settled, exhausted, *(ends or (None, None)))
+    _pedir(conn, sql, *given)
 
 
 def _paso(
@@ -540,7 +556,8 @@ def _paso(
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
-    wait = vida.agotados is not None and vida.agotados.esperan(until.hasta)
+    given_up = vida.renunciada is not None  # also the worlds for which there was no work
+    wait = vida.agotados is not None and (given_up or vida.agotados.esperan(until.hasta))
 
     def play(life: Vida) -> Paso:
         if before is None:
@@ -583,11 +600,13 @@ def _paso(
         if _cambia(vida, paso) or (not booked and send.agotados != vida.agotados):
             send.corregir()
     released = False
-    if not booked and before is not None:
+    if not booked and before is not None and not paso.vivo.bloqueada:
         juicio = cierre.juzgar(conn, vida, feed, states, paso)
         released = juicio is not None and send.terminar(juicio)
+    elif vida.renunciada is not None and send.revision == vida.revision:
+        released = at >= vida.renunciada and send.soltar()
     if not released:
-        _llega(conn, servicio, vida.reserva, until, reached, False)
+        _llega(conn, servicio, vida.reserva, until, reached, False, cierre.finales(paso))
     return Hecho(
         vida.reserva,
         until.hasta,
@@ -600,6 +619,31 @@ def _paso(
         calculado=ended,
         recibidos=send.recibidos,
     )
+
+
+def resolver(
+    conn: psycopg.Connection, at: datetime, servicio: Servicio, seguidor: Seguidor, peticion: str
+) -> tuple[Hecho, Corte | None, str | None]:
+    """The step that a petition of the owner asks for (§7.6.6), inside the transaction that has the
+    account taken: up to the last batch, read after taking it. With the batch and the end of the
+    petition; None while the life has something left to process, or without a new batch."""
+    row = conn.execute(PETICION, (servicio.cuenta, peticion)).fetchone()
+    if row is None:
+        raise CasoInvalido(f"{peticion}: no petition of the account {servicio.cuenta}")
+    reserva, revision, expires, outcome = row
+    until, done, asked = None, Hecho(reserva), None
+    if outcome is not None:
+        return done, None, outcome
+    if at <= expires:
+        until = corte(conn, at)
+        done = dar(conn, at, servicio, seguidor, reserva, until)
+        if done.paso is not None and done.revision == revision:
+            life = casos.leer(conn, servicio.cuenta, reserva, servicio.modelo)
+            asked = Jsonb(cierre.renuncia(conn, life, done.paso))
+        elif done.revision == revision:
+            return done, until, None
+    sql = "SELECT trading.apply_resolution(%s, %s, %s, %s)"
+    return done, until, _pedir(conn, sql, servicio.cuenta, peticion, until and until.lote, asked)
 
 
 def soltar(conn: psycopg.Connection, at: datetime, cuenta: int, reserva: str) -> bool:
@@ -622,4 +666,4 @@ def soltar(conn: psycopg.Connection, at: datetime, cuenta: int, reserva: str) ->
     return bool(_pedir(conn, "SELECT trading.release_life(%s, %s)", cuenta, reserva))
 
 
-__all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar", "soltar"]
+__all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar", "resolver", "soltar"]

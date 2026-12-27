@@ -117,6 +117,18 @@ FROM trading.sim_result_events l
 JOIN ledger.events e ON e.event_id = l.event_id
 WHERE l.result_id = %s
 """
+# Since when a life may be released because the owner gave up the bound of its result, in the last
+# revision of its evidence: 49 h after its closing (§7.6.6), when no source that repeats can bring
+# anything else.
+RENUNCIA: Final = """
+SELECT max(p.recorded_at) + interval '49 hours'
+FROM trading.result_resolutions r
+JOIN trading.result_resolution_ends e ON e.audit_id = r.audit_id AND e.outcome = 'aplicada'
+JOIN trading.sim_results s ON s.result_id = r.result_id
+JOIN trading.position_states p ON p.paper_account_id = s.paper_account_id
+  AND p.position_id = s.position_id AND p.status = 'cerrada'
+WHERE r.result_id = %s AND r.revision = %s
+"""
 EVIDENCIAS: Final = """
 SELECT revision, evidence, available_until
 FROM trading.sim_evidence
@@ -181,6 +193,8 @@ class Vida:
     revision: int = 0  # the last one of its evidence; 0 without any
     evidencia: Mapping[str, Any] = field(default_factory=dict)
     hasta: datetime | None = None  # what its last evidence had seen
+    # since when it may be released without a bound, if the owner gave it up in that revision
+    renunciada: datetime | None = None
 
     @property
     def base(self) -> int:
@@ -347,7 +361,9 @@ def leer(conn: psycopg.Connection, cuenta: int, reserva: str, modelo: Modelo) ->
         liberada=released is not None,
         cruces={n: o[0] for n, o in crossed.items()},
     )
-    return _asentada(found, said, conn.execute(EVENTOS, (result,)).fetchall())
+    life = _asentada(found, said, conn.execute(EVENTOS, (result,)).fetchall())
+    given_up = conn.execute(RENUNCIA, (result, life.revision)).fetchone()
+    return replace(life, renunciada=given_up and given_up[0])
 
 
 def _asentada(

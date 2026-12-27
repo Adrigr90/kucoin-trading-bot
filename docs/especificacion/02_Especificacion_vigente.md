@@ -7264,10 +7264,10 @@ El riesgo, el simulador, el bróker, el watchdog y el puente trabajan sobre la b
 | Entidad y cliente | [H] A un cliente del EEE le atiende Payward Europe Digital Solutions (CY) Ltd., regulada en Chipre. Rigen las condiciones del EEE ([contratos](https://support.kraken.com/articles/perpetual-contract-specifications-for-clients-in-the-eea)) |
 | Comisión | [M] `/derivatives/api/v3/feeschedules`: las cuatro tablas lineales de Kraken Pro cobran 0,02 % al creador y **0,05 % al tomador** en su primer nivel; las dos «Consumer», las de la app sencilla, **0,25 %**. [H] Sobre el nocional de cada ejecución, y en USD. [P] Qué tabla lleva una cuenta concreta |
 | Financiación | [H] Tasa absoluta × contratos × la parte de la hora en que la posición no cambia. Se liquida al acabar cada hora o al cambiar la posición. La tasa absoluta es la relativa por el índice. Si es positiva, pagan los largos. Tope, ±0,5 % por hora. [M] El índice es el del **inicio** de la hora: con 177 horas de tres contratos, la diferencia mediana es de 0 a 0,13 puntos básicos según el contrato, y la mayor, de 3,35 |
-| Mark | [H] Índice más la media exponencial de 30 s de (precio medio de impacto − índice), con la prima limitada al 1 %. Es el precio con el que se valora y se liquida |
+| Mark | [H] Índice más la media exponencial de 30 s de (precio medio de impacto − índice), con la prima limitada al 1 %, salvo cuando falta el índice: entonces el mark es el precio medio de impacto. Es el precio con el que se valora y se liquida |
 | Margen | [H] Minorista del EEE: 10 % inicial y 5 % de mantenimiento hasta 30 millones USD en los contratos de la clase A y hasta 250.000 en los de la E. [M] La tabla de cada contrato viene en `marginSchedules.europa.retail`, y K1 ya la guarda. [P] Si el tramo se aplica a toda la posición o por partes, y si el mantenimiento se calcula con el precio de entrada o con el mark: las páginas se contradicen |
 | Liquidación | [H] Con margen aislado, cuando el margen inicial más lo no realizado baja del mantenimiento ([márgenes](https://support.kraken.com/articles/4844463246100-Margining-Liquidations-Multi-Collateral-Futures)). Primero por partes del 10 %, después entera, con una comisión. El saldo de una cuenta nunca queda negativo ([proceso](https://support.kraken.com/articles/360022835671-Equity-Protection-Process)) |
-| Stops | [H] Se disparan con el last, el mark o el índice, a elegir; por defecto, el índice. Al dispararse a mercado, no se ejecutan a más de un 1 % ([órdenes](https://support.kraken.com/articles/360031471211-Order-types)) |
+| Stops | [H] Se disparan con el last, el mark o el índice, a elegir; por defecto, el índice. Una orden a mercado no se ejecuta a más de un 1 %, venga de un stop o no ([órdenes](https://support.kraken.com/articles/360031471211-Order-types)) |
 
 #### 7.12.3 Qué cambia y qué no
 
@@ -7281,46 +7281,81 @@ El riesgo, el simulador, el bróker, el watchdog y el puente trabajan sobre la b
 | Stop | con el last | con el last | no |
 | Cruce de un objetivo por una vela | si el extremo pasa el límite | además, si el extremo pasa la apertura | sí (§7.12.5) |
 | Libro que ejecuta | el de 50 niveles si lo hay, o el de 5 | **siempre el de 5,** el único acreditado entero (§7.10.5) | la cobertura no pide el de 50 |
-| $T_k$ sin mark (§7.6.5) | el índice, con un 5 % en contra | lo mismo: la prima de Kraken no pasa del 1 % | no |
+| $T_k$ sin mark (§7.6.5) | el índice, con un 5 % en contra | lo mismo. El supuesto pide las dos velas del índice, y con índice la prima de Kraken no pasa del 1 % | no |
 | Límites, estados, correlación, drawdown | §6.4 y §6.5 | los mismos | no |
 
-#### 7.12.4 La financiación: el mismo modelo, con el error medido
+#### 7.12.4 La financiación: el mismo modelo, con el error definido y vigilado (F5K2-01)
 
-**Kraken cobra por el tiempo exacto; el modelo de §7.2.5 cobra la hora entera a quien tiene la posición en $T_k$.** Con el $T_k$ al inicio de cada hora y la tasa de esa hora, una vida de 10:20 a 12:40 paga en Kraken 40 minutos de las 10, las 11 enteras y 40 minutos de las 12. En el modelo paga las 11 y las 12 enteras. Sobra lo que falta de la última hora y falta lo que hubo de la primera.
+**Kraken cobra por el tiempo exacto; el modelo de §7.2.5 cobra la hora entera a quien tiene la posición en $T_k$,** el inicio de cada hora, con la tasa de esa hora. En la hora que empieza en $T$, con $N(t)$ contratos en cada instante, $\rho_T$ la tasa relativa, $I_T$ el índice y $M_T$ el mark de $T$:
 
-**El error está acotado y medido.** Por los bordes no pasa de $|\rho_{primera}|+|\rho_{última}|$ del nocional; por usar el mark y no el índice, del 1 % de lo cobrado. Con un año de tasas de los 20 contratos con más volumen permitidos en Europa (166.669 horas) y vidas al azar:
+- el modelo asienta $d\,\rho_T\,N(T)\,M_T$, si la posición está abierta en $T$;
+- Kraken cobra $d\,\rho_T\,I_T\,\bar N_T$, con $\bar N_T$ la media de $N(t)$ en la hora, contando 0 antes de abrir y después de cerrar.
+
+**La diferencia de esa hora** es, en valor absoluto, $|\rho_T|\cdot\big|N(T)\,M_T-\bar N_T\,I_T\big|\ \le\ |\rho_T|\,I_T\,|N(T)-\bar N_T|\ +\ |\rho_T|\,N(T)\,|M_T-I_T|$. La de una vida es la suma con signo de las de sus horas, y su valor absoluto no pasa de la suma de los valores absolutos. Dos consecuencias:
+- **el primer término solo existe en las horas en que la posición cambia:** la de la entrada, la del cierre y **la de cada cierre parcial.** Con 100 contratos a 100 en $T$, 99 cerrados al minuto y una tasa del 0,5 %, el modelo cobra 50 USD y Kraken 1,325;
+- **el segundo se mide contra el nocional de cada pago,** no contra el saldo neto de la vida: pagos de signo opuesto se cancelan en el neto y no en la diferencia.
+
+**Lo medido, y su alcance.** Con un año de tasas relativas de los 20 contratos con más volumen permitidos en Europa (166.669 horas), vidas al azar **de cantidad constante** y sin contar la diferencia entre el mark y el índice. En puntos básicos del nocional:
 
 | Vida | Lo que cobra Kraken, de media | Error mediano | p99 | p99,9 | Mayor |
 |---|---|---|---|---|---|
-| 30 min | 0,13 pb | 0,07 pb | 1,2 | 4,9 | 25 |
-| 2 h | 0,51 pb | 0,04 pb | 0,8 | 2,7 | 40 |
-| 5 h | 1,19 pb | 0,05 pb | 1,1 | 3,9 | 30 |
-| 24 h | 4,84 pb | 0,06 pb | 1,4 | 5,5 | 35 |
-| 72 h | 12,24 pb | 0,07 pb | 1,6 | 5,4 | 48 |
+| 30 min | 0,13 | 0,07 | 1,2 | 4,9 | 25 |
+| 2 h | 0,51 | 0,04 | 0,8 | 2,7 | 40 |
+| 5 h | 1,19 | 0,05 | 1,1 | 3,9 | 30 |
+| 24 h | 4,84 | 0,06 | 1,4 | 5,5 | 35 |
+| 72 h | 12,24 | 0,07 | 1,6 | 5,4 | 48 |
 
-No tiene sesgo: la media con signo es menor de 0,003 pb en todas. Las dos comisiones de una vida son 10 pb. **Se mantiene el modelo,** y con él las funciones, las identidades y las pruebas de `book_funding`.
+Las dos comisiones de una vida son 10 pb. En esa muestra, la media con signo es menor de 0,003 pb. No dice nada de una estrategia que elija sus entradas mirando la tasa o la hora, ni de los cierres parciales. **Con esto se mantiene el modelo,** y con él `book_funding`, sus identidades y sus pruebas, y la diferencia se mide en cada vida de verdad.
 
-- **Lo que se vigila (KS2).** `tools/funding_exacto.py` calcula, para cada vida cerrada, el cobro exacto de Kraken con las tasas absolutas de su historia, y lo compara con lo asentado. El informe de la ventana da la suma y la mayor diferencia. No cambia ningún asiento. **Si en 30 días la suma de las diferencias en valor absoluto pasa del 5 % de las comisiones pagadas, el modelo se cambia por el exacto** antes de sacar conclusiones de ninguna estrategia.
-- **La proyección** (§6.9.6) tampoco cambia: cuenta los $T_k$ hasta $t_{fin}$, con granularidad de una hora, un mínimo de uno, y el tope de `maxRelativeFundingRate`. Con el tope, una vida de 5 h proyecta un 2,5 % del nocional, y casi ninguna entrada cabe. La ventana $W_\rho$ de 30 días tiene su cobertura desde el primer día, porque K1 trae un año de historia.
-- **La base del precio** es el mark de $T_k$, con las mismas reglas de siempre si falta.
+**KS2: `tools/contraste_kraken.py`.** Para cada vida, con lo guardado en la base y las tasas absolutas de Kraken. El grabador solo guarda la relativa: la herramienta baja la absoluta de la historia pública, que da un año, guarda lo leído con su SHA-256 y comprueba que la relativa de cada hora es la de la base:
+- **integra cada tramo:** entre dos cambios de cantidad (el instante económico de cada lote) y dentro de cada hora, los contratos × la **tasa absoluta** (`fundingRate`, USD por contrato y hora) × los milisegundos del tramo / 3.600.000. Suma exacta, con fracciones;
+- **da por separado** lo asentado, lo exacto, y la diferencia repartida en tres: la cantidad, el precio (el mark frente al que usa la tasa absoluta) y los redondeos. Con la suma con signo y la de los valores absolutos;
+- **no cambia ningún asiento.**
+
+**Cuándo se decide.** La ventana son los 30 días seguidos a la apertura de la cuenta.
+- **Hasta que acabe,** el informe da la medida parcial y dice «sin concluir». Ningún resultado de una estrategia se da por válido con el modelo en ese estado.
+- **Una vida sin alguna tasa absoluta, con una relativa distinta de la de la base, o sin algún instante,** está «sin medir», y se cuenta. Con más del 1 % sin medir, la ventana no concluye y se alarga hasta que lo esté.
+- **Al acabar, si la suma de las diferencias en valor absoluto pasa del 5 % de las comisiones pagadas,** el modelo se cambia por el exacto antes de sacar conclusiones de ninguna estrategia. Si no se pagó ninguna comisión, no hay nada que concluir.
+
+**La proyección** (§6.9.6) no cambia: cuenta los $T_k$ hasta $t_{fin}$, con granularidad de una hora y un mínimo de uno. El tope es `maxRelativeFundingRate`. Con el tope, una vida de 5 h proyecta un 2,5 % del nocional, y casi ninguna entrada cabe: por eso hace falta la historia de $W_\rho$ (§7.12.6).
 
 #### 7.12.5 La liquidación, los cruces y el libro
 
-- **Liquidación.** $MMR$ es el del tramo de la posición entera, que nunca es menor que por partes. $LFR^{mod}=\max(0{,}0006,\ 2\cdot 0{,}0005)=0{,}001$. Con $\lambda=1$ y margen aislado, un corto se liquida en el modelo cuando el precio sube un 90 %. Kraken, con cualquiera de sus dos lecturas, lo haría ahí o más tarde. **Un largo no se liquida en el modelo; en Kraken, con el mantenimiento calculado sobre la entrada, lo haría al caer un 95 %.** La diferencia solo existe por debajo de ese punto, cuando ya se ha perdido el 95 % y el stop tuvo que saltar mucho antes. Se declara y no se modela. Perder todo el margen es peor que lo que hace Kraken, que liquida por partes.
+- **Liquidación (F5K2-02).** El modelo es el de §6.8: $MMR$ del tramo de la posición entera, $LFR^{mod}=\max(0{,}0006,\ 2\cdot 0{,}0005)=0{,}001$, $\lambda=1$, margen aislado, y se pierde todo el margen. **Es una convención, no una cota de Kraken:** puede liquidar antes o después.
+  - **Las lecturas posibles de Kraken son cuatro,** porque sus páginas no lo dejan claro: el mantenimiento, sobre el precio de entrada o sobre el mark; y la financiación, dentro del margen aislado o en el monedero general. En las cuatro, la financiación se devenga por milisegundos.
+  - **Pueden diferir del modelo.** Un corto de un contrato a 100 que cobra un 0,5 % en $T$, con el mark en 190,6 un segundo después: el modelo ya tiene los 0,5 y no liquida; con el mantenimiento sobre el mark y la financiación en el margen, Kraken sí. Y el last puede seguir en 100: el stop no lo evita.
+  - **Su dominio.** Con $\lambda=1$, cualquiera de las cinco cuentas necesita que el mark se aleje de la entrada cerca de un 90 % o más, salvo lo que haya movido la financiación. Dentro de eso no deciden nada; cerca, sí.
+  - **KS8, la comprobación de estados.** `tools/contraste_kraken.py` recorre cada mark grabado de cada vida y calcula el capital y el mantenimiento con las cuatro lecturas. **Una vida en la que alguna lectura y el modelo no coinciden en si hubo liquidación, o en qué mark, es «discutible»:** sale con todos sus resultados, no cuenta en los de su estrategia y se avisa. También mira las vidas abiertas, una vez al día. Un tramo sin marks deja la vida «sin medir».
 - **El cruce de un objetivo por una vela (cierra F5K1-06).** La apertura de una vela oficial de Kraken es el cierre anterior, y su máximo y su mínimo la incluyen. Un extremo que no pasa de la apertura no acredita ninguna operación de ese minuto. **Una vela solo acredita el cruce de una venta limitada en $L$ si $H>L$ y $H>O$; el de una compra, si $L_{min}<L$ y $L_{min}<O$.** Si el máximo es mayor que la apertura, ese máximo es de una operación del minuto. Una vela plana de volumen 0 no acredita nada. Lo contrario puede pasar: con la apertura más allá del límite, una operación que lo cruzó no se distingue, y el objetivo sigue esperando. No se inventa una ejecución; en vivo deciden las operaciones, no las velas.
 - **El stop no cambia.** Si la apertura ya lo ha pasado, el último precio conocido está al otro lado, y un stop por last se dispara también en Kraken. La vela lo dispara, como hoy.
-- **El libro.** Cinco niveles, acreditados por la suma de control. Lo que no quepa espera al libro siguiente, como hoy. El límite del 1 % de Kraken no se modela: cinco niveles pueden pasarlo en un contrato poco líquido, y entonces la salida de Kraken quedaría a medias. **El informe cuenta cuántas salidas ejecutaron algún nivel a más del 1 % del mejor.**
+- **El libro.** Cinco niveles, acreditados por la suma de control. Lo que no quepa espera al libro siguiente, como hoy. El límite del 1 % de Kraken no se modela: cinco niveles pueden pasarlo en un contrato poco líquido, y entonces la orden de Kraken quedaría a medias. **El informe cuenta las ejecuciones a más del 1 % del mejor precio,** con su dirección, el mejor bid y ask de su libro y el precio de cada nivel.
 
 #### 7.12.6 Las comisiones y los parámetros
 
 - **La captura diaria** (§7.7.9) lee `feeschedules`, una ruta pública más de la lista blanca. Su identidad es la primera fila de las tablas lineales que no son «Consumer». Vale si todas dicen lo mismo, y la tasa es la de tomador; si difieren o cambian, avisa como hoy y las entradas se paran hasta que se apruebe un conjunto nuevo.
 - **Lo que la foto lee del documento de un contrato** (`raw`) cambia de nombre: el tope de la financiación es `maxRelativeFundingRate`. Kraken no da un máximo por orden en contratos, sino 20 millones USD para todas [H]. La foto toma `maxPositionSize`, el de la posición, porque necesita uno: con 10.000 USD de capital, ninguno de los dos se alcanza. **La lectura es una por plaza,** y un campo que falta deja la foto sin ese dato, como hoy: no se abre nada.
-- **Un conjunto de parámetros propio, `k1`.** Un conjunto dice de qué plaza es, y la base rechaza el de otra. Sale de la misma herramienta de §6.11 y con las mismas reglas de ventanas:
-  - $b_d$, $g$ y $g(\tau)$, de las velas de last y de mark de la historia pública y del grabador;
-  - $s_{min}$, $\kappa$ y $k_{ATR}$, de los libros de 5 niveles del grabador, **con 14 días completos como mínimo**;
-  - $T_{max}$, del motor de la F3 con los contratos de Kraken;
+- **Un conjunto de parámetros propio, `k1`.** Un conjunto dice de qué plaza es, y la base rechaza el de otra. Sale de la misma herramienta de §6.11:
+  - $b_d$, $g$ y $g(\tau)$, de las velas de last y de mark de la historia pública y del grabador, el mayor de las dos;
+  - $s_{min}$, $\kappa$ y $k_{ATR}$, de los libros de 5 niveles del grabador;
+  - $T_{max}$, del motor de la F3 con los contratos de Kraken y el cruce de KS3 (abajo);
   - las convenciones de §6.11.6, las mismas.
-- **Sin el conjunto aprobado no se abre ninguna cuenta en Kraken.** Es lo que marca la fecha: 14 días después de instalar el grabador.
+- **Las ventanas de `k1` (F5K2-04).** Se fijan aquí, antes de leer nada, y la del grabador es **más corta que la de §6.11.2**: 14 días y no 30.
+
+| Fuente | Ventana | Para | Denominador |
+|---|---|---|---|
+| Historia pública de Kraken: velas de 1 minuto de last y de mark | el desarrollo de siempre, [19 nov 2024, 1 feb 2026) | $b_d$, $g$, $g(\tau)$, $T_{max}$ | todos sus minutos, salvo los anteriores a la apertura acreditada del contrato |
+| Grabador | [$G$, $G$ + 14 días), con $G$ la primera medianoche UTC después de instalarlo | $b_d$, $g$, $g(\tau)$, $s_{min}$, $\kappa$, $k_{ATR}$ | sus 20.160 minutos |
+
+  - **El corte es $G$ + 14 días,** y se anota al instalar. Lo grabado antes queda usado para elegir parámetros, como en §6.11.2. El ATR se calienta dentro de la ventana, como hoy.
+  - **Por qué bastan 14 días:** son dos semanas enteras; un cuantil del 99 % tiene unas 200 muestras por encima, y el del 99,5 %, unas 100. $b_d$ y $g$ tienen además 14 meses de desarrollo.
+  - **La cobertura mínima sigue en el 80 %** de cada ventana, y las censuras, las exclusiones y las 100 operaciones de $T_{max}$, como en §6.11.4 y §6.11.6. **Los 14 días son un mínimo de observación, no una fecha de aprobación:** un instrumento que no llega queda fuera, y una familia sin 100 operaciones no opera.
+  - **Si quedan menos de tres instrumentos,** se repite una sola vez con el corte en $G$ + 30 días, en una versión nueva. Ningún otro corte ni mínimo se prueba.
+- **La historia de $W_\rho$.** K1 pide las horas que faltan del universo que grabó, no los 30 días anteriores. **Una carga aparte las trae:** para cada contrato que entra en el universo, las horas de los 30 días anteriores que no estén, de `historicalfundingrates`, con `origen` = `historia` y su `recorded_at` de verdad. Nunca parecen conocidas antes.
+  - **El calendario anterior a la grabación** no lo dice ningún anuncio. En Kraken es de una hora [H], y empieza en la primera hora con tasa de la historia de su contrato. Desde el primer anuncio grabado, rige lo anunciado.
+  - **Si faltan horas,** la cobertura de $c_{min}$ decide como hoy: por debajo del 80 %, el tope.
+- **$T_{max}$ con las velas de Kraken (F5K2-03).** El motor de la F3 da un objetivo por tocado con el máximo o el mínimo, sin mirar la apertura. Con una vela de Kraken 120, 120, 100, 100 y un objetivo en 110, acabaría la operación con una ejecución que no existió, y acortaría $T_{max}$. `level_exit` recibe la apertura y si la plaza la hereda del cierre anterior: entonces, un objetivo exige además que el extremo la pase. **Con KuCoin no cambia nada:** ni sus llamadas, ni sus resultados, ni la repetición byte a byte del conjunto `v2`. La duración de una operación se mide igual.
+  - **Lo que esto no arregla,** y es de F5-K3: con una apertura heredada, el motor no ve el salto de la primera operación de un minuto, y el precio de salida de un stop puede ser demasiado bueno. A $T_{max}$ no le afecta, porque el stop salta en el mismo minuto.
+- **Sin el conjunto aprobado no se abre ninguna cuenta en Kraken,** y una cuenta abierta no puede pasar a un conjunto de otra plaza.
 
 #### 7.12.7 La base
 
@@ -7328,7 +7363,7 @@ Una migración, detrás de `0011_kraken`. En la de KuCoin no cambia ningún resu
 
 - **La moneda.** `market.exchange` gana `moneda` (`USDT` o `USD`), fija según el nombre. Los `CHECK` del ledger que hoy dicen `unit = 'USDT'` admiten las dos, y las funciones que escriben asientos toman la de su base: un asiento con la otra se rechaza. En Python, `kbot.ledger.accounts` la recibe de la instancia.
 - **La cuenta.** El disparador que hoy la prohíbe en Kraken (KR14) pasa a exigir que el conjunto de parámetros sea de la plaza de la base.
-- **El cruce por vela** de §7.12.5, en la función que comprueba los sucesos de un componente y en la que asienta un lote, según la plaza.
+- **El cruce por vela** de §7.12.5, en la función que comprueba los sucesos de un componente y en la que asienta un lote, según la plaza. En Python, en todo lo que lee velas: el motor, las alternativas, sus firmas y la lectura reducida.
 - **Los permisos.** `kbot_strategy`, `kbot_risk`, `kbot_broker` y `kbot_watchdog` reciben `CONNECT` en `kbot_kraken`. Cambia la matriz de la instancia, que `pgcheck` compara.
 
 #### 7.12.8 Los procesos
@@ -7339,24 +7374,25 @@ Las unidades de §7.8.8 con `-kraken`, en el árbol `/opt/kbot-kraken`, con sus 
 
 | Regla | Qué exige |
 |---|---|
-| **KS1** | Con las mismas entradas, la base, el riesgo y el simulador de KuCoin dan lo mismo que antes de F5-K2 |
-| **KS2** | La diferencia entre lo cobrado y lo que cobraría Kraken se mide en cada vida cerrada y se informa. Nunca corrige un asiento |
-| **KS3** | En Kraken, un objetivo no se ejecuta con una vela cuyo extremo no pasa de su apertura |
+| **KS1** | Con las mismas entradas, la base, el riesgo, el simulador y la calibración de KuCoin dan lo mismo que antes de F5-K2, también al restaurar una copia y al repetir un asiento |
+| **KS2** | La diferencia entre lo cobrado y lo que cobraría Kraken se mide en cada vida, tramo a tramo, y se informa. Nunca corrige un asiento, y lo que no se puede medir se dice |
+| **KS3** | En Kraken, un objetivo no se ejecuta con una vela cuyo extremo no pasa de su apertura, ni en el simulado ni al medir $T_{max}$ |
 | **KS4** | En Kraken, ninguna orden se ejecuta con un nivel que no acredita la suma de control |
-| **KS5** | Todos los asientos de una base llevan su moneda |
-| **KS6** | Ninguna cuenta usa parámetros ni comisiones de la otra plaza |
+| **KS5** | Todos los asientos de una base llevan su moneda, también los restaurados y los repetidos |
+| **KS6** | Ninguna cuenta usa parámetros ni comisiones de la otra plaza, ni al abrirse ni después |
 | **KS7** | Una comisión de Kraken que no se puede leer, o que no coincide entre sus tablas, no abre ninguna posición |
+| **KS8** | Una vida cuya liquidación depende de cómo se lea la regla de Kraken no cuenta como resultado de su estrategia |
 
 #### 7.12.10 Partes y pruebas
 
-- **K2a, el código y la base:** la migración, la moneda, el cruce y la captura de comisiones. Pruebas: los casos de cruce con la apertura a cada lado del límite, en Python y en PostgreSQL, con un modelo de referencia que guarda las operaciones del minuto; un mundo entero (entrada, financiación, objetivo, stop y liquidación) en una base de cada plaza; los mutantes de cada regla.
-- **K2b, `funding_exacto`:** contra una cuenta hecha a mano y contra la historia real.
-- **K2c, la calibración:** cuando haya 14 días del grabador.
+- **K2a, el código y la base:** la migración, la moneda, el cruce y la captura de comisiones. Pruebas: los casos de cruce con la apertura a cada lado del límite, en Python y en PostgreSQL, con un modelo de referencia que guarda las operaciones del minuto; un mundo entero (entrada, financiación, objetivo, stop y liquidación) en una base de cada plaza, su copia restaurada y sus asientos repetidos; con el canal de 50 niveles también grabado, la misma ejecución, y nunca el nivel 6; una cuenta que intenta pasar a un conjunto de otra plaza; los mutantes de cada regla.
+- **K2b, el contraste:** contra cuentas hechas a mano: el cierre parcial de §7.12.4, pagos que se cancelan en el neto, tasas de los dos signos, una hora sin tasa; y para la liquidación, la traza del corto con las cuatro lecturas, un largo que paga, una reducción antes del salto del mark y un tramo sin marks. Con Hypothesis, la suma de los tres repartos es la diferencia, y la cota de cada hora se cumple.
+- **K2c, la calibración.** Antes de tener datos: `level_exit` con las dos trazas, larga y corta, por el camino entero hasta la duración y la censura, y el conjunto `v2` repetido byte a byte; y un instrumento con 14 días completos, otro con huecos por debajo del 80 % y una familia sin 100 operaciones, cada uno con su exclusión. Después, con los datos.
 - **K2d, la instalación y su ventana de 72 horas,** con el permiso del propietario.
 
 #### 7.12.11 Lo que hay que saber antes de poner dinero real
 
-No impide el simulado, y se comprueba con la cuenta o con Kraken: qué tabla de comisiones tiene la cuenta; que un contrato admite margen aislado a 1x; la base del mantenimiento; si el tramo es entero o por partes; y qué límite de precio lleva una orden a mercado que no viene de un stop.
+No impide el simulado, y se comprueba con la cuenta o con Kraken: qué tabla de comisiones tiene la cuenta; que un contrato admite margen aislado a 1x; la base del mantenimiento y dónde se carga la financiación con margen aislado; y si el tramo es entero o por partes.
 
 ## 8. Concurrencia
 
@@ -11351,3 +11387,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 27 dic 2026 | **Primera revisión del código de F5-K1a (`6c3e2af`): APROBABLE CON CORRECCIONES.** Dos hallazgos. **F5K1-09,** MEDIO: la biblioteca del WebSocket seguía una redirección del saludo a otra dirección. Ahora ninguna se sigue, y tampoco se usa un proxy del entorno. **F5K1-10,** BAJO: la guarda REST no miraba el valor de `Host` ni si había cuerpo. Ahora sí, y también rechaza las extensiones de la petición que cambian la ruta enviada | Revisor |
 | 27 dic 2026 | **Primera revisión del código de F5-K1b (`8044f7c`): APROBABLE CON CORRECCIONES.** Dos hallazgos. **F5K1-11,** MEDIO: el tiempo de espera se miraba antes de pedir, pero la petición admitida podía pasarse del tope (39 + 9 = 48 s). Ahora lo que queda es el plazo de la petición entera. **F5K1-12,** BAJO: los decimales de un paso, el paso de cantidad y el apalancamiento dependían del contexto decimal de quien llamaba. Ahora salen de los dígitos y de la razón exacta | Revisor |
 | 27 dic 2026 | **Diseño de F5-K2, el simulado con Kraken (§7.12).** Los modelos de KuCoin se quedan. El cobro de la financiación se comparó con el exacto de Kraken en un año de tasas de 20 contratos: error mediano de 0,07 puntos básicos por vida, sin sesgo, frente a 10 de comisiones. Cambian la moneda, el cruce de un objetivo por una vela (cierra F5K1-06), el libro que ejecuta, la captura de las comisiones y el conjunto de parámetros, que necesita 14 días del grabador | Propietario (cambio a Kraken) y medidas |
+| 27 dic 2026 | **Primera revisión del diseño de F5-K2 (`58748ca`): APROBABLE CON CORRECCIONES DE DISEÑO.** Cuatro hallazgos, medios. **F5K2-01:** la cota del error de la financiación no contaba los cierres parciales ni los signos; ahora se define por hora y se mide tramo a tramo. **F5K2-02:** el modelo de liquidación no es una cota de Kraken; se declara como convención y una herramienta aparta las vidas en que las lecturas de su regla no coinciden. **F5K2-03:** el motor de la F3 que da $T_{max}$ tenía el mismo cruce falso por vela. **F5K2-04:** los 14 días no eran compatibles con la ventana de 30; ventanas, cortes y carga de tasas, fijados | Revisor |

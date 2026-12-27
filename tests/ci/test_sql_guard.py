@@ -271,10 +271,11 @@ EVIDENCE = "ALTER TABLE market.candles DROP CONSTRAINT candles_evidence_check;"
         ("BEFORE INSERT ON trading.paper_accounts", "AFTER INSERT ON trading.paper_accounts", ""),
         ("IS DISTINCT FROM 'kucoin'", "= 'kraken'", "not the approved one"),
         (
-            "GRANT SELECT ON TABLE market.exchange TO kbot_ingest",
-            "GRANT SELECT, INSERT ON TABLE market.exchange TO kbot_ingest",
+            "GRANT SELECT ON TABLE market.exchange\n",
+            "GRANT SELECT, INSERT ON TABLE market.exchange\n",
             "grant not allowed",
         ),
+        ("kbot_retire, kbot_upload, kbot_fn_owner;", "kbot_strategy;", "grant not allowed"),
     ],
 )
 def test_the_migration_of_kraken_does_only_what_it_says(

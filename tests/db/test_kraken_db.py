@@ -618,6 +618,21 @@ def test_a_base_says_of_which_exchange_it_is(
         jefe.execute("INSERT INTO market.exchange (name, book_levels) VALUES ('kucoin', 50)")
 
 
+def test_the_tools_of_the_copies_can_see_whose_base_it_is(base: str, connect: Connect) -> None:
+    """02 §7.11.2: before they act, and with no other right on it."""
+    for role in ("kbot_ingest", "kbot_archive", "kbot_retire", "kbot_upload", "kbot_backup"):
+        for dbname, name in ((base, "kraken"), ("kbot", "kucoin")):
+            with connect(role, dbname=dbname) as conn:
+                store.check_exchange(conn, name)
+                with rechaza("KR2", psycopg.errors.InsufficientPrivilege):
+                    conn.execute("INSERT INTO market.exchange (name, book_levels) VALUES ('x', 5)")
+    with (
+        connect("kbot_strategy", dbname=base) as conn,
+        rechaza("KR2", psycopg.errors.InsufficientPrivilege),
+    ):
+        store.check_exchange(conn, "kraken")
+
+
 def test_each_service_starts_only_with_its_own_base(
     base: str, pghost: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -105,7 +105,9 @@ ALTER TABLE market.feed_marks ADD CONSTRAINT feed_marks_hora_ns_check CHECK (
 );
 
 REVOKE ALL ON FUNCTION trading.reject_foreign_account() FROM PUBLIC;
-GRANT SELECT ON TABLE market.exchange TO kbot_ingest, kbot_fn_owner;
+-- The archive, the retirement and the upload look at whose base it is before they act (KI1).
+GRANT SELECT ON TABLE market.exchange
+    TO kbot_ingest, kbot_archive, kbot_retire, kbot_upload, kbot_fn_owner;
 
 RESET ROLE;
 ALTER FUNCTION trading.reject_foreign_account() OWNER TO kbot_fn_owner;

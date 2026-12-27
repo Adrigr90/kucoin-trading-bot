@@ -5425,23 +5425,18 @@ SUPPOSED_MUTANTS = (
 WAIVER_MUTANTS = (
     Mutant(
         "Y230",
-        "la misma petición, con otro motivo",
+        "la misma petición, con otro contenido",
         "R19",
         ASK,
-        (("            OR v_existing.reason IS DISTINCT FROM p_request ->> 'reason'\n", ""),),
+        (("            OR v_existing.request_sha256 <> v_sha256\n", ""),),
         only="only_what",
     ),
     Mutant(
         "Y231",
-        "la misma petición, con otros finales",
+        "la misma petición, sin mirar lo que sobra",
         "R19",
         ASK,
-        (
-            (
-                "            OR v_existing.open_ends IS DISTINCT FROM (p_request ->> 'open')::int4",
-                "",
-            ),
-        ),
+        (("sha256(convert_to(p_request::text", "sha256(convert_to((p_request - 'nota')::text"),),
         only="only_what",
     ),
     Mutant(
@@ -5917,43 +5912,55 @@ WAIVER_MUTANTS = (
 DECLARED_MUTANTS = (
     Mutant(
         "Y280",
-        "la misma declaración con otro position_id",
+        "la misma declaración con otro contenido",
         "R19",
         DECLARE,
-        (("            OR v_existing.position_id IS DISTINCT FROM v_position\n", ""),),
+        (("            OR v_existing.request_sha256 <> v_sha256\n", ""),),
         only="declared_once",
     ),
     Mutant(
         "Y281",
-        "la misma declaración con otro kind",
+        "la misma declaración con otro motivo",
         "R19",
         DECLARE,
-        (("            OR v_existing.kind IS DISTINCT FROM v_kind\n", ""),),
+        (("sha256(convert_to(p_request::text", "sha256(convert_to((p_request - 'reason')::text"),),
         only="declared_once",
     ),
     Mutant(
         "Y282",
-        "la misma declaración con otro moment",
+        "la misma declaración con algo de más",
         "R19",
         DECLARE,
-        (("            OR v_existing.moment IS DISTINCT FROM v_moment\n", ""),),
+        (("sha256(convert_to(p_request::text", "sha256(convert_to((p_request - 'nota')::text"),),
         only="declared_once",
     ),
     Mutant(
         "Y283",
-        "la misma declaración con otro value",
+        "la misma declaración con el instante escrito de otra forma",
         "R19",
         DECLARE,
-        (("            OR v_existing.value IS DISTINCT FROM v_value\n", ""),),
+        (
+            (
+                "sha256(convert_to(p_request::text",
+                "sha256(convert_to((p_request - 'moment'"
+                " || jsonb_build_object('m', v_moment))::text",
+            ),
+        ),
         only="declared_once",
     ),
     Mutant(
         "Y284",
-        "la misma declaración con otro reason",
+        "la misma declaración con el número escrito de otra forma",
         "R19",
         DECLARE,
-        (("            OR v_existing.reason IS DISTINCT FROM p_request ->> 'reason'\n", ""),),
-        only="declared_once",
+        (
+            (
+                "sha256(convert_to(p_request::text",
+                "sha256(convert_to((p_request - 'value'"
+                " || jsonb_build_object('v', trim_scale(v_value)))::text",
+            ),
+        ),
+        only="never_came",
     ),
     Mutant(
         "Y285",

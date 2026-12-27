@@ -207,7 +207,7 @@ class GrabadorKraken(Recorder):
         self._corriente: Corriente | None = None
         self._decimales: dict[str, tuple[int, int]] = {}  # of the price and of the size
         self._historia: dict[str, _Historia] = {}
-        self._mirar_historia = True  # which hours have no rate has to be looked up again
+        self._mirar_historia = False  # whether to look again for the hours without a rate
         self._hora_escrita: dict[str, datetime] = {}  # the last hour whose rate is written
         self._hora_vista: datetime | None = None  # the last hour that began
         self._siguiente_prevista: datetime | None = None

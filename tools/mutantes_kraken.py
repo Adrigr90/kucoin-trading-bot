@@ -712,16 +712,29 @@ MUTANTES = (
         "el salto se dice después de la operación",
         "KR5",
         GRABADOR,
-        ("            self._on_jump(salto, at)\n        for message in out.mensajes:"),
-        ("            pass\n        for message in out.mensajes:"),
+        (
+            "            self._on_jump(salto, at)\n        for message in out.mensajes:\n"
+            "            self._on_message(message, at)\n"
+        ),
+        (
+            "            pass\n        for message in out.mensajes:\n"
+            "            self._on_message(message, at)\n"
+            "        for salto in out.saltos:\n            self._on_jump(salto, at)\n"
+        ),
         (J + "a_jump_is_told_before_the_trade_that_shows_it",),
     ),
     M(
         "una vela de mark con 59 segundos",
         "KR7",
         REFERENCIA,
-        "    if len(seconds) != 60:",
-        "    if len(seconds) < 59:",
+        (
+            "    if len(seconds) != 60:\n        return None\n"
+            "    ordered = [seconds[k] for k in range(60)]"
+        ),
+        (
+            "    if len(seconds) < 59:\n        return None\n"
+            "    ordered = [seconds[k] for k in sorted(seconds)]"
+        ),
         (X + "a_mark_needs_its_60_seconds_and_one_value_in_each",),
     ),
     M(
@@ -855,12 +868,12 @@ MUTANTES = (
         (G + "the_history_waits_for_the_requests_of_the_minute",),
     ),
     M(
-        "tras una parada no se mira qué falta",
+        "tras una reconexión no se mira qué falta",
         "KR9",
         GRABADOR,
-        "        self._mirar_historia = True  # which hours have no rate has to be looked up again",
-        "        self._mirar_historia = False",
-        (G + "the_hours_of_a_stop_come_from_the_history",),
+        "            self._mirar_historia = True\n",
+        "            pass\n",
+        (G + "the_hours_without_a_rate_are_looked_for_after_each_reconnection",),
     ),
     M(
         "el día anterior no se compara",

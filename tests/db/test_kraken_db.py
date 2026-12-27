@@ -7,6 +7,7 @@ compared is always what that Kraken says, never what the recorder computed.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
 import subprocess
@@ -21,8 +22,11 @@ from typing import Any
 import psycopg
 import pytest
 
+from kbot.ingest import __main__ as entrada_kucoin
 from kbot.ingest.alimentador import Alimentador
 from kbot.ingest.alimento import Alimento
+from kbot.ingest.service import Recorder
+from kbot.kraken import __main__ as entrada_kraken
 from kbot.kraken import grabador
 from kbot.kraken.almacen import HORA, AlmacenDB, Distinta
 from kbot.kraken.grabador import _liquidada
@@ -612,6 +616,32 @@ def test_a_base_says_of_which_exchange_it_is(
             jefe.execute(change)
     with rechaza("KR2", psycopg.errors.UniqueViolation):
         jefe.execute("INSERT INTO market.exchange (name, book_levels) VALUES ('kucoin', 50)")
+
+
+def test_each_service_starts_only_with_its_own_base(
+    base: str, pghost: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KR11: before it asks its exchange for anything."""
+    started: list[str] = []
+
+    async def run(self: Recorder, _stop: asyncio.Event) -> None:
+        started.append(self.reglas.exchange)
+
+    monkeypatch.setattr(Recorder, "run", run)
+    dsn = f"host={pghost} user=kbot_ingest dbname="
+    options = argparse.Namespace(sink="db", minutes=0)
+    for own, foreign, name, start in (
+        (base, "kbot", "KBOT_KRAKEN_DSN", lambda: entrada_kraken._main(0)),
+        ("kbot", base, "KBOT_INGEST_DSN", lambda: entrada_kucoin._main(options)),
+    ):
+        monkeypatch.setenv(name, dsn + foreign)
+        with rechaza("KR11", store.ForeignDatabase, "the database is of"):
+            asyncio.run(start())
+        assert started == []
+        monkeypatch.setenv(name, dsn + own)
+        asyncio.run(start())
+        assert started == ["kraken" if own == base else "kucoin"]
+        started.clear()
 
 
 def test_no_account_can_be_opened_in_the_base_of_kraken(jefe: psycopg.Connection) -> None:

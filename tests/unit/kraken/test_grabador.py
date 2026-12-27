@@ -32,7 +32,12 @@ BTC, ETH = "PF_XBTUSD", "PF_ETHUSD"
 class Memoria(MemorySink):
     """The rates as ``AlmacenDB`` keeps them, over the universe written to this sink."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.miradas: list[datetime] = []  # when it was asked which hours have no rate
+
     def horas_sin_tasa(self, antes: datetime) -> dict[str, list[datetime]]:
+        self.miradas.append(antes)
         times = sorted({e.evaluated_at for e in self.universe})
         missing: dict[str, set[datetime]] = {}
         for start, end in zip(times, [*times[1:], antes], strict=True):
@@ -201,15 +206,15 @@ def test_a_turnover_that_the_history_does_not_support_is_no_answer() -> None:
         plaza.sin_operacion.add(lost.trade_id)
         await run.arranca()
         with capture_logs() as logs:
-            await run.avanza(T0 + 9 * MINUTO)
+            await run.avanza(T0 + 14 * MINUTO)  # more tries than an answer without the candle has
         assert T0 + 5 * MINUTO not in _velas(sink)
         assert [e for e in logs if e["event"] == "turnover_unknown"]
         assert T0 + 6 * MINUTO in _velas(sink)
         plaza.sin_operacion.clear()
-        await run.avanza(T0 + 14 * MINUTO)
-        assert (
-            _velas(sink)[T0 + 5 * MINUTO].rest.turnover == plaza.vela(BTC, T0 + 5 * MINUTO).turnover
-        )
+        await run.avanza(T0 + 23 * MINUTO)
+        kept = _velas(sink).get(T0 + 5 * MINUTO)
+        assert kept is not None and kept.rest is not None
+        assert kept.rest.turnover == plaza.vela(BTC, T0 + 5 * MINUTO).turnover
 
     corre(scenario())
 
@@ -463,6 +468,22 @@ def test_the_rate_of_an_hour_waits_for_the_ticker_that_says_it() -> None:
     corre(scenario())
 
 
+def test_the_hours_without_a_rate_are_looked_for_after_each_reconnection() -> None:
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC], ahora=T0 + 10 * MINUTO)
+        await run.arranca()
+        await run.avanza(T0 + 12 * MINUTO)
+        sink.miradas.clear()
+        await run.avanza(T0 + 14 * MINUTO)
+        assert sink.miradas == []
+        run.corta(plaza.ahora)
+        run.conecta()
+        await run.avanza(T0 + 16 * MINUTO)
+        assert sink.miradas == [T0]
+
+    corre(scenario())
+
+
 def test_the_hours_of_a_stop_come_from_the_history() -> None:
     """F5K1-05: five hours stopped. The current one is of the ticker; the others, of the history,
     except one that it did not give yet, which is asked for again every ten minutes."""
@@ -492,7 +513,8 @@ def test_the_hours_of_a_stop_come_from_the_history() -> None:
         assert sorted(asked) == [ETH, BTC]
         plaza.sin_tasa.clear()
         await again.avanza(plaza.ahora + 9 * MINUTO)
-        assert _liquidadas(sink)[T0 + 3 * HORA].origen == "historia"
+        late = _liquidadas(sink).get(T0 + 3 * HORA)
+        assert late is not None and late.origen == "historia"
         assert not again.recorder._historia
 
     corre(scenario())

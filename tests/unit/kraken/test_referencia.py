@@ -271,7 +271,7 @@ def test_a_mark_needs_its_60_seconds_and_one_value_in_each() -> None:
     assert (candle.open, candle.high, candle.low, candle.close) == (
         values[0][1], D(112), D(100), values[-1][1],
     )  # fmt: skip
-    for k in (0, 30, 59):
+    for k in (30, 0, 59):
         assert vela_mark("PFXBTUSD", T0, values[:k] + values[k + 1 :]) is None
     repeated = [values[1], *values[1:]]
     assert len(repeated) == 60

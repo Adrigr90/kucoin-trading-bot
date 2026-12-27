@@ -248,8 +248,8 @@ def test_an_official_close_known_before_the_first_trade_opens_its_candle() -> No
     translator = Traductor([Contrato("PFXBTUSD", PRECIO, CANTIDAD, False)])
     translator.cierre("PFXBTUSD", T0, D("101"))
     translator.cierre("PFXBTUSD", T0 - MINUTO, D("90"))  # an older one says nothing
-    (candle,) = _velas(translator.mensaje(operacion(5, 70 * S, 10_000, 10), T0 + 70 * SEGUNDO))
-    assert (D(candle["o"]), D(candle["h"])) == (D(101), D(101))
+    candles = _velas(translator.mensaje(operacion(5, 70 * S, 10_000, 10), T0 + 70 * SEGUNDO))
+    assert [(D(c["o"]), D(c["h"])) for c in candles] == [(D(101), D(101))]
 
 
 def test_an_official_close_opens_only_the_minute_after_its_own() -> None:

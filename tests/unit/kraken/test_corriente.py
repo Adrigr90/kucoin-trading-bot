@@ -29,6 +29,7 @@ class Prueba:
         self.mensajes: list[tuple[dict[str, Any], datetime]] = []
         self.estados: list[str] = []
         self.saltos: list[Salto] = []
+        self.antes_del_salto: list[int] = []  # how many messages had been given at each jump
         self.pedidas: list[Any] = []
         self.repetidos: list[str] = []
         self.corriente = Corriente(
@@ -36,7 +37,7 @@ class Prueba:
             on_message=lambda message, at: self.mensajes.append((message, at)),
             on_state=lambda state, _at, _detail: self.estados.append(state),
             on_control=lambda _message, _at: None,
-            on_jump=lambda salto, _at: self.saltos.append(salto),
+            on_jump=lambda salto, _at: self.salta(salto),
             pacer=ConnectionPacer(),
             clock=SimpleNamespace(now=lambda: self.at),
         )
@@ -46,6 +47,10 @@ class Prueba:
             cambia=self.pedidas.append,
             repite=self.repetidos.extend,
         )
+
+    def salta(self, salto: Salto) -> None:
+        self.saltos.append(salto)
+        self.antes_del_salto.append(len(self.mensajes))
 
     def libros(self) -> list[tuple[str, datetime]]:
         return [(m["d"]["C"], at) for m, at in self.mensajes if m["T"] == "obu.FUTURES"]
@@ -131,10 +136,11 @@ def test_a_broken_book_is_asked_for_again_and_told_as_invalid() -> None:
 def test_a_jump_is_told_before_the_trade_that_shows_it() -> None:
     p = Prueba()
     p.corriente.recibe(operacion(5, S, 10_000, 1), T0 + 1_040 * MS)
+    known = len(p.mensajes)
     p.corriente.recibe(operacion(9, 70 * S, 10_000, 1), T0 + 70_040 * MS)
-    (salto,) = p.saltos
-    assert (salto.symbol, salto.perdidas) == ("PFXBTUSD", 3)
-    assert (salto.desde, salto.hasta) == (T0, T0 + timedelta(minutes=1))
+    told = [(s.symbol, s.perdidas, s.desde, s.hasta) for s in p.saltos]
+    assert told == [("PFXBTUSD", 3, T0, T0 + timedelta(minutes=1))]
+    assert p.antes_del_salto == [known] and len(p.mensajes) > known
 
 
 def test_the_official_close_opens_the_candle_that_waits_for_it() -> None:

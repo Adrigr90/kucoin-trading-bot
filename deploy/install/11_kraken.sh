@@ -177,6 +177,7 @@ the_books() {
   books="$notes/libros-$tag.txt"
   if [[ ! -e "$books" ]]; then
     said=0
+    # shellcheck disable=SC2024 # the file is root's, on purpose: only the check runs as another
     sudo -u kbot_ingest "$python" -m tools.comprueba_libros --segundos "$books_seconds" \
       >"$books.tmp" || said=$?
     [[ -s "$books.tmp" ]] || stop "the check of the books said nothing (it ended with $said)"

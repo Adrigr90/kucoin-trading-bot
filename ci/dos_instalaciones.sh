@@ -29,7 +29,7 @@ journal() {
     sudo journalctl --no-pager -o cat -n 15 -u "$unit"
   done
 }
-trap 'code=$?; [[ $code -eq 0 ]] || journal; exit $code' EXIT
+trap '[[ $? -eq 0 ]] || journal' EXIT # it ends with the code it had
 unit_ok() {
   sudo systemctl start "$1" || {
     sudo journalctl --no-pager -o cat -n 25 -u "$1"
@@ -48,9 +48,12 @@ kucoin_is() {
       -not -type d -printf '%p %m %U %G %s %T@\n' | grep -v kraken | sort | sha256sum
     kucoin_psql -c 'SELECT pg_postmaster_start_time()'
     systemctl show svc-ingest.service -p InvocationID --value
-    # pg_dump writes a random key in the lines \restrict
+    # pg_dump writes a random key in the lines \restrict, and each copy of KuCoin's own, like the
+    # one before the installation, writes in two tables that it began and that it ended
     sudo -u postgres pg_dumpall -p 5432 --globals-only | grep -v restrict | sha256sum
-    sudo -u postgres pg_dump -p 5432 -d kbot | grep -v restrict | sha256sum
+    sudo -u postgres pg_dump -p 5432 -d kbot --exclude-table-data='market.backup_run*' |
+      grep -v restrict | sha256sum
+    kucoin_psql -c "SELECT count(*) FROM market.backup_run_ends WHERE state <> 'publicada'"
   )
 }
 kucoin_checks() {

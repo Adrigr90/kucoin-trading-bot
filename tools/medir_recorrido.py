@@ -15,7 +15,8 @@ It only reads, and writes a JSON. The two paths go apart, and neither has an ins
 
 The percentiles are only of what has its two ends measured. When a batch was published and when a
 step was committed are known between bounds, and go apart as such. Nothing of a step whose hours go
-back, nor of a confirmation that only bounds, is in any of them: they are counted."""
+back, nor of a confirmation that only bounds, is in any of those of ``operacion``: they are counted.
+``modelo`` has no hour of the process, and takes the reception that the feed kept."""
 
 from __future__ import annotations
 
@@ -59,6 +60,7 @@ WHERE x.paper_account_id = %(cuenta)s AND x.written_at >= %(desde)s AND x.writte
 ORDER BY x.written_at, x.position_id, x.name
 """
 # Each stop crossed, with its order, its last lot and the times that its life was simulated with.
+# The last lot is that of its last attempt: those of a component are known at once (F5E6B-06).
 STOPS: Final = """
 SELECT s.position_id, 'stop:' || s.stop_seq, s.observation, s.triggered_at, s.released_at,
        o.decided_at, o.latency_us, l.economic_at, l.known_at, (
@@ -76,7 +78,7 @@ JOIN trading.sim_orders o
     AND o.origin = s.position_id || ':' || s.stop_seq
 LEFT JOIN LATERAL (
     SELECT l.economic_at, l.known_at FROM trading.lots l
-    WHERE l.order_id = o.order_id ORDER BY l.known_at DESC LIMIT 1
+    WHERE l.order_id = o.order_id ORDER BY l.economic_at DESC, l.seq DESC LIMIT 1
 ) l ON true
 WHERE x.paper_account_id = %(cuenta)s AND x.milestone = 'orden'
   AND x.written_at >= %(desde)s AND x.written_at < %(hasta)s
@@ -143,8 +145,12 @@ def tramos_del_paso(paso: Paso) -> dict[str, timedelta]:
 
 
 def tramos_del_cruce(camino: Camino) -> dict[str, timedelta]:
-    """The reception, if the crossing has an instant and not a minute, and the release."""
-    received = None if camino.paso is None else camino.paso.recibidos.get(camino.nombre)
+    """The reception, if the crossing has an instant and not a minute, and the release. Nothing of a
+    step whose hours go back (F5E6B-05)."""
+    step = camino.paso
+    if step is None or not step.en_orden:
+        return {}
+    received = step.recibidos.get(camino.nombre)
     if received is None:
         return {}
     out = {}

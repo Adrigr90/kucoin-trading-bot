@@ -31,9 +31,10 @@ from kbot.sim.posicion import FundingTk
 from kbot.sim.resultado import Series, descartes, evaluar
 from kbot.sim.trabajo import SinTrabajo
 from kbot.sim.ventanas import Minuto, MinutoMark, VelaIndex
-from kbot.sim.vivo import Caso, avanzar, iniciar
+from kbot.sim.vivo import Caso, Vivo, avanzar, iniciar, retomar
 from tests.unit.sim.azar import TRABAJO, Q, S, casos, con_cierres, estados_de, mundo
 from tests.unit.sim.test_alternativas import _tagged
+from tests.unit.sim.test_contexto import CALLERS, _judged, caller
 from tests.unit.sim.test_motor import T0, TIEMPOS, at, market, op, plan, position, received
 from tests.unit.sim.test_resultado import VALID, minute, series
 
@@ -501,6 +502,52 @@ def test_nothing_is_supposed_once_the_cut_has_the_true_mark() -> None:
     assert stays.vivo.fijado == first.vivo.fijado, "S50 | what is booked changed"
 
 
+def _retoma(who: Caso, m: Mercado, v: Vivo) -> Vivo:
+    return retomar(
+        who, m, v.hasta, v.entrada, v.fijado, v.correcciones, v.revision, v.base, v.corregidos,
+        distinta=v.distinta, bloqueada=v.bloqueada,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("booked", [False, True])
+def test_a_step_is_taken_up_again_with_the_work_that_it_took(booked: bool) -> None:
+    """The trace of the reviewer (F5E5C-01): the true mark comes in the ``c`` before the cut. The
+    step supposes nothing, and who takes it up again neither: the limit that was enough for one
+    is enough for the other. The same when it had been booked with the index before, and in the
+    steps that follow."""
+    tiempos, none = replace(TIEMPOS, c=10 * S), Series({}, {})
+    m = corto()  # supposed from 125 on, and booked at 135
+    late = tuple(sorted((*m.marks, ValorMark(at(60), D("100"), at(133))), key=lambda x: x.tau))
+    came = replace(m, marks=late)
+    cuts = (130, 136, 150, 300) if booked else (136, 150, 300)
+    if booked:  # it comes once the step of 136 has booked what was supposed
+        came = replace(
+            m, marks=tuple(replace(x, t_lib=at(140)) if x.tau == at(60) else x for x in late)
+        )
+    least = []
+    for trabajo in range(1, 40):
+        who = Caso(position(direction=-1), CORTO, tiempos, Q, 24, "r-p", b_trabajo=trabajo)
+        state: Vivo | None = None
+        done = 0
+        for hasta in cuts:
+            seen = replace(came, marks=tuple(x for x in came.marks if x.t_lib <= at(hasta)))
+            given = who, seen, at(hasta), none
+            try:
+                paso = iniciar(*given) if state is None else avanzar(state, *given)
+            except SinTrabajo:
+                break
+            again = _tagged("S50", lambda g=(who, seen, paso.vivo): _retoma(*g))
+            assert again == paso.vivo, f"S50 | {trabajo} at {hasta}: {again}"
+            # the next cut has what came since, and it is taken up again with all of it
+            again = _tagged("S50", lambda g=(who, came, paso.vivo): _retoma(*g))
+            assert again == paso.vivo, f"S50 | {trabajo} at {hasta}, with what came later"
+            state, done = again, done + 1
+        least.append(done)
+    assert least[0] >= 1 and least[-1] == len(cuts), f"S50 | {least}"
+    supposed = [value for f in state.fijado for _, value in f.supuestos] if state else None
+    assert supposed == ([D("105")] if booked else []), f"S50 | {supposed}"
+
+
 def test_what_lacked_its_mark_without_an_effect_comes_back_with_the_index() -> None:
     """The short is liquidated half a second after its T_k, of rate 0, and in the order booked the
     funding finds it closed. When the index comes, there is still nothing to suppose there."""
@@ -543,3 +590,33 @@ def test_no_step_changes_what_another_left(block: int) -> None:
             seen["supuestos"] += bool(given)
             seen["tardios"] += bool(given & came)
     assert min(seen["supuestos"], seen["tardios"]) > 0, f"S50 | {seen}"
+
+
+@pytest.mark.parametrize("rate", ["-0.01", "0", "0.01"])
+@pytest.mark.parametrize("direction", [1, -1])
+def test_the_end_does_not_depend_on_the_context_of_the_caller(direction: int, rate: str) -> None:
+    """F5E2D-03: who pays was worked out in the caller's context. With narrow limits a rate of
+    1 % was 0, nobody paid, and the supposed mark was the end that takes the least."""
+    who = position(direction=direction)
+    how = plan(contracts=1, stop="95" if direction == 1 else "105", target=None)
+    case = Caso(who, how, TIEMPOS, Q, 24, "r-i", b_trabajo=TRABAJO)
+    m, known = corto(tasa=rate), Series({}, {})
+
+    def ask() -> list[tuple[object, ...]]:
+        now = m.conocido(at(130))
+        told = [_judged(iniciar(case, now, at(130), known), case, now, known)]
+        for t in (190, 300):  # each one from the state that is read again
+            now, before = m.conocido(at(t)), told[-1][2]
+            told.append(_judged(avanzar(before, case, now, at(t), known), case, now, known))
+        return told
+
+    whole = ask()
+    pays = D(rate) * direction > 0
+    supposed = [mark for f in whole[-1][0].vivo.fijado for _, mark in f.supuestos]
+    end = D(105) if pays else D(95)
+    assert supposed == [end], f"S50 | {supposed} and not {end}"
+    for prec in (1, 28):
+        for context in CALLERS:
+            with caller(prec, *context):
+                found = ask()
+            assert repr(found) == repr(whole), f"S47 | {prec}, {context}"

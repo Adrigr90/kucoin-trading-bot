@@ -821,7 +821,8 @@ def _cobros(
             if rate is None or around is None or passed is None:
                 out.append((FundingTk(sid, t_k, tasa, None, declarada=declared), t_k))
                 continue
-            paga = direccion * rate.tasa > 0
+            # by its sign, without any arithmetic of the caller's context (F5E2D-03)
+            paga = rate.tasa > 0 if direccion == 1 else rate.tasa < 0
             value = fijos.supuestos.get(sid, around.valor(paga, mercado.mejor_index))
             released = max(_lib(rate), around.registrada, passed)
             cobro = FundingTk(sid, t_k, tasa, value, supuesto=True, declarada=declared)

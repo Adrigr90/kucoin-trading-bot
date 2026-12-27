@@ -27,9 +27,11 @@ from kbot.procesos.__main__ import con_registro
 from kbot.procesos.comun import Averias, ConexionPerdida, mantener
 from kbot.procesos.watchdog import Bucle
 from kbot.upload.durable import FileOps
+from kbot.watchdog.__main__ import main
 from kbot.watchdog.cuaderno import Cuaderno, OtraCuenta
 from kbot.watchdog.registro import Registro, RegistroError, Ronda, foto, leer
 from tests.unit.procesos.reloj import T0, RelojFalso, nada
+from tests.unit.watchdog.test_registro import ESTROPEADAS, estropea
 
 CALMA = 150.0  # the last seconds of a world, without anything that fails
 PARADAS = ("limite_diario", "halt_dd", "parada_general")
@@ -569,6 +571,41 @@ def test_a_breach_without_its_snapshot_is_something_lost(tmp_path: Path) -> None
     kinds = [x.clase for x in Registro(tmp_path, m.reloj.ahora).lineas() if x.clase != "alerta"]
     once = ["infraccion", "actuacion", "resultado"]
     check("PR5", kinds == once, f"the next process does it again: {kinds}")
+
+
+@pytest.mark.parametrize("como", ESTROPEADAS)
+def test_a_breach_whose_snapshot_is_damaged_is_something_lost(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], como: str
+) -> None:
+    """The process starts all the same, and halts before it beats, once. The other breach goes on
+    with its own action, and the checker says which one is damaged (F5E6B-01)."""
+    m = mundo(tmp_path, 1, fin=200.0)
+    reg = Registro(tmp_path, m.reloj.ahora)
+    reg.abrir_ronda()
+    lines = [
+        reg.anotar("infraccion", {"cuenta": 1, "foto_sha256": reg.guardar_foto(name.encode() * 40),
+                                  "paradas": [name], "visto": to_rfc3339(T0)})
+        for name in ("halt_dd", "limite_diario")
+    ]  # fmt: skip
+    reg.cerrar_ronda()
+    estropea(tmp_path / "fotos" / f"{lines[0].datos['foto_sha256']}.json.gz", como)
+    check("PR8", main(["--registro", str(tmp_path), "verificar"]) == 1, "it says that it holds")
+    told = capsys.readouterr().out
+    check("PR8", lines[0].huella in told and lines[1].huella not in told, told)
+    m.parado = 200.0  # svc-risk evaluates nothing: the other one needs its action
+    try:
+        m.corre()
+    except Exception as error:
+        check("PR11", False, f"it does not start: {error!r}")
+    lost = {"cuenta": 1, "causa": "sin_evidencia", "origen": lines[0].huella}
+    given = [said for _, said in m.pedidas]
+    check("PR6", given.count(lost) == 1, f"{given}")
+    others = [said["paradas"] for said in given if said != lost]
+    check("PR6", others == [["limite_diario"]], f"{given}")
+    check("PR11", max(t for t, _ in m.pedidas) < m.latidos[0], "a beat before its halt")
+    m.fin = 400.0
+    m.corre()
+    check("PR5", len(m.pedidas) == 2 and m.latidos[-1] > 380, f"{m.pedidas}")
 
 
 def test_the_connection_lost_after_it_saw_something(tmp_path: Path) -> None:

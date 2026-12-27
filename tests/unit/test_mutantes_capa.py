@@ -19,7 +19,7 @@ PROCESOS = ("bucles", "tareas", "tareas_broker", "vigilante", "registro", "actua
 DATOS = {  # those of the data that are missing (§7.6.7)
     **dict.fromkeys(("silencios", "silencios_db"), "G5"),
     **dict.fromkeys(("acreditados", "acreditados_db"), "S4[89]"),
-    "index": "S50",
+    "index": "S50|S47",
     "index_db": "R1[68]",
     **dict.fromkeys(("finales", "peticiones", "renuncia", "declaradas", "declaradas_db"), "R19"),
     **dict.fromkeys(("desmentidos", "desmentidos_db"), "R20"),

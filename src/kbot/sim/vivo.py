@@ -325,8 +325,9 @@ def retomar(
     the evidence of each one keeps. ``distinta`` and ``bloqueada``: what the last comparison said,
     also from the evidence. They are never worked out again: the step may have lacked the work for
     it, and with another limit the answer would not be the one that the next step needs
-    (F5E2C-10)."""
-    _asentada(caso, mercado, hasta, fijado)
+    (F5E2C-10). It plays what the step played, no more: the same limit of work is enough
+    (F5E5C-01)."""
+    _asentada(caso, _sin_los_llegados(mercado, hasta, fijado), hasta, fijado)
     return Vivo(
         hasta, entrada, fijado, correcciones, revision, base, distinta, bloqueada, corregidos
     )

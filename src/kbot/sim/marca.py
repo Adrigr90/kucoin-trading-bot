@@ -244,12 +244,13 @@ def sin_fuente(
 ) -> tuple[datetime, ...]:
     """The minutes of its gaps whose credit let the progress go on until a trade of them was known
     (02 §7.6.4), and that have no candle at ``t``. One that let nothing on is as if nobody had
-    credited it: the gap was not known yet, or another minute held the progress."""
+    credited it: the gap was not known yet, or another minute held the progress. What it let on
+    stays reached although another credit was denied before it (F5E2D-01)."""
     out = []
     for x in dict.fromkeys(x for hueco in canal.huecos for x in hueco.desmentidos(t)):
         never = replace(canal, huecos=tuple(h.sin(x.minuto) for h in canal.huecos))
         before = (x.desmentido or t) - timedelta.resolution
-        if _progreso(canal, before, L, V) != _progreso(never, before, L, V):
+        if progreso(canal, before, L, V) != progreso(never, before, L, V):
             out.append(x.minuto)
     return tuple(out)
 

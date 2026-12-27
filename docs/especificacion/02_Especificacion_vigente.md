@@ -4272,24 +4272,42 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 
 - **Las evaluaciones nominales** $E_n$ son cada 15 s, en los segundos 00, 15, 30 y 45 [R]. Cada una tiene su **corte** $c_n = E_n - M$, con $M$ = 15 s [R].
 - **La evaluación realizada.** El proceso hace cada evaluación en un instante real, $\rho_n \ge E_n$, que mide su reloj y queda registrado. **Una evaluación vale solo si** $\rho_n \le E_n + \Delta_{ev}$, con $\Delta_{ev}$ = 5 s [R]. Si no, está **perdida**: un proceso parado, uno que empieza tarde o una pausa larga dan lo mismo.
-- **Lo que lee una evaluación:** en $\rho_n$, las filas con `recorded_at` ≤ $c_n$: las señales, las velas de 1 minuto y los estados terminales de los minutos (`minute_status`, §3). Del simulador y de la puerta, lo que se conoce en $\rho_n$.
+- **Lo que lee una evaluación:** en $\rho_n$, las filas con `recorded_at` ≤ $c_n$: las señales, las velas de 1 minuto y sus relecturas (§7.9). Del simulador y de la puerta, lo que se conoce en $\rho_n$.
 - **El registro de la evaluación** es lo que la reproducción usa, y no el predicado de `recorded_at`. Una fila con un `recorded_at` antiguo que se confirmó después de la lectura no estaba, aunque cumpla el predicado. El registro tiene:
   - $E_n$, $\rho_n$ y $c_n$;
   - las señales leídas, por `signal_id`;
-  - por cada señal no terminal y por cada posición, las velas y los estados de minuto que usó, con su clave y su `recorded_at`, y las resoluciones negativas: los minutos sin estado terminal visible;
+  - por cada señal no terminal y por cada posición, las velas y las relecturas que usó, con su clave y su `recorded_at`, y las resoluciones negativas: los minutos sin vela visible;
   - por cada instante $X$ juzgado, el conjunto de decisiones elegibles (§7.4.4).
 - **Reproducir** es rehacer cada evaluación con las filas de su registro y comprobar que da los mismos resultados. Lo guardado no justifica un resultado distinto: si no se reproduce, es un error.
 - **La cadencia, $M$ y $\Delta_{ev}$ son provisionales:** son convenciones versionadas, no garantías. F5-E6 mide cuánto tardan en confirmarse las inserciones de `svc-strategy` y del grabador, y cuánto tarda una evaluación, y propone los valores con esa medida.
 - **`svc-strategy` va cada 15 minutos,** con un corte 60 s antes (§12.6.4). Con las temporalidades aprobadas, una señal se escribe unos 75 s después de su $D_s$, y el primer disparo posible está 5 min después (reversión a la media) o 15 min (las otras dos). Así, en el funcionamiento normal la señal ya es visible cuando llega su primer disparo. Esto no está garantizado: un ciclo que falla la publica tarde (§7.4.4).
 
-#### 7.4.3 El recorrido del disparo en vivo: pendiente o terminal (F5E4-01)
+#### 7.4.3 El recorrido del disparo en vivo: pendiente o terminal (F5E4-01 y F5REL-09)
 
-**Precisado en §7.5.17** (F5-E5b): el plazo de 73 h y el final `sin_resolver`.
+**Precisado en §7.5.17** (F5-E5b): el plazo de 73 h y el final `sin_resolver`. **Y en §7.9.5** (F5-E3f): las velas releídas en los marcos de la ficha.
 
-- **La disponibilidad en vivo.** Un minuto está disponible en el `recorded_at` de su `minute_status` terminal, el último paso del cierre de un minuto (§3, «Orden de cierre»). El adaptador pasa a la ficha cada minuto con esa disponibilidad. Así, $D$ incluye el retraso real de los datos, y la regla del histórico (el final más el margen, §12.3.1) no se usa.
-  - **También para un minuto ausente o no válido:** su disponibilidad es la de su estado terminal. El adaptador nunca deja que la ficha la tome del final más el margen (`known_unusable`).
+**Cambiado el 26 dic 2026 (F5REL-09): el puente ya no lee `minute_status`.** El diseño aprobado daba un minuto por resuelto con su estado terminal, y el grabador solo lo escribe al cerrar el día (§3.5). Medido en el servidor con los minutos del 24 y el 25 dic: en los 111.368 con vela cruzada, la mediana es de 12 h y 7 min después del minuto. En vivo, el puente no habría decidido ninguna señal ni comprobado ninguna vela de gestión hasta pasada la medianoche. Las pruebas no lo vieron porque escribían el estado junto a la vela. §12.1 ya lo decía para la F3: un agregado nunca espera al cierre del día.
+
+- **La disponibilidad en vivo.** Un minuto está disponible en el `recorded_at` de su fila de `market.candles`, sin margen. Es la misma disponibilidad que en `svc-strategy` (§12.6.4), porque el grabador no pide una vela antes de 15 s de su fin, que es ese margen. Así, $D$ incluye el retraso real de los datos, y la regla del histórico (el final más el margen, §12.3.1) no se usa.
   - **La señal no se rehace.** Conserva su $D_s$ y sus niveles, los que escribió `svc-strategy` con su conversión aprobada de las velas (§12.6). El puente solo recorre su disparo; no la vuelve a generar con otra disponibilidad.
-- **Una vela de ejecución está resuelta** en un corte cuando todos sus minutos tienen un estado terminal visible. Está **resuelta y utilizable**, o **resuelta y no utilizable** (ausente, incompleta o sin las dimensiones que necesita), según los estados de sus minutos y sus filas. **Si a algún minuto le falta el estado terminal, la vela está pendiente.** El mero futuro no recibido nunca es una caducidad.
+- **Un minuto sin fila tiene un plazo: `PLAZO_VELA`, 3 min desde su fin** [R]. Es una convención versionada, y va en el registro con las demás. Mientras el corte no llega a él, el minuto está **pendiente**. Desde ahí está **ausente**, y eso se conoció en su plazo.
+  - **Por qué 3 min.** El grabador pide la vela 15 s después del minuto y, si no la tiene, la repite cada minuto: los 3 min cubren las tres primeras peticiones. Lo que tarda la fila desde el fin del minuto, del 19 al 25 dic, medido en el servidor:
+
+    | | Velas | p50 | Más de 1 min | Más de 2 min | Más de 3 min | Más de 15 min |
+    |---|---|---|---|---|---|---|
+    | Futures | 197.938 | 18,8 s | 380 | 277 | 257 (0,13 %), todas del 22 dic | 18 |
+    | Spot | 193.766 | 21,5 s | 2.241 | 2.186 | 2.157 (1,1 %), 1.258 del 22 dic | 1.901 |
+
+    **Lo que cuesta,** en la medida de §7.9.1 (señales del 5 al 25 dic, con las velas de disparo en su hora real de llegada): sin plazo, 45 señales deciden una entrada; con 3 o 5 min, las 45; con 1 o 2 min, 43. Más de 3 min no daría ninguna más, y dejaría entrar con velas más viejas.
+  - **La que llega después del plazo** (el grabador insiste hasta 48 h, §3.8) entra en los marcos de la ficha desde su `recorded_at`, como en `svc-strategy`. No cambia nada ya decidido.
+- **Una vela de ejecución está resuelta** en un corte cuando cada uno de sus minutos tiene su fila visible o ha pasado su plazo. **Si a alguno le falta la fila y sigue dentro de su plazo, la vela está pendiente.** El mero futuro no recibido nunca es una caducidad: una ausencia solo lo es en su plazo, que es fijo y no depende de cuándo se mire.
+- **Una vela de ejecución resuelta es utilizable, o no, según cómo estaba cada minuto en su plazo:**
+  - con una fila aceptada, de `recorded_at` ≤ plazo: utilizable;
+  - con una fila `discrepante` de antes del plazo: no utilizable, conocido en su `recorded_at`;
+  - en otro caso: no utilizable, conocido en el plazo.
+
+  **Lo que llega después no la revive,** sea una fila tardía o una relectura. Si varias evaluaciones se pierden y la siguiente ya ve esa fila, la señal caduca igual. Sin esta regla dispararía con una vela conocida mucho después de cerrarse, y $D$ sería esa hora. Con varios minutos malos, la vela se conoce no utilizable en el primero.
+- **Lo que el disparo mira además de su vela ya está resuelto.** Una vela de ejecución dura 5 min o más, y el plazo es menor, así que, cuando está resuelta, todos los minutos anteriores a ella han pasado su plazo.
 - **El adaptador** llama a `Ficha.decide` solo con el prefijo de velas de ejecución resueltas, $e_1, \dots, e_j$:
   - si la ficha decide en una vela del prefijo, o caduca por una vela del prefijo (no utilizable, o el contexto que ya no se cumple en su instante), **el resultado es terminal**;
   - si la ficha caduca porque le falta $e_{j+1}$, que aún está pendiente, **la señal sigue pendiente** y se vuelve a mirar en la evaluación siguiente;
@@ -4303,7 +4321,7 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 
 - **Cada instante de decisión $X$ se juzga una sola vez,** en su evaluación $E^*(X)$: la primera $E_n$ con $c_n \ge X$.
   - Si $E^*(X)$ está perdida, todas las decisiones de $X$ quedan **`no_evaluada`**.
-  - Si una decisión con $D = X$ solo se conoce en una evaluación posterior (su señal, una vela o un estado de minuto se hizo visible después), queda **`tarde`**.
+  - Si una decisión con $D = X$ solo se conoce en una evaluación posterior (su señal o una vela se hizo visible después), queda **`tarde`**.
   - Ninguna de las dos se ejecuta ni ocupa el instrumento. **Esta regla es más estricta que prohibir las ejecuciones retrospectivas,** y lo es a propósito: tampoco ejecuta una decisión tardía al precio del momento, porque su premisa era ese instante.
   - **Las señales antiguas que se recuperan** (los recálculos de `svc-strategy`, hasta 48 h atrás) no dan ninguna ejecución: sus decisiones son `tarde` o caducan.
 - **Los controles de entrada de la F3** (§12.3.1, «Ejecución») son un filtro de la ficha. Se hacen en $\rho_n$ con un precio de referencia, $P_{ref}$: el último last liberado, el mismo que mira el supervisor del stop (§7.2.2). Con $P_s$ el stop de la decisión y $T_{ref}$ = `entry_target(señal, P_ref, P_s)`, la intención no se crea si $P_s \le 0$, si $d(P_{ref} - P_s) \le 0$, o, con objetivo, si $T_{ref} \le 0$ o $d(T_{ref} - P_{ref}) \le 0$ (`precio_pasado`). Sin last liberado, tampoco (`sin_referencia`).
@@ -4362,7 +4380,7 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 - **Si $d(P_e - P_s) \le 0$,** el supervisor dispara el stop en $t_{con}$ (§7.2.2).
 - **Rehacer la simulación con el objetivo da la misma entrada,** con los mismos bytes: la entrada no depende del objetivo, y la función no consulta libros posteriores ni reabre lo confirmado. Se prueba.
 
-**Las causas periódicas,** que mira el puente en cada evaluación, con las velas cerradas después de la entrada (sus minutos con estado terminal visible, §7.4.3):
+**Las causas periódicas,** que mira el puente en cada evaluación, con las velas cerradas después de la entrada, cuando están resueltas (cada minuto, con su fila visible o pasado su plazo, §7.4.3). Una a la que le falta un minuto en su plazo no es utilizable y no da ninguna causa, como en el histórico: se da por comprobada y no se vuelve a mirar. La siguiente se comprueba igual, y el stop sigue puesto:
 - **La invalidación:** `invalidation` en la disponibilidad de cada vela de la temporalidad de la ficha. Si dice salir, la causa es un `cierre` de toda la cantidad abierta, conocido en $\rho_n$. **Una salida no caduca:** se pide aunque se conozca tarde, y actúa al precio de entonces.
 - **El tiempo** (solo en la reversión a la media): `time_limit` del minuto de la primera ejecución de la entrada. La causa es un `cierre` en la primera evaluación válida en ese instante o después. Si el puente estaba parado, se pide en cuanto vuelve.
 - **El arrastre** (solo en la tendencia): `trailing` en cada vela cerrada. Si `closer(d, stop, nivel)` acerca el stop, la causa es un `acercar_stop` con `new_stop` como fuente exacta. **El stop solo se acerca** (D13): la puerta rechaza lo demás (`alejar_stop_prohibido`).
@@ -4425,7 +4443,7 @@ Cubre F5-AL-02 y F5-A14 (`10_Fase5_Alcance.md`). **Referencias consultadas, solo
 |---|---|
 | Entrada a mercado en la apertura del primer minuto después de $D$ | orden a mercado en $\tau_c + \lambda$, con $\tau_c \le E^*(X) + \Delta_{adm}$, por el recorrido del libro (§7.2.5) |
 | Controles de entrada con $P_e$, la apertura | filtro con $P_{ref}$ en $\rho_n$. Tras la ejecución, el stop ya disparado o el objetivo ya pasado (§7.4.6) |
-| Disponibilidad de una vela: el final más el margen | el `recorded_at` del `minute_status` terminal de sus minutos (§7.4.3) |
+| Disponibilidad de una vela: el final más el margen | el `recorded_at` de la fila de cada minuto; sin fila, su plazo (§7.4.3) |
 | Stop tocado con el mínimo o el máximo de cada minuto | stop supervisado con las operaciones liberadas, o con velas en los huecos (§7.2.5) |
 | Objetivo tocado con el máximo o el mínimo, ejecutado a $T$ | limitada en el mercado desde $t_{con} + \lambda$, en el tick alejado de la entrada (§7.4.6) |
 | Stop y objetivo en el mismo minuto: cuenta el stop | la cronología económica de las observaciones (§7.2.6) |
@@ -4451,7 +4469,7 @@ Todo lo demás de las fichas no cambia: la señal, el disparo, los niveles, la i
   - la autorización y el consumo (residuales de F5E4-02): una demora antes y otra después de la última comprobación de la transacción; una autorización preparada dentro del plazo cuyo primer consumo cruza $A(X)$; libros distintos en $\tau_{dec}$ y en el primer consumo, sin escoger nunca el primero; una reserva que caduca antes del primer consumo, sin ejecutarla ni crear otra; una respuesta perdida antes y después del primer consumo, con una sola ejecución real y su evidencia; y el acercamiento del stop con una operación que cruza durante la espera, que ve el stop anterior y deja la espera en la evidencia;
   - el orden de la gestión (residual de F5E4-07): dos velas de arrastre en una misma evaluación (por ejemplo, un largo con el stop en 90, el last en 100 y las propuestas 95 y 105), en las dos permutaciones y con un libro distinto entre los consumos posibles; una respuesta perdida y un reinicio entre autorizaciones; una vela más antigua que aparece en otra evaluación. Con el mismo registro coinciden las solicitudes, su orden, los consumos, el disparo y el resultado, y el reintento lleva la misma clave y la misma solicitud canónica;
   - el objetivo (F5E4-08): un largo con la entrada en dos niveles (0,6 a 100 y 0,4 a 101, $P_e$ = 100,4) y un objetivo fijo de 100,3, que da `objetivo_pasado` aunque el tick lo llevaría a 101; su simétrico corto; una fuente igual a $P_e$; un objetivo válido entre ticks; y un corto que cae a 0 al cuantizarlo. La entrada no cambia en ninguno;
-  - la disponibilidad en vivo: la vela escrita primero, su estado terminal después, y ese estado confirmado después de la lectura. Hasta su visibilidad registrada, la vela sigue pendiente;
+  - la disponibilidad en vivo: un minuto sin fila, 1 µs antes de su plazo (pendiente) y en él (ausente); la fila grabada justo en el plazo y 1 µs después; la confirmada después de la lectura; y la que llega tras varias evaluaciones perdidas, que no revive la señal;
   - los conflictos entre familias con todas las permutaciones de un mismo conjunto elegible; las salidas por objetivo, invalidación y tiempo, y el arrastre; una publicación tardía y la recuperación de señales antiguas, sin ninguna ejecución.
 - **El modelo de averías** (Hypothesis): llegadas de señales, velas y estados con retraso, confirmaciones tardías, evaluaciones tarde o perdidas, reinicios, respuestas perdidas y bloqueos de la puerta. Comprueba estas reglas:
   1. ninguna ejecución precede a $\tau_c + \lambda$, y ninguna decisión `tarde`, `no_evaluada` o con la admisión vencida se ejecuta;
@@ -4472,7 +4490,7 @@ Todo lo demás de las fichas no cambia: la señal, el disparo, los niveles, la i
 3. $P_{ref}$, el último last liberado, solo como filtro de la ficha. **Conforme** en la primera revisión.
 4. El objetivo con el $P_e$ real del lote entero, en el tick alejado de la entrada, y `objetivo_pasado` como `cierre`. **Conforme** en la segunda revisión, con F5E4-08 corregido.
 5. Las extensiones del `Plan` del simulador dentro de F5-E4. **Conforme** en la primera revisión.
-6. La disponibilidad en vivo: el `recorded_at` del `minute_status` terminal. **Conforme** en la segunda revisión.
+6. La disponibilidad en vivo: el `recorded_at` del `minute_status` terminal. **Conforme** en la segunda revisión. **Cambiada después,** porque ese estado solo se escribe al cerrar el día (F5REL-09, §7.4.3).
 7. La autorización y el consumo en dos pasos (§7.4.4), y la reducción conjunta de las causas de gestión de una evaluación (§7.4.7).
 8. El paquete `kbot.puente`.
 
@@ -4509,7 +4527,7 @@ F5-E4 se programa en dos entregas: **F5-E4a**, el simulador (`kbot.sim`), y **F5
 La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ninguna tabla; las tablas y la transacción son de F5-E5). Cuatro módulos:
 
 - **`calendario`** (§7.4.2 y §7.4.4): las evaluaciones nominales $E_n$ cada `cadencia` (15 s, en los segundos 00, 15, 30 y 45), su corte $c_n = E_n - \text{margen}$ (15 s), la tolerancia de $\rho_n$ (5 s) y la admisión $A(X) = E^*(X) + 5$ s. $E^*(X)$ es la primera $E_n$ con $c_n \ge X$. Los cuatro valores son convenciones provisionales [R], versionadas con el puente; F5-E6 las mide.
-- **`recorrido`** (§7.4.3, F5E4-01): un minuto está disponible en el `recorded_at` de su `minute_status` terminal, también el ausente o el inválido. Una vela de ejecución está resuelta en un corte cuando todos sus minutos tienen un estado terminal visible; si no, queda pendiente, y el futuro no recibido nunca caduca una señal. `Ficha.decide` se llama sin cambios con los minutos resueltos. La señal no se rehace: conserva su $D_s$ y sus niveles. **Sin ninguna fila** (F5E4B-03), el recorrido se resuelve aquí, como lo haría la ficha: pendiente mientras su primera vela de ejecución no tiene estado terminal; resuelta, todos sus minutos faltan, y la señal caduca cuando se conoció el primero.
+- **`recorrido`** (§7.4.3, F5E4-01; **la parte 3 de F5-E3f lo cambia por F5REL-09**, y lo que sigue es lo que hay hasta entonces): un minuto está disponible en el `recorded_at` de su `minute_status` terminal, también el ausente o el inválido. Una vela de ejecución está resuelta en un corte cuando todos sus minutos tienen un estado terminal visible; si no, queda pendiente, y el futuro no recibido nunca caduca una señal. `Ficha.decide` se llama sin cambios con los minutos resueltos. La señal no se rehace: conserva su $D_s$ y sus niveles. **Sin ninguna fila** (F5E4B-03), el recorrido se resuelve aquí, como lo haría la ficha: pendiente mientras su primera vela de ejecución no tiene estado terminal; resuelta, todos sus minutos faltan, y la señal caduca cuando se conoció el primero.
 - **`senales`** (§7.4.2 a §7.4.5): `evaluar` lee, en $\rho_n$, lo que tiene `recorded_at` hasta su corte; una evaluación fuera de su tolerancia se pierde y no decide nada. Cada señal pendiente se recorre y termina una sola vez. Cada $X$ se juzga en $E^*(X)$: conocida después, la decisión es `tarde`; con $E^*(X)$ perdida, `no_evaluada`; ninguna de las dos se ejecuta ni ocupa. Las comprobaciones de entrada de la F3 usan $P_{ref}$, el último last liberado (`sin_referencia`, `precio_pasado`). El combinador de la F3, sin cambios, actúa sobre el conjunto elegible de cada instrumento y $X$, en orden de $X$, con la ocupación desde $X$ hasta su liberación (excluida; abierta mientras no se conoce). La intención es la de la F4 (`kbot.risk.gate.Intent`), con su clave `entrada:<signal_id>`, su plazo $A(X)$ y $r_{est}$ aparte. El registro de cada evaluación (`Registro`) guarda lo que la reproducción necesita: $E_n$, $\rho_n$, el corte, si valió, las señales leídas, por instrumento las filas y los estados terminales usados (cada uno con su `recorded_at`) y los minutos sin estado visible, y los conjuntos elegibles.
 - **`gestion`** (§7.4.6 y §7.4.7, F5E4-05 a 08): en el $t_{con}$ de la entrada, el objetivo desde $P_e$ (`Simulacion.entrada_media`, §7.4.13; la ficha lo recibe como el `float` más cercano al cociente exacto, sin el contexto decimal del llamador, F5E4B-02), comprobado antes del tick (`objetivo_pasado`), cuantizado una vez alejándose de la entrada y comprobado otra vez (`objetivo_no_representable`); sin objetivo válido la causa es un `cierre`. En cada evaluación, con las velas cerradas tras la entrada y resueltas: la invalidación (un `cierre`), el tiempo (un `cierre`, en la primera evaluación válida en o tras su límite) y el arrastre (un `acercar_stop`, solo más cerca, D13). Cada vela se mira una vez (los cursores son el conjunto de velas procesadas). **Sin ninguna fila** (F5E4B-03) no se construyen los marcos: el tiempo vencido da igualmente su cierre, y las velas resueltas que necesitan precios esperan, anotadas como `sin_precio`. Las causas de una evaluación se reducen juntas: un `cierre` si hay alguna causa de cierre y no se pidió ya otro, con la clave de la primera en orden canónico (el tiempo antes que la invalidación); si no, un `acercar_stop` con el nivel más cercano de todas sus causas de arrastre. Las demás quedan registradas con él. Cada efecto lleva su clave determinista (`cierre:<posición>:<causa>[:<vela>]`, `acercar_stop:<posición>:<velas>:<nivel>`, con el nivel exacto de cualquier escala, como lo lleva `new_stop`, F5E4B-01) y su solicitud canónica (JCS), que un reintento reenvía byte a byte. Una vela o un estado posterior al corte se rechaza (`PuenteError`), no se ignora. **La gestión devuelve el manifiesto de su lectura** (`recorrido.Manifiesto`, F5E4B-04): las filas y los estados terminales usados, cada uno con su `recorded_at`, los minutos pendientes, las velas miradas (con efecto o sin él) y las que esperan precios. `gestion.registrar` lo añade al registro de la evaluación (`Registro.posiciones`), y una reproducción toma exactamente esas filas y esos estados (`recorrido.segun`), nunca todo lo que ahora cumple el corte. Guardarlo en tablas es de F5-E5.
 
@@ -5052,7 +5070,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
   - `EXECUTE` en `ledger.post_event`, en las funciones de `0007` y en las del interés y la retención de `0008`.
 - **`kbot_risk` (`svc-risk`):**
   - `EXECUTE` en `lock_account`, `find_intent`, `register_intent`, `refuse_intent`, `authorize`, `record_evaluation`, `record_bridge`, `expire_reservation` y `account_is_new`;
-  - `SELECT` en lo que lee el puente (§7.5.17), `trading.signals` y `market.minute_status`, y en lo que lee la foto: el ledger, las tablas de `0009`, el alimento, `market.instruments`, `market.risk_tiers`, `market.candles`, `market.funding_rates`, `config.risk_limits` y `ops.heartbeats`.
+  - `SELECT` en lo que lee el puente (§7.5.17), `trading.signals` y `market.reread_candles`, y en lo que lee la foto: el ledger, las tablas de `0009`, el alimento, `market.instruments`, `market.risk_tiers`, `market.candles`, `market.funding_rates`, `config.risk_limits` y `ops.heartbeats`.
 - **`kbot_broker` (`svc-broker`):** `EXECUTE` en `lock_account`, `register_intent` (solo las dos causas de la inicialización, §7.5.7), `consume`, `settle_lot`, `record_crossing`, `book_funding`, `settle_component`, `release_life` y `expire_reservation`; en tres de las de §7.2.8, `add_evidence`, `classify_result` y `apply_correction`, que se conceden en `0007`, donde nacen; y `SELECT` en lo que lee el simulador.
 - **El temporizador del barrido:** su rol, con `EXECUTE` en `lock_account` y `expire_reservation`.
 - **El consumidor de eventos de cada servicio:** `EXECUTE` en `claim_events`, `finish_event` y en su latido.
@@ -5253,7 +5271,7 @@ Ninguna para las salidas que no pasan por la puerta: los stops, el objetivo, la 
 - **Un objetivo nace solo con el lote de su entrada.** Una evaluación del puente que traiga uno nuevo se rechaza.
 - **Las comprobaciones al confirmar** son cuatro más: una posición nace con stop y con estado; una posición cerrada no deja cierres vivos; nada se consume después de su fin; una vida liberada no deja nada vivo.
 - **La parada `parametros` deja su alerta crítica** (§7.5.9), con la clave `parada:<seq>`, en la transacción que la pone. La escribe `ops.set_halt`, porque ningún servicio puede escribir eventos por su cuenta. La parte 1 no la dejaba: es otro hallazgo propio, al preparar la F5-E5b.
-- **Las lecturas de los servicios:** `kbot_risk` y `kbot_broker` leen el ledger, los resultados, las vidas, el alimento, los instrumentos, los tramos de riesgo, las velas y las tasas de funding. Los dos leen también las señales, los conjuntos de parámetros y `market.minute_status`. Solo `kbot_risk` lee los estados del riesgo y los eventos. Solo `kbot_broker` lee lo que dice el estado de cada minuto y de cada intervalo de libros en que se apoya un resultado (§7.2.7): `data_quality_minute`, `ws_candles`, `late_ws_candles`, `late_ws_repeats`, `trading_seen_late`, `depth_slot_status` y `depth_late_books`.
+- **Las lecturas de los servicios:** `kbot_risk` y `kbot_broker` leen el ledger, los resultados, las vidas, el alimento, los instrumentos, los tramos de riesgo, las velas y las tasas de funding. Los dos leen también las señales y los conjuntos de parámetros. Solo `kbot_risk` lee los estados del riesgo y los eventos. Solo `kbot_broker` lee `market.minute_status` (el puente dejó de usarla, F5REL-09) y lo que dice el estado de cada minuto y de cada intervalo de libros en que se apoya un resultado (§7.2.7): `data_quality_minute`, `ws_candles`, `late_ws_candles`, `late_ws_repeats`, `trading_seen_late`, `depth_slot_status` y `depth_late_books`.
 
 **Las pruebas de la parte 3:** `tests/db/test_asiento_db.py`, con las reglas R2, R5, R7, R8, R10, R11 y R12. La traza de F5E5A-07 va aquí con el lote real de un stop: vende 1 de 3 con dos cierres autorizados, y ninguno vende después más de lo que le queda. La copia de la prueba de restauración lleva lo que pide §7.5.12. Tras restaurarla, cada fila de las tablas de `0009` es la misma, lo que se repite devuelve lo guardado, los efectos siguen en su orden y no cabe otra posición en el mismo instrumento. Una de sus vidas lleva una componente.
 
@@ -5375,27 +5393,29 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 | `kbot.capa.alimento` | $P_{ref}$, el último last liberado, desde las tablas del alimento |
 
 **Por qué hay una memoria.** Una ficha mira 30 días de minutos. Rehacer sus marcos en cada evaluación tarda unos 2 s por instrumento, con la cuenta tomada, y una entrada se admite hasta 5 s después de su evaluación. La memoria lee cada minuto una vez y hace cada vela una vez.
-- **Un minuto es definitivo** cuando su estado terminal es visible en el corte, con su fila si ese estado la tiene. Las dos tablas son de solo inserción y tienen una fila por minuto, así que lo leído no cambia. Cualquier otro minuto falta, y la lectura siguiente lo vuelve a pedir: de una fila confirmada tarde no se supone nada.
-- **Da los marcos de la ficha** con los minutos resueltos en el corte, sea cual sea el orden en que llegaron. Es la regla **P9**, nueva, y la comprueba la biblioteca aprobada en `66f97a4`, que se conserva en las pruebas como oráculo.
+- **Lo leído puede cambiar** (F5-E3f, §7.9.5). `market.candles` es de solo inserción y tiene una fila por minuto, así que una fila leída no cambia. Pero un minuto ausente puede tener una fila después, y uno ausente o `discrepante`, una relectura o su contradicción. La memoria guarda de cada minuto su fila, si la tiene, y el número de la relectura que usa.
+- **Qué vuelve a pedir:** los minutos sin fila de las 49 h anteriores a su último corte, y las relecturas de número mayor que el último que leyó. El grabador no escribe una vela de más de 48 h (§3.8), y la hora de más es margen. Una ausencia más antigua es definitiva. En el servidor, el 26 dic, esas 49 h tienen como mucho 366 tramos sin fila en un instrumento, y 2.170 en los 40.
+- **Un minuto que cambia** pone o quita su vela y rehace las de cada temporalidad que lo contienen. **Y con ellas, todos los indicadores y regímenes de esas temporalidades,** desde el principio de la ventana. Si las velas de 1 minuto de ese día ya se soltaron, el día falta entero y se vuelve a leer.
+- **Da los marcos de la ficha** con los minutos que tienen vela visible en el corte, sea cual sea el orden en que llegaron. Es la regla **P9**, nueva, y la comprueba la biblioteca aprobada en `66f97a4`, que se conserva en las pruebas como oráculo.
 - **El multiplicador** es el de §12.6.4. Una observación que cambia minutos ya leídos vacía la memoria, y se vuelve a leer todo.
 - **Desde cuándo:** 30 días antes del día de $c_n$ − 73 h, o antes si una vida o una señal pendiente lo necesita. Por minutos solo guarda desde ayer, o desde el día de la vela de una señal que todavía se puede decidir; de lo anterior guarda las velas ya hechas.
 
 **La evaluación, en dos pasos:**
-1. **`preparar`,** antes de $E_n$, sin la cuenta y en una transacción de solo lectura. Toma de la base el estado del puente si no es el que guarda el proceso, y pone al día las velas. Carga un instrumento nuevo en cada llamada, en este orden: las vidas, las señales que esperan, las entradas en curso, las señales nuevas y los demás. Y ensaya la decisión, para que sus marcos ya estén hechos.
-2. **`evaluar_puente`,** con la cuenta tomada: ese instante es $\rho_n$. Lee lo que falta, decide y registra, todo en una transacción de clase `riesgo`.
+1. **`preparar`,** antes de $E_n$, sin la cuenta y en una transacción de solo lectura. Toma de la base el estado del puente si no es el que guarda el proceso, lee las señales nuevas y pone al día las velas, en ese orden. Carga un instrumento nuevo en cada llamada, en este orden: las vidas, las señales que esperan, las entradas en curso, las señales nuevas y los demás. Y ensaya la decisión, para que sus marcos ya estén hechos.
+2. **`evaluar_puente`,** con la cuenta tomada: ese instante es $\rho_n$. Lee lo que falta desde el último corte y los minutos sin fila de los 10 min anteriores a él, decide y registra, todo en una transacción de clase `riesgo`. No lee relecturas ni vuelve a leer días.
 
 **Cuándo se pierde una evaluación.** No escribe nada, y dice por qué: `pronto`, `fuera_de_plazo`, `ya_evaluada`, `sin_estado` (el que guarda el proceso no es el de la base) o `sin_cargar` (una vida o una señal que espera no tiene sus velas, o las tiene con más de una hora de atraso). Así, una carga larga nunca ocurre con la cuenta tomada. Qué evaluaciones contaron lo dice la base: una decisión de una que falta es `no_evaluada`, también tras un reinicio.
 
-**Una señal nueva espera a sus velas.** Mientras no estén cargadas, es como una que todavía no es visible (§7.4.2): no se lee, el registro la nombra en `sin_cargar`, y su decisión puede acabar en `tarde`. Lo mismo pasa si no se conoce la versión para el riesgo de su código. Pero una que ya espera no se olvida por eso: es un error.
+**Una señal nueva espera a sus velas.** Solo se decide si ya la leyó el `preparar` que puso al día las de su instrumento (F5REL-09): como `svc-strategy` leyó antes de escribirla, y ese `preparar` leyó las velas después de verla, toda fila que vio `svc-strategy` estaba ya confirmada para él, también una que llegó horas tarde. Si el reloj retrocediera entre las dos lecturas, una de esas filas podría quedar después de su corte: el minuto falta, y la señal puede caducar, nunca decidir de más. Mientras no estén cargadas, es como una que todavía no es visible (§7.4.2): no se lee, el registro la nombra en `sin_cargar`, y su decisión puede acabar en `tarde`. Lo mismo pasa si no se conoce la versión para el riesgo de su código. Pero una que ya espera no se olvida por eso: es un error.
 
 **Qué señales se leen:** las de las fichas instaladas, por familia y huella de sus parámetros, escritas hasta el corte, con $D_s$ en las últimas **73 h**, y una sola vez por cuenta. Las 73 h son lo más antiguo que `svc-strategy` puede volver a escribir: 48 h en días enteros, y su ciclo.
 
 **Precisiones y cambios a lo aprobado:**
-- **`sin_resolver`, un final nuevo.** Una señal que sigue pendiente cuando su $D_s$ sale de las 73 h termina así. Sin él, un minuto que nunca se cierra dejaría su señal esperando para siempre, con su instrumento grabándose. **P2** queda así: toda señal leída termina, una sola vez, y nunca por un futuro no recibido. Una que ninguna evaluación válida llegó a ver dentro de su plazo no tiene resultado.
+- **`sin_resolver`, un final nuevo.** Una señal que sigue pendiente cuando su $D_s$ sale de las 73 h termina así. Sin él, una señal cuyo instrumento nunca acaba de cargarse esperaría para siempre, con su instrumento grabándose. **P2** queda así: toda señal leída termina, una sola vez, y nunca por un futuro no recibido: por un minuto que falta, solo cuando ha pasado su plazo (F5REL-09). Una que ninguna evaluación válida llegó a ver dentro de su plazo no tiene resultado.
 - **$P_{ref}$ es más estricto que el último precio del supervisor** (§7.4.4). Sale del último lote conocido en $\rho_n$, y solo de una cobertura abierta. Un hueco del canal cuenta desde que se conoce hasta que todos sus minutos tienen su vela; después, solo valen las operaciones desde el final del minuto de la reconexión, porque una anterior pudo no ser la última. El supervisor sí conserva el precio de antes del hueco: vigila una posición que ya existe. Una entrada nueva no lo usa. Sin precio, el registro guarda el motivo: `sin_lote`, `sin_cobertura`, `hueco`, `sin_progreso`, `sin_operaciones` o `precio_invalido`.
 - **El progreso del mark en $P_{ref}$ sale de toda la cobertura (F5E5B-03).** Es la mayor hora de mercado recibida hasta entonces, no la del último mark recibido, y nada limita lo que un mark puede llegar tarde. La primera versión leía solo los de los cinco minutos anteriores al último: con uno muy atrasado podía dar un precio anterior al último liberado, o fechar mal su liberación. Ahora se lee, por un índice, el de mayor hora entre todos los recibidos hasta el primer instante que se mira, y todos los posteriores. Da lo mismo que el canal entero en cualquier instante desde ese.
 - **La señal pendiente mantiene el interés de su instrumento (§7.3.3).** El diseño ya preveía el motivo `senal`, pero nadie lo daba de alta: el alimento no se grababa hasta que existía la intención, y $P_{ref}$ no habría existido nunca para un instrumento sin posición. Ahora lo hace `record_bridge`, en su misma transacción: alta con `pendiente` y baja con el final. `bridge_signal_states.signal_id` es ahora una clave ajena de `trading.signals`, y un `pendiente` después del final se rechaza.
-- **El registro (§7.4.2) no repite las filas.** Guarda, por instrumento, la ventana, los minutos que faltaban, las observaciones que fijan el multiplicador y la huella de los `recorded_at` de los demás minutos. Como un minuto nombra su fila, reproducir toma exactamente esas; y si la huella no coincide, es un error. Con 30 días de minutos, nombrarlas una a una serían 43.200 por instrumento y evaluación.
+- **El registro (§7.4.2) no repite las filas.** Guarda, por instrumento, la ventana, los minutos de las últimas 49 h que no tenían fila, por tramos, el número de relectura hasta el que leyó, las observaciones que fijan el multiplicador y una huella de toda la ventana: de cada minuto, el `recorded_at` de su fila y el número de la relectura que usó, o un 0 si no había. Como un minuto nombra su fila, reproducir toma exactamente las de fuera de esos tramos, y las relecturas hasta ese número. Si la huella no coincide, es un error; también si apareciera una fila en un minuto de más de 49 h que entonces no la tenía. Con 30 días de minutos, nombrarlas una a una serían 43.200 por instrumento y evaluación.
 - **La ocupación tras un reinicio:** se toman todas las entradas de la cuenta que no se habían liberado en el corte de la última evaluación. $X$ sale del registro de la suya. La liberación es la hora del rechazo de la capa, de la decisión no consumible, del consumo `vencida`, del final de la reserva sin ejecución o, para una posición cerrada, el $t_{con}$ de su último lote.
 - **Una vida conserva la versión para el riesgo con la que entró,** aunque el código de hoy dé otra. Si su ficha no está instalada, no se evalúa nada.
 - **Una vida sin stop, o abierta sin cantidad,** es un error (`VidaRota`), no una vida que se salta.
@@ -5404,7 +5424,7 @@ El puente de §7.4 sobre la base: lee las señales y las velas, decide con `kbot
 
 **Un fallo encontrado en la copia caliente (§10.1), corregido aquí.** La huella de una tabla no admitía un número con decimales dentro de un `jsonb`, y los niveles de una señal lo son. La copia de la base habría fallado desde la primera señal de `svc-strategy`. En el servidor no ha pasado, porque ese servicio se instala en F5-E7 y `trading.signals` está vacía (comprobado el 24 dic). Ahora un número así entra en la huella con sus dígitos exactos, sin límite de decimales, y **como número: nunca es igual a la cadena que lo escribe (F5E5B-04)**. Lo mismo un entero de más de $2^{53}-1$, que también fallaba, tenga las cifras que tenga: Python no convierte un texto de más de 4.300 a entero, y un `numeric` admite 131.072. `1.50` y `1.5` son el mismo número. Las huellas que ya existen no cambian: un JSON sin esos números tiene el mismo texto que antes, y con ellos no había ninguna huella.
 
-**Los permisos que cambian (§7.5.11):** `kbot_risk` lee además `trading.signals` y `market.minute_status`. Sigue sin leer `config.strategy_versions`: las fichas y sus versiones se las da el proceso. **Tres índices nuevos** en `0009`, los tres para $P_{ref}$: `feed_coverage_par`, `feed_batches_perdidos` y `feed_marks_progreso`. El tercero es el único índice sobre una expresión (la hora de KuCoin es un texto y se ordena como número); `tools/sql_guard.py` solo admite esa.
+**Los permisos que cambian (§7.5.11):** `kbot_risk` lee además `trading.signals` y, desde F5-E3f, `market.reread_candles`. Ya no lee `market.minute_status` (F5REL-09). Sigue sin leer `config.strategy_versions`: las fichas y sus versiones se las da el proceso. **Tres índices nuevos** en `0009`, los tres para $P_{ref}$: `feed_coverage_par`, `feed_batches_perdidos` y `feed_marks_progreso`. El tercero es el único índice sobre una expresión (la hora de KuCoin es un texto y se ordena como número); `tools/sql_guard.py` solo admite esa.
 
 **Pruebas:**
 - `tests/db/test_puente_db.py`, los casos fijos; cada uno acaba reproduciendo todas sus evaluaciones desde su registro, y la solicitud sale igual (P8). Incluye señales de fichas reales escritas por el escritor de `svc-strategy` con su propio rol, y una cadena entera con la puerta y el bróker;
@@ -5608,9 +5628,9 @@ El simulador es prudente: si falta un dato, no supone nada. La posición espera,
 | Entrega | Cambios | Dónde |
 |---|---|---|
 | **F5-E3d** | el cambio de universo sin corte (§7.6.2) y la tasa en segundos (§7.6.3) | el grabador, sin migración |
-| **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y dos tablas en la `0009` |
-| **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor |
-| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En cuatro partes: el $T_k$ sin su mark (R18), lo que resuelve el propietario (R19), lo que declara (R19) y las objeciones (R20) | la capa y la `0009` |
+| **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y dos tablas en la `0009`. **APROBADA en `d6d1721`** |
+| **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor. **APROBADA: la parte 1 en `e1cd63e`, la 2 en `08af5e1`** |
+| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En cuatro partes: el $T_k$ sin su mark (R18), lo que resuelve el propietario (R19), lo que declara (R19) y las objeciones (R20) | la capa y la `0009`. **APROBADAS: la parte 1 en `76e4b22`, la 2 en `c6de2f1`** |
 
 La `0009` no está instalada, así que se amplía en vez de añadir otra. **F5-E3d no depende de las demás y mejora también los datos de la Fase 2:** se instala antes, con el permiso del propietario.
 
@@ -5719,7 +5739,7 @@ Son dos $T_k$ y 12 contratos: dicen a qué hora empezar a preguntar, no un plazo
 **Lo que precisa el código de F5-E2d de un minuto acreditado:**
 1. **Una acreditación lleva dos instantes:** cuándo se registró y, si después se conoce una operación del minuto, cuándo se conoció la primera. Con los dos, un corte posterior dice de un instante anterior lo mismo que se dijo entonces (`kbot.sim.marca.Acreditado`).
 2. **El progreso del canal no retrocede cuando una acreditación se deshace.** En un hueco, lo que se había procesado detrás del minuto se queda como está: ya se asentó. Lo que llegue después espera a la vela del minuto, como en un hueco sin resolver.
-3. **Hasta que llega esa vela no hay cota,** si la acreditación dejó seguir el progreso (justo antes de deshacerse se había llegado más lejos con ella que sin ella) y el minuto está en una ventana. Se sabe que hubo una operación y no cuál, así que el resultado queda `sin_cota` y la cuenta, bloqueada. Con la vela, decide la corrección de siempre. Si no dejó seguir nada, es un hueco corriente: puede que lo parara otro minuto, o que el hueco aún no se conociera.
+3. **Hasta que llega esa vela no hay cota,** si la acreditación dejó seguir el progreso (justo antes de deshacerse se había llegado más lejos con ella que sin ella) y el minuto está en una ventana. Se sabe que hubo una operación y no cuál, así que el resultado queda `sin_cota` y la cuenta, bloqueada. Con la vela, decide la corrección de siempre. Si no dejó seguir nada, es un hueco corriente: puede que lo parara otro minuto, o que el hueco aún no se conociera. **Cada acreditación responde de lo suyo** (F5E2D-01): se compara hasta dónde se había llegado, que no retrocede, y no lo que contaba en ese instante. Con dos desmentidas seguidas, la segunda también espera a su vela, llegue cuando llegue la de la primera.
 4. **En un hueco cuenta como una vela:** desde que se registró, nunca antes de conocerse el hueco, y solo si se registró en las 24 h siguientes al final del minuto (§7.2.8).
 5. **Una vela plana que llega después no cambia nada,** y el motor no la mira: dice lo mismo que la acreditación.
 
@@ -5761,7 +5781,7 @@ Si no, el minuto `falla`, como hoy. Los valores del mark que sí llegaron se pro
 - **La vela del index se espera lo mismo que la de un hueco:** 24 h desde el final del minuto, con ese instante incluido. Hasta entonces el resultado sigue provisional; después el minuto `falla`, y una que llegue más tarde ya no cuenta.
 - **Lo que estaba abierto en el minuto** es todo lo que tuvo abierto en algún instante suyo la línea, cualquiera de sus ramas y cualquiera de los mundos de los minutos dudosos. El minuto cumple solo si cumple con todo ello.
 - **Alrededor de un suceso** cuentan la posición de antes y la de después, durante todo lo que puede competir con él (§7.2.5).
-- **El menor margen** resta los cobros con $T_k$ antes del final del minuto que aún no se habían aplicado.
+- **El menor margen** resta los cobros con $T_k$ antes del final del minuto que aún no se habían aplicado. Solo los que la vida debe: los posteriores a su primera ejecución, como en el motor (F5E2D-02). El alimento empieza antes que ella.
 - **Vale solo en la ventana de la liquidación.** En la del cruce de un suceso del mark, un minuto sin su vela S1 falla como siempre.
 
 **En qué se apoya un resultado** lo dice su evidencia, en `supuestos`: cada minuto acreditado entre la primera ventana y la última, con su hora de registro; y cada minuto del mark que cumple por el index, con su vela, su hora y su intervalo.
@@ -5934,12 +5954,12 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 
 | Dónde | Qué |
 |---|---|
-| `tests/unit/sim/test_acreditados.py` | mundos al azar del motor con huecos seguidos, minutos dudosos y miradas del stop: el acreditado contra el mismo minuto con una vela que no cruza nada; antes de su registro, contra el mundo sin acreditar; y la operación que se conoce después, con una corrección como mucho |
+| `tests/unit/sim/test_acreditados.py` | mundos al azar del motor con huecos seguidos, minutos dudosos y miradas del stop: el acreditado contra el mismo minuto con una vela que no cruza nada; antes de su registro, contra el mundo sin acreditar; y la operación que se conoce después, con una corrección como mucho. Con varias desmentidas y sus velas en cualquier orden, cada una frente a lo que dejó seguir, mirado instante a instante; y la traza de F5E2D-01 en los cuatro órdenes, en vivo y desde cero |
 | `tests/unit/sim/test_liberador.py` | la marca no retrocede, con cualquier canal al azar y cualquier acreditación deshecha |
-| `tests/unit/sim/test_descartes.py` | vidas al azar con cobros, cierres parciales y ramas: en un minuto que el index descarta, ningún mark del intervalo liquida lo que había abierto. El oráculo es `liquida`, sobre cada posición y con todos los cobros que podían faltarle |
+| `tests/unit/sim/test_descartes.py` | vidas al azar con cobros, cierres parciales y ramas: en un minuto que el index descarta, ningún mark del intervalo liquida lo que había abierto. El oráculo es `liquida`, sobre cada posición y con todos los cobros que podían faltarle. Y un cobro anterior, igual y posterior a la entrada, con los dos lados y los dos signos |
 | `tests/db/test_acreditados_db.py` | lo que se lee de la base: cada minuto en cada corte, la espera del index hasta su último instante, los huecos con sus acreditaciones, las velas antes de conocerse el hueco y una vida entera que acaba apoyada en los dos supuestos |
 
-- **Mutantes:** los grupos `acreditados` (29) y `acreditados_db` (14) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla. **Un grupo sin base de datos repite al final las pruebas sin mutante:** Hypothesis prueba primero los ejemplos que guardó, y uno que falla también sin mutante pasaría por cazarlos a todos. Se vio al medir este grupo: la comprobación de la operación tardía era demasiado estricta en tres casos raros, y el motor quitaba la cota a un minuto cuya acreditación no había dejado pasar nada.
+- **Mutantes:** los grupos `acreditados` (32) y `acreditados_db` (14) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla. **Un grupo sin base de datos repite al final las pruebas sin mutante:** Hypothesis prueba primero los ejemplos que guardó, y uno que falla también sin mutante pasaría por cazarlos a todos. Se vio al medir este grupo: la comprobación de la operación tardía era demasiado estricta en tres casos raros, y el motor quitaba la cota a un minuto cuya acreditación no había dejado pasar nada.
 
 **Lo que prueba el código de F5-E2d, parte 2 (S50):**
 
@@ -5947,7 +5967,7 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 |---|---|
 | `tests/unit/sim/test_index_5.py` | vidas enteras al azar, con cierres parciales, objetivos, liquidaciones, minutos dudosos y uno o varios $T_k$ sin mark: el resultado contra la repetición con cada mark, los dos extremos y otros de dentro. Las trazas del diseño, una a una. Cuándo se conoce el cobro, con cualquiera de sus insumos el último. Qué se juzga y en qué se apoya. El mark de verdad que llega después, dentro y fuera del intervalo, con la posición cerrada y abierta. Y vidas al azar paso a paso: ninguno cambia lo que otro dejó asentado |
 
-- **Mutantes:** el grupo `index` (30, con los dos que añade F5-E5c) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+- **Mutantes:** el grupo `index` (32, con los tres que añade F5-E5c) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
 
 **Lo que prueba el código de F5-E5c, parte 1 (R18):**
 
@@ -6009,11 +6029,11 @@ Tres servicios de systemd que llaman a la biblioteca de §7.5: `svc-risk`, `svc-
 
 | Parte | Qué entrega |
 |---|---|
-| **F5-E6a, parte 1** | la base: la migración `0010`, lo que cambia de la `0009`, y lo que la foto lee de los procesos |
-| **F5-E6a, parte 2** | `svc-risk`, `svc-broker`, el arranque y la recuperación |
-| **F5-E6b, parte 1** | `svc-watchdog` y su registro local, sus actuaciones y las alertas |
-| **F5-E6b, parte 2** | la captura diaria de comisiones y el resumen diario |
-| **F5-E6b, parte 3** | las medidas |
+| **F5-E6a, parte 1** | la base: la migración `0010`, lo que cambia de la `0009`, y lo que la foto lee de los procesos. **APROBADA en `9208b46`** |
+| **F5-E6a, parte 2** | `svc-risk`, `svc-broker`, el arranque y la recuperación. **APROBADA en `f638051`** |
+| **F5-E6b, parte 1** | `svc-watchdog` y su registro local, sus actuaciones y las alertas. **APROBADA en `4fe2f0a`** |
+| **F5-E6b, parte 2** | la captura diaria de comisiones y el resumen diario. **APROBADA en `e1e77d1`** |
+| **F5-E6b, parte 3** | las medidas. **APROBADA en `144dab3`** |
 
 Cada parte lleva su revisión de código. La instalación es F5-E7. La migración es la `0010`; `0007` y `0009` no están instaladas, así que lo que cambia de ellas se cambia en su sitio.
 
@@ -6098,7 +6118,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 10. **Un servicio está parado a los 60 s sin latir** [R], contados como pronto desde que empezó la sesión del watchdog: con la base caída nadie podía latir. Igual con el grabador y sus lotes. La alerta lleva el número del último latido, o del último lote, así que cada parada da una.
 11. **El orden de un caso en el registro** es siempre `infraccion`, `actuacion` y `resultado`, o `infraccion` y `atendida`. La caída y la vuelta de la base se escriben una vez, también si el proceso se reinicia en medio. De esas dos líneas, de las alertas y de los fallos no depende nada.
 12. **Un registro es de una cuenta y de un proceso.** Con infracciones de otra cuenta, o con otra copia en marcha, el watchdog no arranca.
-13. **Una infracción anotada sin su foto** no la puede repetir nadie: pasa a `sin_evidencia`, con esa línea como origen.
+13. **Una infracción anotada sin su foto** no la puede repetir nadie: pasa a `sin_evidencia`, con esa línea como origen. Da igual que la foto falte, esté cortada, tenga dañado lo comprimido o sea otra (F5E6B-01): quien la lee recibe siempre el mismo error, y el comprobador la señala.
 14. **`python -m kbot.watchdog alerta UNIDAD`** es lo que lanza `kbot-alerta@.service`. No toca la ronda: un fallo de otro servicio no deja nada por perdido.
 15. **Cada alerta se entrega por separado.** Una que la base no admite no corta las demás de la misma tanda, que gastarían sus intentos sin haberse mirado. La cola la vuelve a dar, y a los ocho intentos la da por fallida, con su aviso. El watchdog no tiene `finish_event`: sus eventos solo acaban con `deliver_alert`.
 
@@ -6110,7 +6130,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 5. **Un reinicio no la repite:** al arrancar pregunta a la base por la última. Si a las 04:20 el grabador estaba parado, la hace al volver.
 6. **La alerta salta a las 25 h, no a las 24 h** [R]. La captura es cada 24 h: con 24 h habría una alerta todos los días. A las 25 h han fallado dos intentos y quedan 11 h de comisiones. Sin ninguna captura, salta a la hora de empezar la sesión del watchdog. Hay una por cada captura que falta, no por cada mirada.
 7. **El resumen pide cada dato aparte.** Uno que falla sale como «no disponible», con su motivo, y no se lleva a los demás. Sin base también hay resumen, con la huella del registro. Si falta algo, el programa acaba con 1, y systemd lo da por fallido.
-8. **El equity, las posiciones, las paradas y lo que espera al propietario son del momento del resumen;** lo que se cuenta es del día UTC que acabó. Lleva también el mayor hueco entre evaluaciones y la última captura de comisiones.
+8. **El equity, las posiciones, las paradas y lo que espera al propietario son del momento del resumen;** lo que se cuenta es del día UTC que acabó. Lleva también el mayor hueco entre evaluaciones y la última captura de comisiones. Lo que no cubre el día entero dice desde cuándo cuenta (F5E6B-04): sin una fila anterior al día, el hueco, la edad de la marca y lo perdido del puente son «desde la primera». El de un día sin acabar lo dice y cuenta hasta ese momento. El de un día que no ha empezado no se hace: el programa lo rechaza, sin escribir nada (F5E6B-07).
 9. **`kbot_watchdog` lee además `trading.bridge_evaluations`,** para contar las evaluaciones del puente, hechas y perdidas.
 
 **Y lo que precisa el código de F5-E6b, parte 3:**
@@ -6296,7 +6316,7 @@ Si la cuenta está tomada, espera 5 s y reintenta cada 2 s. Mientras otro la tie
 **Sin PostgreSQL.** No se puede aprobar ni consumir nada: todo pasa por la base. La actuación que estaba a medias queda en el registro. Al volver:
 - **el watchdog la aplica antes de latir.** No late con algo pendiente;
 - **`svc-risk` no aprueba hasta ese latido** (§7.7.3), y **`svc-broker` no consume nada autorizado antes** (§7.7.5);
-- **aplicarla dos veces no hace nada la segunda vez,** aunque la caída fuera justo después de confirmarla.
+- **aplicarla dos veces no hace nada la segunda vez,** aunque la caída fuera justo después de confirmarla. Solo es la misma con su cuenta y con su foto (F5E6B-02): la misma petición presentada por otra cuenta, o con otra foto o sin ella, se rechaza también cuando la actuación ya está.
 
 **Una caída sin infracción no deja ninguna parada:** queda una alerta en el registro, y una línea al volver.
 
@@ -6316,6 +6336,7 @@ Si la cuenta está tomada, espera 5 s y reintenta cada 2 s. Mientras otro la tie
 **La cadena:** `/var/lib/kbot-watchdog/registro/registro-1.jsonl`, de solo añadir, del usuario `kbot_watchdog` y modo 0600.
 - **Una línea por hecho, no por ronda:** la caída y la vuelta de la base, una infracción, una actuación, su resultado, una alerta y un fallo de un servicio. Cada una es JSON canónico (§5.7) con su número, su hora, la huella de la anterior y la suya.
 - **Cada línea se escribe con `fsync`** del archivo, y de la carpeta si es la primera, antes de seguir. Si un paso falla, se quita. La foto va aparte, comprimida y con su huella por nombre, escrita antes que su línea.
+- **Que un archivo se vea no dice que esté en el disco** (F5E6B-03). Quien lo creó pudo fallar, o morir, antes de asegurar la carpeta, y un corte de luz se lo llevaría con todo lo añadido después. Así que nada se da por escrito, sea una línea, una foto o la ronda, hasta que el proceso que lo confirma ha asegurado la carpeta donde está. Guardar una foto que ya está no la vuelve a escribir, pero asegura su carpeta; si la que está no se puede leer, la escribe otra vez.
 - **`kbot-alerta@.service` escribe en la misma cadena,** con un bloqueo que toman los dos.
 - **Una última línea a medias** es lo que deja un corte de luz: se aparta y se anota. **Cualquier otra rotura** no se repara: se abre un archivo nuevo, `registro-2.jsonl`, que nombra al roto por su huella.
 - No se borra en la F5.
@@ -6391,7 +6412,7 @@ Si $\tau$ es un minuto y no un instante (un cruce visto en una vela), la cota de
 
 Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es indeterminado, no un exceso de 100 s.
 
-- **Los tramos** son recepción, liberación, publicación, espera entre pasos, espera de la cuenta, cálculo, escritura y confirmación. **Los percentiles solo usan tramos con los dos extremos medidos.** La publicación y la confirmación salen aparte, como cotas; las `acotada` se cuentan y no entran en ningún percentil.
+- **Los tramos** son recepción, liberación, publicación, espera entre pasos, espera de la cuenta, cálculo, escritura y confirmación. **Los percentiles solo usan tramos con los dos extremos medidos.** La publicación y la confirmación salen aparte, como cotas; las `acotada` se cuentan y no entran en ningún percentil. Tampoco nada de un paso cuyas horas retroceden, ni la recepción ni la liberación de lo que cruzó (F5E6B-05). En el recorrido del modelo, que no lleva ninguna hora del proceso, un stop acaba en su último intento por hora económica: los de una componente se saben todos a la vez (F5E6B-06).
 - **Las alertas:** la del exceso demostrado (`recorrido_exceso`, crítica) sale en la transacción del propio paso, así que no se pierde con el proceso. La del indeterminado (`recorrido_indeterminado`, aviso) la emite la función que guarda la confirmación, y lo llama así.
 - **La protección** es otra cosa, y depende de cuándo se supo:
   - **un atraso conocido** (falta un lote, un canal calla, el paso no llega): mientras el suceso de $\tau$ no esté asentado y la marca no haya pasado de $\tau$, desde $\tau + \tau_{ejec}$ hay `stops_sin_supervisar`;
@@ -6463,14 +6484,14 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 
 | Dónde | Qué |
 |---|---|
-| `tests/unit/watchdog` | el registro: cada línea, cada corte y cada ronda (PR8 y PR11); el comprobador; y las dos unidades de systemd |
+| `tests/unit/watchdog` | el registro: cada línea, cada corte y cada ronda (PR8 y PR11); el comprobador; y las dos unidades de systemd. Con un disco que distingue lo que se ve de lo que está asegurado, y 200 historias al azar en las que cualquier paso falla o es el último: tras un corte de luz queda todo lo confirmado |
 | `tests/unit/procesos/test_watchdog.py` | 80 mundos al azar con el bucle y el registro de verdad y una base simulada: el disco falla, la base se va y el proceso muere en cualquier paso (PR5, PR6 y PR11). Lo juzga un oráculo que sabe lo que vio cada mirada |
 | `tests/db/test_actuaciones_db.py` | lo que ve el watchdog, los estados de una actuación, su integración y lo que la base no admite, con el rol de cada servicio y con dos cuentas |
 | `tests/db/test_averias_db.py` | el modelo de averías: doce mundos al azar sobre PostgreSQL con el watchdog, `svc-risk` y las entradas del bróker (PR5, PR6, PR7 y PR11). El oráculo no llama a la F4 |
 | `tests/db/test_tareas_watchdog_db.py` | cada consulta y cada llamada del servicio |
 | `tests/db/test_procesos_vivos.py` | los tres servicios como procesos del sistema: una pérdida que solo vio el watchdog acaba en el estado de la F4 |
 
-- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (56), y `vigilante` (29), `registro` (17), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 132, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
+- **Mutantes:** los grupos `actuaciones` de `tools/mutantes_riesgo_db.py` (59), y `vigilante` (29), `registro` (24), `actuaciones` (22) y `tareas_watchdog` (8) de `tools/mutantes_capa.py`. Medidos el 25 dic 2026 en el PC de desarrollo, y los diez de la primera revisión el 26: las pruebas cazan los 142, cada uno con su regla. En la primera medida, diecinueve se escapaban o caían por otra causa: faltaban pruebas, o el nombre de su regla, y ya están.
 
 **Lo que añade el código de F5-E6b, parte 2:**
 
@@ -6482,7 +6503,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/unit/watchdog/test_resumen.py` | cada dato, los bordes del día y cada combinación al azar de lecturas que fallan (PR14) |
 | `tests/db/test_resumen_db.py` | el programa entero, como lo lanza systemd y con el rol del watchdog, contra una cuenta con posiciones, paradas, conflictos y eventos fallidos; compara cada dato con lo que hay en la base |
 
-- **Mutantes:** los grupos `comisiones` (17), `resumen` (15) y `resumen_db` (11), y cinco más en `tareas_watchdog`, de `tools/mutantes_capa.py`; y `comisiones` (2) de `tools/mutantes_riesgo_db.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 50, cada uno con su regla. En la primera medida, once se escapaban o caían por otra causa. Faltaban pruebas de los bordes del día, de la lista cortada, del fichero a medias, de la captura de otra fuente, de una página de error y del final de la tarea con el grabador, o el nombre de su regla.
+- **Mutantes:** los grupos `comisiones` (17), `resumen` (21) y `resumen_db` (11), y cinco más en `tareas_watchdog`, de `tools/mutantes_capa.py`; y `comisiones` (2) de `tools/mutantes_riesgo_db.py`. Medidos el 25 dic 2026 en el PC de desarrollo: las pruebas cazan los 56, cada uno con su regla. En la primera medida, once se escapaban o caían por otra causa. Faltaban pruebas de los bordes del día, de la lista cortada, del fichero a medias, de la captura de otra fuente, de una página de error y del final de la tarea con el grabador, o el nombre de su regla.
 - **Medido con KuCoin el 25 dic 2026:** una captura son 1.696 pares y 3,39 MB, que en la base ocupan 466 KB, y tarda 2,3 s desde el PC. La página de la tabla VIP se lee desde el servidor.
 
 **Lo que añade el código de F5-E6b, parte 3:**
@@ -6494,7 +6515,7 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 | `tests/unit/procesos/test_broker.py` | en cualquier mundo, cada paso se confirma antes de seguir, y una confirmación que falla no para nada (PR12) |
 | `tests/db/test_procesos_db.py` | cada clase de cruce queda anotada con su instante, y una salida propia no |
 
-- **Mutantes:** los grupos `recorrido` (14) y `recorrido_db` (12), y tres más en `bucles`, de `tools/mutantes_capa.py`; y `recorrido` (23) de `tools/mutantes_riesgo_db.py`. Medidos el 26 dic 2026 en el PC de desarrollo: las pruebas cazan los 52, cada uno con su regla. En la primera medida uno caía sin nombrar la suya.
+- **Mutantes:** los grupos `recorrido` (15) y `recorrido_db` (13), y tres más en `bucles`, de `tools/mutantes_capa.py`; y `recorrido` (23) de `tools/mutantes_riesgo_db.py`. Medidos el 26 dic 2026 en el PC de desarrollo: las pruebas cazan los 54, cada uno con su regla. En la primera medida uno caía sin nombrar la suya.
 
 #### 7.7.12 Qué no hace F5-E6
 
@@ -6503,6 +6524,447 @@ Un paso que confirma en 3 y cuya medida se pierde hasta 100, con $\tau$ = 0, es 
 - Varias cuentas: cada servicio lleva una, la de su configuración.
 - `svc-strategy`, que ya existe, y su instalación (F5-E7).
 
+### 7.8 F5-E7: el simulado de punta a punta [diseño del 26 dic 2026, rama `fase-5-e7`. **APROBADO en `5f65751`**, cuarta revisión, con F5E7-01 a F5E7-08 cerrados]
+
+#### 7.8.1 Qué es y cómo se entrega
+
+La última etapa de la Fase 5: la cadena entera funcionando en simulado, primero con datos controlados en el PC y en la CI y después en el servidor. **No añade reglas de riesgo, de ejecución ni de clasificación.** Une lo aprobado, lo instala y lo mide.
+
+| Parte | Qué entrega | Después de |
+|---|---|---|
+| **F5-E7a** | lo que falta en el código para instalar: la migración `0012`, la herramienta del propietario, `svc-strategy` como servicio y el guion de instalación; y en `tools/`, el reloj simulado de la base y el repetidor de transiciones | F5-E6b, F5-E3e, F5-E2d, F5-E5c y F5-E3f, integradas |
+| **F5-E7b** | la reproducción: la cadena entera con ese reloj, el lector espía, la captura y la comprobación del vivo | F5-E7a |
+| **F5-E7c** | el conjunto de parámetros `v3`, con $T_{max}$ medido sobre el código definitivo | F5-E7a |
+| **F5-E7d** | la instalación, la ventana de 72 h y el informe de la Fase 5 | las tres anteriores y el permiso del propietario |
+
+Cada parte lleva su revisión; la última, la de su informe.
+
+**El código se congela al integrar F5-E7a.** La identidad que exige el riesgo (§6.11.12) cubre `src/`, `pyproject.toml` y `uv.lock`, y $T_{max}$ solo vale para esa identidad. Por eso:
+- todo lo que la instalación necesita de `src/` va en F5-E7a, y nada más después;
+- la reproducción, la comprobación del vivo y el informe de la ventana van en `tools/`: corregirlos no cambia la identidad;
+- **nada se congela sin haberlo repetido** (F5E7-02): F5-E7a no se integra hasta que el repetidor de transiciones (§7.8.6) ha vuelto a dar en la CI, solo con lo que quedó registrado, una transición de cada clase, y las variantes de Q9 que dependen del orden: el mismo lote dos veces, algo entre dos pasos callados y un consumo a cada lado de un reinicio. Si falta un registro, se ve antes de congelar;
+- **una corrección posterior en `src/` obliga a volver a medir $T_{max}$ y a aprobar otro conjunto.** Sin él, las vidas abiertas se siguen gestionando y no hay entradas nuevas en Futures. Es el coste, conocido y aceptado, de una regla de la F4.
+
+#### 7.8.2 La cuenta y la herramienta del propietario (F5-E7a)
+
+**Abrir la cuenta** hoy no lo puede hacer nadie en el servidor: la fila de `trading.paper_accounts` y su asiento de apertura los ponen las pruebas, como administrador. `0012` añade **`trading.open_account(nombre, capital)`**, `SECURITY DEFINER`, que solo ejecuta `kbot_owner`:
+- en una transacción crea la fila, asienta la `apertura` por el capital y pone `pausa_propietario`. **Una cuenta nace parada:** no hay entradas hasta que el propietario la quite;
+- repetida con el mismo nombre y el mismo capital, devuelve la misma cuenta y no hace nada más: **no vuelve a pausar** una cuenta que ya está en marcha. Con otro capital, `conflicto_idempotencia`;
+- la cuenta del simulado es `simulada-1`, con 10.000 USDT.
+
+**`python -m kbot.propietario`** es la forma de usar las funciones que ya existen para él, mientras no haya panel (F7). Corre en el servidor con `sudo -u postgres` y hace `SET ROLE kbot_owner`: esas funciones rechazan a cualquier otro.
+
+| Orden | Función |
+|---|---|
+| `estado` | solo lee: las paradas, el estado de riesgo, lo pendiente de él y lo que cada orden cambiaría |
+| `abrir` | `trading.open_account` |
+| `pausar`, `quitar-pausa` | `ops.owner_halt` |
+| `accion` (`reiniciar_pico`, `reanudar_tras_dd`, `reanudar_parada`, `restablecer_estado`) | `trading.record_owner_action` |
+| `renunciar` | `trading.ask_resolution` (§7.6.6) |
+| `declarar` (un minuto vacío o una tasa) | `trading.declare_input` (§7.6.6) |
+| `evento`, `actuacion` | `ops.resolve_event`, `ops.resolve_watchdog` |
+| `conservar`, `dejar-de-conservar` | `market.feed_keep`, `market.feed_keep_end` (`0012`, §7.8.6) |
+
+- **No escribe nada por su cuenta** ni decide si algo se puede: lo decide la función, dentro de su transacción.
+- **Antes de actuar enseña** la cuenta, lo que hay y lo que va a pedir, y espera a que se escriba el nombre de la cuenta. Sin terminal no actúa, salvo con `--confirmo <nombre>`.
+- **Cada petición lleva su `audit_id`,** que la herramienta crea y enseña antes de enviarla. Si se pierde la respuesta, repetirla con `--audit` da el mismo resultado o `conflicto_idempotencia`, nunca otra petición.
+- **No es un segundo factor.** Quien puede usarla ya es administrador del servidor. El segundo factor de §6.10.6 llega con el panel (F7), y hasta entonces el control es la clave SSH del propietario. Es un límite declarado del simulado; con dinero real no vale.
+
+#### 7.8.3 Las versiones de estrategia (F5-E7a)
+
+`0012` inserta en `config.strategy_versions` las tres fichas con los parámetros que el propietario aprobó el 20 nov 2026: `tendencia`, `breakout` y `reversion_media`. **Siguen las tres** [decisión de Claude por delegación, §12.5.7]:
+- el simulado de la F5 prueba la cadena, y con tres familias se prueban también el combinador y sus conflictos;
+- en Futures solo entra la que tenga $T_{max}$ en el conjunto, hoy la reversión a la media. Las otras se rechazan con su motivo, y eso también se observa;
+- **no es una validación de ninguna:** D16 y la F8 siguen igual, y lo que gane o pierda esta cuenta no se presentará como prueba de que una familia sirve.
+
+`sql_guard` admite el `INSERT` solo en esta tabla y solo en una migración, con el JSON canónico y su huella. Una prueba comprueba que las tres huellas son las que calcula el código (`Ficha.params_hash`).
+
+#### 7.8.4 `svc-strategy`, como servicio (F5-E7a)
+
+El programa está aprobado (§12.6.4 y, con las velas releídas, §7.9.5) y no cambia lo que calcula. Falta su unidad, `svc-strategy.service`:
+- el usuario del sistema `kbot_strategy`, el aislamiento de los otros tres, sin red, y `OnFailure=kbot-alerta@`;
+- **avisa a systemd al acabar cada ciclo, bien o mal,** y `WatchdogSec` es de 45 min: el que se queda colgado se reinicia. Un ciclo que falla se repite en el siguiente, como hasta ahora;
+- **va detrás de los demás:** `Nice=10` y `CPUWeight=20`. Ningún stop depende de él;
+- si no hay señales nuevas no se avisa: es lo normal. Lo que se vigila es el ciclo: tras tres seguidos sin acabar bien, termina con error y salta su alerta.
+
+**Lo que tarda,** medido en el servidor el 26 dic 2026 con su código, sus datos y los 40 instrumentos, sin escribir nada y con la prioridad de abajo del todo: el primer ciclo, que calcula tres días, 512 s y 360 cálculos; los siguientes, 168 y 167 s, con 120. La memoria llegó a 185 MB. No dio ninguna señal, por lo que dice §7.9.1.
+
+**Primero lo que caduca antes.** El ciclo empieza 1 min y 30 s después de cada cuarto de hora y hoy escribe todas sus señales juntas al acabar: unos 4 min y 17 s después del cierre de la vela. La primera vela de disparo de la reversión a la media es de 5 min y se conoce unos 20 s después de su fin (§7.4.3). Queda un minuto. Con los servicios nuevos al lado puede no quedar, y una señal escrita después de esa hora acaba en `tarde` si esa vela la decidía. Las otras dos fichas disparan con velas de 15 min y tienen margen.
+- El ciclo calcula antes el día en curso, y en él la ficha con la vela de ejecución más corta. **Escribe cada grupo, un día y una ficha, al acabarlo.**
+- Todos los grupos salen de la misma lectura (el mismo corte y la misma transacción), así que lo que escribe un ciclo entero no cambia. Si se corta, quedan los grupos acabados, y el siguiente hace los demás.
+- Son dos conexiones: la que lee tiene una sola transacción REPEATABLE READ para todo el ciclo; la que escribe confirma cada grupo en la suya, y solo entonces lo ve el puente. **El cursor de trabajo avanza después de cada confirmación,** nunca antes. Si el programa muere entre el `COMMIT` y ese avance, el siguiente ciclo repite el grupo: escribe las mismas filas, que ya están, y no cambia nada.
+
+#### 7.8.5 `trade_journal` (F5-E7a)
+
+La vista que promete §1.2: `trading.trade_journal`, **una fila por intención de entrada**, seguida por su `correlation_id`, que es el `signal_id`.
+
+| Bloque | Qué lleva |
+|---|---|
+| la señal | familia, versión, instrumento, dirección, $D_s$ y sus niveles |
+| la decisión | la de la puerta, con su motivo y su evaluación; el tamaño y el riesgo reservado |
+| la orden | consumida, caducada o liberada, y cuándo |
+| la vida | la cantidad que entró y su precio medio, el stop vigente y el objetivo, los cobros de funding, y la causa y los lotes de la salida |
+| el resultado | comisiones, funding, PnL y total según el ledger; la revisión en vigor y su estado; el rango si es `acotada`; en qué supuestos o declaraciones se apoya; y las objeciones posteriores |
+
+- **Solo reúne:** cada importe sale del ledger o del resultado, y la vista no calcula ninguno de otra forma.
+- **J1.** Cada intención de entrada sale una vez, también la rechazada y la que no ejecutó nada. Cada posición del ledger está en una fila y solo en una.
+- **J2.** La suma de los totales de las filas, más lo que el ledger lleva fuera de las posiciones (la apertura y el polvo), es la variación de la cuenta, exacta.
+- Hasta la F7 solo la lee el propietario.
+
+#### 7.8.6 La reproducción (F5-E7b, F5-A10)
+
+Son dos comprobaciones distintas, y ninguna sustituye a la otra.
+
+**1. La cadena entera con un reloj simulado** (`tools/reproduccion`). Los mismos programas que corren en el servidor (`svc-strategy`, `svc-risk`, `svc-broker` y `svc-watchdog`, con sus roles y sus conexiones) contra un PostgreSQL desechable, sin esperar en tiempo real. Los días pasan en minutos.
+- **El reloj de los programas** ya es un parámetro (`Reloj`). Aquí, `dormir` cede el turno: solo corre un programa a la vez, y el siguiente es el que antes tenga que despertar. Los empates van en un orden fijo: el grabador, `svc-strategy`, `svc-risk`, `svc-broker` y `svc-watchdog`.
+- **El reloj de la base,** el mismo para las funciones, los valores por defecto y el SQL que mandan los programas (F5E7-01): abajo, «Un solo reloj».
+- **El grabador** es un reproductor: escribe en cada instante los lotes del alimento, las velas y las tasas que tocan, con su `recorded_at`. Nada se ve antes de su instante, porque aún no está escrito.
+- **El mercado sintético** (el de la CI): de dos a cuatro instrumentos con 30 días de velas de calentamiento y tres días de alimento por segundo, construidos para que pase lo que hay que probar. Señales de las tres familias; dos opuestas a la vez; un rechazo; un stop, un objetivo, una invalidación, una salida por tiempo y un arrastre; un cobro de funding; un corte del grabador; un minuto sin operaciones, y un $T_k$ sin mark. La prueba comprueba que cada uno ha pasado: una cadena que no opera no prueba nada.
+- **Averías:** el mismo mercado matando cada programa en instantes al azar con semilla fija. El resultado puede no ser el mismo, porque una evaluación perdida es una señal menos, pero los invariantes de §7.7.11 y J1 y J2 se cumplen siempre.
+- **Una ventana grabada:** en el PC, con el alimento de verdad cuando el servidor lo tenga. **Lo anterior a F5-E3 no se reproduce con la cadena:** sin un libro por segundo casi nada se ejecutaría (§7.2.5), y un simulado sin ejecuciones no dice nada.
+
+**Un solo reloj** (F5E7-01). Sustituir el texto de las funciones no basta: los programas también mandan consultas que leen el reloj (`tareas_broker`, `comun`, `tareas_watchdog`, `actuaciones`, `broker`). El reloj se sustituye **por su nombre, y no se toca ningún texto,** ni del producto ni de las migraciones:
+- La base desechable lleva un esquema `reproduccion` con cuatro funciones que se llaman igual que las de PostgreSQL y son de su misma clase: `clock_timestamp`, volátil; y `statement_timestamp`, `transaction_timestamp` y `now`, estables. En el `search_path` de cada rol y de cada función, `reproduccion` va delante de `pg_catalog`. Una llamada sin esquema, como lo son todas las del producto, llega a la simulada. Las migraciones se aplican ya así, y los valores por defecto quedan atados a ella.
+- **Cada función conserva la huella del catálogo aprobado** (`sql/security_definer_catalog.json`). Lo único distinto es ese prefijo en su `search_path`, y se comprueba que lo es.
+- **Las tres horas siguen siendo distintas.** Cada una es la de PostgreSQL traducida: la simulada que regía en ese instante real. El planificador adelanta el reloj solo entre dos turnos, cuando ningún programa está trabajando, y cada adelanto queda apuntado como una pareja: el instante real, leído de la propia base, y el simulado. Una transacción abierta durante un adelanto conserva su `now()`, y su siguiente sentencia ya ve la hora nueva. Las parejas van en un archivo y no en una tabla: así también las ve una transacción REPEATABLE READ. Solo se añaden al final, cada una con su longitud y su huella: una a medio escribir no se lee, y las antiguas siguen ahí para la transacción que se abrió antes. Probado el 26 dic 2026 en PostgreSQL 18, en los dos aislamientos.
+- Dentro de un turno, el reloj adelanta 1 µs justo antes de cada sentencia que manda el programa: dos escrituras seguidas no tienen la misma hora, como en el servidor, y el resultado sigue siendo el mismo en cada ejecución.
+- Los límites de espera (`lock_timeout`, `statement_timeout`) siguen en tiempo real. No deciden nada: si uno salta, la reproducción se para.
+- Es solo para una base desechable: el preparador se niega si la base no lleva su marca o si hay una cuenta.
+
+**Una lectura nueva del reloj real no pasa.** Hay formas que no se sustituyen por el nombre: `CURRENT_TIMESTAMP` y sus parecidas, `'now'`, `pg_catalog.now()`; y en Python, `time.time`, `time.monotonic`, `time.sleep` y `datetime.now`. Tres barreras:
+1. **En la base,** ya preparada: ningún valor por defecto, vista, restricción, índice, disparador ni cuerpo de función usa el reloj de verdad ni una de esas formas. Se mira en el catálogo, por el identificador de la función y no por el texto, y los cuerpos, con el analizador. La excepción es una lista cerrada, hoy con las cuatro funciones que leen `current_date`, todas de particiones: `prepare_partitions`, `retire_day`, `feed_prepare_partitions` y `feed_prune_day`. La cadena no las usa, y el preparador les quita el permiso. La lista va por la identidad del catálogo (el `oid` de cada una), y una prueba comprueba que ninguna función de la cadena llega a ellas.
+2. **En los programas:** la conexión del arnés analiza cada sentencia antes de mandarla y se para con una de esas formas o con un cambio de `search_path`. Mira el árbol y no el texto, así que caen también sus variantes: otras mayúsculas, comillas, un `CAST`, `'now'` como fecha u hora, o el nombre con su esquema; y una prueba busca en `src/` esos usos en SQL y en Python, con su lista cerrada (el `Reloj` real, los `main` y la espera del archivo del registro local, que no decide nada).
+3. **En el resultado:** los días simulados están a más de un año de los reales. Al acabar, ninguna hora de ninguna tabla es de los días reales de la ejecución, salvo la de la conexión.
+
+**2. La comprobación del vivo** (`tools/comprobar_vivo.py`). Vuelve a dar, sobre una captura de la base del servidor y sin tocarla, cada paso que dieron los servicios. Usa las funciones del producto con lo que cada paso registró que había visto; no lleva ninguna regla propia.
+
+**Se repite la historia, no el final** (F5E7-02). Con todos los datos a la vista, una vida puede salir de otra manera y estar bien: si un stop ya se había asentado y después llega la prueba de que el objetivo fue antes, el stop se queda y se revisa (§7.2.12). Por eso no se repite una vida entera hasta su último corte, sino sus **transiciones,** una a una y en su orden:
+
+1. **La base de trabajo** es otra base desechable, con el reloj simulado de arriba. Tiene el mercado, la configuración y los parámetros de la captura, y la cuenta sin su historia. Las filas de la cuenta esperan aparte, en el orden en que se escribieron.
+2. **La primera fila sin explicar dice qué transición la escribió** y con qué entradas. Se pone el reloj en su hora y se llama a la función del producto con esas entradas.
+3. **Lo que escribe se compara con las filas que siguen:** las mismas, ni una más ni una menos, con todas sus columnas. Fuera quedan solo los identificadores al azar, que se cambian por su orden, y las horas de medir, en una lista cerrada.
+4. **Solo entonces cuentan los asientos del vivo.** Se deshace lo que ha escrito la repetición y se ponen las filas originales, que son el punto de partida de la siguiente. Nada se da por asentado antes de haberlo vuelto a decidir.
+5. **Al acabar no queda ninguna fila sin explicar,** y la base de trabajo cumple todas sus claves. Las de una evaluación sin foto se explican como se dice abajo.
+
+| Transición | Con qué se repite | Dónde está |
+|---|---|---|
+| una evaluación del riesgo **con foto,** y sus decisiones | la foto, el estado anterior, los límites y los parámetros | `risk_evaluations` y `risk_states` |
+| una evaluación del puente | su registro (§7.4.2): las lecturas, las señales y los precios | `bridge_evaluations` |
+| el consumo, la caducidad o el fin de una intención | la intención, su reserva y la hora | `consumptions`, `reservation_ends`, `intent_refusals` |
+| **el paso de una vida que escribe algo:** la entrada, un asiento, un cruce, una revisión, la clasificación o la liberación | lo asentado hasta entonces, el lote del paso, el modelo, y si estaba bloqueada, distinta o con los mundos agotados o aplazados | su evidencia y `step_times` |
+| **el paso que no dijo nada, y el que se quedó sin trabajo** | lo mismo, en su lote. No tiene que salir nada más que su fila | `feed_turns` (abajo) |
+| **una supervisión:** la marca, el final de una ronda y de una parada `cruce_tardio` | el lote y hasta dónde | `feed_turns`, `stop_watermarks` y `account_rounds` |
+| la apertura de la cuenta | el nombre y el capital | `paper_accounts` y su asiento |
+| **una sesión del bróker,** que abre una ronda, y el arranque de riesgo | el servicio y lo que encontró, con el latido que vio | `sessions`, `account_rounds` y `startups` |
+| una petición del propietario: acción, pausa, renuncia o declaración | la petición y, en la renuncia, el lote con el que se aplicó | `owner_actions`, `halt_flags`, `result_resolutions` y sus finales, `declared_inputs` |
+| una objeción a una vida soltada, y una actuación del watchdog | el dato que la motiva; la petición y su foto | `result_objections`; `watchdog_actions` |
+
+- **El orden es el del turno** (F5E7-05). Un turno es una transacción que tiene la cuenta tomada y escribe algo. `0012` le da un número **con el cerrojo de la cuenta ya tomado,** el siguiente al del último turno confirmado (`trading.account_turns`), y cada fila de la cuenta lleva el suyo en una columna, `turn`. Ese número dice quién decidió después de quién. No lo dicen ni la hora ni el número de la transacción (`xmin`), que puede ser de antes de tomar la cuenta.
+  - **Un savepoint es del turno que lo abre.** Cada paso del bróker escribe dentro de uno, así que `xmin` ni siquiera serviría para juntar sus filas.
+  - **No falta ningún número:** una transacción que se deshace devuelve el suyo. Un salto es un fallo de la comprobación, y también que el último no sea el que dice la captura.
+  - **Una fila de la cuenta sin turno también lo es,** salvo las de una lista cerrada, con su motivo: las de quien no toma la cuenta (latidos, sesiones de los otros servicios, entregas de avisos y medidas) y las objeciones, que miran vidas ya soltadas, que no cambian.
+- **Cada paso deja su fila** (F5E7-06). `life_steps` guarda solo el último de cada vida. `0012` añade `market.feed_turns`, de solo inserción, con tres clases de fila, cada una con su turno, su lugar dentro de él y la hora del cerrojo:
+  - `turno`: qué servicio tomó la cuenta y en qué sesión, la primera vez que ese turno escribe en ella;
+  - `paso`: la vida, el lote, si se quedó sin trabajo, hasta dónde quedó asentada y qué sabe de sus finales. Una por cada paso confirmado, también el que no dijo nada;
+  - `marca`: el lote, hasta dónde llegó la supervisión y si la ronda quedó completa.
+- **No se comprime nada,** y así no hay que demostrar que se puede deshacer. Dos intentos sobre el mismo lote son dos filas, y lo que hizo otro entre dos pasos callados queda entre los dos. Un paso aplazado no necesita más: lo decide con los agotamientos seguidos que lleva la evidencia de su vida, y se vuelve a calcular.
+- **Se poda con el alimento,** por días, con la misma regla y la misma retención: sin el alimento de ese día tampoco se podría repetir el paso. El número de cada fila de la cuenta se queda.
+- **Lo que ocupa:** 184 bytes por paso y 159 por supervisión, con sus índices, medidos el 26 dic 2026 en PostgreSQL 18 con 200.000 filas de cada una. Con un paso por segundo son unos 16 MB al día por cada vida abierta, y unos 14 MB de las supervisiones. Numerar un turno añade 0,4 ms (medianas de 3.000 en el PC de desarrollo: 1,50 ms frente a 1,12 ms).
+- **Las entradas salen solo de la captura,** en otro proceso: nada de lo que tenía en memoria el que escribió la historia.
+- **Las objeciones** (§7.6.6) van sin turno, pero se comprueban: la vida estaba soltada, el hecho es de una dependencia de su resultado, y la objeción y su alerta están las dos o ninguna. Una consulta de antes no las ve, y las vistas del final sí.
+- **Un turno se repite entero.** Su unidad es la función del producto que lo dio, con todas sus llamadas y sus savepoints, y se compara el conjunto de todas sus filas.
+- **La hora de un turno** es la del cerrojo. Cuatro funciones vuelven a mirar el reloj después para decidir. `consume`, `expire_reservation` y `release_reservation` dejan esa hora en la fila que escriben, y es la que les da el reloj al repetirlas. `check_exclusion` no escribe ninguna, solo deja pasar la reserva o deshace el turno: al repetirla recibe la hora de la reserva. Si otra caducó justo entre las dos, la repetición la rechaza aunque la historia sea buena: queda como **no comprobado** y V2 falla. No se dispensa, ni se cuenta como un defecto del producto. La lista es cerrada: una prueba busca en el catálogo cualquier otra.
+- **Lo que se mira fuera de la cuenta** queda escrito por quien lo mira (F5E7-06). Son dos cosas, y una prueba busca cualquier otra lectura de `ops.heartbeats` y `ops.sessions`:
+  - **la sesión.** `consume` compara la evaluación con el `after_evaluation` de la sesión de su bróker. Esa sesión se abre en un turno, y la fila `turno` del consumo dice cuál es;
+  - **el latido.** `ops.heartbeats` guarda solo el último. El que miran una evaluación con foto y una actuación del watchdog está en su foto. El que miró el arranque de riesgo no se guardaba: la fila que lo da por completo lleva ahora su número y su hora.
+- **El inventario es una prueba:** cada tabla de `trading`, `ledger` y `ops` tiene dicho qué transición la escribe y cuáles son sus entradas, o por qué no es de ninguna. Una tabla o una columna nueva sin decirlo la hace fallar.
+- **Los pasos sin nada que decir** son uno por segundo y vida. No asientan nada, pero sí dejan su control en `life_steps`, y la supervisión lo lee. Por eso se comprueban entre varios procesos, cada uno desde el control que dejó el paso anterior de esa vida, y las filas originales se aplican en su orden. Se compara también ese control y lo que da la supervisión siguiente. Lo que tarda se mide antes de fijar la ventana.
+- **La repetición libre,** la vida entera desde cero y con todos los datos, se hace además y significa otra cosa: es la segunda línea de §7.2.12, y tiene que coincidir con lo que dice la última evidencia de si las dos son distintas.
+
+**Las evaluaciones del riesgo sin foto** (F5E7-04). La foto entera se guarda solo en los casos de §7.5.5; de las demás quedan la huella y las medidas, y no se pueden volver a ejecutar. De esas se comprueba lo que se puede: la cadena de números y de estados, las huellas de los límites y de los parámetros, que el estado no cambió, que no hubo decisiones ni efectos, y que ninguno de los casos de §7.5.5 pedía la foto. Una que debía llevarla y no la lleva es un fallo. **El informe da los dos recuentos por separado** y dice que en las segundas no se ha vuelto a decidir nada.
+
+**Además:** el ledger entero, con las identidades de §5 y J2; y las señales con todos los datos, que **pueden diferir** de las escritas (§12.6.4): se cuentan y se explican, y no son un fallo.
+
+**La captura** (F5E7-03, `tools/captura_vivo.py`). La copia caliente no lleva el volumen del alimento (§7.3.12), y así sigue. La comprobación tiene su propio paquete:
+
+| Qué lleva | De qué días |
+|---|---|
+| `trading`, `ledger`, `ops` y `config` enteras, con el turno de cada fila | todos |
+| el control del alimento: lotes, interés, cobertura, huecos y retenciones | todos |
+| **el volumen del alimento:** operaciones, marks, libros y pruebas de vida; y `feed_turns` | desde el día anterior al de la apertura de la cuenta hasta el final de la ventana |
+| **los metadatos:** contratos, tramos de riesgo, universo y comisiones | **todos** (F5E7-08) |
+| las tasas de funding | los mismos días, más el calentamiento de las estrategias, y **la última anterior de cada contrato** |
+| lo que se escribe por minutos: las velas con sus relecturas, el index, la calidad de los datos y los minutos acreditados | los mismos días, más el calentamiento |
+
+- **Se repite toda la historia de la cuenta, desde su apertura** (F5E7-07), y no solo la ventana. El repetidor empieza con una cuenta vacía, así que necesita también las vidas que se cerraron antes. No hay ningún estado inicial que aceptar.
+- **Lo vigente también entra, aunque sea de mucho antes** (F5E7-08). El grabador escribe un contrato solo cuando cambia, y las funciones buscan el último anterior a un instante: `write_funding` toma de ahí el multiplicador, y el consumo, los mínimos. Una fila de hace 45 días puede ser la que rige. Por eso los metadatos van enteros, con sus horas y sus claves: en el servidor son 136 filas de contratos y 640 de tramos (26 dic 2026).
+  - **No se inventa ninguna fila** al principio del intervalo, ni se abren por esto las ventanas de minutos autorizadas (F5-AL-05): un metadato no es un dato de mercado por minutos, y la tasa anterior de cada contrato pasa por el lector espía.
+  - **Una prueba busca las demás lecturas de «el último anterior»** en las funciones y en los programas. Cada una es de una tabla que va entera, o de las tasas, o dice cuánto mira hacia atrás como mucho, y eso cabe en los días que se capturan.
+- **Todo sale de la misma lectura,** una instantánea REPEATABLE READ exportada: el control y el volumen casan. El manifiesto lleva el commit, la cabeza de la base, la hora, el último lote, **el último turno de cada cuenta** (`account_turns`) y, por tabla y día, las filas y la huella. Quitar el último turno no deja un salto: se ve porque falta el que dice el manifiesto.
+- **Se conserva desde antes de que haya cuenta.** `0012` añade una retención del propietario, `market.feed_keep(retención, desde)`: mientras está abierta, `feed_prune_day` no poda ningún día desde `desde`. **Se abre en la fase 6 de la instalación, antes de `abrir`** (§7.8.8), desde las 00:00 UTC del día anterior: no depende de que haya vidas. Usa el cerrojo de la poda, y no admite un `desde` de hace más de 14 días, porque lo de entonces puede faltar ya.
+- **No caduca sola.** Se cierra a mano, con `dejar-de-conservar`, cuando la comprobación ha acabado y el paquete está validado. El objetivo son 7 días desde el final de la ventana. `estado` y las métricas dan su antigüedad y lo que ocupa, y avisa a los 21 días. Con la cuenta abierta menos de 14 días no ocupa nada de más: esos días no se podarían de todos modos. Si hay que repetir la ventana, sigue abierta.
+- **Si falta disco,** primero se pausan las entradas y después decide el propietario. Cerrarla antes de tiempo se puede, pero V2 queda **sin cobertura,** y así se escribe: no es una aceptación.
+- **Una comprobación posterior,** con la retención ya cerrada, necesitaría otra cuenta o un estado inicial verificado. No es de F5.
+- **Un dato que falta** deja su transición como **no comprobada.** Eso es un fallo de cobertura de V2, nunca un acierto.
+- **Se prueba con el origen inaccesible:** se captura, se apaga la base de origen, se restaura en otra y se comprueba. Con una vida cerrada antes de la ventana, otra que la cruza y otra nacida dentro, y mientras se intenta podar cada día: con la retención no falta nada, y sin ella, la comprobación dice qué falta.
+
+**El lector espía** (F5-AL-05). Toda lectura de datos de mercado de las dos herramientas pasa por el de la calibración (`tools/calibracion/lector.py`), con sus ventanas: las sintéticas; el desarrollo de la F3; y lo grabado desde el 19 nov 2026 a las 22:10 UTC. Vale también para lo auxiliar: calentamientos, métricas, libros y las huellas, que se calculan después de pasar por él. Una lectura fuera para la herramienta con `FueraDeVentana` y no publica nada. En la prueba, los datos de fuera se cambian por otros, y la salida es la misma, byte a byte.
+
+**Determinista:** dos ejecuciones dan el mismo volcado canónico, con la misma huella. El volcado lleva el ledger, los resultados con su evidencia, las decisiones, las paradas, los eventos y `trade_journal`. Los identificadores que se crean al azar se cambian por su orden de aparición. Fuera queda solo lo que no es de la cadena, en una lista cerrada: el número de proceso y la hora de la conexión. Una columna nueva que no esté en la lista entra en la comparación.
+
+**Qué se ejecuta.** El programa es el del commit aprobado. Lo que el arnés le cambia va en un manifiesto con el resultado: el prefijo del `search_path`, el `Reloj` y la conexión que analiza las sentencias. Las herramientas están en `tools/` y no copian ninguna regla del motor ni del riesgo. Cada informe lleva su commit, el del producto, sus entradas y sus huellas.
+
+**Lo que no demuestra.** Los programas van por turnos: el orden de la reproducción es uno de los posibles. Las carreras se prueban aparte, con PostgreSQL y los modelos de averías de cada etapa.
+
+#### 7.8.7 El conjunto `v3` (F5-E7c)
+
+- **Se calcula entero con la herramienta aprobada** (§6.11), sobre el código congelado, con los mismos datos, el mismo corte $C$ y la misma captura que la `v2`. No se vuelve a elegir nada.
+- **Solo pueden cambiar $T_{max}$ y la identidad del código.** Si cambia otro número, no se propone: primero se explica por qué.
+- Dos ejecuciones enteras dan los mismos archivos, como en la `v2`. Con su revisión entra en `config/riesgo/aprobados.json`.
+- **`config/procesos.json` pasa a su versión `v2`,** que propone ese conjunto y su captura en `/etc/kbot/captura_v3`. No está en `src/`, así que no cambia la identidad.
+
+#### 7.8.8 La instalación (F5-E7a el guion, F5-E7d la ejecución)
+
+El servidor está en la `0005` y pasa a la `0012`. **`deploy/install/10_simulado.sh`** se ejecuta por fases. Cada una se puede repetir, comprueba que la anterior acabó y deja escrito su final:
+
+| Fase | Qué hace | Si falla |
+|---|---|---|
+| 1. `comprobar` | el código en la etiqueta aprobada; el conjunto `v3` cubre esa identidad; la última copia, verificada fuera de Oracle; espacio para 14 días de alimento con margen; ninguna copia ni archivo en marcha, y lejos de medianoche y de los minutos de las copias | no ha tocado nada |
+| 2. `base` | para los temporizadores de kbot, hace una copia previa, aplica los roles y las migraciones `0006` a `0012` y pasa `pgcheck`. **El grabador sigue en marcha.** De las tablas que él usa, solo cambian las de velas, y solo con los disparadores de la `0011` (§7.9.3): mientras se crean, sus inserciones esperan. Lo comprueba una prueba | cada migración es una transacción: la base se queda en la última completa. La fase se repite y sigue **desde la cabeza que diga la base,** no desde lo que ella dejó anotado: vale también si murió entre el `COMMIT` y su nota |
+| 3. `grabador` | reinicia `svc-ingest` con el código nuevo, en un minuto tranquilo, y espera a ver lotes del alimento, velas recientes y la primera vuelta de las velas releídas (§7.9.4); vuelve a poner los temporizadores | vuelve al código anterior del grabador (abajo) |
+| 4. `copias` | la copia de los objetos globales con los roles nuevos, una copia caliente de la base nueva y **su restauración de prueba**. Sin ella no se abre ninguna cuenta | se arregla antes de seguir |
+| 5. `servicios` | crea los usuarios del sistema `kbot_risk`, `kbot_broker`, `kbot_watchdog` y `kbot_strategy`, que hoy no existen; `/etc/kbot/procesos.env` y la captura; las unidades, sin arrancarlas; y comprueba con cada identidad lo que puede y lo que no | no hay ninguna cuenta abierta |
+| 6. `cuenta` | crea las particiones de `feed_turns`, abre la retención del alimento (`kbot.propietario conservar`, §7.8.6) y después la cuenta (`kbot.propietario abrir`), que queda en pausa. Arranca `svc-risk`, `svc-broker`, `svc-watchdog` y `svc-strategy`, en ese orden, y espera los latidos, el arranque reconciliado y la primera evaluación, con el conjunto adoptado; y pone el temporizador del resumen | se paran los cuatro. La cuenta sigue en pausa y sin operaciones |
+| 7. `entradas` | tras 2 h sin alertas sin explicar, `kbot.propietario quitar-pausa` | se vuelve a pausar |
+
+- **Lo que no puede hacer cada identidad** (F5-A11) se comprueba con los usuarios de verdad, como en `09`: ninguno de los cuatro abre una conexión de red, ni actualiza ni borra una fila, ni ejecuta una función de otro.
+- **Volver atrás.** Antes de la fase 2, basta el código anterior. Después **la base no retrocede**: no hay migraciones de vuelta, y restaurar la copia previa perdería lo grabado desde entonces. Lo que se protege es el grabador: el de la versión instalada antes tiene que poder escribir en una base en la `0012` **y en cada cabeza intermedia,** de la `0006` a la `0011`, porque la fase 2 puede quedarse en cualquiera. Se prueba en la CI, con ese código y esas bases, antes de instalar. Los servicios nuevos se paran sin afectarle.
+- **El ensayo.** Antes de pedir el permiso, las fases 2 a 6 se hacen en el servidor sobre una copia restaurada en el clúster aislado de E4c-4a (§13.1, punto 4), sin tocar la base de verdad. Va aislado también en lo demás: sus unidades se llaman de otra manera, con su configuración, su registro y su carpeta, y sin temporizadores. Al acabar se comprueba que nada de lo de verdad ha cambiado. Da lo que tardan las migraciones con los datos reales, cuánto esperan las inserciones de velas y cuánto dura el corte del grabador.
+- **El permiso del propietario** se pide una vez, con lo medido en el ensayo: qué se instala, cuánto dura el corte y cómo se vuelve atrás.
+
+#### 7.8.9 La ventana de 72 horas (F5-E7d, F5-A17)
+
+**Se fija antes de medir,** con la retención del alimento abierta desde antes que la cuenta (§7.8.6). Empieza a las 00:00 UTC del primer día que llegue al menos 6 h después de la fase 7 y dura 72 h. Su inicio, la etiqueta, la identidad del código, la huella del conjunto y las versiones de estrategia se escriben y se suben al repositorio **antes de que empiece**. No se mueve ni se recorta después.
+
+- **La invalida** y obliga a otra entera: cambiar el código, el conjunto, la configuración o una fila de la base a mano. Las órdenes del propietario por su herramienta no la invalidan: el informe las lleva una a una, con su instante y su efecto, y dice cuántas horas estuvo en pausa.
+- **No la invalida** lo que tiene que aguantar: un proceso que muere y vuelve, un reinicio del servidor, un corte de KuCoin o de la red. Se cuenta.
+- **Mientras dura,** y hasta que haya Telegram, las alertas y el resumen se miran a mano al menos cada 8 h.
+
+| | Qué se exige | De dónde sale |
+|---|---|---|
+| **V1** | el ledger cuadra: las identidades de §5 y J1 y J2, sin una diferencia | la comprobación del vivo |
+| **V2** | **todos** los turnos de la cuenta, desde su apertura hasta el final de las 72 h, y todas las evaluaciones con foto, se repiten y dan lo mismo, sin un número que falte. Una sin comprobar es un fallo. Las evaluaciones sin foto se cuentan aparte, con sus registros comprobados (§7.8.6) | la comprobación del vivo, con una captura hecha en los 7 días siguientes |
+| **V3** | ningún evento fallido sin resolver, y ninguna actuación del watchdog en conflicto. Los resueltos se cuentan igual: resolver uno no borra que pasó | `ops` |
+| **V4** | cada parada y cada bloqueo que hubo, con su causa y su final. Una sin explicar suspende la aceptación | las paradas y los estados del riesgo |
+| **V5** | ninguna salida pasa de $\tau_{ejec}$ sin su alerta; las que lo pasen, explicadas; y los dos recorridos, con sus percentiles. Tres recuentos: las que cumplen, las que se pasan y las indeterminadas. La alerta no convierte una que se pasa en una que cumple | `tools/medir_recorrido.py` |
+| **V6** | los permisos y el aislamiento, iguales al empezar y al acabar | las comprobaciones de la fase 5, repetidas |
+| **V7** | el grabador no empeora: sus minutos S2 y S3 y sus huecos, comparados con las 72 h de antes de instalar, y ninguno causado por los servicios nuevos | `data_quality_minute` y `data_gaps` |
+| **V8** | cabe en la máquina gratuita: al menos 2 GB de memoria disponible siempre, ningún proceso matado por memoria, `svc-strategy` acaba cada ciclo antes del siguiente, y el disco, con 14 días de alimento proyectados, por debajo del 70 % | `kbot-metricas` y systemd |
+| **V9** | cuántas señales, intenciones, rechazos, operaciones y resultados de cada estado hubo; y cuántas señales se escribieron después de conocerse su primera vela de disparo, y por qué | `trade_journal` y el registro del puente |
+
+**V9 no tiene mínimo.** Una ventana sin operaciones acredita que los procesos aguantan y que los controles funcionan, no la cadena entera. En 72 h, con pocos instrumentos en el conjunto, puede haber muy pocas operaciones o ninguna. **No se provoca ninguna:** una señal inventada en la cuenta del simulado estropearía su historia. El informe dice qué partes de la cadena no llegaron a pasar en el servidor, y esas quedan demostradas solo por la reproducción. La cuenta sigue en marcha después, y lo que falte se anota cuando pase.
+
+**Lo provisional se decide con lo medido:** $c$, $V$, $\lambda$ y los tiempos del puente siguen con sus valores de la `v1` durante la ventana. Si las medidas piden otros, es una propuesta para después, con su revisión.
+
+#### 7.8.10 El informe de la Fase 5
+
+`docs/informes/Informe_Fase5.md`: qué se construyó, F5-A1 a F5-A17 con su prueba cada uno, la ventana con V1 a V9, los límites declarados que quedan (B9, B12, los tres supuestos de §7.6.1, la herramienta sin segundo factor) y qué hereda la F6, la F7 y la F8. No se confunde con D12 ni con D16.
+
+#### 7.8.11 Las reglas y sus pruebas
+
+| Regla | Qué exige | Prueba |
+|---|---|---|
+| **Q1** | una cuenta se abre una vez, con su apertura y en pausa, y solo la abre el propietario | `0012` en la base: repetida, también con la pausa ya quitada, a la vez desde dos sesiones, con otro capital, y con cada rol |
+| **Q2** | la herramienta no hace nada que la función no admita, y una respuesta perdida no duplica | cada orden contra la base, con la conexión cortada antes y después del `COMMIT` |
+| **Q3** | las versiones instaladas son las aprobadas por el propietario | las huellas de `0012` frente a las del código |
+| **Q4** | `svc-strategy` avisa si se cuelga o si falla tres veces, y nunca por no haber señales; y escribe por grupos lo mismo que de una vez | el bucle con un reloj simulado; ciclos cortados en cada grupo, con una confirmación que tarda entre dos grupos, y con una caída después del `COMMIT` y antes de avanzar el cursor; y el puente, que ve el primer grupo antes de acabar el ciclo |
+| **Q5** | J1 y J2 | secuencias al azar de la capa transaccional, con vidas rechazadas, caducadas, sin ejecutar, corregidas y objetadas |
+| **Q6** | la reproducción tiene un solo reloj, y no cambia nada más | la huella de cada función y su prefijo. Con el reloj real muy lejos del simulado: una reserva que aún vale no caduca, un latido reciente lo es, y se elige el lote que toca. Las tres horas, a los dos lados de un adelanto y en los dos aislamientos. A qué función quedan atados los valores por defecto, y qué `search_path` rige en una conexión ya abierta, tras `SET ROLE` y dentro de una función `SECURITY DEFINER`. Y cada barrera, con un uso nuevo del reloj real puesto a propósito: en un valor por defecto, en una función, en una consulta de un programa y en Python, con todas sus grafías |
+| **Q7** | nada se ve antes de su instante, y nada se lee fuera de las ventanas | el lector espía y los datos de fuera, cambiados |
+| **Q8** | la reproducción es determinista y la cadena opera | dos ejecuciones con la misma huella, y cada suceso esperado, contado |
+| **Q9** | la comprobación del vivo da por buena una historia buena y caza un dato cambiado | historias buenas: una con un dato tardío y su revisión, otra con un cobro asentado con un supuesto antes de llegar su dato, otra con el trabajo agotado y su recuperación sobre el mismo lote, otra con las peticiones del propietario entre dos pasos callados, otra con un consumo a cada lado de un reinicio del bróker, y otra con una objeción. Una reserva que caduca justo antes, en y después de comprobar la exclusión de otra. Sobre cada una, un cambio cada vez en una decisión, un lote, un instante, una evidencia, una revisión y un asiento; una fila de más y una de menos; un turno que falta, también el último, dos cambiados de orden y un paso movido al otro lado de lo que hizo otro; y un paso que se calló lo que debía decir. Y el inventario de tablas y columnas |
+| **Q10** | el grabador de antes escribe en la base nueva | sus pruebas de base con cada cabeza, de la `0006` a la `0012` |
+| **Q11** | cada fase de la instalación se puede cortar y repetir | en la CI, en aarch64, con el servicio de verdad, cortando en cada fase, y en la 2 también entre el `COMMIT` de una migración y su nota |
+| **Q12** | la captura basta por sí sola, y nada de lo que necesita se poda antes | con el origen apagado: una vida cerrada antes de la ventana, otra que la cruza, otra nacida dentro, y una ventana sin ninguna; con la cuenta abierta hace más de 14 días, con la retención y sin ella. Un contrato sin cambios desde mucho antes del calentamiento, con otra observación posterior que no vale para lo anterior: el paquete repite su funding y su consumo. La captura a la vez que se escribe una objeción: está entera o no está. Y la retención que se abre a la vez que se poda su primer día |
+| **Q13** | el número de un turno es el orden en que se tomó la cuenta, y no falta ninguno; y cada paso confirmado deja su fila | dos conexiones con el número de transacción dado antes de tomar la cuenta y al revés; historias al azar de tres conexiones con savepoints, que se sueltan o se deshacen, y transacciones que no confirman; dos intentos sobre un lote; y toda tabla con su columna o en la lista cerrada |
+
+Con sus mutantes, en los grupos de siempre. Las reglas Q4, Q5 y Q13 llevan además su modelo de averías.
+
+#### 7.8.12 Lo que no hace F5-E7
+
+- **No entrega las alertas** ni da un panel: F7.
+- **No valida ninguna estrategia** ni elige parámetros: F8.
+- **No abre otra cuenta** ni acerca el dinero real: F9.
+- **No reproduce la historia anterior al alimento** con la cadena entera.
+
+### 7.9 F5-E3f: las velas releídas [diseño del 26 dic 2026, rama `fase-5-e3f`. **APROBADO en `0fe722f`**, quinta revisión, con F5REL-01 a F5REL-08 cerrados. **Enmendado después por F5REL-09, APROBADO en `515acd8`** (sexta revisión): el puente ya no espera a `minute_status` (§7.4.3 y §7.5.17). Ampliado tras su tercera revisión por un fallo que se vio al empezar el código, F5REL-06: el puente también las lee (§7.9.5), y una contradicción es una fila (§7.9.3)]
+
+#### 7.9.1 El problema, medido
+
+**`svc-strategy` casi no da señales con lo que guarda el grabador.** Medido en el servidor el 26 dic 2026, sin escribir nada: 0 señales del 24 al 26 dic en los 40 instrumentos y las tres fichas.
+
+**La causa son minutos sueltos sin vela utilizable.** Una vela de 4 h a la que le falta un minuto no se usa, y el hueco reinicia los indicadores recursivos (CD-02 y CD-08). Hay dos clases de minuto:
+
+| Clase | En los 10 días del 16 al 25 dic | Qué da KuCoin cuando se le vuelve a preguntar |
+|---|---|---|
+| **ausente con el flujo en S1** (`sin_operaciones_probable`) | DOGE-USDT 207, SOL-USDT 46, ETH-USDT 12, SOLUSDTM 54, XBTUSDTM 8 | en Spot, una vela de volumen 0: 85 de 103 minutos del 24 y el 25 dic, en cinco pares; los otros 18 siguen ausentes. En Futures, nada: 4 de 4 siguen ausentes |
+| **`discrepante`** | XBTUSDTM 137, ETHUSDTM 116, SOLUSDTM 70; en Spot, casi ninguno | una vela que cubre a las dos que se grabaron: 1.159 de 1.159, del 14 al 25 dic, en todos los instrumentos |
+
+- **Por qué pasa.** La vela de REST se pide 15 s después del minuto (§3.8). En Spot, KuCoin aún no ha publicado la del minuto sin operaciones, y con S1 y sin operaciones ese minuto se decide sin vela a la primera. En Futures, la de REST o la del flujo está a veces incompleta: hoy KuCoin da la de REST grabada en 836 de esos 1.159 minutos, la del flujo en 280 y una tercera, más completa, en 43.
+- **El histórico no lo tiene,** porque se descargó con todo ya publicado. Las fichas se evaluaron con esos minutos completos.
+- **Las velas aceptadas están bien.** El 24 dic, las 56.641 velas `cerrada_cruzada` y `cerrada_rest` de los 40 instrumentos son iguales a las que KuCoin da hoy, en precio y en volumen.
+
+**Lo que cuesta,** con las fichas y el lector reales sobre las velas grabadas, señales del 5 al 25 dic:
+
+| Datos | Señales al día | Instrumentos con alguna |
+|---|---|---|
+| lo grabado, tal cual | 1,3 | 9 |
+| lo grabado y lo que da la relectura, disponible 3 min después del minuto | 7,7 | 32 |
+| lo mismo, 20 min después | 7,6 | 31 |
+| lo mismo, 60 min después | 7,1 | 28 |
+
+En esta medida, la vela del minuto sin operaciones es plana en el cierre anterior y la del `discrepante` es la de REST grabada, no la releída. Es una aproximación, y sirve para elegir el plazo. No es una estimación de rentabilidad ni entra en ninguna decisión sobre las fichas.
+
+**Las señales solas no bastan (F5REL-06).** El diseño aprobado en `25e4ba9` daba las velas releídas solo a `svc-strategy`. Pero el puente recorre el disparo con los marcos de la ficha, y en cada vela de disparo vuelve a comprobar el contexto (§7.4.3). Con lo grabado tal cual, el hueco que quitaba la señal quita también el contexto. Medido sobre las mismas señales, las del 5 al 25 dic, con la relectura disponible a los 20 min:
+
+| | Señales | Deciden una entrada con el puente en lo grabado | Con el puente en lo releído |
+|---|---|---|---|
+| las que ya salían | 26 | 12 | 12 |
+| las recuperadas | 134 | **0** | 33 |
+
+En la última columna, las velas de disparo son las grabadas, como en vivo (§7.9.5); con ellas releídas serían 34. Las decisiones son las de la ficha, antes de la puerta y del combinador.
+- **De las 33, 23 son de señales puntuales.** Las otras 10 tienen un minuto releído en su propia vela, así que su $D_s$ llega 20 min tarde o más. Alguna puede acabar en `tarde`, si el ciclo de `svc-strategy` la escribe después de su decisión. La medida no lo descuenta.
+
+#### 7.9.2 Qué cambia y qué no
+
+- **El contrato de datos no cambia** (§12.1 y §12.5.8). Un minuto sin vela sigue siendo una ausencia, y no se rellena ni se tolera ninguno. **Lo que cambia es que se le pregunta otra vez a KuCoin,** como hizo la descarga del histórico.
+- **En Futures, los minutos sin operaciones siguen ausentes,** igual que en el histórico. Usar la acreditación de F5-E3e para darlos por planos sería una enmienda del contrato, y aquí no se propone.
+- **`market.candles`, `market.minute_status` y el cierre del día no cambian.** Lo releído va aparte.
+- **La grabación no cambia.** Las peticiones las hace una tarea aparte de `svc-ingest`, como la de F5-E3e (§7.6.4), y un fallo suyo no detiene nada. No puede ser otro proceso: el presupuesto de peticiones a KuCoin es uno por máquina, y lo tiene el grabador (§3.1).
+- **Lo leen los dos que calculan una ficha: `svc-strategy` y el puente** (F5REL-06). El ATR del riesgo, el bróker, el simulador, $P_{ref}$ y la calibración siguen como estaban: una vela releída no es un precio con el que ejecutar.
+
+#### 7.9.3 Las lecturas
+
+**Qué minutos se releen.** Los de los últimos 31 días (los 30 del calentamiento y el día en curso) de cualquier instrumento grabado que cumplan una de estas dos:
+- su vela de `last` es `discrepante`;
+- tienen fila de `data_quality_minute` del canal `trade` y no tienen vela de `last`, sea cual sea el flujo.
+
+**Cuándo.** La primera lectura se pide 5 min después del fin del minuto o más tarde. Cada una de las siguientes, 10 min o más **después de recibir la respuesta anterior**; pasada 1 h desde la primera, cada hora.
+
+**Qué es una lectura.** Lo que una respuesta de KuCoin dice de un minuto: `vela`, `sin_vela` o **`conflicto`**, si trae dos velas distintas de él (CD-19). Un `conflicto` se guarda con todas sus velas, no elige ninguna y no es igual a ninguna otra lectura, tampoco a otro `conflicto` (F5REL-02).
+- **Un fallo no es una lectura** (§3.8): error de red, de KuCoin, o una respuesta de la que no se puede leer alguna fila. No dice nada del minuto, no se guarda, y se vuelve a pedir en la vuelta siguiente.
+
+**Cuándo se cierra.** Con **dos lecturas seguidas iguales**. Como cada petición sale 10 min o más después de la respuesta anterior, entre las dos observaciones hay siempre 10 min o más, tarden lo que tarden las respuestas (F5REL-01). La base comprueba esa separación en cada lectura y rechaza la que no la cumple.
+
+| Las dos lecturas | Resultado | Qué hacen `svc-strategy` y el puente |
+|---|---|---|
+| la misma vela, y **cubre** lo grabado, o no se grabó ninguna | `vela` | la usa mientras nada la contradiga |
+| sin vela, y no se grabó ninguna con volumen | `sin_vela` | nada: sigue ausente |
+| la misma vela, o ninguna, y no cubre lo grabado | `no_cubre` | nada: el minuto sigue como estaba |
+| 48 h después de la primera no hubo dos seguidas iguales | `inestable` | nada: el minuto sigue como estaba |
+
+`A → conflicto(A, B) → A` no cierra: hacen falta dos iguales después del conflicto.
+
+**Cubrir** es tener, frente a **cada** vela que se grabó de ese minuto (la de `market.candles`, la de `market.ws_candles` y las de `market.late_ws_candles`): la misma apertura, un máximo igual o mayor, un mínimo igual o menor y un volumen igual o mayor. El turnover no se compara: el del WebSocket llega con otro redondeo.
+- Una vela incompleta contiene parte de las operaciones de la completa, la primera entre ellas, así que la completa la cubre siempre. Si no la cubre, las fuentes se contradicen y no se elige.
+- Una vela grabada de volumen 0 no tiene operaciones, así que no exige nada.
+- Que KuCoin no dé vela solo cubre si no se grabó ninguna con volumen.
+
+**Lo que llega después del cierre** (F5REL-03). Una vela tardía del WebSocket, o la de REST que el grabador recupera horas después, puede contradecir una `vela` o un `sin_vela` ya cerrados. El cierre no se borra. **La base escribe otra fila, `contradicha`, en la misma transacción que guarda la vela que lo contradice.**
+- **Lo que vale en un corte** es la última fila visible del minuto. Si es `vela`, esa vela. Si es otra cosa, el minuto es el de `market.candles`.
+- **El corte anterior conserva su resultado,** porque no ve la fila nueva, y las señales ya escritas se quedan (F3E5B-02). El que la ve deja de usar la vela y recalcula el día.
+- **El minuto se reabre.** Vuelve a ser de los que se releen, y sus lecturas siguen la misma numeración. El plazo de 48 h cuenta desde la primera lectura posterior al cierre. Con dos seguidas iguales se escribe otro cierre: `vela` si ya cubre todo, y vuelve a valer desde que se escribe, o `no_cubre`, y ahí termina.
+- **Lo mismo vale para `sin_vela`** si después llega una vela con volumen. `no_cubre` e `inestable` no se reabren.
+- **Qué cambia respecto a `25e4ba9`.** Allí, cada lector comprobaba en cada corte si la vela seguía cubriendo. El efecto es el mismo, pero el puente tiene que poder reproducir cada evaluación (§7.4.2), y para eso la contradicción tiene que ser una fila suya, no una consulta a otras tablas.
+
+**De dónde salen los 5 y los 10 min.** El 26 dic se miraron en directo, una vez por minuto, los 40 instrumentos: 900 minutos en unos 23 min de observación. Los 31 de volumen 0, todos de Spot, aparecieron antes de 5 min. Ninguna de las 900 velas cambió después de aparecer. Es una muestra corta: la observación sigue hasta completar 3 h, y su resultado se añadirá aquí. El coste de esperar es pequeño: entre 3 y 20 min se pasa de 161 señales a 160 (§7.9.1).
+
+**Lo que no garantiza.** Dos lecturas iguales no demuestran que la vela sea definitiva. KuCoin podría corregirla después, y el histórico descargado más tarde tendría la corregida. Es el supuesto `vela_estable`: se declara, y la comprobación de §7.9.6 lo mide.
+
+#### 7.9.4 La base: migración `0011`
+
+Dos tablas en `market`, solo de inserción, que no se podan y entran en las copias:
+- **`market.candle_readings`:** una fila por lectura. Mercado, instrumento, minuto, número de lectura, qué dice, hora de la petición y de la respuesta, la vela o las que están en conflicto, y `recorded_at`.
+- **`market.reread_candles`:** una fila por cierre y una por contradicción. Su número, el minuto, la última lectura en que se apoya, el resultado, la vela (solo si es `vela`) y `recorded_at`.
+
+**El número da el orden en que se confirman, y la hora nunca va contra él** (F5REL-07). Todo el que escribe en esa tabla toma antes un cerrojo de transacción y lo tiene hasta su final. Con él:
+- **el número** crece en el orden en que se confirman. Quien ve la fila $n$ ve todas las anteriores;
+- **`recorded_at`** es la hora de la base, o la de la fila anterior si el reloj ha retrocedido. No decrece nunca con el número. Una fila escrita después de un retroceso lleva una hora posterior a la real, así que se empieza a usar más tarde, nunca antes;
+- **lo visible en un corte es un prefijo:** todas las filas hasta un número, sin huecos. **Ese número dice exactamente qué filas vio una lectura,** y quien sigue desde él no se salta ninguna.
+
+Las funciones exigen el aislamiento `READ COMMITTED`, como las del ledger: su consulta va después del cerrojo y ve lo que confirmó quien lo acaba de soltar. En otro aislamiento, fallan.
+
+**Quien cierra es la base,** no el proceso: `market.record_readings` recibe lo que dijo una respuesta de cada minuto pedido, guarda sus lecturas y, en la misma transacción, cierra los que cumplen la regla.
+- **Rechaza la llamada entera** si un minuto no se grabó, se pidió antes de 5 min de su fin o de 10 min de la respuesta anterior, o si las horas no van en orden.
+- **No escribe nada** de un minuto ya cerrado que siga valiendo, ni de uno con una vela aceptada en `market.candles`: contesta `ya`. Así, repetir una llamada no cambia nada.
+
+**Quien contradice también es la base.** Un disparador en `market.candles` (solo `last`), `market.ws_candles` y `market.late_ws_candles` mira cada vela nueva. Si su minuto está cerrado con `vela` o `sin_vela` y no lo cubre, escribe la fila `contradicha`.
+- **Toma el cerrojo antes de mirar, siempre.** Un cierre simultáneo ve la vela nueva, o la vela nueva ve el cierre: no pueden cruzarse sin verse, con cualquier número de conexiones.
+- **No mira el reloj** (F5REL-07). La versión anterior no miraba los minutos recientes, para ahorrar, y un retroceso del reloj le hacía saltarse un cierre que ya existía. No hacía falta ahorrar: son unas 100 velas por minuto, una búsqueda por un índice cada una, y el cerrojo solo lo usan el grabador y sus cierres, que van por la misma conexión.
+- Es parte de la transacción del grabador. Si fallara, o si esperase el cerrojo más de 5 s, fallaría el lote, y el grabador lo repite como cualquier otro (§3.8). Lo que añade a cada lote se mide en F5-E7.
+
+**`trading.signals` lleva una columna más, `rereads`:** hasta qué número de `reread_candles` vio el ciclo que escribió la señal (§7.9.5). La tabla está vacía en el servidor.
+
+**La regla de cubrir está una sola vez,** en la base: la usan el cierre, con todo lo grabado del minuto, y el disparador, con la vela nueva.
+
+**Permisos:** `kbot_ingest` ejecuta `record_readings` y lee las dos tablas. `kbot_strategy` y `kbot_risk`, el rol del puente, solo leen `reread_candles`. Nadie escribe en las tablas de otro modo.
+
+**Tamaño:** en la semana del 18 al 24 dic hubo unos 1.430 minutos ausentes al día. Con dos o tres lecturas de cada uno son unas 3.500 filas al día [estimación].
+
+#### 7.9.5 El proceso y `svc-strategy`
+
+**`kbot.ingest.relectura`:** una tarea aparte del paso del grabador, con el mismo reparto que `kbot.ingest.silencios` (§7.6.4).
+- **La tarea pide.** Una vuelta por minuto toma los minutos a los que les toca lectura, los más recientes primero, y los junta en peticiones que abarcan 100 minutos como mucho (§3.8). Cada petición espera a que las velas del minuto en curso tengan libre su parte del presupuesto. Una vuelta no pasa de 60 peticiones, y no empieza otra hasta que acaba.
+- **El paso escribe** lo que la tarea dejó, en la conexión de los lotes y después de uno, con `market.record_readings`, dos respuestas por paso como mucho, para no retrasarlo. Si falla, se registra y esos minutos se vuelven a pedir.
+- **Los minutos pendientes** salen de la base: los de §7.9.3 sin cierre, y aquellos cuya última fila es `contradicha`, con sus lecturas. Cada vuelta mira las últimas 2 h y uno de los 31 días, por turnos, el más reciente primero. Así ninguna búsqueda es larga y un reinicio no pierde nada. **Un minuto que el grabador da por perdido más tarde, o que se reabre, aparece en el siguiente turno de su día:** como mucho, 32 vueltas completadas después (los 31 días y el que está en curso). En tiempo real no hay cota, porque una vuelta puede esperar presupuesto y la siguiente no empieza hasta que acaba (F5REL-05). Con vueltas puntuales, una por minuto, son unos 32 min. Mientras tanto, la vela contradicha no se usa: eso lo dice su fila, no la búsqueda.
+- **La primera vez** relee los 31 días anteriores, así que las estrategias no esperan 30 días para calentarse. Con lo grabado del 25 nov al 25 dic son 41.250 minutos, que caben en 5.795 peticiones por lectura: unas 3 h y media para las dos, a 60 por vuelta [estimación; se medirá al instalarlo].
+
+**`svc-strategy`** (cambia §12.6.4 en estos puntos):
+- **Lo visible en un corte** incluye las filas de `market.reread_candles` con `recorded_at` ≤ `corte`, que son todas las que hay hasta un número. **Cada señal guarda ese número** en `rereads` (F5REL-08).
+- **Un minuto cuya última fila visible es `vela`** es esa vela: evidencia `vela_rest_releida`, con P, V y T «solo REST», y disponible en el `recorded_at` de su cierre. **Solo sustituye a una ausencia o a una `discrepante`:** si en el corte ya se ve una vela aceptada en `market.candles` (el grabador puede recuperarla hasta 48 h después, §3.8), vale esa. En los demás casos, el minuto es el de `market.candles`, como hasta ahora.
+- **Lo que cambia un cálculo** incluye el número de filas visibles del rango en `reread_candles`. Una contradicción es una fila más, así que un día se recalcula cuando llega un cierre y cuando algo lo contradice (F3E5B-03).
+
+La equivalencia con el motor en cada corte (F3E5B-02) sigue igual: son los mismos minutos y las mismas funciones. **Una señal cuya propia vela tiene un minuto releído sale tarde,** cuando se cierra la relectura; su $D_s$ lo recoge, porque sale de la disponibilidad de sus datos.
+
+**El puente** (cambia §7.4.3 y §7.5.17; F5REL-06). Sus marcos son los de la ficha, así que tienen que salir de los mismos minutos que los de `svc-strategy`.
+- **El puente deja de leer `minute_status`** (F5REL-09). La regla está en §7.4.3: cuenta la fila de cada minuto, y un minuto sin fila está pendiente hasta 3 min después de su fin.
+- **Qué minutos.** Uno sin fila o con una `discrepante`, y cuya última relectura leída es `vela`: es esa vela, con la misma evidencia y las mismas dimensiones que en `svc-strategy`. Está disponible en el `recorded_at` de su cierre, como en `svc-strategy`. Una fila aceptada vale siempre más que una relectura. Sirve para todo lo que la ficha calcula con velas: el contexto, los indicadores, la invalidación y el arrastre.
+- **Una vela de disparo no espera a la relectura.** Se juzga con sus minutos en su plazo (§7.4.3), y la relectura llega 15 min después del minuto o más tarde. En la medida de §7.9.1 costó una decisión de 34.
+- **Una vela de gestión ya comprobada no se vuelve a mirar** (§7.4.6), aunque después llegue una relectura de uno de sus minutos.
+- **Cuándo las lee:** en `preparar`, sin la cuenta tomada, y nunca en `evaluar_puente`. Pide las filas de número mayor que el último que leyó y con `recorded_at` ≤ su corte. Es una consulta corta por un índice, y no puede dejarse ninguna en medio (§7.9.4).
+- **Una señal nunca se decide sin las filas que vio `svc-strategy`** (F5REL-08). Está lista solo si el número hasta el que leyó el puente no es menor que el `rereads` de la señal. Si no, espera en `sin_cargar`, como la que no tiene sus velas, hasta un `preparar` que llegue a él. Es una comparación de lo que vio cada uno, no de sus horas: un cierre confirmado tarde entre las dos lecturas también se nota.
+- **Un minuto leído ya puede cambiar,** y la memoria deja de suponer que es definitivo (§7.5.17). Lo cambian un cierre, una contradicción y una fila tardía, y rehace sus velas y todos los indicadores y regímenes de sus temporalidades.
+- **El registro** (§7.4.2 y §7.5.17) guarda el número hasta el que leyó, y la huella incluye el número de la fila que usó cada minuto. **Reproducir** toma las filas hasta ese número, y la huella tiene que coincidir.
+- **Un `discrepante` o un ausente sin relectura** no es utilizable.
+
+**Lo que no arregla:**
+- **Una contradicción entre las dos lecturas.** El puente, que lee después, ve más que `svc-strategy`. Puede no ver ya el contexto que vio la señal, y la señal caduca. Es lo prudente.
+- **Un reloj que salta hacia delante** acorta de verdad la separación de 10 min, que se mide con las horas de las peticiones. Entra en el supuesto `vela_estable`. Uno que retrocede solo retrasa: la base rechaza la lectura hasta que pasa el tiempo.
+
+#### 7.9.6 Pruebas y comprobación
+
+- **La regla,** sola: cada fila de la tabla de §7.9.3; la separación de 10 min, justa y con 1 µs de más y de menos, y con una primera respuesta que tarda 10 min; una lectura distinta entre dos iguales, y `A → conflicto(A, B) → A`, con dos `conflicto` iguales seguidos; la vela que falla en cada una de las cuatro condiciones de cubrir; la de volumen 0; las 48 h, también tras reabrirse.
+- **Con Hypothesis:** operaciones de un minuto, y como velas grabadas las de dos partes cualesquiera de ellas que empiecen por la primera. La completa siempre las cubre, y con cualquier secuencia de lecturas la base da lo que dice la regla, escrita aparte.
+- **Lo que llega después del cierre:** una fila de cada una de las tres tablas que contradice la vela por cada condición, la apertura incluida, y otra que no la contradice; un cierre y una vela que lo contradice en dos transacciones a la vez, en los dos órdenes; y **el reloj que retrocede** entre un cierre y su contradicción, que se escribe igual, y entre dos cierres, donde ningún corte ve el segundo sin el primero. El corte anterior da lo mismo que dio, el siguiente no la usa y recalcula el día, lo escrito se queda, y el minuto se reabre y se cierra otra vez de las dos maneras.
+- **La base:** cada llamada que rechaza, una por condición; que nadie escribe sin la función; los permisos; solo inserción; con dos escritores a la vez, que quien ve una fila ve todas las de número menor y ninguna con hora posterior; y el aislamiento que se rechaza.
+- **La tarea y el paso:** una petición fallida, dos velas distintas, una escritura que falla, un corte en cada punto, el arranque con 31 días pendientes, el orden (lo reciente primero), una vuelta parada por el presupuesto, que no gasta turno, y que las velas del minuto en curso nunca esperan por ella.
+- **`svc-strategy`:** un `discrepante` y un ausente con su `vela`, cada uno visible y aún no visible en el corte; una vela aceptada que llega después del cierre; `no_cubre` y `sin_vela` no cambian nada; un cierre nuevo recalcula el día; y la equivalencia con el motor con minutos releídos.
+- **El puente:** la misma señal, con el hueco que la quitaba, decide lo mismo que la ficha con esos minutos (P9, con las relecturas en el oráculo); el cierre y la contradicción que llegan antes y después de cada lectura, también de un día ya soltado; **dos sesiones con un cierre confirmado entre la lectura del puente y la de `svc-strategy`:** la señal espera en `sin_cargar` y después decide con él; el número justo y uno menos; un retroceso del reloj entre dos cierres, con la lectura siguiente cuando el reloj se recupera, y la evaluación reproducida; una vela de disparo con un minuto releído después; **las velas como las escribe el grabador, con el `minute_status` solo al cerrar el día** (F5REL-09): la señal se decide y la gestión comprueba en la primera evaluación posible, no a medianoche; el plazo justo y con 1 µs de menos y de más, en el disparo y en la gestión; una fila tardía, antes y después de decidir, tras evaluaciones perdidas y en un día ya soltado; una fila tardía entre el `preparar` y la señal; una fila que aparece a los 49 h, justas y con un minuto más; el registro con tramos sin fila; y los mundos al azar de §7.5.17 con relecturas, todos reproducidos desde su registro (P8).
+- **Mutantes** de cada condición, en `tools/`.
+- **La comprobación con datos reales,** antes de instalar F5-E7 (F5REL-04). Se fijan 10 días grabados y **se descargan otra vez de KuCoin esos 10 días y los 30 anteriores,** el calentamiento que usa `svc-strategy`. Las dos entradas llevan el mismo comienzo, las mismas fichas, el mismo universo y los mismos multiplicadores. Se comparan tres cosas, por separado:
+  1. **Los minutos,** en los 40 días: los que ve `svc-strategy` al final, uno a uno, con los descargados. Tienen que ser los mismos, con los mismos precios y volúmenes.
+  2. **El cálculo:** las señales de `svc-strategy` son las del motor con esos mismos minutos y sus disponibilidades reales, y las decisiones del puente, las de la ficha con ellos. Tienen que ser iguales.
+  3. **La divergencia con el histórico,** que supone cada minuto disponible 15 s después de su fin: cuántas señales cambian de $D_s$, faltan o sobran, y por qué. Se informa; no tiene que ser cero.
+
+  **Un minuto `no_cubre`, `inestable` o con la vela contradicha impide afirmar que las dos entradas son iguales.** Se cuentan y se explican, y la conclusión se limita a los días e instrumentos sin ellos. Tampoco dice nada de otros tramos ni de lo que KuCoin cambie después.
+
+#### 7.9.7 Lo que queda fuera
+
+- **El ATR de 1 minuto del riesgo** (§7.3) sigue reiniciándose tras un minuto ausente o `discrepante`. Mientras no se rehace, no hay entrada. Es prudente, y su efecto se medirá en la ventana de F5-E7.
+- **Los minutos de Futures sin operaciones** seguirán rompiendo velas de 4 h en los contratos con menos actividad, igual que en el histórico (§12.5.8).
+- **La clasificación de un resultado** (§7.2.7) sí mira `minute_status`. Un minuto de una posición sin vela y sin acreditar como vacío (§7.6.4) espera ahí a su estado terminal, o sea, al cierre del día. Solo retrasa esa clasificación, y con ella la suelta de la vida y su alimento. Los que no se pueden acreditar, sin flujo en S1, fueron 3 en los 40 instrumentos el 24 y el 25 dic, medido en el servidor.
+
+**Partes del código:** la 1, la base y la tarea del grabador; la 2, `svc-strategy`; la 3, el puente y la comprobación con datos reales. Van antes de F5-E7a, porque F5-E7 congela el código y mide con señales.
 
 ## 8. Concurrencia
 
@@ -10451,17 +10913,47 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 25 dic 2026 | **Código de F5-E6a, parte 1: la base de los procesos** (§7.7). La migración `0010` y lo que cambia de la `0009`: las sesiones, los latidos y los arranques, la cuenta a medias, el último paso de cada vida, la marca de supervisión y el cruce tardío; y la foto y las acciones del propietario, con la cuenta a medias. Lo que precisa del diseño está en §7.7.1. `transaction_timeout` por rol (§9). Pendiente de su revisión |
 | 25 dic 2026 | **Primera revisión del código de F5-E6a, parte 1 (`d9c4371`): APROBABLE CON CORRECCIONES.** Un hallazgo, **F5E6A-01** (MEDIO): la sesión se ataba al número de proceso y a la hora de arranque del servidor, y PostgreSQL reutiliza ese número sin reiniciarse. Una conexión nueva con el número de una anterior podía presentarse con su sesión, latir y consumir una entrada autorizada antes de empezar. Ahora la ata un número que la base da a cada conexión y no repite. Corregido en §7.7.1 (punto 4) y §7.7.2, pendiente de la segunda revisión |
 | 25 dic 2026 | **Código de F5-E6a, parte 2: `svc-risk` y `svc-broker`** (§7.7). Sus vueltas, su arranque y la recuperación, en `kbot.procesos`; la configuración con versión y las unidades de systemd; los mundos que no caben esperan (§7.2.12); y `ops.raise_alert`, lo que un servicio avisa por su cuenta. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
-| 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva las comisiones y el resumen, y la parte 3, las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
+| 25 dic 2026 | **Código de F5-E6b, parte 1: `svc-watchdog`** (§7.7.7 y §7.7.8). Su bucle, su registro local con el comprobador, sus actuaciones con la integración en `svc-risk`, las alertas y sus unidades de systemd. La parte 2 lleva el resumen, las comisiones y las medidas. Lo que precisa del diseño está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
 | 25 dic 2026 | **Código de F5-E6b, parte 2: las comisiones y el resumen** (§7.7.9). La captura diaria, como tarea aislada del grabador; sus dos funciones en `market`, para que siga sin nada en `trading`; la alerta a las 25 h y no a las 24 h; y `python -m kbot.watchdog resumen`, con su temporizador. Reglas nuevas PR13 y PR14. Lo que precisa del diseño está en §7.7.1. Pendiente de su revisión |
+| 26 dic 2026 | **Segunda revisión del código de F5-E6a, parte 1 (`9208b46`): APROBADO.** F5E6A-01, cerrado, sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7 |
 | 26 dic 2026 | **Código de F5-E6b, parte 3: las medidas** (§7.7.10). La base anota cada cruce con su plazo, las horas de cada paso y cuándo se supo confirmado; las alertas `recorrido_exceso` y `recorrido_indeterminado`; y `tools/medir_recorrido.py`, que da los dos recorridos por separado. Cambia una cota del diseño, que con `statement_timestamp()` podía ser falsa. Lo que precisa está en §7.7.1, y lo que prueba, en §7.7.11. Pendiente de su revisión |
+| 26 dic 2026 | **Primera revisión del código de F5-E6b, parte 3 (`e67bddd`): APROBABLE CON CORRECCIONES.** Dos hallazgos BAJOS, los dos en `tools/medir_recorrido.py`; el juicio del recorrido y sus alertas no cambian. **F5E6B-05:** los percentiles de recepción y liberación admitían lo que cruzó un paso ya descartado porque sus horas retroceden. **F5E6B-06:** el último lote de un stop se elegía por cuándo se supo, y los de una componente se saben a la vez; ahora es el de su último intento, por su hora económica. Corregidos (§7.7.10), pendientes de la segunda revisión |
 | 26 dic 2026 | **Código de F5-E3e: el minuto sin operaciones, acreditado** (§7.6.4). Una vuelta por minuto pide la lista pública de los instrumentos con minutos sin explicar; el paso del grabador registra los que una lista muestra, en `market.quiet_minutes`, con la respuesta entera en `market.quiet_lists`; la base repite la comprobación, y `kbot.capa.acreditados` dice cuáles valen en un corte. Todavía no lo usa el motor (F5-E2d). Lo que precisa del diseño está en §7.6.4, y lo que prueba, en §7.6.7. Pendiente de su revisión |
 | 26 dic 2026 | **Primera revisión del código de F5-E6a, parte 2 (`6b9e7c4`): APROBABLE CON CORRECCIONES.** Tres hallazgos. **F5E6A-02** (MEDIO): varias salidas que siguen esperando dejaban sin evaluación de la cuenta, sin barrido y sin latido a `svc-risk`. Al corregirlo vi que, con ocho o más, algunas salidas tampoco se probaban nunca. Ahora todo tiene su turno (§7.7.4). **F5E6A-03** (MEDIO): el paso que asienta la entrada daba por procesado lo posterior sin su objetivo, que nace con ella. El siguiente podía encontrar su cruce detrás de la marca y parar la cuenta sin motivo (§7.7.1). **F5E6A-04** (BAJO): un tiempo que no se puede representar terminaba con el código 1, y systemd reintentaba. Corregidos, pendientes de la segunda revisión |
+| 26 dic 2026 | **Segunda revisión del código de F5-E6a, parte 2 (`f638051`): APROBADO.** F5E6A-02, 03 y 04, cerrados, sin hallazgos nuevos. Acepta que, después del primer intento de una salida, una entrada que puede pasar vaya antes que sus reintentos (§7.7.4). Con ella se cierra F5-E6a. Integrada en `main`; no se instala antes de F5-E7 |
+| 26 dic 2026 | **Primera revisión del código de F5-E6b, parte 1 (`9d64139`): APROBABLE CON CORRECCIONES.** Tres hallazgos, los tres MEDIO. **F5E6B-01:** una foto con lo comprimido dañado impedía arrancar al watchdog, en vez de pasar a `sin_evidencia`. **F5E6B-02:** al repetir una actuación ya confirmada, `watchdog_act` respondía su estado sin comprobar la cuenta ni la foto. **F5E6B-03:** si fallaba el último paso al guardar una foto, el reintento la daba por asegurada sin asegurarla. Al corregirlo vi lo mismo en la ronda y en la primera línea de la cadena, cuando quien las creó muere antes de asegurar la carpeta, y la regla es ahora una para todo (§7.7.8). Corregidos, pendientes de la segunda revisión |
+| 26 dic 2026 | **Segunda revisión del código de F5-E6b, parte 1 (`4fe2f0a`): APROBADO.** F5E6B-01, 02 y 03, cerrados, también la carpeta del registro que se asegura antes de darse por escrita; sin hallazgos nuevos. Integrada en `main`; no se instala antes de F5-E7 |
+| 26 dic 2026 | **Diseño de F5-E3f: las velas releídas (§7.9),** pendiente de su primera revisión. `svc-strategy` casi no da señales con lo grabado, por minutos sueltos ausentes o `discrepante` que KuCoin da completos poco después. El grabador los vuelve a pedir y la base los cierra con dos lecturas iguales; `svc-strategy` los usa y el contrato de datos no cambia |
+| 26 dic 2026 | **Primera revisión del diseño de F5-E3f (`1bdf4b9`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5REL-01 (los 10 min, desde la respuesta anterior), F5REL-02 (una respuesta con dos velas distintas se guarda y rompe la racha), F5REL-03 (lo que contradice una vela ya cerrada: se comprueba en cada corte y el minuto se reabre) y F5REL-04 (la comparación, con su calentamiento). Corregidos, pendientes de la segunda revisión |
+| 26 dic 2026 | **Segunda revisión del diseño de F5-E3f (`a6001dc`): APROBABLE CON CORRECCIONES DE DISEÑO,** solo por F5REL-05 (BAJO): el plazo de la búsqueda se dice en vueltas completadas, no en minutos. F5REL-01 a 04, cerrados. Corregido, pendiente de la tercera revisión |
+| 26 dic 2026 | **Tercera revisión del diseño de F5-E3f (`25e4ba9`): APROBADO.** F5REL-05, cerrado. Al empezar la parte 2 se vio que el diseño no servía entero (F5REL-06, encontrado por el autor): solo `svc-strategy` leía las velas releídas, y el puente habría hecho caducar las 134 señales recuperadas de la medida. **Ampliado:** el puente también las lee, y una contradicción es una fila numerada, para poder reproducir cada evaluación. Pendiente de la cuarta revisión |
+| 26 dic 2026 | **Cuarta revisión del diseño de F5-E3f (`1c6b17a`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5REL-06, conforme. Dos nuevos, MEDIO. **F5REL-07:** un reloj que retrocede dejaba huecos en lo leído, y el disparador se saltaba un cierre: la hora ya no decrece con el número, y el disparador no mira el reloj. **F5REL-08:** comparar horas no prueba que el puente viera lo que vio `svc-strategy`: cada señal lleva el número hasta el que leyó, y el puente espera a tenerlo. Corregidos, pendientes de la quinta revisión |
+| 26 dic 2026 | **Quinta revisión del diseño de F5-E3f (`0fe722f`): APROBADO,** incluida la ampliación al puente. F5REL-07 y F5REL-08, cerrados; sin hallazgos nuevos. Recuerda para el código: el número guardado en la señal es el que vio su cálculo, no el de una consulta nueva al insertarla. Acepta que un salto del reloj hacia delante no deja demostrados los diez minutos entre lecturas |
+| 26 dic 2026 | **Enmienda del diseño de F5-E3f, F5REL-09, encontrada al empezar la parte 3.** El puente (§7.4.3, aprobado en F5-E4) resolvía cada minuto con su `minute_status` terminal, y el grabador lo escribe al cerrar el día: en vivo no habría decidido ni gestionado nada hasta la medianoche. Ahora cuenta la fila de cada minuto, y uno sin fila está pendiente hasta 3 min después de su fin. Cambian también la memoria, el registro y el permiso de `kbot_risk` (§7.5.17). Nada de esto estaba instalado |
+| 26 dic 2026 | **Sexta revisión del diseño de F5-E3f (`515acd8`): APROBADO,** la enmienda F5REL-09. El plazo de 3 min no reabre F5E4-01: es una caducidad explícita, versionada y en un instante fijo. No hay dependencia de la lectura fuera del registro, ni otro bloqueo equivalente en los lectores en vivo. El bróker sigue esperando al cierre del día para F2-V: retrasa la clasificación y la suelta de la vida, y no impide vigilar los stops ni asentar ejecuciones. Acepta las reglas y las pruebas exigidas; no acredita aún esas pruebas ni recalcula las medidas |
+| 26 dic 2026 | **Diseño de F5-E7: el simulado de punta a punta** (§7.8). Cuatro partes: lo que falta para instalar (la migración `0012` con la apertura de la cuenta, las versiones de estrategia y `trade_journal`; la herramienta del propietario; `svc-strategy` como servicio; y el guion por fases); la reproducción de la cadena entera con un reloj simulado, el lector espía y la comprobación del vivo; el conjunto `v3`; y la instalación con su ventana de 72 h y su aceptación, V1 a V9. **Decisión de Claude por delegación:** siguen las tres familias (§12.5.7). Pendiente de su revisión |
+| 26 dic 2026 | **Primera revisión del diseño de F5-E7 (`1142fd6`): APROBABLE CON CORRECCIONES DE DISEÑO.** Tres hallazgos MEDIO y uno BAJO, corregidos en §7.8. F5E7-01: un solo reloj para las funciones y para el SQL de los programas, sustituido por su nombre, con tres barreras contra una lectura nueva del real. F5E7-02: la comprobación del vivo repite las transiciones registradas, no el final; falta un registro, los lotes que una vida se saltó, que va en `0012`; y F5-E7a no se congela hasta haber repetido una de cada clase. F5E7-03: una captura propia con el volumen del alimento, y una retención hasta acabar. F5E7-04: las evaluaciones sin foto se cuentan aparte |
+| 26 dic 2026 | **Segunda revisión del diseño de F5-E7 (`f444eb8`): APROBABLE CON CORRECCIONES DE DISEÑO.** Cierra F5E7-01 y F5E7-04. Tres hallazgos MEDIO, corregidos en §7.8. F5E7-05: el número de la transacción no da el orden de las decisiones; lo da un número de turno, puesto con la cuenta ya tomada. F5E7-06: los lotes saltados no bastaban para rehacer cada paso; ahora cada uno deja su fila, sin comprimir, y el arranque de riesgo guarda el latido que vio. F5E7-07: se repite toda la historia de la cuenta desde su apertura, con la retención abierta antes que ella |
+| 26 dic 2026 | **Tercera revisión del diseño de F5-E7 (`c8b00d1`): APROBABLE CON CORRECCIONES DE DISEÑO.** Cierra F5E7-05, F5E7-06 y F5E7-07. Uno nuevo, MEDIO, corregido en §7.8.6. F5E7-08: la captura podía dejar fuera un metadato que seguía vigente, porque el grabador solo lo escribe cuando cambia; los metadatos van ahora enteros, y las tasas, con la última anterior de cada contrato. Y sus precisiones: el último turno, en el manifiesto; el control de los pasos callados; y las objeciones |
+| 26 dic 2026 | **Cuarta revisión del diseño de F5-E7 (`5f65751`): APROBADO,** sin hallazgos nuevos. Cierra F5E7-08. Para el código, el inventario de lecturas de «último anterior» se aplica a cada consulta con sus filtros y sus claves de tiempo: el calendario del funding y las tasas liquidadas comparten `market.funding_rates` y no se confunden. El dictamen no aprueba código ni autoriza la instalación. |
+| 26 dic 2026 | **Primera revisión del código de F5-E6b, parte 2 (`35730e5`): APROBABLE CON CORRECCIONES.** Un hallazgo, **F5E6B-04** (BAJO): sin una fila anterior al día, el resumen daba el mayor hueco entre evaluaciones y la mayor edad de la marca desde la primera fila, como si fueran del día entero. Al corregirlo vi lo mismo en lo perdido del puente y, por el otro extremo, en un día que no ha acabado: contaba como hueco lo que queda de él. Ahora cada uno dice desde cuándo cuenta (§7.7.1, precisión 8). Corregido, pendiente de la segunda revisión |
+| 26 dic 2026 | **Segunda revisión del código de F5-E6b, parte 2 (`c90a956`): APROBABLE CON CORRECCIONES.** F5E6B-04, cerrado. Uno nuevo, **F5E6B-07** (BAJO): el resumen de un día futuro, pedido a mano, daba una edad de la marca contada hasta una medianoche que no ha llegado. Ahora se rechaza. Corregido, pendiente de la tercera revisión |
+| 26 dic 2026 | **Tercera revisión del código de F5-E6b, parte 2 (`e1e77d1`): APROBADO,** sin hallazgos nuevos. F5E6B-07, cerrado: un día que no ha empezado no llega a leer nada | Revisor |
+| 26 dic 2026 | **Segunda revisión del código de F5-E6b, parte 3 (`144dab3`): APROBADO,** sin hallazgos nuevos. F5E6B-05 y F5E6B-06, cerrados | Revisor |
+| 26 dic 2026 | **Primera revisión del código de F5-E3e (`d6d1721`): APROBADO,** sin hallazgos | Revisor |
 | 26 dic 2026 | **Código de F5-E2d, parte 1: el minuto acreditado y el descarte con el index** (§7.6.4 y §7.6.5; S48 y S49). El motor, la repetición y la clasificación usan los minutos acreditados, en S1 y en un hueco; un minuto sin la vela del mark cumple si ni un 25 % más allá del index se liquida lo que había abierto; y la evidencia dice en qué supuestos se apoya cada resultado. Lo que precisa del diseño está en los mismos apartados. Corrige un defecto de F5-E5b, parte 4: la vela de un hueco se liberaba antes de conocerse el hueco. El $T_k$ sin mark (`index_5`, S50) va en la parte 2. Pendiente de su revisión |
 | 26 dic 2026 | **Código de F5-E2d, parte 2: el $T_k$ sin su mark** (`index_5`, §7.6.5; S50). El motor asienta el funding con el peor extremo que admite el index, cuando se conocen el paso del canal, las dos velas y la tasa. Los mundos repiten la vida con el mejor: con las mismas ejecuciones y sin liquidación hay rango; si los extremos hacen cosas distintas, no hay cota; y con otra incertidumbre no hay rango, y la cota se queda solo si nadie se liquida. Lo que precisa del diseño está en ocho puntos en §7.6.5. La lectura de la base, la evidencia guardada y sus comprobaciones van en F5-E5c. Pendiente de su revisión |
+| 26 dic 2026 | **Primera revisión de F5-E2d, parte 1 (`0c6a55e`): APROBABLE CON CORRECCIONES.** Dos hallazgos, corregidos. F5E2D-01 (MEDIO): con dos acreditaciones desmentidas seguidas, la vela de la primera quitaba el bloqueo aunque faltara la de la segunda; ahora cada una responde de lo que dejó seguir (§7.6.4). F5E2D-02 (BAJO): el descarte restaba cobros anteriores a la entrada, que la posición no debe (§7.6.5) |
+| 26 dic 2026 | **Primera revisión de F5-E2d, parte 2 (`13c75c3`): APROBABLE CON CORRECCIONES.** Un hallazgo, corregido. F5E2D-03 (MEDIO): el signo del cobro supuesto se calculaba con la aritmética decimal de quien llama; con una de límites muy estrechos salía cero y se asentaba el extremo favorable. Ahora se decide comparando, sin ninguna operación (§7.6.5). El resto del camino de S50, revisado: lo exacto lleva su propio contexto o usa fracciones |
 | 26 dic 2026 | **Código de F5-E5c, parte 1: lo que la base comprueba de un $T_k$ sin su mark** (R18, §7.6.5). La capa lee el index alrededor de cada $T_k$, pide el funding con su supuesto y guarda el valor en la evidencia; la base lo calcula de nuevo con lo que había en el corte y solo asienta si coincide. El motor deja de suponer un mark en cuanto el corte tiene el de verdad, aunque todavía no lo vea. F5-E5c va en tres partes: siguen lo que resuelve y declara el propietario (R19) y las objeciones (R20). Pendiente de su revisión |
+| 26 dic 2026 | **Primera revisión del código de F5-E5c, parte 1 (`bcee773`): APROBABLE CON CORRECCIONES.** Un hallazgo, MEDIO. **F5E5C-01:** al recuperar el estado de una vida se volvía a simular el supuesto de un $T_k$ cuyo mark ya había llegado, y el paso no lo había hecho: un límite de trabajo suficiente para el paso podía no bastar para recuperarlo. La recuperación prepara ahora el mercado como el paso (`retomar`), y una prueba lo comprueba con cada límite. |
 | 26 dic 2026 | **Código de F5-E5c, parte 2: la renuncia del propietario a una cota** (R19, §7.6.6). `ask_resolution` la pide con lo que se le enseñó y el bróker la aplica en un paso suyo, con el último lote leído con la cuenta tomada. Cambia el diseño en un punto: un resultado sin cota ya no se clasifica solo (§7.2.7), porque con una continuación abierta nunca llegaba a estarlo y no se habría podido resolver. Lo que declara el propietario pasa a una parte propia. |
 | 26 dic 2026 | **Código de F5-E5c, parte 3: lo que declara el propietario** (R19, §7.6.6). `declare_input` da por vacío un minuto de un hueco, o pone la tasa de un $T_k$ que KuCoin nunca publicó, pasadas 24 h y solo para una vida. El motor lo usa mientras falte el dato de verdad y el resultado queda `no_verificable`. |
 | 26 dic 2026 | **Código de F5-E5c, parte 4: las objeciones a una vida soltada** (R20, §7.6.6). Cada noche, y antes de podar, el archivador busca lo que contradice los datos supuestos o declarados en los que se apoya cada resultado. Lo que encuentra se guarda, avisa y saca el resultado de las estadísticas, sin mover dinero. Mientras la vida no se suelta, avisa el paso. La poda sale de `prepare`, del que depende el grabador para arrancar, a un paso propio. |
 | 26 dic 2026 | **Primera revisión del código de F5-E5c, parte 2 (`33aaf90`): APROBABLE CON CORRECCIONES.** Conforme el cambio de diseño: una renuncia no exige una clasificación previa. Un hallazgo MEDIO. **F5E5C-02:** el resumen de los finales reunía dos recorridos por los nombres de sus sucesos, sin mirar su dinero, y el propietario podía ver un peor final conocido mejor que uno ya calculado. Ahora cuentan también el resultado y lo que queda abierto (§7.6.6), con la traza del revisor, otra en PostgreSQL desde el paso hasta la petición aplicada por otro proceso, y cuatro mutantes nuevos, MF-08 a MF-11 |
+| 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 1 (`e1cd63e`): APROBADO,** sin hallazgos nuevos. F5E2D-01 y F5E2D-02, cerrados | Revisor |
+| 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 2 (`08af5e1`): APROBADO,** sin hallazgos nuevos. F5E2D-03, cerrado | Revisor |
+| 27 dic 2026 | **Segunda revisión del código de F5-E5c, parte 1 (`76e4b22`): APROBADO,** sin hallazgos nuevos. F5E5C-01, cerrado | Revisor |
 | 27 dic 2026 | **Segunda revisión del código de F5-E5c, parte 2 (`24b9879`): APROBABLE CON CORRECCIONES.** F5E5C-02, cerrado. Un hallazgo BAJO. **F5E5C-03:** dos recorridos con los mismos sucesos y el mismo resultado podían seguir abiertos con otro margen, y contaban como uno. Ahora se comparan todas las cuentas de la posición (§7.6.6), con la traza del revisor hasta la base: un cobro a cada lado de una salida parcial | Revisor y Claude |
 | 27 dic 2026 | **Primera revisión del código de F5-E5c, parte 3 (`d5c6bba`): APROBABLE CON CORRECCIONES.** Un hallazgo BAJO. **F5E5C-04:** al repetir una declaración se comparaban sus campos ya convertidos, no la solicitud entera: `0.0001` y `0.00010`, o una propiedad de más, pasaban por la misma. Ahora se compara la huella de la solicitud (§7.6.6). La renuncia a una cota, de la parte 2, tenía el mismo defecto y se corrige igual | Revisor y Claude |
+| 27 dic 2026 | **Tercera revisión del código de F5-E5c, parte 2 (`c6de2f1`): APROBADO,** sin hallazgos nuevos. F5E5C-03, cerrado | Revisor |

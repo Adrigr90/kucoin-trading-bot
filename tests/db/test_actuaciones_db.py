@@ -363,6 +363,54 @@ def test_what_is_of_another_account(
         check("PR6", unseen == ["parada_general"], "seen by the evaluation of the other")
 
 
+def test_the_same_action_again_is_the_same_one(
+    guardia: Guardia, admin: psycopg.Connection, connect: Connect, tmp_path: Path
+) -> None:
+    """Once it is confirmed, whatever its state, the same request only says how it is; and it is
+    not the same with another account nor with another snapshot (F5E6B-02)."""
+    (tmp_path / "otra").mkdir()
+    other = Guardia(admin, connect, tmp_path / "otra")
+    found = guardia.toca()
+    request = found.peticion("riesgo_parado")
+    with other.stack:
+
+        def same(state: str) -> None:
+            before, theirs = guardia.estados(), other.estados()
+            halts = guardia.parada(), other.parada()
+            check("PR5", guardia.actua(found) == state, f"it is {guardia.estados()}")
+            for what, who, photo, because in (
+                ("of another account", other, found.foto, "of the account"),
+                ("of another account, without its snapshot", other, None, "of the account"),
+                ("with another snapshot", guardia, found.foto + " ", "with this snapshot"),
+                ("without its snapshot", guardia, None, "with this snapshot"),
+            ):
+
+                def run(w: Guardia = who, f: str | None = photo) -> None:
+                    actuar(w.vigia.conn, w.paper, request, f)
+
+                refused("PR5", f"the same action {what}, {state}", run, because=because)
+            check("PR5", (guardia.estados(), other.estados()) == (before, theirs), "it wrote")
+            check("PR5", (guardia.parada(), other.parada()) == halts, "a halt has moved")
+
+        guardia.actua(found)
+        same("aplicada")
+        guardia.evalua()
+        same("integrada")
+        lost = sin_evidencia(guardia.paper, "a")
+        guardia.pierde()
+        for what, who, photo, because in (
+            ("of another account", other, None, "of the account"),
+            ("with a snapshot", guardia, found.foto, "with this snapshot"),
+        ):
+
+            def run(w: Guardia = who, f: str | None = photo) -> None:
+                actuar(w.vigia.conn, w.paper, lost, f)
+
+            refused("PR5", f"what may have been lost, {what}", run, because=because)
+        guardia.pierde()
+        check("PR5", not other.estados() and not other.parada(), f"{other.estados()}")
+
+
 def test_only_the_session_of_each_service(guardia: Guardia) -> None:
     found = guardia.toca()
     request = found.peticion("riesgo_parado")

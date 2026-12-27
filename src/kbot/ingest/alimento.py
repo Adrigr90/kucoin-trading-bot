@@ -31,6 +31,7 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from functools import lru_cache
 
 from kbot.market.timeutil import as_utc, floor_to
 
@@ -117,6 +118,17 @@ def _moment(value: object, what: str) -> datetime:
         raise AlimentoError(str(error)) from None
 
 
+@lru_cache(maxsize=1 << 16)
+def _is_amount(value: str) -> bool:
+    """Whether ``_amount`` takes a text. A book repeats most of the levels of the one before it,
+    up to ten times a second, so each text is looked at once."""
+    try:
+        _amount(value, "")
+    except AlimentoError:
+        return False
+    return True
+
+
 def _niveles(value: object, what: str) -> tuple[Nivel, ...] | None:
     """The levels of a book, copied into tuples: what a hash names never changes after it
     (F5E3C-03)."""
@@ -125,8 +137,12 @@ def _niveles(value: object, what: str) -> tuple[Nivel, ...] | None:
     _require(isinstance(value, tuple | list), f"{what} are a list of levels")
     levels: list[Nivel] = []
     for level in value:  # type: ignore[attr-defined]
-        _require(isinstance(level, tuple | list) and len(level) == 2, f"{what}: [price, size]")
-        levels.append((_amount(level[0], f"{what}: a price"), _amount(level[1], f"{what}: a size")))
+        if not (isinstance(level, tuple | list) and len(level) == 2):
+            raise AlimentoError(f"{what}: [price, size]")
+        for text, name in zip(level, ("price", "size"), strict=True):
+            if not (isinstance(text, str) and _is_amount(text)):
+                _amount(text, f"{what}: a {name}")
+        levels.append((level[0], level[1]))
     return tuple(levels)
 
 

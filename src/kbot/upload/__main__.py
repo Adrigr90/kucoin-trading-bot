@@ -10,8 +10,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,7 +43,10 @@ def _exclusive(directory: Path) -> Iterator[bool]:
         os.close(descriptor)
 
 
-def run(directory: Path = state.UPLOAD_DIR) -> int:
+def run(
+    directory: Path = state.UPLOAD_DIR,
+    take_turn: Callable[[], AbstractContextManager[turno.Turn]] = turno.turn,
+) -> int:
     with _exclusive(directory) as alone:
         if not alone:
             log.error("upload_failed", error="another upload cycle is running")
@@ -51,7 +54,7 @@ def run(directory: Path = state.UPLOAD_DIR) -> int:
         if INSTANCE.name == KUCOIN:
             return _cycle(directory, None)
         try:
-            with turno.turn() as turn:
+            with take_turn() as turn:
                 return _cycle(directory, turn)
         except turno.Deferred as why:
             _defer(directory, str(why))

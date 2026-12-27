@@ -190,7 +190,7 @@ class Two:
         self.backups = self.here.data / "backups"
         self.uploads = self.here.data / "subidas"
 
-    def run(self) -> service.Report:
+    def run(self, hot_every_hours: int = service.HOT_UPLOAD_HOURS) -> service.Report:
         turn = turno.Turn(self.clock.now.replace(minute=0, second=0), self.clock, self.other)
         budget = RequestBudget(self.uploads / upload_state.COUNTER, clock=self.clock)
         return service.Uploader(
@@ -200,6 +200,7 @@ class Two:
             globals_dir=self.backups / "globales",
             directory=self.uploads,
             clock=self.clock,
+            hot_every_hours=hot_every_hours,
             turn=turn,
         ).run()
 
@@ -258,7 +259,7 @@ def test_each_object_is_noted_durably_before_it_goes_out(
     put = two.storage.put_new
 
     def spy(namespace: str, name: str, path: Path) -> None:
-        notes.append((name, two.state["en_el_aire"]))
+        notes.append((name, two.state.get("en_el_aire")))
         put(namespace, name, path)
 
     monkeypatch.setattr(two.storage, "put_new", spy)
@@ -341,7 +342,10 @@ def test_a_note_whose_copy_is_gone(two: Two, landed: bool) -> None:
     two.clock.advance(hours=6)
     if landed:
         two.storage.land()
-    report = two.run()
+    try:
+        report = two.run()
+    except RuntimeError as error:  # the last guard of the cycle
+        raise AssertionError("another object went out") from error
     if landed:
         assert report.uploaded == [NEXT] and two.state["en_el_aire"] is None
     else:
@@ -465,8 +469,9 @@ def test_an_object_over_the_limit_is_not_sent_nor_its_copy(two: Two, which: str)
     big = {"nota": "n" * LIMIT} if which == local.MANIFEST else {}
     publish(two.backups, HOT, b"h" * (LIMIT + 1 if which == local.DUMP else 1), **big)
     publish(two.backups, "dia-2026-12-26", b"d" * LIMIT)
+    publish(two.backups / "globales", "globales-20261227T041000Z", b"roles")
     report = two.run()
-    assert report.uploaded == ["dia-2026-12-26"]
+    assert report.uploaded == ["dia-2026-12-26", "globales-20261227T041000Z"]
     assert len(report.errors) == 1 and f"over {LIMIT}" in report.errors[0]
     assert two.state["en_el_aire"] is None
 

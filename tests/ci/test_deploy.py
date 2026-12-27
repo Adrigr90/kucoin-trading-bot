@@ -30,6 +30,12 @@ SCRIPTS = sorted((DEPLOY / "install").glob("*.sh"))
 INTERPRETER = "/opt/kbot/.venv/bin/python"  # exists only on the server
 
 
+def interpreter(unit: Path) -> str:
+    """The Python of a unit: that of its installation's own clone (02 §7.11.4)."""
+    kraken = INTERPRETER.replace("/opt/kbot/", "/opt/kbot-kraken/")
+    return kraken if "-kraken" in unit.name else INTERPRETER
+
+
 def tool(name: str) -> str:
     path = shutil.which(name) or shutil.which(name, path="/usr/sbin:/sbin")
     if path is None:
@@ -125,7 +131,7 @@ def test_units_pass_systemd_analyze(tmp_path: Path) -> None:
     copies = []
     for unit in UNITS:
         copy = tmp_path / unit.name
-        text = unit.read_text(encoding="utf-8").replace(INTERPRETER, python)
+        text = unit.read_text(encoding="utf-8").replace(interpreter(unit), python)
         copy.write_text(text.replace("/usr/sbin/nft", nft), encoding="utf-8")
         copies.append(str(copy))
     done = run(analyze, "verify", "--man=no", "--generators=no", *copies)
@@ -140,7 +146,7 @@ def test_units_keep_the_isolation_of_the_design() -> None:
         assert "NoNewPrivileges=yes" in text, unit.name
         assert "ProtectSystem=strict" in text, unit.name
         assert "CapabilityBoundingSet=" in text, unit.name
-        assert INTERPRETER in text, unit.name
+        assert interpreter(unit) in text, unit.name
         if unit.name != "kbot-guardcheck@.service":
             assert "IPAddressDeny=" in text, unit.name
     ingest = (DEPLOY / "systemd" / "svc-ingest.service").read_text(encoding="utf-8")

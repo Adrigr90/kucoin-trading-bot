@@ -1,0 +1,12 @@
+# kbot: the uploads of Kraken's copies, every six hours (02 §7.11.5): at the 5, the listing that
+# the copy of the 10 needs to leave out the days already uploaded; at the 25, that copy. Not
+# Persistent: after a boot KuCoin's goes first.
+[Unit]
+Description=kbot: upload of the copies to Object Storage (Kraken)
+
+[Timer]
+OnCalendar=*-*-* 00/6:05,25:00 UTC
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+# kbot: the copy of the global objects of Kraken's cluster, on Sundays (02 §7.11.4).
+[Unit]
+Description=kbot: weekly copy of the global objects of PostgreSQL (Kraken)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:10:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,42 @@
+# kbot: the statistics of the partitioned tables of Kraken's base, as postgres (02 §7.11.4).
+[Unit]
+Description=kbot: statistics of the partitioned tables of PostgreSQL (Kraken)
+Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+Wants=postgresql.service
+OnFailure=kbot-alerta@%N.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+WorkingDirectory=/opt/kbot-kraken
+Environment=PYTHONUNBUFFERED=1
+Environment=KBOT_INSTANCIA=kraken
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.ops.estadisticas actualizar
+TimeoutStartSec=30min
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

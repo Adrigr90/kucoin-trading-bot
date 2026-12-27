@@ -1,0 +1,45 @@
+# kbot: the rehearsal of the restore of Kraken's base, with test keys (02 §7.11.6, step 9). Only
+# the installation starts it: it has no timer.
+[Unit]
+Description=kbot: rehearsal of the restore, with test keys (Kraken)
+Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+OnFailure=kbot-alerta@%N.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kbot-kraken
+Environment=PYTHONUNBUFFERED=1
+Environment=KBOT_INSTANCIA=kraken
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.restore ensayo
+TimeoutStartSec=6h
+RuntimeDirectory=kbot-ensayo-kraken
+RuntimeDirectoryMode=0750
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/srv/kbot/kraken/restore /srv/kbot/kraken/sftp/restauracion /srv/kbot/kraken/ensayo
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

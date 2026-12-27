@@ -56,6 +56,7 @@ ReadWritePaths=/srv/kbot/restore/aislado
 InaccessiblePaths=-/run/postgresql -/srv/kbot/postgresql -/srv/kbot/backups -/srv/kbot/archive
 InaccessiblePaths=-/srv/kbot/ensayo -/srv/kbot/subidas -/srv/kbot/externo
 InaccessiblePaths=-/srv/kbot/restore/pedidos -/srv/kbot/restore/resultados
+InaccessiblePaths=-/srv/kbot/kraken
 TemporaryFileSystem=/srv/kbot/sftp:ro
 BindReadOnlyPaths=-/srv/kbot/sftp/restauracion/tomados/%i
 RestrictAddressFamilies=AF_UNIX

@@ -1,0 +1,45 @@
+# kbot: the local backup of Kraken's base (02 §7.11.4), encrypted for the same key as KuCoin's.
+[Unit]
+Description=kbot: local backup of the database (hot copy and sealed days) (Kraken)
+Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+Wants=postgresql.service
+OnFailure=kbot-alerta@%N.service
+
+[Service]
+Type=oneshot
+User=kbot_backup
+Group=kbot_backup
+WorkingDirectory=/opt/kbot-kraken
+Environment=PYTHONUNBUFFERED=1
+Environment=KBOT_INSTANCIA=kraken
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.backup run
+TimeoutStartSec=50min
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/srv/kbot/kraken/backups
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

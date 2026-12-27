@@ -1,0 +1,57 @@
+# kbot: the recorder of the public futures data of Kraken (02 §7.10 and §7.11; stage F5-K1).
+# Its only network is Kraken, which the whitelist of its client enforces (KR1). As every unit
+# -kraken, it is KuCoin's but for what 02 §7.11.4 says (tests/ci/test_unidades_kraken.py).
+[Unit]
+Description=kbot recorder of Kraken market data
+Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
+Wants=network-online.target
+After=network-online.target postgresql.service kbot-archive-prepare-kraken.service
+Requires=kbot-archive-prepare-kraken.service
+OnFailure=kbot-alerta@%N.service
+
+[Service]
+Type=exec
+User=kbot_ingest
+Group=kbot_ingest
+SupplementaryGroups=kbot
+WorkingDirectory=/opt/kbot-kraken
+Environment=KBOT_REST_LOCK=/run/kbot/kraken-rest.lock
+Environment=PYTHONUNBUFFERED=1
+Environment=KBOT_INSTANCIA=kraken
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.kraken
+Restart=on-failure
+RestartSec=10s
+RestartSteps=6
+RestartMaxDelaySec=10min
+TimeoutStopSec=90s
+MemoryMax=1G
+TasksMax=256
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+ReadWritePaths=/run/kbot/kraken-rest.lock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 multicast
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

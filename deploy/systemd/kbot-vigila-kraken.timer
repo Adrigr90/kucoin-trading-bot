@@ -1,0 +1,12 @@
+# kbot: the check of the shared bucket, every hour at the 15, when KuCoin's upload of the 55 has
+# ended (02 §7.11.5).
+[Unit]
+Description=kbot: check of the bucket that the two installations share, every hour (Kraken)
+
+[Timer]
+OnCalendar=*-*-* *:15:00
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

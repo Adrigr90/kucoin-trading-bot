@@ -17,12 +17,14 @@ stop() {
   echo "FAIL: $*" >&2
   exit 1
 }
-must_fail() {
-  local said
+must_fail() { # <what it has to say> <command>...
+  local said why="$1"
+  shift
   if said="$("$@" 2>&1)"; then
     stop "allowed, and it must not be: $*"
   fi
   tail -n 1 <<<"$said"
+  [[ "$said" == *"$why"* ]] || stop "refused for another reason, not «$why»: $*"
 }
 journal() {
   sudo systemctl --failed --no-legend --plain | awk '{print $1}' | while read -r unit; do
@@ -155,12 +157,14 @@ new=/opt/kbot-kraken/.venv/bin/python
 (
   cd /opt/kbot-kraken
   # Without an instance, the new tree is KuCoin's, and refuses its base at 0005.
-  must_fail sudo -u kbot_backup "$new" -m kbot.backup run
-  must_fail sudo -u kbot_archive "$new" -m kbot.archive prepare --root /srv/kbot/archive
-  must_fail sudo -u postgres "$new" -m kbot.ops.pgcheck --repo /opt/kbot-kraken
+  nobody="does not say of which exchange it is"
+  must_fail "$nobody" sudo -u kbot_backup "$new" -m kbot.backup run
+  must_fail "$nobody" sudo -u kbot_archive "$new" -m kbot.archive prepare --root /srv/kbot/archive
+  must_fail "$nobody" sudo -u postgres "$new" -m kbot.ops.pgcheck --repo /opt/kbot-kraken
 )
 for user in kbot_restore kbot_sync; do
-  must_fail sudo -u "$user" psql -X -h /var/run/postgresql -p 5434 -d kbot_kraken -c 'SELECT 1'
+  must_fail "role \"$user\" does not exist" \
+    sudo -u "$user" psql -X -h /var/run/postgresql -p 5434 -d kbot_kraken -c 'SELECT 1'
 done
 allowed="$(kraken_psql -c "SELECT string_agg(rolname, ' ' ORDER BY rolname) FROM pg_roles
   WHERE rolname LIKE 'kbot\_%' AND rolcanlogin
@@ -209,6 +213,23 @@ kucoin_checks
 unit_ok kbot-backup.service
 unit_ok kbot-backup-globals.service
 [[ -z "$(systemctl --failed --no-legend --plain)" ]] || stop "there are failed units"
+
+say "another cluster in the port of Kraken's: neither roles nor migrations (KI1)"
+sudo pg_createcluster 18 otro --port 5434 --start
+sudo -u postgres createdb -p 5434 kbot_kraken
+(
+  cd /opt/kbot-kraken
+  for tool in "$new -m kbot.ops.bootstrap sql/roles.sql" ".venv/bin/alembic upgrade head"; do
+    read -ra words <<<"$tool"
+    must_fail "not that of kraken" sudo -u postgres env KBOT_INSTANCIA=kraken "${words[@]}"
+  done
+)
+left="$(sudo -u postgres psql -X -At -p 5434 -d kbot_kraken -c "SELECT
+  (SELECT count(*) FROM pg_roles WHERE rolname LIKE 'kbot%')
+  + (SELECT count(*) FROM pg_namespace WHERE nspname IN ('market', 'config', 'system'))
+  + (SELECT count(*) FROM pg_class WHERE relname = 'alembic_version')")"
+[[ "$left" == 0 ]] || stop "something was made in the cluster of another"
+sudo pg_dropcluster --stop 18 otro
 
 say "a whole restore of KuCoin's, with the installed code and the global objects of now"
 # The tests of that tag, in its cluster: they connect as each role, with the map of the CI.

@@ -1,0 +1,613 @@
+"""The recorder of Kraken with its rules, through simulated time and without a database
+(02 §7.10.6 to §7.10.8)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Coroutine, Iterable
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from structlog.testing import capture_logs
+
+from kbot.ingest.service import Recorder
+from kbot.ingest.sinks import MemorySink
+from kbot.kraken import grabador
+from kbot.kraken.almacen import HORA, Distinta, Tasas
+from kbot.kraken.grabador import GrabadorKraken
+from kbot.kraken.referencia import VelaRest
+from kbot.market.last_candles import CandleState
+from kbot.market.mark_candles import Evidence, FlowState
+from kbot.market.reference import FundingRow
+from tests.unit.kraken.grabacion import CorrienteMuda, Grabacion
+from tests.unit.kraken.kraken_falso import T0
+from tests.unit.kraken.plaza import MINUTO, Plaza
+
+BTC, ETH = "PF_XBTUSD", "PF_ETHUSD"
+
+
+class Memoria(MemorySink):
+    """The rates as ``AlmacenDB`` keeps them, over the universe written to this sink."""
+
+    def horas_sin_tasa(self, antes: datetime) -> dict[str, list[datetime]]:
+        times = sorted({e.evaluated_at for e in self.universe})
+        missing: dict[str, set[datetime]] = {}
+        for start, end in zip(times, [*times[1:], antes], strict=True):
+            for e in self.universe:
+                hour = start.replace(minute=0, second=0, microsecond=0)
+                while e.evaluated_at == start and e.in_universe and hour < min(end, antes):
+                    if hour not in self.tasas_guardadas(e.symbol, hour, hour + HORA):
+                        missing.setdefault(e.symbol, set()).add(hour)
+                    hour += HORA
+        return {symbol: sorted(hours) for symbol, hours in missing.items()}
+
+    def tasas_guardadas(self, symbol: str, desde: datetime, hasta: datetime) -> Tasas:
+        return {
+            r.funding_time: r.rate
+            for r in self.funding
+            if r.kind == "liquidado" and r.symbol == symbol and desde <= r.funding_time < hasta
+        }
+
+    def escribe_tasas(self, rows: Iterable[FundingRow]) -> list[Distinta]:
+        different = []
+        for row in rows:
+            there = self.tasas_guardadas(row.symbol, row.funding_time, row.funding_time + HORA)
+            if not there:
+                self.funding.append(row)
+            elif there[row.funding_time] != row.rate:
+                different.append(
+                    Distinta(row.symbol, row.funding_time, there[row.funding_time], row.rate)
+                )
+        return different
+
+
+def corre(coroutine: Coroutine[Any, Any, None]) -> None:
+    asyncio.run(coroutine)
+
+
+@pytest.fixture(autouse=True)
+def _sin_red(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(grabador, "Corriente", CorrienteMuda)
+
+
+def _nueva(names: list[str] | None = None, **options: Any) -> tuple[Grabacion, Plaza, Memoria]:
+    plaza, sink = Plaza(names or [BTC, ETH], **options), Memoria()
+    return Grabacion(plaza, sink), plaza, sink
+
+
+def test_only_what_asks_the_exchange_is_replaced() -> None:
+    """02 §7.10.8: the step, the days, the feed and the stops are those of KuCoin's recorder."""
+    replaced = {name for name in vars(GrabadorKraken) if name in dir(Recorder)}
+    assert {n for n in replaced if not n.startswith("__")} == {
+        "reglas",
+        "index_minutes",
+        "_open_rest",
+        "_close_rest",
+        "_listings",
+        "_evaluate",
+        "_reference",
+        "_open_own_candles",
+        "_decide_candles",
+        "_rebuild_chunk",
+        "_funding",
+        "_subscriptions",
+        "_connect",
+        "_start_quiet",
+    }
+
+
+def test_ten_minutes_in_s1_are_those_of_kraken() -> None:
+    async def scenario() -> None:
+        run, plaza, sink = _nueva()
+        await run.arranca()
+        await run.avanza(T0 + 14 * MINUTO)
+        await run.para()
+        last = {(d.symbol, d.minute): d for d in sink.last_candles}
+        own = {(c.series, c.symbol, c.open_time): c for c in sink.index_candles}
+        for name, symbol in ((BTC, "PFXBTUSD"), (ETH, "PFETHUSD")):
+            for k in range(1, 11):
+                minute = T0 + k * MINUTO
+                truth, decision = plaza.vela(name, minute), last[symbol, minute]
+                assert decision.state is CandleState.CERRADA_CRUZADA, decision
+                assert decision.flow_state is FlowState.S1
+                assert decision.rest is not None
+                assert (
+                    decision.rest.open,
+                    decision.rest.high,
+                    decision.rest.low,
+                    decision.rest.close,
+                    decision.rest.volume,
+                    decision.rest.turnover,
+                ) == (
+                    truth.open, truth.high, truth.low, truth.close, truth.volume, truth.turnover,
+                )  # fmt: skip
+                mark = own["mark", symbol, minute]
+                values = [plaza.mark(name, k * 60 + s)[1] for s in range(60)]
+                assert (mark.evidence, mark.samples) == (Evidence.SECONDS, 60)
+                assert [mark.open * 100, mark.high * 100, mark.low * 100, mark.close * 100] == [
+                    values[0], max(values), min(values), values[-1],
+                ]  # fmt: skip
+                index = own["index", symbol, minute]
+                assert (index.evidence, index.samples) == (Evidence.CANDLE, None)
+        assert run.corriente.anomalias == 0
+
+    corre(scenario())
+
+
+def _velas(sink: Memoria, symbol: str = "PFXBTUSD") -> dict[datetime, Any]:
+    return {d.minute: d for d in sink.last_candles if d.symbol == symbol}
+
+
+def _propias(sink: Memoria, serie: str, symbol: str = "PFXBTUSD") -> dict[datetime, Any]:
+    return {c.open_time: c for c in sink.index_candles if (c.series, c.symbol) == (serie, symbol)}
+
+
+def _liquidadas(sink: Memoria, symbol: str = "PFXBTUSD") -> dict[datetime, FundingRow]:
+    rows = [r for r in sink.funding if r.kind == "liquidado" and r.symbol == symbol]
+    assert len({r.funding_time for r in rows}) == len(rows)
+    return {r.funding_time: r for r in rows}
+
+
+# --- the last candle ------------------------------------------------------------------------
+
+
+def test_a_lost_trade_seen_in_its_minute_takes_it_out_of_s1() -> None:
+    """KR5. The minute 5 has three trades: without the second, the third says so."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        lost = plaza.operaciones(BTC, T0 + 5 * MINUTO)[1]
+        run.perdidas.add(lost.trade_id)
+        await run.arranca()
+        await run.avanza(T0 + 8 * MINUTO)
+        decision = _velas(sink)[T0 + 5 * MINUTO]
+        assert decision.flow_state is not FlowState.S1
+        assert decision.state is CandleState.CERRADA_REST
+        truth = plaza.vela(BTC, T0 + 5 * MINUTO)
+        assert (decision.rest.volume, decision.rest.turnover) == (truth.volume, truth.turnover)
+        assert _velas(sink)[T0 + 4 * MINUTO].state is CandleState.CERRADA_CRUZADA
+
+    corre(scenario())
+
+
+def test_a_lost_trade_seen_too_late_leaves_its_minute_in_disagreement() -> None:
+    """KR5 and KR6. The last trade of minute 5 is missed: the next one comes in minute 7, with
+    the 5 already in S1. Its official candle has more volume, and its turnover is Kraken's."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        run.perdidas.add(plaza.operaciones(BTC, T0 + 5 * MINUTO)[-1].trade_id)
+        await run.arranca()
+        await run.avanza(T0 + 9 * MINUTO)
+        decision = _velas(sink)[T0 + 5 * MINUTO]
+        assert decision.flow_state is FlowState.S1
+        assert decision.state is CandleState.DISCREPANTE
+        assert "volume" in decision.differences
+        assert decision.rest.turnover == plaza.vela(BTC, T0 + 5 * MINUTO).turnover
+
+    corre(scenario())
+
+
+def test_a_turnover_that_the_history_does_not_support_is_no_answer() -> None:
+    """The history lacks a trade of the candle: the minute waits, and it is kept once it has it."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        lost = plaza.operaciones(BTC, T0 + 5 * MINUTO)[1]
+        run.perdidas.add(lost.trade_id)
+        plaza.sin_operacion.add(lost.trade_id)
+        await run.arranca()
+        with capture_logs() as logs:
+            await run.avanza(T0 + 9 * MINUTO)
+        assert T0 + 5 * MINUTO not in _velas(sink)
+        assert [e for e in logs if e["event"] == "turnover_unknown"]
+        assert T0 + 6 * MINUTO in _velas(sink)
+        plaza.sin_operacion.clear()
+        await run.avanza(T0 + 14 * MINUTO)
+        assert (
+            _velas(sink)[T0 + 5 * MINUTO].rest.turnover == plaza.vela(BTC, T0 + 5 * MINUTO).turnover
+        )
+
+    corre(scenario())
+
+
+def test_the_history_of_trades_is_read_page_by_page_and_only_its_whole_minutes_count() -> None:
+    """An hour without a connection and without REST, with pages of ten trades and three pages in
+    each question: the minutes come little by little, and each one with all of its trades."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        await run.arranca()
+        await run.avanza(T0 + 3 * MINUTO)
+        run.corta(plaza.ahora)
+        plaza.falla = lambda _ruta, _symbol: True
+        await run.avanza(T0 + HORA, paso=15)
+        plaza.falla = lambda _ruta, _symbol: False
+        plaza.pagina = 10
+        run.conecta()
+        await run.avanza(T0 + HORA + 16 * MINUTO, paso=15)
+        some = [m for m in _velas(sink) if T0 + 3 * MINUTO <= m < T0 + HORA]
+        assert 0 < len(some) < 57
+        await run.avanza(T0 + 3 * HORA, paso=15)
+        for k in range(1, 170):
+            truth, kept = plaza.vela(BTC, T0 + k * MINUTO), _velas(sink)[T0 + k * MINUTO].rest
+            assert (kept.volume, kept.turnover) == (truth.volume, truth.turnover), k
+
+    corre(scenario())
+
+
+def test_a_minute_cut_by_the_last_page_waits() -> None:
+    """The third page ends between two trades of a minute whose first ones make, by chance, the
+    volume of its candle: with what is known, that minute is not whole."""
+
+    async def scenario() -> None:
+        run, plaza, _ = _nueva([BTC], ahora=T0 + HORA)
+        await run.arranca()
+        plaza.pagina = 1
+        minute = T0 + MINUTO
+        first = plaza.operaciones(BTC, minute)[0]
+        size = Decimal(first.pasos) / 10
+        price = Decimal(1)
+        candles = [
+            VelaRest(m, price, price, price, price, volume)
+            for m, volume in ((T0, plaza.vela(BTC, T0).volume), (minute, size))
+        ]
+        amounts: dict[datetime, Decimal] = {}
+        await run.recorder._suma("PFXBTUSD", candles, amounts)
+        assert amounts == {T0: plaza.vela(BTC, T0).turnover}
+
+    corre(scenario())
+
+
+def test_a_contract_without_trades_yet_opens_at_the_official_close() -> None:
+    """The recorder begins in a minute without trades; the first one comes in the next, whose
+    candle needs the close of before, and the official one gives it (02 §7.10.4)."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC], ahora=T0 + 2 * MINUTO + timedelta(seconds=1))
+        await run.arranca()
+        await run.avanza(T0 + 6 * MINUTO)
+        decision = _velas(sink)[T0 + 3 * MINUTO]
+        assert decision.flow_state is FlowState.S1
+        assert decision.state is CandleState.CERRADA_CRUZADA, decision
+        assert decision.ws.open == plaza.vela(BTC, T0 + 2 * MINUTO).close
+
+    corre(scenario())
+
+
+def test_after_a_restart_the_first_candle_of_a_contract_opens_at_the_official_close() -> None:
+    """Nobody waits for the candle of the minute in which it started again, and the first trade
+    comes in the next one: its open is asked for, once the candle before it is settled."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        await run.arranca()
+        await run.avanza(T0 + 2 * MINUTO)
+        await run.para()
+        plaza.ahora = T0 + 2 * MINUTO + timedelta(seconds=50)
+        again = Grabacion(plaza, sink)
+        await again.arranca()
+        asked = len(plaza.peticiones)
+        await again.avanza(T0 + 3 * MINUTO + timedelta(seconds=10))
+        assert "velas.trade" not in {ruta for ruta, _, _ in plaza.peticiones[asked:]}
+        plaza.falla = lambda _ruta, _symbol: True
+        await again.avanza(T0 + 3 * MINUTO + timedelta(seconds=30))
+        plaza.falla = lambda _ruta, _symbol: False
+        await again.avanza(T0 + 6 * MINUTO)
+        decision = _velas(sink)[T0 + 3 * MINUTO]
+        assert decision.state is CandleState.CERRADA_CRUZADA, decision
+        assert decision.flow_state is FlowState.S1
+        assert decision.ws.open == plaza.vela(BTC, T0 + 2 * MINUTO).close
+        assert again.corriente.traductor.esperan() == []
+
+    corre(scenario())
+
+
+# --- the mark and the index -----------------------------------------------------------------
+
+
+def test_a_minute_without_a_second_of_its_mark_has_no_mark_and_keeps_its_index() -> None:
+    """KR7: nothing is invented. After three answers it is told, and nobody asks again."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        minute = T0 + 3 * MINUTO
+        plaza.sin_mark.add((BTC, minute))
+        await run.arranca()
+        with capture_logs() as logs:
+            await run.avanza(T0 + 8 * MINUTO)
+            assert minute not in _propias(sink, "index")
+            await run.avanza(T0 + 13 * MINUTO)
+        assert minute not in _propias(sink, "mark")
+        assert minute in _propias(sink, "index")
+        assert [(e["mark"], e["index"]) for e in logs if e["event"] == "minute_without_candle"] == [
+            (False, True)
+        ]
+        assert not sink.exhausted_index
+        asked = len(plaza.peticiones)
+        assert {T0 + k * MINUTO for k in (2, 4, 5)} <= set(_propias(sink, "mark"))
+        await run.recorder._rebuild_index(plaza.ahora)
+        assert len(plaza.peticiones) == asked or minute not in {
+            t.rebuild.minute for t in run.recorder._index.values()
+        }
+
+    corre(scenario())
+
+
+def test_a_minute_without_its_index_keeps_its_mark_and_says_so() -> None:
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        minute = T0 + 3 * MINUTO
+        plaza.sin_index.add((BTC, minute))
+        await run.arranca()
+        await run.avanza(T0 + 6 * MINUTO)
+        assert minute in _propias(sink, "mark")
+        assert minute not in _propias(sink, "index")
+        await run.avanza(T0 + 13 * MINUTO)
+        assert [(m.minute, tries) for m, tries in sink.exhausted_index] == [(minute, 3)]
+
+    corre(scenario())
+
+
+def test_kraken_without_rest_for_an_hour_loses_nothing() -> None:
+    """What was not answered waits: it is not an attempt (02 §7.10.6)."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        await run.arranca()
+        await run.avanza(T0 + 2 * MINUTO)
+        plaza.falla = lambda _ruta, _symbol: True
+        await run.avanza(T0 + HORA, paso=15)
+        assert T0 + 30 * MINUTO not in _propias(sink, "mark")
+        plaza.falla = lambda _ruta, _symbol: False
+        await run.avanza(T0 + HORA + 30 * MINUTO, paso=15)
+        wanted = {T0 + k * MINUTO for k in range(1, 80)}
+        assert wanted <= set(_propias(sink, "mark"))
+        assert wanted <= set(_propias(sink, "index"))
+        assert wanted <= set(_velas(sink))
+        assert not sink.exhausted_index
+
+    corre(scenario())
+
+
+# --- how long a step waits ------------------------------------------------------------------
+
+
+def test_a_slow_kraken_never_holds_a_step_for_long() -> None:
+    """9 s in each answer: in any minute it waits 40 s and an answer, at most."""
+
+    async def scenario() -> None:
+        names = [BTC, ETH, *(f"PF_C{k}USD" for k in range(8))]
+        run, plaza, sink = _nueva(names)
+        await run.arranca()
+        plaza.tarda = 9.0
+        with capture_logs() as logs:
+            for _ in range(24):
+                before = plaza.gastado
+                await run.avanza(plaza.ahora + timedelta(seconds=5))
+                assert plaza.gastado - before <= 49
+        told = [e for e in logs if e["event"] == "rest_left_for_later"]
+        assert told and len(told) <= 24
+        plaza.tarda = 0.0
+        await run.avanza(T0 + 20 * MINUTO)
+        for name in names:
+            assert T0 + 2 * MINUTO in _velas(sink, name.replace("_", ""))
+
+    corre(scenario())
+
+
+def test_nothing_is_asked_while_kraken_is_left_alone() -> None:
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        await run.arranca()
+        await run.avanza(T0 + 2 * MINUTO)
+        plaza.limitador.blocked_until = 300.0
+        asked = len(plaza.peticiones)
+        await run.avanza(T0 + 5 * MINUTO - timedelta(seconds=5))
+        assert len(plaza.peticiones) == asked
+        await run.avanza(T0 + 12 * MINUTO)
+        assert {T0 + k * MINUTO for k in range(1, 8)} <= set(_velas(sink))
+
+    corre(scenario())
+
+
+# --- the funding ----------------------------------------------------------------------------
+
+
+def test_the_rate_of_an_hour_is_written_30_seconds_after_it_begins() -> None:
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC], ahora=T0 + 55 * MINUTO)
+        await run.arranca()
+        await run.avanza(T0 + 57 * MINUTO)
+        assert set(_liquidadas(sink)) == {T0}
+        hour = T0 + HORA
+        await run.avanza(hour + timedelta(seconds=25))
+        assert set(_liquidadas(sink)) == {T0}
+        await run.avanza(hour + timedelta(seconds=30))
+        row = _liquidadas(sink)[hour]
+        assert (row.rate, row.origen, row.granularity_ms) == (
+            plaza.tasa(BTC, hour),
+            "vigente",
+            3_600_000,
+        )
+        await run.avanza(hour + 6 * MINUTO)
+        predicted = [r for r in sink.funding if r.kind == "previsto"]
+        assert [r.funding_time for r in predicted] == [hour, hour + HORA]
+        assert [r.rate for r in predicted] == [
+            plaza.tasa(BTC, hour), plaza.tasa(BTC, hour + HORA),
+        ]  # fmt: skip
+        assert all(r.observed_at < r.funding_time and r.origen is None for r in predicted)
+        await run.avanza(hour + 31 * MINUTO, paso=15)
+        assert len([r for r in sink.funding if r.kind == "previsto"]) == 4
+
+    corre(scenario())
+
+
+def test_the_rate_of_an_hour_waits_for_the_ticker_that_says_it() -> None:
+    """Without a ticker of the new hour nothing is written: the old one is of another hour."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC], ahora=T0 + 55 * MINUTO)
+        await run.arranca()
+        await run.avanza(T0 + 58 * MINUTO)
+        run.corta(plaza.ahora)
+        await run.avanza(T0 + HORA + 10 * MINUTO, paso=15)
+        assert set(_liquidadas(sink)) == {T0}
+        run.conecta()
+        await run.avanza(T0 + HORA + 11 * MINUTO)
+        assert _liquidadas(sink)[T0 + HORA].origen == "vigente"
+
+    corre(scenario())
+
+
+def test_the_hours_of_a_stop_come_from_the_history() -> None:
+    """F5K1-05: five hours stopped. The current one is of the ticker; the others, of the history,
+    except one that it did not give yet, which is asked for again every ten minutes."""
+
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC, ETH])
+        await run.arranca()
+        await run.avanza(T0 + 2 * MINUTO)
+        await run.para()
+        plaza.ahora = T0 + 5 * HORA + 10 * MINUTO
+        plaza.sin_tasa.add((BTC, T0 + 3 * HORA))
+        plaza.peticiones.clear()
+        again = Grabacion(plaza, sink)
+        await again.arranca()
+        await again.avanza(plaza.ahora + 2 * MINUTO)
+        kept = _liquidadas(sink)
+        assert {h: r.origen for h, r in kept.items()} == {
+            T0: "vigente",
+            T0 + HORA: "historia",
+            T0 + 2 * HORA: "historia",
+            T0 + 4 * HORA: "historia",
+            T0 + 5 * HORA: "vigente",
+        }
+        assert len(_liquidadas(sink, "PFETHUSD")) == 6
+        assert all(r.rate == plaza.tasa(BTC, h) for h, r in kept.items())
+        asked = [p["symbol"] for ruta, _, p in plaza.peticiones if ruta == "funding"]
+        assert sorted(asked) == [ETH, BTC]
+        plaza.sin_tasa.clear()
+        await again.avanza(plaza.ahora + 9 * MINUTO)
+        assert _liquidadas(sink)[T0 + 3 * HORA].origen == "historia"
+        assert not again.recorder._historia
+
+    corre(scenario())
+
+
+def test_the_history_waits_for_the_requests_of_the_minute() -> None:
+    async def scenario() -> None:
+        run, plaza, sink = _nueva([BTC])
+        await run.arranca()
+        await run.para()
+        plaza.ahora = T0 + 3 * HORA + MINUTO
+        again = Grabacion(plaza, sink)
+        plaza.peticiones.clear()
+        plaza.limitador.room = lambda: 2.0
+        await again.arranca()
+        await again.avanza(plaza.ahora + 3 * MINUTO)
+        assert "funding" not in {ruta for ruta, _, _ in plaza.peticiones}
+        plaza.limitador.room = lambda: 3.0
+        await again.avanza(plaza.ahora + MINUTO)
+        assert len(_liquidadas(sink)) == 4
+
+    corre(scenario())
+
+
+def test_a_rate_kept_with_another_value_is_told_and_never_changed() -> None:
+    """The hours of yesterday are compared with the history once a day."""
+
+    async def scenario() -> None:
+        start = T0.replace(hour=22)
+        run, plaza, sink = _nueva([BTC], ahora=start)
+        await run.arranca()
+        await run.avanza(start + MINUTO)
+        await run.para()
+        wrong = _liquidadas(sink)[start]
+        sink.funding[sink.funding.index(wrong)] = replace(wrong, rate=Decimal(7))
+        plaza.ahora = start + 3 * HORA
+        plaza.sin_tasa.add((BTC, start))
+        again = Grabacion(plaza, sink)
+        await again.arranca()
+        with capture_logs() as logs:
+            await again.avanza(plaza.ahora + MINUTO)
+        assert [e["hour"] for e in logs if e["event"] == "funding_not_in_history"] == [
+            start.isoformat()
+        ]
+        plaza.sin_tasa.clear()
+        third = Grabacion(plaza, sink)
+        await third.arranca()
+        with capture_logs() as logs:
+            await third.avanza(plaza.ahora + MINUTO)
+        assert [(e["stored"], e["given"]) for e in logs if e["event"] == "funding_differs"] == [
+            ("7", str(plaza.tasa(BTC, start)))
+        ]
+        assert _liquidadas(sink)[start].rate == 7
+        plaza.peticiones.clear()
+        await third.avanza(plaza.ahora + 20 * MINUTO)
+        assert "funding" not in {ruta for ruta, _, _ in plaza.peticiones}
+
+    corre(scenario())
+
+
+# --- the universe ---------------------------------------------------------------------------
+
+
+def test_the_contracts_that_cannot_be_in_are_out_and_an_unknown_category_is_told() -> None:
+    """KR10."""
+
+    async def scenario() -> None:
+        names = [BTC, "PF_GOLDUSD", "PF_NEWUSD", "PF_GBUSD", ETH]
+        run, plaza, sink = _nueva(names)
+        plaza.filas = {
+            "PF_GOLDUSD": {"category": "Commodities"},
+            "PF_NEWUSD": {"category": "Quantum"},
+            "PF_GBUSD": {"platformsPermitted": ["gb"]},
+            ETH: {"marginSchedules": {}},
+        }
+        with capture_logs() as logs:
+            await run.arranca()
+        assert run.simbolos == ["PFXBTUSD", "PFETHUSD"]
+        told = {e["event"]: e for e in logs}
+        assert told["category_unknown"]["contracts"] == ["PFNEWUSD"]
+        assert told["without_margin_tiers"]["symbol"] == "PFETHUSD"
+        assert set(sink.risk_tiers) == {"PFXBTUSD"}
+        assert [t.max_risk_limit for t in sink.risk_tiers["PFXBTUSD"]] == [
+            Decimal(500_000),
+            Decimal("Infinity"),
+        ]
+
+    corre(scenario())
+
+
+def test_a_contract_that_enters_at_midnight_is_recorded_from_then_on() -> None:
+    async def scenario() -> None:
+        midnight = T0.replace(hour=0) + timedelta(days=1)
+        names = [BTC, *(f"PF_C{k}USD" for k in range(19)), ETH]
+        run, plaza, sink = _nueva(names, ahora=midnight - 3 * MINUTO)
+        plaza.volumen = {ETH: 1}
+        await run.arranca()
+        assert "PFETHUSD" not in run.simbolos and len(run.simbolos) == 20
+        plaza.volumen = {ETH: 10**9, "PF_C18USD": 1}
+        await run.avanza(midnight + 6 * MINUTO)
+        assert "PFETHUSD" in run.simbolos and "PFC18USD" not in run.simbolos
+        assert _velas(sink, "PFETHUSD")[midnight + 2 * MINUTO].state is CandleState.CERRADA_CRUZADA
+        assert midnight + 2 * MINUTO in _propias(sink, "mark", "PFETHUSD")
+        assert set(_liquidadas(sink, "PFETHUSD")) == {midnight}
+        assert midnight not in _liquidadas(sink, "PFC18USD")
+        assert run.corriente.anomalias == 0
+
+    corre(scenario())
+
+
+def test_without_the_listings_it_does_not_start() -> None:
+    async def scenario() -> None:
+        run, plaza, _ = _nueva([BTC])
+        plaza.falla = lambda ruta, _symbol: ruta == "tickers"
+        with pytest.raises(RuntimeError, match="kraken listings"):
+            await run.arranca()
+
+    corre(scenario())

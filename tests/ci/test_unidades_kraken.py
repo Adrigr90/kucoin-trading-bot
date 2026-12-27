@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from kbot.core.instancia import INSTANCES
+from kbot.kraken import rest
 from kbot.restore import executor
 from kbot.upload import turno
 
@@ -25,7 +26,7 @@ PAIRS: dict[str, tuple[str, dict[str, str]]] = {
         "svc-ingest.service",
         {
             "Environment=KBOT_REST_LOCK=/run/kbot/kucoin-rest.lock": (
-                "Environment=KBOT_REST_LOCK=/run/kbot/kraken-rest.lock"
+                f"Environment={rest.BLOQUEO_ENV}=/run/kbot/kraken-rest.lock"
             ),
             "ReadWritePaths=/run/kbot/kucoin-rest.lock": (
                 "ReadWritePaths=/run/kbot/kraken-rest.lock"

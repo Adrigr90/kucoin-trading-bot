@@ -9,6 +9,8 @@ import pytest
 from kbot.kraken.libro import LibroLocal
 from kbot.kraken.traductor import a_ns
 from tests.unit.kraken.kraken_falso import CANTIDAD, PRECIO, Kraken
+from tests.unit.kraken.plaza import Plaza
+from tools import comprueba_libros
 from tools.comprueba_libros import Comparador, Fuente
 
 X = "PF_XBTUSD"
@@ -176,3 +178,31 @@ def test_nothing_is_kept_of_what_was_compared() -> None:
 def test_a_change_needs_its_snapshot() -> None:
     with pytest.raises(ValueError, match="before its snapshot"):
         Comparador([X]).llega(0, X, 1, lambda: LibroLocal(1, 0, 0))
+
+
+def test_without_contracts_they_are_those_of_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As Kraken calls them, and the ten of the level 50, not the twenty of the universe."""
+    names = [f"PF_M{n:02d}USD" for n in range(25)]
+    answers = {
+        "instruments": {"instruments": [Plaza(names).contrato(n) for n in names]},
+        "tickers": {
+            "tickers": [
+                {"symbol": name, "volumeQuote": str(1000 - n), "bid": "1", "ask": "2"}
+                for n, name in enumerate(names)
+            ]
+        },
+    }
+    monkeypatch.setattr(comprueba_libros, "_pide", answers.__getitem__)
+    assert comprueba_libros.del_servicio() == names[:10]
+    asked: list[list[str]] = []
+
+    async def mide(contratos: list[str], segundos: float) -> Any:
+        asked.append(contratos)
+        return {}, []
+
+    monkeypatch.setattr(comprueba_libros, "mide", mide)
+    assert comprueba_libros.main([]) == 0
+    assert comprueba_libros.main([X]) == 0
+    assert asked == [names[:10], [X]]
+    answers["tickers"] = {"tickers": []}
+    assert comprueba_libros.main([]) == 2, "nothing measured is not without differences"

@@ -15,7 +15,7 @@ User=kbot_ingest
 Group=kbot_ingest
 SupplementaryGroups=kbot
 WorkingDirectory=/opt/kbot-kraken
-Environment=KBOT_REST_LOCK=/run/kbot/kraken-rest.lock
+Environment=KBOT_KRAKEN_REST_LOCK=/run/kbot/kraken-rest.lock
 Environment=PYTHONUNBUFFERED=1
 Environment=KBOT_INSTANCIA=kraken
 ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.kraken

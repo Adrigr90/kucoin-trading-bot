@@ -3,6 +3,8 @@ same through two connections at once? Read only, public, and apart from the serv
 
     python -m tools.comprueba_libros --segundos 3600 PF_XBTUSD PF_ETHUSD ...
 
+Without contracts, those whose level 50 the service would record now.
+
 Several messages in a row may carry the same Kraken time, so what is compared is the book at the
 end of each **group**, the messages of a contract with one time, once a later one closes it in
 both connections (F5K1-07) and both are a second past it. What cannot be compared is counted
@@ -18,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import sys
 import urllib.request
 from array import array
@@ -26,12 +27,13 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from kbot.kraken import referencia
 from kbot.kraken.libro import LibroError, LibroLocal
-from kbot.kraken.traductor import PROFUNDIDAD_L50, SEGUNDO_NS, a_ns
+from kbot.kraken.traductor import PROFUNDIDAD_L50, SEGUNDO_NS, a_ns, lee, nombre
 from kbot.kraken.ws import Conexion, Suscripcion
 from kbot.kucoin.ws import ConnectionPacer
 
@@ -40,7 +42,6 @@ LADOS = (0, 1)
 # A group is compared once both connections are this far past it, in Kraken's time. It is an
 # assumption, not a bound: the times that went back when measured did so by some ms.
 MARGEN_NS = SEGUNDO_NS
-INSTRUMENTOS = "https://futures.kraken.com/derivatives/api/v3/instruments"
 
 
 @dataclass
@@ -216,9 +217,27 @@ def _decimales(value: Any) -> int:
     return max(0, -int(exponent))
 
 
+def _pide(que: str) -> dict[str, Any]:
+    url = f"https://futures.kraken.com/derivatives/api/v3/{que}"
+    with urllib.request.urlopen(url, timeout=20) as answer:
+        said = lee(answer.read().decode())
+    if not isinstance(said, dict):
+        raise ValueError(f"{url}: it is not what Kraken answers")
+    return said
+
+
+def del_servicio() -> list[str]:
+    """The contracts whose level 50 the service would record if it started now (KR10)."""
+    entries = referencia.universo(
+        referencia.perpetuos(_pide("instruments")["instruments"]),
+        _pide("tickers")["tickers"],
+        evaluated_at=datetime.now(UTC),
+    )
+    return [nombre(entry.symbol) for entry in entries if entry.l50_candidate]
+
+
 def _contratos(nombres: list[str]) -> dict[str, tuple[int, int]]:
-    with urllib.request.urlopen(INSTRUMENTOS, timeout=20) as answer:
-        listed = {i["symbol"]: i for i in json.load(answer)["instruments"]}
+    listed = {i["symbol"]: i for i in _pide("instruments")["instruments"]}
     return {
         n: (
             _decimales(listed[n]["tickSize"]),
@@ -244,9 +263,13 @@ async def mide(nombres: list[str], segundos: float) -> tuple[dict[str, Medida], 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--segundos", type=float, default=60.0)
-    parser.add_argument("contratos", nargs="+")
+    parser.add_argument("contratos", nargs="*")
     given = parser.parse_args(argv)
-    medidas, fuentes = asyncio.run(mide(given.contratos, given.segundos))
+    contratos = given.contratos or del_servicio()
+    if not contratos:
+        print("no contract to measure")
+        return 2
+    medidas, fuentes = asyncio.run(mide(contratos, given.segundos))
     for contrato, m in medidas.items():
         apart = ", ".join(f"{cause}: {n}" for cause, n in sorted(m.aparte.items()))
         print(f"{contrato}: {m.dice}; iguales {m.iguales}, distintos {len(m.distintos)}; {apart}")

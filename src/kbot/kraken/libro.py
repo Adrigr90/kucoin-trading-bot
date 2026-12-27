@@ -44,6 +44,14 @@ def _numero(value: str) -> Decimal:
     return number
 
 
+def positivo(value: object) -> str:
+    """The text of a price or of a size, which are finite and above zero."""
+    text = texto(value)
+    if _numero(text) <= 0:
+        raise LibroError(f"not above zero: {value!r}")
+    return text
+
+
 class _Lado:
     """One side: the levels by price, and the prices in ascending order."""
 

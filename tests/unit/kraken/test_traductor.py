@@ -142,6 +142,57 @@ def test_the_book_at_the_end_of_a_second_goes_before_the_next_one_starts() -> No
     assert [(m["P"] - BASE_NS, m["d"]["b"][0][1]) for m in late] == [(S, "8.8")]
 
 
+def test_the_change_of_second_is_the_only_exception_to_the_pace() -> None:
+    """F5K1-02: A at :10.950, B at :10.990 and C at :11.010, each received 5 ms after."""
+    kraken, translator = _kraken(), _traductor()
+
+    def at(ms: int) -> datetime:
+        return T0 + ms * MS
+
+    a = translator.mensaje(kraken.snapshot(10_950 * 10**6), at(10_955))
+    b = translator.mensaje(kraken.cambia(10_990 * 10**6, True, 10_000, 77), at(10_995))
+    c = translator.mensaje(kraken.cambia(11_010 * 10**6, True, 10_000, 88), at(11_015))
+    sizes = [[m["d"]["b"][0][1] for m in _obus(out)] for out in (a, b, c)]
+    assert sizes == [["0.5"], [], ["7.7"]]  # B goes when C comes: until then nobody had it
+    assert _obus(translator.pendientes(at(11_114))) == []
+    last = _obus(translator.pendientes(at(11_115)))  # at 100 ms exactly
+    assert [(m["P"] - BASE_NS, m["d"]["b"][0][1]) for m in last] == [(11_010 * 10**6, "8.8")]
+    assert translator.pendientes(at(12_000)).mensajes == []
+
+
+def test_a_change_with_the_time_of_the_last_one_is_of_its_second() -> None:
+    kraken, translator = _kraken(), _traductor()
+    translator.mensaje(kraken.snapshot(S - 2), T0)
+    for size in (77, 88):  # the same time twice, in the last instant of the second
+        out = translator.mensaje(kraken.cambia(S - 1, True, 10_000, size), T0 + MS)
+        assert out.mensajes == []
+    out = translator.mensaje(kraken.cambia(S, True, 10_000, 99), T0 + 2 * MS)
+    assert [m["d"]["b"][0][1] for m in _obus(out)] == ["8.8"]
+
+
+def test_a_new_snapshot_does_not_drop_the_end_of_the_second() -> None:
+    kraken, translator = _kraken(), _traductor()
+    translator.mensaje(kraken.snapshot(S - 2), T0)
+    translator.mensaje(kraken.cambia(S - 1, True, 10_000, 77), T0 + MS)
+    out = translator.mensaje(kraken.snapshot(S + 1), T0 + 2 * MS)
+    assert [m["d"]["b"][0][1] for m in _obus(out)] == ["7.7"]
+
+
+def test_a_change_lost_beyond_the_checksum_is_not_seen() -> None:
+    """F5K1-01: what the checksum does not cover, SK1. Written so that nobody takes the book of
+    50 levels for a checked one."""
+    kraken, translator = _kraken(niveles=30), _traductor()
+    translator.mensaje(kraken.snapshot(0), T0)
+    kraken.cambia(1, True, 9_981, 999)  # level 20, lost
+    out = translator.mensaje(kraken.cambia(2, True, 10_000, 77), T0 + 200 * MS)
+    (book,) = _obus(out, 50)
+    true = kraken.libro.mejores(50)[0]
+    assert out.anomalias == [] and book["d"]["b"] is not None
+    assert book["d"]["b"][:10] == true[:10] and book["d"]["b"][19] != true[19]
+    translator.mensaje(kraken.cambia(3, True, 9_981, 24), T0 + 400 * MS)  # and it comes back
+    assert translator.pendientes(T0 + S * MS).anomalias == []
+
+
 def test_a_change_beyond_the_levels_given_gives_no_book() -> None:
     kraken, translator = _kraken(), _traductor(l50=False)
     translator.mensaje(kraken.snapshot(0), T0)
@@ -305,8 +356,16 @@ def test_a_malformed_trade_is_a_malformed_trade_for_the_core() -> None:
 def test_the_mark_goes_with_its_time_and_without_an_index() -> None:
     row = {"symbol": "PF_XBTUSD", "timestamp": "2026-12-27T10:00:01.000062536Z", "mark": "9.10"}
     out = _traductor().mensaje({"channel": "ticker", "type": "update", "data": [row]}, T0)
-    ts = BASE_NS // 10**6 + 1000
-    assert out.mensajes == [{"T": "mark-price", "d": {"s": "PFXBTUSD", "ts": ts, "mp": "9.10"}}]
+    ns = BASE_NS + S + 62_536
+    data = {"s": "PFXBTUSD", "ts": ns // 10**6, "ns": ns, "mp": "9.10"}
+    assert out.mensajes == [{"T": "mark-price", "d": data}]
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "null", "true", '"abc"'])
+def test_a_mark_that_is_no_number_is_an_anomaly(value: str) -> None:
+    row = '{"symbol":"PF_XBTUSD","timestamp":"2026-12-27T10:00:01Z","mark":' + value + "}"
+    out = _traductor().mensaje(lee('{"channel":"ticker","type":"update","data":[' + row + "]}"), T0)
+    assert out.mensajes == [] and len(out.anomalias) == 1
 
 
 def test_what_is_not_followed_is_counted_and_nothing_else() -> None:

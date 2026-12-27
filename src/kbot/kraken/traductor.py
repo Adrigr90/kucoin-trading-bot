@@ -20,7 +20,7 @@ from functools import lru_cache
 from typing import Any
 
 from kbot.core.decimal import accounting
-from kbot.kraken.libro import LibroError, LibroLocal, contiene, texto
+from kbot.kraken.libro import LibroError, LibroLocal, contiene, positivo
 from kbot.market.timeutil import MINUTE, as_utc, floor_to, from_nanoseconds
 
 MARKET = "FUTURES"
@@ -34,7 +34,7 @@ _HORA = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\
 _EPOCA = datetime(1970, 1, 1, tzinfo=UTC)
 
 
-_LECTOR = json.JSONDecoder(parse_float=str, parse_int=str)
+_LECTOR = json.JSONDecoder(parse_float=str, parse_int=str, parse_constant=str)
 
 
 def lee(raw: str) -> Any:
@@ -219,13 +219,11 @@ class Traductor:
             return  # of a book thrown away: its new snapshot has not arrived
         hora = a_ns(row.get("timestamp"))
         suma = _entero(row.get("checksum"), "checksum")
-        if state.libro is not None and not snapshot:
-            if hora < state.hora_ns:
+        if state.libro is not None:
+            if hora < state.hora_ns and not snapshot:
                 raise LibroError("the time of the book went back")
             if state.pendiente and hora // SEGUNDO_NS > state.hora_ns // SEGUNDO_NS:
                 self._emite(state, at, out)  # the book at the end of that second (KR3)
-                if state.libro is None:
-                    return
         contrato, book = state.contrato, state.libro
         if snapshot or book is None:
             state.libro = book = LibroLocal(
@@ -293,7 +291,7 @@ class Traductor:
         symbol = state.contrato.symbol
         number = _entero(row.get("trade_id"), "trade_id")
         hora = a_ns(row.get("timestamp"))
-        price, size, side = texto(row.get("price")), texto(row.get("qty")), row.get("side")
+        price, size, side = positivo(row.get("price")), positivo(row.get("qty")), row.get("side")
         minute = floor_to(from_nanoseconds(hora), MINUTE)
         if side not in ("buy", "sell"):
             raise MensajeError(f"side {side!r}")
@@ -351,7 +349,9 @@ class Traductor:
 
     def _mark(self, state: _Estado, row: Mapping[str, Any], out: Salida) -> None:
         hora = a_ns(row.get("timestamp"))
-        data = {"s": state.contrato.symbol, "ts": hora // 1_000_000, "mp": texto(row.get("mark"))}
+        value = positivo(row.get("mark"))
+        # ``ts`` in ms, as everything that reads a mark expects, and the exact time (KR12)
+        data = {"s": state.contrato.symbol, "ts": hora // 1_000_000, "ns": hora, "mp": value}
         out.mensajes.append({"T": "mark-price", "d": data})
 
 

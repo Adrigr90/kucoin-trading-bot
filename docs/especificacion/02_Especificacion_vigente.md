@@ -6896,6 +6896,124 @@ La equivalencia con el motor en cada corte (F3E5B-02) sigue igual: son los mismo
 
 **Partes del código:** la 1, la base y la tarea del grabador; la 2, `svc-strategy`; la 3, el puente y la comprobación con datos reales. Van antes de F5-E7a, porque F5-E7 congela el código y mide con señales.
 
+### 7.10 F5-K1: el grabador de Kraken [diseño del 27 dic 2026, rama `fase-5-k1`; pendiente de su primera revisión]
+
+#### 7.10.1 Por qué, y qué entra
+
+La UE prohíbe desde el 18 dic 2026 las transacciones con KuCoin Global, y el propietario eligió Kraken el 27 dic 2026. Este apartado diseña **un grabador de los datos públicos de Kraken**, al lado del de KuCoin y sin tocarlo.
+
+- **Solo los futuros perpetuos lineales (`PF_*`).** Al contado, el nivel más bajo paga 0,40 % / 0,80 %, y en Futures 0,02 % / 0,05 %. La conexión y los mensajes son los mismos, así que el contado se puede añadir después (§7.10.9).
+- **Sin cuenta, sin claves y sin canales privados.** No envía órdenes.
+- **Fuera de aquí:** las comisiones, los márgenes, la liquidación y el cobro de la financiación de Kraken en el simulador y el riesgo (F5-K2), y las estrategias (F5-K3).
+
+#### 7.10.2 Lo medido (27 dic 2026, desde el PC, sin clave)
+
+| Qué | Medida |
+|---|---|
+| **WebSocket de futuros `futures.kraken.com/ws/v1`** | Kraken lo apaga el **1 de marzo de 2027** [H]. No se usa |
+| **WebSocket unificado `wss://uws.kraken.com/v2/public`**, con `asset_class: "derivatives"` | 62 s con 10 contratos y profundidad 100: 80.917 mensajes de libro, 582 de ticker, 164 de operaciones y un latido por segundo |
+| Suma de control del libro (CRC32 de los 10 primeros niveles de cada lado) | comprobada en uno de cada 12 mensajes y en los snapshots, con un libro propio: 6.753 bien, 0 mal; ningún libro cruzado |
+| Hora de los mensajes de libro | nunca retrocede; 8.497 de 80.927 repiten la del anterior. **No hay número de secuencia** |
+| `trade_id` | consecutivo por contrato, sin saltos en 164 operaciones |
+| Ticker | un valor por segundo como mucho, y no todos: de 55 a 63 en 62 s. Trae el mark y la financiación, **no el index** |
+| Operaciones en directo contra las de la historia pública | iguales en los minutos comprobados: 214 en tres contratos por el canal antiguo y 105 en otros tres por el nuevo |
+| Vela de 1m de REST (`/api/charts/v1/trade`) | **abre en el cierre anterior**, y el máximo y el mínimo lo incluyen. Con esa regla, 240 de 240 minutos de tres contratos salen iguales a los calculados con las operaciones. Un minuto sin operaciones trae una vela plana de volumen 0. No da el turnover |
+| Vela `trade` del canal `ohlc` | abre en la primera operación, no en el cierre anterior: no es la misma vela |
+| Mark por segundo en la historia (`/api/history/v3/market/<s>/price`) | 60 valores en cada uno de 240 minutos |
+| Vela de 1m del mark de REST (`/api/charts/v1/mark`) | no es la de esos 60 valores: el máximo, el mínimo y el cierre coinciden en 192 de 240 minutos. En los que no, los dos ejemplos por contrato que miré abren en el cierre anterior y lo incluyen [I] |
+| Index | vela de 1m en REST (`/api/charts/v1/spot`). No he encontrado su valor por segundo en público |
+| Historia de las velas de 1m | hay velas de feb 2023 de `trade`, `mark` y `spot` |
+| Financiación | una tasa por hora. La que la historia fecha a las 01:00 es la que el ticker daba en vigor a la 01:08 y a la 01:56 |
+| Límites | «Public endpoints do not have a cost» [H]; WebSocket, 100 peticiones por segundo y conexión [H] |
+| Contratos | 195 `PF_*`; 191 permitidos en la plataforma `europa`; margen inicial minorista del 10 % en 136 y sin dato en 59 |
+
+**La consecuencia que manda en el diseño: lo único que se pierde si no se graba es el libro de órdenes** y el momento en que llegó cada cosa. Las operaciones, las velas y el mark por segundo se pueden pedir después.
+
+#### 7.10.3 Dónde viven los datos
+
+- **En otra base, `kbot_kraken`, del mismo PostgreSQL,** con las mismas migraciones y los mismos roles. Ninguna tabla lleva el exchange: lo dice la base. Añadir una columna obligaría a cambiar las claves, las restricciones y las funciones de todas las tablas ya aprobadas, y a mezclar dos exchanges en consultas que hoy no pueden confundirse.
+- **Un servicio aparte, `svc-ingest-kraken`,** con su unidad, su bloqueo de máquina y su presupuesto de peticiones. Comparte el código, no el proceso: un fallo suyo no detiene el grabador de KuCoin, ni al revés.
+- **Las columnas `kucoin_time` conservan su nombre** y guardan la hora del exchange de esa base, en ns.
+- **Los símbolos son los de Kraken sin el guion bajo:** `PF_XBTUSD` se guarda como `PFXBTUSD`. La correspondencia es biyectiva para los símbolos que cumplen `PF_[A-Z0-9]{1,18}`; uno que no la cumple no entra en el universo y queda en el registro. La respuesta original, con su símbolo, va en `instruments.raw`.
+
+#### 7.10.4 El traductor
+
+**El núcleo del grabador no cambia de reglas.** `kbot.kraken` recibe los mensajes de Kraken y entrega los mismos mensajes internos que hoy recibe `RecorderCore` y el alimento. No tiene reloj ni red. Los números se leen como texto y nunca pasan por coma flotante para guardarse.
+
+| Kraken | Interno | Reglas |
+|---|---|---|
+| `book` | `obu` de 5 y de 50 | §7.10.5 |
+| `trade` | `trade` | `M` = `timestamp` en ns; `E` = `trade_id`; `S` = lado del que toma |
+| `trade`, además | `kline` | la vela del minuto **con la regla de REST**: abre en el cierre anterior. Hasta conocer ese cierre no se emite ninguna. El turnover es la suma exacta de precio por cantidad |
+| `ticker` | `mark-price` | el mark, con su hora. Si el mensaje no trae el index, no se pone |
+| `heartbeat`, `pong`, respuestas | control | pruebas de vida |
+
+**Continuidad de las operaciones.** Un `trade_id` que no es el siguiente cuenta como un salto de secuencia en los minutos que toca: desde el de la última operación recibida hasta el de la nueva. **De esos minutos, los que siguen abiertos no son S1.** El salto se ve con la operación siguiente, que en un contrato con poca actividad puede llegar con los minutos anteriores ya cerrados y escritos como S1. A esos los descubre su vela de REST, que trae más volumen que la propia (KR6): quedan `discrepante`, y el salto, en el registro. Uno repetido con el mismo contenido se ignora; con otro contenido es una anomalía.
+
+#### 7.10.5 El libro
+
+1. **El estado.** Un snapshot empieza el libro; cada cambio pone o quita niveles, y se recorta a la profundidad pedida: 100 para los candidatos de nivel 50 y 10 para los demás.
+2. **Se emite como mucho cada 100 ms por contrato y profundidad,** y solo si cambian los niveles que se emiten, como hace KuCoin (§3.1). Un cambio pendiente sale en cuanto pasan los 100 ms, aunque no llegue nada más.
+3. **El libro del final de cada segundo es exacto.** Antes de aplicar un cambio de un segundo posterior al del último aplicado, se emite lo pendiente. Así, el último libro publicado en un segundo es el que había a su final, según la hora de Kraken.
+4. **Ningún libro sale sin su suma de control.** Se comprueba la del último mensaje aplicado al emitir, no en cada mensaje. Si falla, no se emite el libro: se emite uno inválido con su motivo, se tira el estado y se vuelve a pedir ese contrato. No hay libro válido hasta el snapshot nuevo.
+5. **`P` es la hora de Kraken del último cambio aplicado.** **`C` es el mayor de esa hora en ns y el `C` anterior más uno.** Kraken no da secuencia para el libro y repite horas, y el núcleo descarta un `C` repetido. `C` crece siempre dentro de una ejecución, y no es un número de Kraken: se documenta así.
+6. **Tras una reconexión** el libro empieza de cero con su snapshot.
+
+**Lo que la suma de control no ve:** un nivel más allá de los 10 primeros. Un error ahí se corrige cuando el nivel entra entre los 10, y si no, sigue hasta el siguiente snapshot. Por eso el libro de nivel 50 se vuelve a pedir entero **una vez por hora** y se compara: las diferencias se cuentan y se registran. Con la medida de la primera semana se decide si basta.
+
+#### 7.10.6 Las velas, el mark y el index
+
+- **Last.** La oficial es la de REST, 15 s después del minuto, y se compara con la propia (§3.8). En S1 tienen que coincidir los precios, y también el volumen, que con KuCoin no decidía nada. Si no coinciden, `discrepante`.
+- **El turnover** no lo da REST. En S1 es el de la vela propia. En los demás minutos, la suma de las operaciones de la historia pública de ese minuto, **solo si su volumen es el de la vela**; si no, no hay respuesta y se vuelve a pedir con los plazos de siempre.
+- **Mark.** Con KuCoin hacían falta los 60 valores del canal. Aquí el canal no los trae todos, así que **el flujo `mark-price` de Kraken nunca es S1**. La vela se construye con los 60 valores por segundo de la historia, y con menos de 60 no hay vela.
+- **Index.** Es la vela de 1m de REST tal cual. No hay valores por segundo con los que rehacerla, y se dice en su evidencia.
+- **Migración nueva** (el número siguiente al último integrado): dos evidencias en `candles`, `segundos_exchange` para el mark, con 60 muestras, y `vela_exchange` para el index, sin muestras. Las combinaciones de hoy siguen igual, y la tabla de quién puede cada una se cierra con sus `CHECK`.
+- **Al alimento van todos los valores del ticker,** con su hora de recepción: es lo que el simulador puede haber visto en cada momento.
+
+#### 7.10.7 Universo, contratos y financiación
+
+- **Universo:** los contratos `PF_*` negociables, no suspendidos, permitidos en `europa` y de una criptomoneda, ordenados por el volumen de 24 h en USD; los 20 primeros, y nivel 50 en los 10 primeros. Fuera: monedas estables, divisas, metales, materias primas, acciones, xStocks, índices y pre-IPO, por la categoría que da Kraken y una lista propia para los que etiqueta de otra forma (`PAXG`, `XAUT`). Una categoría desconocida queda fuera y se avisa.
+- **Contratos:** tick, paso de cantidad ($10^{-\text{contractValueTradePrecision}}$, que puede ser mayor que 1) y multiplicador 1. **Tramos de margen:** los de `marginSchedules.europa.retail`. Un contrato sin ellos se graba sin tramos, y F5-K2 decide si se puede operar.
+- **Financiación:** `liquidado` a la hora $T$ es la tasa relativa que rige de $T$ a $T$ + 1 h, con granularidad de una hora. Se toma del ticker de REST, una petición para todos, desde 30 s después de cada hora, cuando su `next_funding_rate_time` ya es la hora siguiente. **Una vez al día se compara con la historia pública:** si difiere, se registra una alerta y no se cambia lo grabado. `previsto`, la predicción, cada 10 minutos. Cómo se cobra es de F5-K2.
+
+#### 7.10.8 La conexión, las peticiones y el servicio
+
+- **Una conexión** al endpoint fijo. **Lista blanca de mensajes:** `subscribe` y `unsubscribe` de `book`, `trade`, `ticker` e `instrument` con `asset_class: "derivatives"`, y `ping`. Todo lo demás se rechaza antes de enviarlo, también cualquier mensaje con un `token`.
+- **Prueba de vida:** un ping cada 20 s, con 10 s para el pong. Además, 10 s sin ningún mensaje, con un latido por segundo, es una desconexión. La reconexión espera lo mismo que la de KuCoin (§3.1). Kraken no dice cuánto puede durar una conexión: no se renueva por adelantado, y se mide.
+- **REST:** solo rutas `GET` de una lista blanca en `futures.kraken.com`. En régimen, tres peticiones por contrato y minuto, unas 60 por minuto. Límite propio de 5 por segundo; ante un 429 o un 5xx se para todo y se espera de 5 s a 5 min, como en §3.1.
+- **El servicio.** Lo que `kbot.ingest.service` pide hoy a KuCoin pasa detrás de una interfaz con dos implementaciones: listados, universo, referencia, velas de REST, reconstrucción de mark e index, financiación y apertura de la conexión. **La de KuCoin es su código de hoy, movido sin cambiarlo,** y sus pruebas pasan sin tocarlas.
+
+#### 7.10.9 Lo que queda abierto
+
+- **La carga.** En el PC, seguir los libros de 10 contratos con la suma de control en uno de cada 12 mensajes y ordenando en cada mensaje usa 10,7 s de CPU en 62 s, sin optimizar y sin contar la lectura del JSON. Con el canal antiguo, ordenando solo al emitir y sin suma de control, fueron 3,3 s en 74 s con la lectura incluida. K1a mide el traductor con 20 contratos, y K1c lo mide en el servidor antes de dejarlo instalado. Si pasa del 50 % de un núcleo, se reducen los contratos de nivel 50.
+- **El espacio.** Se mide en la primera semana. No se retira nada sin su archivo verificado (§3.9).
+- **Las copias y el archivo de la segunda base** se diseñan con K1c, y sin copia diaria no se da por instalado.
+- **El contado:** falta medir la regla de sus velas de REST y decidir sus símbolos.
+
+#### 7.10.10 Reglas
+
+| Regla | Qué exige |
+|---|---|
+| **KR1** | Solo salen peticiones y mensajes públicos de las dos listas blancas. Nunca una clave ni un `token` |
+| **KR2** | Ningún libro válido sin la suma de control correcta del último mensaje que contiene |
+| **KR3** | El último libro publicado en cada segundo es el que resulta de todos los cambios con hora de ese segundo o anterior |
+| **KR4** | `C` crece siempre y `P` nunca retrocede dentro de una conexión |
+| **KR5** | Una operación perdida nunca deja una vela aceptada como cruzada: su minuto no es S1 si seguía abierto al descubrirse, y si ya estaba cerrado es `discrepante` por su volumen |
+| **KR6** | En S1, la vela propia y la de REST son iguales en precios y volumen, o el minuto es `discrepante` |
+| **KR7** | Una vela de mark lleva los 60 segundos de su minuto. Ninguno se inventa ni se repite |
+| **KR8** | La evidencia dice de dónde sale cada vela, y PostgreSQL rechaza cualquier otra combinación |
+| **KR9** | Una tasa `liquidado` nunca se escribe antes de su hora ni con la de otra hora |
+| **KR10** | En el universo solo hay contratos permitidos en Europa y de criptomonedas |
+| **KR11** | El grabador de KuCoin no cambia: ni su base, ni su bloqueo, ni sus unidades, ni sus resultados con las mismas entradas |
+| **KR12** | Un número de Kraken se guarda con su valor exacto |
+
+#### 7.10.11 Partes y pruebas
+
+- **K1a, sin base de datos:** el traductor, el cliente del WebSocket y el de REST. Con las capturas reales recortadas como casos; un modelo de fallos con Hypothesis (mensajes perdidos, repetidos, desordenados y cortes en cualquier punto) que comprueba KR2 a KR5 y KR12 contra un libro de referencia escrito aparte; y la prueba de contrato contra Kraken real, a mano.
+- **K1b, el servicio:** la interfaz, la migración y las pruebas con PostgreSQL: un día entero simulado, los reinicios en cada punto, KR6 a KR11 y las pruebas de KuCoin sin tocar.
+- **K1c, la instalación:** la base, la unidad, la copia, las alertas y la medida de la carga y del espacio. Necesita el sí del propietario.
+- **Mutantes** de cada condición, en `tools/`.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.
@@ -10880,3 +10998,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 1 (`e1cd63e`): APROBADO,** sin hallazgos nuevos. F5E2D-01 y F5E2D-02, cerrados | Revisor |
 | 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 2 (`08af5e1`): APROBADO,** sin hallazgos nuevos. F5E2D-03, cerrado | Revisor |
 | 27 dic 2026 | **Segunda revisión del código de F5-E5c, parte 1 (`76e4b22`): APROBADO,** sin hallazgos nuevos. F5E5C-01, cerrado | Revisor |
+| 27 dic 2026 | **Diseño de F5-K1: el grabador de Kraken** (§7.10). El propietario elige Kraken el 27 dic 2026, tras la prohibición de la UE de las transacciones con KuCoin Global | Propietario y Claude |

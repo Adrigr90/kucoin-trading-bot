@@ -67,6 +67,14 @@ def test_what_the_recorder_asks_for_goes() -> None:
         _pide() | {"token": "x"},
         _pide(**{"token": "x"}),
         _pide(channel="executions"),
+        *(  # with the fields of a channel that has no depth
+            {
+                "method": "subscribe",
+                "req_id": 1,
+                "params": {"channel": c, "asset_class": "derivatives", "symbol": ["PF_XBTUSD"]},
+            }
+            for c in ("executions", "balances", "level3", "instrument")
+        ),
         _pide(channel="balances"),
         _pide(channel="level3"),
         _pide(channel="instrument"),
@@ -223,7 +231,10 @@ def corre(
                 stop.set()
                 await asyncio.wait_for(task, 3)
 
-    asyncio.run(go())
+    try:
+        asyncio.run(go())
+    except TimeoutError:
+        raise AssertionError(f"it never came: {seen.estados}") from None
     return seen
 
 

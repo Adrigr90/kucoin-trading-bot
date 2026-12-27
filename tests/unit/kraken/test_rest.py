@@ -199,8 +199,13 @@ def test_a_wrong_question_does_not_go_out(name: str, options: dict[str, Any]) ->
 def test_no_cookie_comes_back() -> None:
     cookie = {"set-cookie": f"__cf_bm=x; Path=/; Domain={HOST}"}
     red = Red(httpx.Response(200, json={}, headers=cookie), httpx.Response(200, json={}))
-    pide(red, ("tickers", {}), ("tickers", {}))
-    assert all("cookie" not in r.headers for r in red.requests)
+    refused = None
+    try:
+        pide(red, ("tickers", {}), ("tickers", {}))
+    except modulo.ForbiddenRequest as error:  # the guard would stop it, and there would be no data
+        refused = error
+    assert refused is None
+    assert [r.headers.get("cookie") for r in red.requests] == [None, None]
 
 
 # --- the answers ------------------------------------------------------------------------------
@@ -251,7 +256,12 @@ def test_a_refusal_stops_everyone_for_ever_longer(status: int) -> None:
     clock = Reloj()
     refused = [httpx.Response(status) for _ in range(3)]
     red = Red(*refused, httpx.Response(200, json={}), httpx.Response(status))
-    pide(red, ("tickers", {}), ("tickers", {}), reloj=clock)
+    failed = None
+    try:
+        pide(red, ("tickers", {}), ("tickers", {}), reloj=clock)
+    except KrakenError as error:
+        failed = error
+    assert failed is None
     first, second, third, again = (s for s in clock.sleeps if s > 1)
     assert first == 5.0 and 5 <= second <= 10 and 10 <= third <= 20
     assert again == 5.0, "a good answer starts the wait again"

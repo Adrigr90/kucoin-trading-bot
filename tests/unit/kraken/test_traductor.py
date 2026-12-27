@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from zlib import crc32
 
 import pytest
 
@@ -16,6 +17,7 @@ from kbot.kraken.traductor import (
     Contrato,
     MensajeError,
     Salida,
+    Tasa,
     Traductor,
     a_ns,
     lee,
@@ -210,8 +212,9 @@ def test_a_change_lost_beyond_the_checksum_is_not_seen() -> None:
 def test_a_change_beyond_the_levels_given_gives_no_book() -> None:
     kraken, translator = _kraken(), _traductor(l50=False)
     translator.mensaje(kraken.snapshot(0), T0)
-    translator.mensaje(kraken.cambia(1, True, 9_990, 99), T0 + 200 * MS)
-    assert translator.pendientes(T0 + 400 * MS).mensajes == []
+    out = translator.mensaje(kraken.cambia(1, True, 9_990, 99), T0 + 200 * MS)
+    out.suma(translator.pendientes(T0 + 400 * MS))
+    assert out.mensajes == []
 
 
 def test_a_wrong_checksum_gives_an_invalid_book_and_asks_for_it_again() -> None:
@@ -289,6 +292,15 @@ def test_a_new_connection_starts_every_book_again() -> None:
     assert _obus(second)[0]["d"]["C"] > _obus(first, 50)[0]["d"]["C"]
 
 
+@pytest.mark.parametrize(
+    ("price", "size"), [("100.50", "2.0"), ("100.5", "2"), ("100.500", "2.00"), ("1.005e+2", "2")]
+)
+def test_the_checksum_is_of_the_number_and_not_of_how_it_is_written(price: str, size: str) -> None:
+    book = LibroLocal(10, PRECIO, CANTIDAD)
+    book.aplica([{"price": price, "qty": size}], [{"price": "100.51", "qty": "0.3"}])
+    assert book.suma() == crc32(b"10051" + b"3" + b"10050" + b"20")
+
+
 def test_a_book_needs_the_levels_of_its_checksum() -> None:
     with pytest.raises(ValueError, match="ten levels"):
         LibroLocal(9, 1, 1)
@@ -336,6 +348,7 @@ def test_a_lost_trade_is_seen_and_its_minute_has_no_candle() -> None:
     translator.mensaje(operacion(1, 0, 10_000, 10), T0)
     translator.mensaje(operacion(2, MINUTO, 10_000, 10), T0)
     out = translator.mensaje(operacion(5, 3 * MINUTO, 10_000, 10), T0)
+    assert len(out.saltos) == 1
     (hole,) = out.saltos
     assert (hole.desde, hole.hasta) == (T0 + timedelta(minutes=1), T0 + timedelta(minutes=3))
     assert hole.perdidas == 2 and hole.symbol == "PFXBTUSD"
@@ -372,6 +385,52 @@ def test_the_mark_goes_with_its_time_and_without_an_index() -> None:
     ns = BASE_NS + S + 62_536
     data = {"s": "PFXBTUSD", "ts": ns // 10**6, "ns": ns, "mp": "9.10"}
     assert out.mensajes == [{"T": "mark-price", "d": data}]
+
+
+def _ticker(**fields: Any) -> dict[str, Any]:
+    row = {"symbol": "PF_XBTUSD", "timestamp": "2026-12-27T10:00:00Z", "mark": "100.0"} | fields
+    return {"channel": "ticker", "type": "update", "data": [row]}
+
+
+def test_the_funding_goes_with_the_hour_in_which_it_rules() -> None:
+    translator = _traductor()
+    assert translator.tasas() == []
+    rate = {
+        "relative_funding_rate": "-3.718766666667e-06",
+        "relative_funding_rate_prediction": "4.9e-06",
+        "next_funding_rate_time": "2026-12-27T11:00:00.000000000Z",
+    }
+    assert translator.mensaje(_ticker(**rate), T0 + MS).anomalias == []
+    first = Tasa("PFXBTUSD", T0, "-0.000003718766666667", "0.0000049", T0 + MS)
+    assert translator.tasas() == [first]
+    # a message without it, and another connection, leave it: it says its own hour
+    translator.mensaje(_ticker(), T0 + 2 * MS)
+    translator.conexion()
+    assert translator.tasas() == [first]
+    later = rate | {"next_funding_rate_time": "2026-12-27T12:00:00Z", "relative_funding_rate": "0"}
+    later["relative_funding_rate_prediction"] = None
+    translator.mensaje(_ticker(**later), T0 + 3 * MS)
+    hour = T0 + timedelta(hours=1)
+    assert translator.tasas() == [Tasa("PFXBTUSD", hour, "0", None, T0 + 3 * MS)]
+    translator.contratos([])
+    assert translator.tasas() == []
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"next_funding_rate_time": "2026-12-27T11:30:00Z"},
+        {"next_funding_rate_time": "soon"},
+        {"relative_funding_rate": "NaN"},
+        {"relative_funding_rate_prediction": "x"},
+    ],
+)
+def test_a_funding_that_cannot_be_read_is_an_anomaly_and_not_a_rate(wrong: dict[str, str]) -> None:
+    rate = {"relative_funding_rate": "0.1", "next_funding_rate_time": "2026-12-27T11:00:00Z"}
+    translator = _traductor()
+    out = translator.mensaje(_ticker(**(rate | wrong)), T0)
+    assert len(out.anomalias) == 1 and translator.tasas() == []
+    assert len(out.mensajes) == 1, "its mark goes all the same"
 
 
 @pytest.mark.parametrize("value", ["NaN", "Infinity", "null", "true", '"abc"'])

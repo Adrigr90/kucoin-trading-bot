@@ -1,4 +1,4 @@
-"""The comparison of two connections (02 §7.10.5; F5K1-07), without a network."""
+"""The comparison of two connections (02 §7.10.5; F5K1-07 and 08), without a network."""
 
 from __future__ import annotations
 
@@ -96,6 +96,45 @@ def test_what_a_time_that_goes_back_touches_is_not_compared(lado: int) -> None:
     m = dos.comparador.termina()[X]
     assert m.iguales == 4 and m.distintos == []  # 1, 2, 3 and 6
     assert m.aparte == {"sin cerrar": 2}
+
+
+@pytest.mark.parametrize("lado", [0, 1])
+@pytest.mark.parametrize("otro_antes", [False, True])
+def test_a_time_that_goes_back_takes_away_what_was_compared(lado: int, otro_antes: bool) -> None:
+    """F5K1-08: the second message of 2 s comes to one connection after that of 3 s, which had
+    closed the group at the exact margin. Nothing of 2 to 3 s may refute SK1, nor count as equal."""
+    dos = Dos()
+    dos.da(dos.avanza(S))
+    dos.da(dos.nivel_20(2 * S, 111))
+    second = dos.nivel_20(2 * S, 222)
+    if otro_antes:
+        dos.da(second, 1 - lado)
+    dos.da(dos.avanza(3 * S))
+    # the book of 2 s has been compared: different in one case, and equal in the other
+    assert dos.medida == ((1, 1) if otro_antes else (2, 0))
+    dos.da(second, lado)
+    if not otro_antes:
+        dos.da(second, 1 - lado)
+    assert dos.medida == (1, 0)
+    for t in (4, 5, 6):
+        dos.da(dos.avanza(t * S))
+    m = dos.comparador.termina()[X]
+    assert m.dice == "igual" and [*m.en_iguales] == [a_ns(f"2026-12-27T10:00:0{n}Z") for n in "145"]
+    # that of 2 s, and that of 3 s if the other connection closed it
+    assert m.aparte["la hora retrocede"] == 1 + otro_antes and m.distintos == []
+
+
+@pytest.mark.parametrize(("ns", "compared"), [(2 * S - 1, 0), (2 * S, 1)])
+def test_the_end_of_the_capture_makes_nothing_comparable(ns: int, compared: int) -> None:
+    """F5K1-08: a group less than a second old is set apart; at the exact margin it counts."""
+    dos = Dos()
+    dos.da(dos.nivel_20(S, 111))
+    dos.da(dos.nivel_20(S, 222), 0)
+    dos.da(dos.avanza(ns))
+    m = dos.comparador.termina()[X]
+    assert (m.iguales, len(m.distintos)) == (0, compared)
+    assert m.aparte["sin el margen al acabar"] == 1 - compared
+    assert m.dice == ("distinto" if compared else "sin medida")
 
 
 def test_a_book_asked_for_again_starts_the_comparison_again() -> None:

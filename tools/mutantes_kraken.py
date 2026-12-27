@@ -73,8 +73,8 @@ MUTANTES = (
         "cualquier canal",
         "KR1",
         WS,
-        "    if not isinstance(canal, str) or canal not in CANALES:",
-        "    if not isinstance(canal, str):",
+        '    "ticker": None,\n}',
+        '    "ticker": None,\n    "executions": None,\n}',
         (W + "nothing_else_goes",),
     ),
     M(
@@ -189,7 +189,8 @@ MUTANTES = (
         "la conexión nueva sigue con el libro de la anterior",
         "KR2",
         TRADUCTOR,
-        "            state.libro, state.pendiente = None, False\n            state.dados.clear()\n\n",
+        "            state.libro, state.pendiente = None, False\n"
+        "            state.dados.clear()\n\n",
         "            state.dados.clear()\n\n",
         (T + "a_new_connection_starts_every_book_again",),
     ),
@@ -199,7 +200,7 @@ MUTANTES = (
         LIBRO,
         'fraction.ljust(decimales, "0")',
         "fraction",
-        (T + "the_real_capture_goes_through_whole",),
+        (T + "the_checksum_is_of_the_number_and_not_of_how_it_is_written",),
     ),
     M(
         "lo que cae fuera de la profundidad se queda",
@@ -222,12 +223,15 @@ MUTANTES = (
         ),
     ),
     M(
-        "el último instante de un segundo es del siguiente",
+        "el libro pendiente sale con cualquier hora nueva",
         "KR3",
         TRADUCTOR,
         "hora // SEGUNDO_NS > state.hora_ns // SEGUNDO_NS",
         "hora > state.hora_ns",
-        (T + "the_change_of_second_is_the_only_exception_to_the_pace",),
+        (
+            T + "a_book_waits_for_its_turn_and_then_goes_with_the_last_change",
+            F + "a_depth_is_given_once_every_100_ms_at_most_but_for_the_end_of_a_second",
+        ),
     ),
     M(
         "sin esperar los 100 ms",
@@ -260,7 +264,7 @@ MUTANTES = (
         TRADUCTOR,
         "state.secuencia = max(state.hora_ns, state.secuencia + 1)",
         "state.secuencia = state.hora_ns",
-        (F + "without_faults_the_book_at_the_end_of_each_second_is_exact",),
+        (F + "with_faults_every_valid_book_is_one_that_kraken_had",),
     ),
     M(
         "P retrocede con el cambio",
@@ -346,6 +350,31 @@ MUTANTES = (
         "    if _numero(text) <= 0:",
         "    if False:",
         (T + "a_mark_that_is_no_number_is_an_anomaly",),
+    ),
+    # --- KR9: the funding of the ticker
+    M(
+        "la tasa es de la hora siguiente",
+        "KR9",
+        TRADUCTOR,
+        "timedelta(seconds=until // SEGUNDO_NS) - timedelta(hours=1)",
+        "timedelta(seconds=until // SEGUNDO_NS)",
+        (T + "the_funding_goes_with_the_hour_in_which_it_rules",),
+    ),
+    M(
+        "una tasa que no acaba en punto",
+        "KR9",
+        TRADUCTOR,
+        "        if until % HORA_NS:",
+        "        if False:",
+        (T + "a_funding_that_cannot_be_read_is_an_anomaly_and_not_a_rate",),
+    ),
+    M(
+        "una tasa que no es un número",
+        "KR12",
+        TRADUCTOR,
+        "            valor=finito(value),",
+        "            valor=str(value),",
+        (T + "a_funding_that_cannot_be_read_is_an_anomaly_and_not_a_rate",),
     ),
     # --- the connection
     M(
@@ -444,32 +473,49 @@ MUTANTES = (
         "se compara una hora sin cerrar",
         "SK1",
         HERRAMIENTA,
-        "        if hora == state.hora:\n            return\n",
-        "        if hora == state.hora:\n            state.cerrados[hora] = libro()\n            return\n",
-        (C + "a_capture_that_ends_between_the_two_has_nothing_to_say",),
+        "        hasta = min(one.hora, other.hora) - MARGEN_NS",
+        "        hasta = max(one.hora, other.hora) - MARGEN_NS",
+        (C + "the_same_time_with_another_prefix_is_no_difference",),
+    ),
+    M(
+        "se compara sin esperar el margen",
+        "SK1",
+        HERRAMIENTA,
+        "        hasta = min(one.hora, other.hora) - MARGEN_NS",
+        "        hasta = min(one.hora, other.hora)",
+        (C + "the_end_of_the_capture_makes_nothing_comparable",),
     ),
     M(
         "el grupo de un snapshot se compara",
         "SK1",
         HERRAMIENTA,
-        "        self.pierde(lado, contrato)\n        if state.hora is not None and hora < state.hora:",
-        "        state.abierto = True\n        if state.hora is not None and hora < state.hora:",
+        "        state.hora = hora if state.hora is None else max(hora, state.hora)",
+        "        state.hora = hora if state.hora is None else max(hora, state.hora)\n"
+        "        state.abierto = True",
         (C + "a_book_asked_for_again_starts_the_comparison_again",),
     ),
     M(
-        "un retroceso no aparta nada",
+        "un retroceso no aparta lo que espera",
         "SK1",
         HERRAMIENTA,
-        "            self._fuera[contrato].append((hora, state.hora))\n            state.abierto = False\n",
-        "            pass\n",
-        (C + "what_a_time_that_goes_back_touches_is_not_compared",),
+        "        self._fuera[contrato].append((desde, hasta))",
+        "        pass",
+        (C + "a_time_that_goes_back_takes_away_what_was_compared",),
+    ),
+    M(
+        "un retroceso no retira lo ya comparado",
+        "SK1",
+        HERRAMIENTA,
+        "        self.medidas[contrato].retira(desde, hasta)",
+        "        pass",
+        (C + "a_time_that_goes_back_takes_away_what_was_compared",),
     ),
     M(
         "una diferencia no se dice",
         "SK1",
         HERRAMIENTA,
-        "                medida.distintos.append(hora)",
-        "                medida.iguales += 1",
+        "                medida.en_distintos.append(hora)",
+        "                medida.en_iguales.append(hora)",
         (C + "a_change_lost_beyond_the_checksum_is_a_difference",),
     ),
 )
@@ -480,8 +526,10 @@ def _corre(pruebas: list[str]) -> tuple[int, list[str]]:
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "informe.xml"
         code = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}"]
-            + [f"--basetemp={folder}/tmp", *pruebas],
+            [
+                *(sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"),
+                *(f"--junitxml={report}", f"--basetemp={Path(folder) / 'pruebas'}", *pruebas),
+            ],
             cwd=REPO,
             capture_output=True,
             timeout=600,
@@ -543,14 +591,13 @@ def main(argv: list[str] | None = None) -> int:
             break
         for mutante in chosen:
             how, why = mide(mutante)
-            print(
-                f"{how:<12} {mutante.regla} {mutante.nombre}: {why.splitlines()[0][:140] if why else ''}"
-            )
+            cause = why.splitlines()[0][:140] if why else ""
+            print(f"{how:<12} {mutante.regla} {mutante.nombre}: {cause}")
             sys.stdout.flush()
-            if how not in ends:
-                return 2
-            ends[how] += 1
-    print(f"RESUMEN  {ends['CAZADO']} cazados, {ends['ESCAPA']} escapan")
+            ends[how] = ends.get(how, 0) + 1
+    print("RESUMEN  " + ", ".join(f"{how}: {n}" for how, n in ends.items()))
+    if set(ends) - {"CAZADO", "ESCAPA"}:
+        return 2
     return 1 if ends["ESCAPA"] else 0
 
 

@@ -20,7 +20,7 @@ from functools import lru_cache
 from typing import Any
 
 from kbot.core.decimal import accounting
-from kbot.kraken.libro import LibroError, LibroLocal, contiene, positivo
+from kbot.kraken.libro import LibroError, LibroLocal, contiene, finito, positivo
 from kbot.market.timeutil import MINUTE, as_utc, floor_to, from_nanoseconds
 
 MARKET = "FUTURES"
@@ -28,6 +28,7 @@ ENTRE_LIBROS = timedelta(milliseconds=100)  # one book of each contract and dept
 PROFUNDIDAD = 10  # subscribed for the 5 levels
 PROFUNDIDAD_L50 = 100  # and for the 50
 SEGUNDO_NS = 1_000_000_000
+HORA_NS = 3600 * SEGUNDO_NS
 
 _NOMBRE = re.compile(r"PF_([A-Z0-9]{1,18})")
 _HORA = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z")
@@ -106,6 +107,17 @@ class Salto:
     perdidas: int
 
 
+@dataclass(frozen=True)
+class Tasa:
+    """The funding that a ticker says to be in force: from ``desde`` and for an hour."""
+
+    symbol: str
+    desde: datetime
+    valor: str  # relative, of an hour
+    prevista: str | None  # for the next hour, as it goes
+    recibida: datetime
+
+
 @dataclass
 class Salida:
     """What a message gives: messages for the core, in order, and what has to be known."""
@@ -151,6 +163,7 @@ class _Estado:
         self.trade: tuple[object, ...] | None = None
         self.ultima: tuple[datetime, Decimal] | None = None  # its minute and its price
         self.vela: _Vela | None = None
+        self.tasa: Tasa | None = None
 
     @property
     def niveles(self) -> tuple[int, ...]:
@@ -204,6 +217,7 @@ class Traductor:
                     self._operacion(state, row, out)
                 else:
                     self._mark(state, row, out)
+                    self._tasa(state, row, received_at)
             except (LibroError, MensajeError) as error:
                 out.anomalias.append(f"{channel} {state.contrato.symbol}: {error}")
                 if channel == "book":
@@ -236,6 +250,10 @@ class Traductor:
         state.hora_ns, state.suma, state.pendiente = max(hora, state.hora_ns), suma, True
         if state.emitido is None or at - state.emitido >= ENTRE_LIBROS:
             self._emite(state, at, out)
+
+    def tasas(self) -> list[Tasa]:
+        """The last funding known of each contract. It carries its hour: an old one says so."""
+        return [state.tasa for state in self._estados.values() if state.tasa is not None]
 
     def pendientes(self, now: datetime) -> Salida:
         """The books held back by the pace of 100 ms whose turn has come."""
@@ -354,6 +372,25 @@ class Traductor:
         # ``ts`` in ms, as everything that reads a mark expects, and the exact time (KR12)
         data = {"s": state.contrato.symbol, "ts": hora // 1_000_000, "ns": hora, "mp": value}
         out.mensajes.append({"T": "mark-price", "d": data})
+
+    def _tasa(self, state: _Estado, row: Mapping[str, Any], received_at: datetime) -> None:
+        """The ticker gives the rate with the hour in which it ends (KR9). One without them, as
+        that of a contract without funding, leaves what was known."""
+        value, end = row.get("relative_funding_rate"), row.get("next_funding_rate_time")
+        if value is None or end is None:
+            return
+        until = a_ns(end)
+        if until % HORA_NS:
+            raise MensajeError(f"the funding does not end on the hour: {end!r}")
+        since = _EPOCA + timedelta(seconds=until // SEGUNDO_NS) - timedelta(hours=1)
+        next_ = row.get("relative_funding_rate_prediction")
+        state.tasa = Tasa(
+            symbol=state.contrato.symbol,
+            desde=since,
+            valor=finito(value),
+            prevista=None if next_ is None else finito(next_),
+            recibida=received_at,
+        )
 
 
 def _mensaje(topic: str, data: dict[str, Any]) -> dict[str, Any]:

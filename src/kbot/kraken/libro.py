@@ -52,6 +52,13 @@ def positivo(value: object) -> str:
     return text
 
 
+def finito(value: object) -> str:
+    """The text of a finite number, of any sign."""
+    text = texto(value)
+    _numero(text)
+    return text
+
+
 class _Lado:
     """One side: the levels by price, and the prices in ascending order."""
 

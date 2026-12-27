@@ -5,8 +5,10 @@ same through two connections at once? Read only, public, and apart from the serv
 
 Several messages in a row may carry the same Kraken time, so what is compared is the book at the
 end of each **group**, the messages of a contract with one time, once a later one closes it in
-both connections (F5K1-07). What cannot be compared is counted apart, neither equal nor different.
-A single difference refutes SK1; none proves nothing of the books already recorded.
+both connections (F5K1-07) and both are a second past it. What cannot be compared is counted
+apart, neither equal nor different: also what had been compared, if a time goes back over it later
+(F5K1-08). A single difference is enough not to rely on SK1; none proves nothing of the books
+already recorded.
 
 It ends with 0 if every contract was measured and is equal, 1 with a difference and 2 if some
 contract has no measure.
@@ -19,6 +21,8 @@ import asyncio
 import json
 import sys
 import urllib.request
+from array import array
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field
@@ -33,7 +37,8 @@ from kbot.kucoin.ws import ConnectionPacer
 
 NIVELES = 50
 LADOS = (0, 1)
-# A time may go back some ms: a group is compared once both connections are this far past it.
+# A group is compared once both connections are this far past it, in Kraken's time. It is an
+# assumption, not a bound: the times that went back when measured did so by some ms.
 MARGEN_NS = SEGUNDO_NS
 INSTRUMENTOS = "https://futures.kraken.com/derivatives/api/v3/instruments"
 
@@ -49,15 +54,31 @@ class _Lado:
 
 @dataclass
 class Medida:
-    iguales: int = 0
-    distintos: list[int] = field(default_factory=list)  # their times
+    # The times compared, in ascending order: a time that goes back later takes its own away.
+    en_iguales: array[int] = field(default_factory=lambda: array("q"))
+    en_distintos: array[int] = field(default_factory=lambda: array("q"))
     aparte: Counter[str] = field(default_factory=Counter)  # what is not compared, by its cause
 
     @property
+    def iguales(self) -> int:
+        return len(self.en_iguales)
+
+    @property
+    def distintos(self) -> list[int]:
+        return list(self.en_distintos)
+
+    @property
     def dice(self) -> str:
-        if self.distintos:
+        if self.en_distintos:
             return "distinto"
-        return "igual" if self.iguales else "sin medida"
+        return "igual" if self.en_iguales else "sin medida"
+
+    def retira(self, desde: int, hasta: int) -> None:
+        for times in (self.en_iguales, self.en_distintos):
+            first, last = bisect_left(times, desde), bisect_right(times, hasta)
+            self.aparte["la hora retrocede"] += last - first
+            del times[first:last]
+        self.aparte += Counter()  # without the causes that have none
 
 
 class Comparador:
@@ -74,7 +95,7 @@ class Comparador:
         if state.hora is None:
             raise ValueError(f"{contrato}: a change before its snapshot")
         if hora < state.hora:  # which changes each time has is not known from there on
-            self._fuera[contrato].append((hora, state.hora))
+            self._retrocede(contrato, hora, state.hora)
             state.abierto = False
             return
         if hora == state.hora:
@@ -82,7 +103,7 @@ class Comparador:
         if state.abierto:
             state.cerrados[state.hora] = libro()
         state.hora, state.abierto = hora, True
-        self._compara(contrato, state.hora - MARGEN_NS)
+        self._compara(contrato)
 
     def empieza(self, lado: int, contrato: str, hora: int) -> None:
         """A snapshot, the first one or after a hole. Its own group is not compared: nothing
@@ -90,7 +111,7 @@ class Comparador:
         state = self._lados[lado, contrato]
         self.pierde(lado, contrato)
         if state.hora is not None and hora < state.hora:
-            self._fuera[contrato].append((hora, state.hora))
+            self._retrocede(contrato, hora, state.hora)
         state.hora = hora if state.hora is None else max(hora, state.hora)
 
     def pierde(self, lado: int, contrato: str) -> None:
@@ -101,31 +122,37 @@ class Comparador:
         state.abierto = False
 
     def termina(self) -> dict[str, Medida]:
-        for contrato in self.medidas:
+        """The end of the capture makes nothing comparable that was not."""
+        for contrato, medida in self.medidas.items():
             for lado in LADOS:
                 self.pierde(lado, contrato)
-            self._compara(contrato, None)
+            left = {h for lado in LADOS for h in self._lados[lado, contrato].cerrados}
+            if left:
+                medida.aparte["sin el margen al acabar"] += len(left)
         return self.medidas
 
-    def _compara(self, contrato: str, hasta: int | None) -> None:
-        """The groups closed in both up to ``hasta``, and out of memory with them."""
+    def _retrocede(self, contrato: str, desde: int, hasta: int) -> None:
+        """Nothing between the two is comparable: neither what was compared nor what waits."""
+        self._fuera[contrato].append((desde, hasta))
+        self.medidas[contrato].retira(desde, hasta)
+
+    def _compara(self, contrato: str) -> None:
+        """The groups that both connections have left behind, and out of memory with them."""
         one, other = (self._lados[lado, contrato] for lado in LADOS)
-        if hasta is not None:
-            if one.hora is None or other.hora is None:
-                return
-            hasta = min(hasta, one.hora - MARGEN_NS, other.hora - MARGEN_NS)
+        if one.hora is None or other.hora is None:
+            return
+        hasta = min(one.hora, other.hora) - MARGEN_NS
         medida, fuera = self.medidas[contrato], self._fuera[contrato]
-        times = {h for s in (one, other) for h in s.cerrados if hasta is None or h <= hasta}
-        for hora in sorted(times):
+        for hora in sorted({h for s in (one, other) for h in s.cerrados if h <= hasta}):
             mine, theirs = one.cerrados.pop(hora, None), other.cerrados.pop(hora, None)
             if any(a <= hora <= b for a, b in fuera):
                 medida.aparte["la hora retrocede"] += 1
             elif mine is None or theirs is None:
                 medida.aparte["en una sola conexión"] += 1
             elif mine == theirs:
-                medida.iguales += 1
+                medida.en_iguales.append(hora)
             else:
-                medida.distintos.append(hora)
+                medida.en_distintos.append(hora)
 
 
 class Fuente:

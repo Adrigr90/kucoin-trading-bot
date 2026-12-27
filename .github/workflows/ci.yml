@@ -363,6 +363,9 @@ jobs:
             orden: uv run python -m tools.mutantes_puente --parte 1/2
           - nombre: la biblioteca del puente 2/2
             orden: uv run python -m tools.mutantes_puente --parte 2/2
+          # 02 §7.10: Kraken's recorder, its pure code (no database)
+          - nombre: el grabador de Kraken
+            orden: uv run python -m tools.mutantes_kraken
     env:
       KBOT_CI: "1"
     steps:

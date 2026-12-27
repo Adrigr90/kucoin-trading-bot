@@ -31,6 +31,7 @@ from kbot.sim.clasificador import Clasificacion, Criterio, Criterios, Estado, Ra
 from kbot.sim.libros import ultimo_libro
 from kbot.sim.motor import Asentado, Simulacion
 from kbot.sim.posicion import Posicion, SalidaMercado
+from kbot.sim.ramas import Resolucion
 from kbot.sim.resultado import Dependencia, Evaluacion, Series, SinClasificar
 from kbot.sim.vivo import Caso, Paso
 from kbot.sim.vivo import clasificar as evaluar
@@ -157,28 +158,53 @@ def rama(paso: Paso) -> Rama:
     return Rama(huella(canonico({"grupos": groups, "correcciones": fixes})), paso.retenido)
 
 
+def _hecho(asentados: Iterable[Asentado], held: Posicion | None, res: Decimal | None) -> object:
+    """What tells one path from another: its events with their effect, its money, and what it
+    leaves open, with its cost or its margin. The same events may take other amounts, as with a
+    mark that came late."""
+    did = tuple((p.suceso.id, p.efecto) for a in asentados for p in a.partes)
+    left: object = None
+    if held is not None:
+        book, name = held.book, held.id
+        # all its accounts, so that none is forgotten: the margin of Futures, the cost of Spot
+        money = frozenset((a, x) for a, x in book.balances.items() if a.position == name and x)
+        left = held.abierto, book.futures.get(name), money
+    return did, res, left
+
+
 def finales(paso: Paso) -> tuple[Decimal | None, int]:
     """The worst end known of all that the step simulated, and how many of its continuations have
     none yet (§7.6.6): what is booked, with its corrections, the line of each world, and the
-    branches that they do not follow. Two that did the same are one."""
+    branches that they do not follow. Two are one only if they did the same with the same money."""
     ends: dict[object, Decimal | None] = {}
 
     def note(asentados: Iterable[Asentado], held: Posicion | None, res: Decimal | None) -> None:
-        did = tuple((p.suceso.id, p.efecto) for a in asentados for p in a.partes)
-        ends.setdefault(did, res if held is not None and held.cerrada else None)
+        ends[_hecho(asentados, held, res)] = res if held is not None and held.cerrada else None
 
-    booked = paso.linea
-    note(booked.asentados[1:], booked.posicion, paso.retenido)
-    for line in (booked, *(m.linea for m in paso.mundos.todos)):
-        note(line.asentados[1:], line.posicion, line.posicion.res)
+    for line in (paso.linea, *(m.linea for m in paso.mundos.todos)):
+        end = paso.retenido if line is paso.linea else line.posicion.res
+        note(line.asentados[1:], line.posicion, end)
         for life in line.otras:
             held = next((a.posicion for a in reversed(life.asentados) if a.posicion), None)
             note(life.asentados, held, held and held.res)
         for res in line.resoluciones:  # a branch that lacked something, or was not even looked at
             lost = [None] if res.ramas is None else [r for r in res.ramas if r.posicion is None]
-            ends |= {(res.clave, r and r.orden): None for r in lost}
+            there = _hasta(line, res) if lost else None
+            ends |= {(there, res.clave, r and r.orden): None for r in lost}
     known = [end for end in ends.values() if end is not None]
     return min(known, default=None), sum(end is None for end in ends.values())
+
+
+def _hasta(line: Simulacion, res: Resolucion) -> object:
+    """What a line had done when it came to a component: what its branches go on from."""
+    events = {name for r in res.ramas or () for name in r.orden}
+    before = [*line.asentados[:1]]
+    for a in line.asentados[1:]:
+        if any(p.suceso.id in events for p in a.partes):
+            break
+        before.append(a)
+    held = next((a.posicion for a in reversed(before) if a.posicion), None)
+    return _hecho(before[1:], held, held and held.res)
 
 
 def resumen(juicio: Evaluacion, paso: Paso) -> dict[str, Any]:

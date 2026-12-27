@@ -6933,7 +6933,7 @@ La UE prohíbe desde el 18 dic 2026 las transacciones con KuCoin Global, y el pr
 
 #### 7.10.3 Dónde viven los datos
 
-- **En otra base, `kbot_kraken`, del mismo PostgreSQL,** con las mismas migraciones y los mismos roles. Ninguna tabla lleva el exchange: lo dice la base. Añadir una columna obligaría a cambiar las claves, las restricciones y las funciones de todas las tablas ya aprobadas, y a mezclar dos exchanges en consultas que hoy no pueden confundirse.
+- **En otra base, `kbot_kraken`,** con las mismas migraciones y los mismos roles, en un clúster propio de PostgreSQL desde K1c (§7.11.3). Ninguna tabla lleva el exchange: lo dice la base. Añadir una columna obligaría a cambiar las claves, las restricciones y las funciones de todas las tablas ya aprobadas, y a mezclar dos exchanges en consultas que hoy no pueden confundirse.
 - **Un servicio aparte, `svc-ingest-kraken`,** con su unidad, su bloqueo de máquina y su presupuesto de peticiones. Comparte el código, no el proceso: un fallo suyo no detiene el grabador de KuCoin, ni al revés.
 - **La base dice de qué exchange es.** Una tabla nueva de una sola fila, `market.exchange`, con el nombre y los niveles del libro que acredita su protocolo: `kucoin`, 50 (cada mensaje trae el libro entero); `kraken`, 10 (los que cubre su suma de control). La fila la pone la migración por el nombre de la base y viaja en sus copias, así que una copia restaurada con otro nombre conserva su identidad. Cada servicio comprueba al arrancar que la base es la suya.
 - **En una base de Kraken no se puede abrir ninguna cuenta simulada** hasta la migración de F5-K2: un disparador de `trading.paper_accounts` lo rechaza. Mientras tanto, ni sus velas ni sus libros pueden ejecutar nada (F5K1-01 y F5K1-06).
@@ -7085,30 +7085,39 @@ La UE prohíbe desde el 18 dic 2026 las transacciones con KuCoin Global, y el pr
 
 El grabador de Kraken (§7.10) en el servidor, con su base, sus particiones, su archivo y su copia fuera del servidor. **KuCoin no se toca:** sigue con el código, la base y las unidades que tiene hoy (`v0.2.19-estadisticas`, migración `0005`).
 
-- **Entra:** la base `kbot_kraken`, el servicio, las particiones, el sellado y el archivo diarios, la copia local, su subida al bucket y una restauración de prueba.
+- **Entra:** un clúster propio de PostgreSQL con la base `kbot_kraken`, el servicio, las particiones, el sellado y el archivo diarios, la copia local, su subida al bucket y una restauración de prueba.
 - **No entra:** la retirada de los días de más de 90 (el primero, en abril de 2027), la copia de los días al disco externo del PC, que solo hace falta para esa retirada, y ninguna cuenta, clave ni orden.
 
 #### 7.11.2 Dos instalaciones que no comparten código
 
 - **El código de Kraken va en su propio árbol, `/opt/kbot-kraken`,** con su etiqueta y su entorno. El de hoy, `/opt/kbot`, no se actualiza. Con un solo árbol, instalar Kraken obligaría a instalar a la vez las migraciones `0006` a `0011` en la base de KuCoin, que son las del simulado y tienen su propia ventana.
-- **Una instancia es un nombre, una base, una carpeta y un prefijo en el bucket,** y nada más:
+- **Una instancia es un nombre, un clúster con su base, una carpeta y un prefijo en el bucket,** y nada más:
 
 | | KuCoin | Kraken |
 |---|---|---|
 | `KBOT_INSTANCIA` | `kucoin`, o sin poner | `kraken` |
+| Clúster de PostgreSQL | `18/kbot`, puerto 5432 | `18/kraken`, puerto 5434 (el 5433 es de las restauraciones) |
 | Base | `kbot` | `kbot_kraken` |
 | Carpeta | `/srv/kbot` | `/srv/kbot/kraken` |
 | Prefijo en el bucket | ninguno | `kraken/` |
 | Peticiones al bucket en 32 días | 45.000 como mucho, como hoy | 4.000 como mucho |
 
 - **Todo sale de ahí** (`kbot.core.instancia`): el archivo, la copia, la subida, la restauración, las estadísticas y las comprobaciones de la base. También los nombres de los objetos de los que depende una copia, que la copia escribe en su manifiesto y la base guarda en cada intención de borrado: ninguna restricción de la base fija su forma. Un nombre desconocido detiene la herramienta. Sin la variable, todo es como hoy.
-- **Antes de escribir o de leer nada, cada herramienta comprueba** que `market.exchange` dice el nombre de su instancia (KI1).
+- **Qué comprueba cada herramienta antes de leer o escribir** (KI1). Hay tres casos, y ninguno supone nada:
+  - **Las instaladas en `/opt/kbot`** (`v0.2.19`, base en `0005`) siguen como están. No conocen `market.exchange` ni la buscan. Lo que impide que toquen Kraken es que solo saben ir a su clúster, su base y sus carpetas.
+  - **Las del árbol nuevo exigen `market.exchange` con el nombre de su instancia,** también cuando la instancia es `kucoin`. Sin la tabla, sin su fila o con otro nombre, se niegan. No hay excepción para una base antigua: **el árbol nuevo no se usa contra una base que no esté en su cabeza.** Cuando se actualice KuCoin (F5-E7d), la copia previa la hace el árbol instalado; después van las migraciones, y solo entonces las herramientas nuevas.
+  - **Lo que actúa antes de que exista la tabla** (crear los roles y la base, y las migraciones) comprueba el clúster en su lugar: el puerto y la carpeta de datos que dice PostgreSQL son los de su instancia. Si no, se niega.
+- **Una copia dice de qué instancia es** en su manifiesto, y restaurarla con otra se niega. Un manifiesto sin ese dato es de los de hoy: solo vale para `kucoin`, y solo si su cabeza es anterior a `0011`.
+- **Quién lee la tabla:** `kbot_ingest`, `kbot_archive`, `kbot_retire` y `kbot_upload`, con `SELECT` sobre ella y nada más que no tuvieran; `kbot_backup` ya lee toda la base. Para `kbot_upload` es la única tabla: una fila, sin datos de mercado. Los permisos van en la `0011` (F5-K1b).
 
-#### 7.11.3 Lo que sí comparten
+#### 7.11.3 Qué comparten y qué no
 
-- **PostgreSQL, sus roles y los usuarios del sistema.** Los límites de conexiones son de cada rol en todo el servidor, no en cada base: `kbot_archive`, `kbot_backup` y `kbot_upload` tienen 2, y dos tareas a la vez se los quitarían una a la otra. **Pasan a 4.** `kbot_ingest` tiene 5, y cada grabador usa hasta 2.
+- **PostgreSQL, no: cada una tiene su clúster.** El diseño de §7.10.3 ponía las dos bases en el mismo. Los roles son de todo el clúster, y con ellos sus límites de conexiones: `kbot_archive`, `kbot_backup` y `kbot_upload` tienen 2, y dos tareas a la vez se los quitarían una a la otra. Subirlos no vale: la comprobación y la restauración integral de KuCoin, con el código que tienen instalado, exigen exactamente los de hoy, y una restauración que falla por eso es peor que el problema. **Con dos clústeres, KuCoin conserva sus roles, su configuración, su copia de los objetos globales y su restauración sin cambiar nada,** y Kraken tiene los suyos, iguales.
+  - **La memoria:** el de KuCoin reserva 3 GB. El de Kraken, 512 MB, con lo demás igual. El 27 dic 2026 hay 7,9 GB disponibles de 11,9.
+  - **Los mismos usuarios del sistema** entran en los dos por el socket, con `peer`. El puerto dice en cuál.
+  - Un reinicio o una actualización del paquete de PostgreSQL afecta a los dos.
 - **`kbot_kraken` no admite a los roles que no la necesitan:** `CONNECT` solo para `kbot_ingest`, `kbot_archive`, `kbot_retire`, `kbot_backup` y `kbot_upload`. Ni la estrategia, ni el riesgo, ni el bróker, ni el watchdog, ni las noticias, ni la web, ni Telegram pueden abrirla hasta F5-K2. `kbot.ops.pgcheck` lo comprueba con la matriz de su instancia.
-- **El bucket y sus 19 GB.** Cada subida ya suma lo que ocupa el bucket entero, así que ninguna de las dos pasa del límite. La subida instalada hoy no reconoce un nombre de cuatro partes (`kraken/dia/…`): ni lo cuenta como suyo ni lo borra. El 27 dic 2026 hay 9,7 GB ocupados; un día sellado de KuCoin son unos 60 MB, y el de Kraken se mide en la primera semana.
+- **El bucket y sus 19 GB.** Cada subida suma lo que ocupa el bucket entero, pero su listado es una foto: dos a la vez podrían admitir cada una lo suyo y pasarse entre las dos. Por eso nunca coinciden (§7.11.5). La subida instalada hoy no reconoce un nombre de cuatro partes (`kraken/dia/…`): suma sus bytes, y ni lo cuenta como suyo ni lo borra. El 27 dic 2026 hay 9,7 GB ocupados; un día sellado de KuCoin son unos 60 MB, y el de Kraken se mide en la primera semana.
 - **Las 50.000 peticiones al mes de Oracle.** KuCoin ha usado 2.633 en 32 días. Los dos topes suman 49.000.
 - **El disco:** 72 GB libres en `/srv/kbot`.
 
@@ -7121,55 +7130,79 @@ Las de Kraken llevan el nombre de la suya de KuCoin con `-kraken`, y son **igual
 | `svc-ingest-kraken.service` | `python -m kbot.kraken`, su bloqueo de peticiones (`/run/kbot/kraken-rest.lock`) y su salida a internet, la misma |
 | `kbot-archive-prepare-kraken.service` | nada |
 | `kbot-archive-daily-kraken.service` y `.timer` | a las 01:20 UTC, una hora después de la de KuCoin. Sin elegibilidad, que es de la retirada |
-| `kbot-backup-kraken.service` y `.timer` | a las 00:10, 06:10, 12:10 y 18:10 UTC. La de KuCoin es cada hora: lo que se pierde aquí si muere el servidor son hasta seis horas de libros agregados, sin cuentas ni dinero |
-| `kbot-upload-kraken.service` y `.timer` | a los 5 y a los 25 minutos de esas mismas horas: la primera da el listado reciente que la copia necesita para dejar fuera los días ya subidos, y la segunda sube la copia nueva |
+| `kbot-backup-kraken.service` y `.timer` | a las 00:10, 06:10, 12:10 y 18:10 UTC. La de KuCoin es cada hora |
+| `kbot-upload-kraken.service` y `.timer` | a los 5 y a los 25 minutos de esas mismas horas, con un límite de 15 y de 25 minutos, y sin `Persistent`. La primera da el listado reciente que la copia necesita para dejar fuera los días ya subidos, y la segunda sube la copia nueva. Lee, sin poder escribirla, la carpeta de la subida de KuCoin, para su cerrojo (§7.11.5) |
 | `kbot-estadisticas-kraken.service` y `.timer` | a los 35 minutos de cada hora |
+| `kbot-backup-globals-kraken.service` y `.timer` | su hora |
 
-- **Los objetos globales** (roles) son del servidor entero, y ya los copia KuCoin cada semana. Una restauración de Kraken usa esa copia.
+- **Los objetos globales** del clúster de Kraken tienen su copia semanal, `kbot-backup-globals-kraken`, los domingos a las 04:10 UTC.
 - **Las alertas** de `kbot-alerta@` llegan con el simulado. Hasta entonces, una unidad que falla se ve en `04_verificar.sh`, como hoy. Las unidades llevan ya su `OnFailure`: si la alerta no está instalada, systemd lo anota y no pasa nada más.
 
-#### 7.11.5 El guion: `deploy/install/11_kraken.sh <etiqueta>`
+#### 7.11.5 Una sola subida a la vez, sin tocar la de KuCoin
+
+La subida instalada toma, sin esperar, el cerrojo `/srv/kbot/subidas/.lock` (`flock`), y si lo encuentra ocupado termina con error. Corre a los 55 minutos de cada hora, 50 minutos como mucho. **La de Kraken toma ese mismo cerrojo, además del suyo,** y lo tiene desde antes de listar el bucket hasta después de su última escritura. Mientras lo tiene, la de KuCoin no puede admitir nada, y al revés.
+
+- **Lo abre solo para leer.** `flock` no necesita más, y así la unidad de Kraken no puede escribir en la carpeta de KuCoin. Si el fichero no existe, no sube nada y termina con error: no lo crea.
+- **Espera** a que quede libre, dentro de su límite de tiempo. Si no lo consigue, no lista ni sube: lo anota como aplazada, sin error, y lo intenta en la siguiente. El cerrojo de Kraken se toma antes que el de KuCoin.
+- **Nunca lo tiene a la hora de KuCoin.** Con sus límites, la de Kraken acaba antes del minuto 51: quedan cuatro hasta el 55. systemd la mata si se pasa, y el núcleo suelta el cerrojo al morir el proceso.
+- **Tras un arranque del servidor,** la subida de KuCoin que tocaba sale enseguida (`Persistent`). La de Kraken no empieza en los 15 primeros minutos: se aplaza.
+- **Una subida que muere con un envío a medias** puede dejar en el bucket un objeto que aparece un momento después. Si Kraken ha tenido que esperar el cerrojo, deja pasar un minuto antes de listar. En el otro sentido están los cuatro minutos.
+- **Queda un caso, declarado:** una subida de KuCoin lanzada a mano mientras corre la de Kraken termina diciendo que ya hay otra en marcha, como hoy si coincide con la suya. No pierde nada: la siguiente hora lo sube.
+
+**Hasta cuándo se puede volver.** Son tres cosas distintas:
+
+| | KuCoin, hoy | Kraken |
+|---|---|---|
+| Copia local | cada hora | cada seis horas |
+| Subida | cada hora, y sube las que elige la retención | cada seis horas, a los 25 minutos |
+| **Edad del último punto recuperable del bucket** | sin cambios | en marcha normal, **de unos 15 minutos a 6 h 25 min**; objetivo, 7 h |
+
+La edad se cuenta desde el instante en que la copia leyó la base, y solo con la copia y sus días sellados subidos y verificados: es lo que la subida ya escribe en su estado. Una subida aplazada o fallida la lleva a 12 h 25 min. **Pasadas 13 h, la comprobación del servidor falla y lo dice.** Si hubiera que reducir la subida a una al día (§7.11.7), el objetivo pasa a 25 h y el aviso a 49. No hay cuentas ni dinero en esa base: lo que se pierde son datos públicos, y las velas, las tasas y las operaciones se pueden volver a pedir; los libros, no.
+
+#### 7.11.6 El guion: `deploy/install/11_kraken.sh <etiqueta>`
 
 Se puede repetir entero, y no borra nada. Por orden:
 
 1. **Comprueba** que `/srv/kbot` está montado, que quedan 20 GB libres, que no hay ninguna unidad fallida y que `svc-ingest` está activo.
 2. **Una copia previa** de la base de KuCoin y de los objetos globales, con las unidades de hoy.
 3. **El árbol** `/opt/kbot-kraken` en la etiqueta, con el `uv.lock` exacto.
-4. **Los límites de los tres roles,** la base `kbot_kraken` con `REVOKE ALL … FROM PUBLIC` y sus cinco `CONNECT`, y las migraciones. Comprueba `market.exchange` y los privilegios.
+4. **El clúster `18/kraken`,** con sus datos en `/srv/kbot/kraken/postgresql`, los roles de `sql/roles.sql`, la base `kbot_kraken` con sus cinco `CONNECT`, y las migraciones. Comprueba `market.exchange`, los roles y los privilegios.
 5. **Las carpetas,** con los mismos dueños y permisos que las de KuCoin.
 6. **Las unidades,** verificadas con `systemd-analyze`, y las particiones.
-7. **Una hora de `comprueba_libros`** con diez contratos (SK1, §7.10.5). Una diferencia no impide instalar: se anota, y F5-K2 no podrá usar los niveles 11 a 50.
+7. **Una hora de `comprueba_libros`** con diez contratos (SK1, §7.10.5). Una diferencia no impide instalar: se anota, y un contrato sin medida se anota como «sin medida», que no es lo mismo que «sin diferencias». F5-K2 no podrá usar los niveles 11 a 50.
 8. **El servicio.** A los 15 minutos: diez minutos seguidos con los 20 contratos cerrados y ninguna vela `discrepante`, ninguna anomalía del traductor, y la CPU y la memoria del servicio medidas.
-9. **Una copia, su subida y una restauración de prueba** desde el bucket, con sus huellas.
+9. **Una copia, su subida y una restauración de prueba** desde el bucket, con sus huellas, en el entorno aislado de restauraciones de siempre (puerto 5433), nunca sobre una base activa.
 10. **Los temporizadores,** y la comprobación de que `svc-ingest` no se ha reiniciado ni ha perdido ningún minuto desde el paso 1.
 
-**Para volver atrás:** parar y deshabilitar las unidades `-kraken`. La base y las carpetas se quedan. Subir de 2 a 4 los límites de los tres roles no hace falta deshacerlo.
+**Para volver atrás:** parar y deshabilitar los servicios y los temporizadores `-kraken` y su clúster. En el de KuCoin no queda nada que deshacer. Los datos y las carpetas se quedan.
 
-#### 7.11.6 Cuándo se para o se reduce
+#### 7.11.7 Cuándo se para o se reduce
 
 - **La carga.** Si el servicio pasa del 50 % de un núcleo en una hora, el nivel 50 pasa de diez contratos a cinco (§7.10.9). Medido el 27 dic 2026 en el PC, sin base de datos y con 20 contratos, en dos pasadas de un minuto: el 48 % y el 45 % de un núcleo. **El procesador del servidor es otro, así que esa cifra no lo predice.**
 - **El espacio.** Se proyecta con la primera semana. Si el bucket no llega a los 90 días con las dos, Kraken deja de subir la copia cada seis horas y la sube una vez al día.
 - **KuCoin va primero.** Si su grabador pierde un minuto que no perdía, o su copia tarda más del doble, se para Kraken y se mira.
 
-#### 7.11.7 Reglas
+#### 7.11.8 Reglas
 
 | Regla | Qué exige |
 |---|---|
-| **KI1** | Ninguna herramienta lee ni escribe en una base que no es la de su instancia |
-| **KI2** | Sin `KBOT_INSTANCIA`, cada herramienta hace lo mismo que antes: base, carpetas, nombres y topes |
+| **KI1** | Ninguna herramienta del árbol nuevo lee ni escribe en una base que no dice ser la de su instancia. Que no lo diga no es un permiso |
+| **KI2** | Sin `KBOT_INSTANCIA`, cada herramienta del árbol nuevo es la de KuCoin, con su base, sus carpetas, sus nombres y sus topes de hoy, y la exige migrada |
 | **KI3** | Ningún objeto de una instancia se cuenta como verificado, se borra ni se sube con el nombre de la otra |
-| **KI4** | Las dos juntas no pasan de 19 GB ni de 49.000 peticiones en 32 días |
+| **KI4** | Las dos juntas no pasan de 19 GB ni de 49.000 peticiones en 32 días. Ninguna lista, admite ni escribe en el bucket mientras lo hace la otra |
 | **KI5** | A `kbot_kraken` solo se conectan los cinco roles que la necesitan |
-| **KI6** | Instalar, parar o quitar Kraken no reinicia ninguna unidad de KuCoin ni cambia su código ni su base |
+| **KI6** | Instalar, parar o quitar Kraken no reinicia ninguna unidad de KuCoin ni cambia su código, su clúster, sus roles ni su base |
 | **KI7** | No se da por instalado sin una copia subida al bucket y restaurada |
 | **KI8** | Una unidad de Kraken solo se distingue de la de KuCoin en lo que dice §7.11.4 |
 
-#### 7.11.8 Pruebas
+#### 7.11.9 Pruebas
 
 - **La instancia:** los valores de las dos; la desconocida; y que cada herramienta, con la de Kraken, usa su base, su carpeta y su prefijo, sin ninguna ruta ni base escrita fuera de `kbot.core.instancia` (una prueba busca los literales).
-- **KI1 con PostgreSQL:** cada herramienta contra la base de la otra se niega antes de hacer nada.
-- **KI3 y KI4:** un bucket falso con objetos de las dos: cada subida lista, verifica, retira y borra solo lo suyo, y el espacio cuenta el de las dos. El código instalado hoy (`v0.2.19`) frente a objetos `kraken/`: no los toca.
-- **Un ciclo entero en la CI** con las dos bases en el mismo PostgreSQL: particiones, sellado, archivo, copia y restauración de Kraken, con KuCoin haciendo lo suyo a la vez, y las huellas de cada una.
+- **KI1 con PostgreSQL,** cada herramienta y cada rol contra cinco bases: la suya, la de la otra, una en `0005`, una de Kraken a medio migrar y una con la tabla vacía. Solo actúa en la primera. Las migraciones y la creación de roles, contra el clúster de la otra: se niegan. Los manifiestos: con otra instancia, sin ella y con cabeza `0011` o posterior.
+- **KI3:** un bucket falso con objetos de las dos: cada subida lista, verifica, retira y borra solo lo suyo, y el espacio cuenta el de las dos. El código instalado hoy (`v0.2.19`) frente a objetos `kraken/`: no los toca.
+- **KI4, intercalando de verdad dos procesos** en Linux, el de la etiqueta instalada y el nuevo, con un bucket falso de 18,9 GB y una copia de 80 MB cada uno: los dos órdenes, una subida lenta, una respuesta perdida después del envío, y la muerte del que tiene el cerrojo. En todos, el total no pasa de 19 GB, y la de KuCoin lanzada a su hora no encuentra nunca el cerrojo ocupado (con el reloj y los límites de las unidades). Y el cerrojo que no existe, el que no se libera y los 15 minutos tras un arranque.
+- **KuCoin, igual que antes, con su código instalado** (KI6): `pgcheck` y la comprobación de privilegios de la etiqueta `v0.2.19` contra su clúster antes de crear el de Kraken, después y tras volver atrás; y su restauración integral con unos objetos globales copiados después de instalar Kraken.
+- **Un ciclo entero en la CI** con los dos clústeres en la misma máquina: particiones, sellado, archivo, copia y restauración de Kraken, con KuCoin haciendo lo suyo a la vez, y las huellas de cada una.
 - **Los permisos:** los demás roles con entrada, rechazados por `kbot_kraken`.
 - **Las unidades y el guion:** KI8 línea a línea, `systemd-analyze` y `shellcheck` en la CI.
 
@@ -11162,4 +11195,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 27 dic 2026 | **Segunda revisión del diseño de F5-K1 (`24e6959`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5K1-01 a F5K1-06, cerrados para K1. Un hallazgo BAJO, que no impide el traductor ni la persistencia. **F5K1-07:** dos conexiones pueden tener la misma hora sin haber recibido los mismos mensajes de esa hora. La herramienta compara solo grupos de una hora cerrados en las dos. Además, medido después: la hora de un cambio del libro sí puede retroceder unos milisegundos; se aplica y se cuenta, y ya no tira el libro | Revisor y Claude |
 | 27 dic 2026 | **Tercera revisión del diseño de F5-K1 (`68ce691`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5K1-07, cerrado. Conforme que un cambio con una hora anterior se aplique en el orden en que llega. Un hallazgo BAJO, que no impide construir el grabador. **F5K1-08:** un retroceso de la hora no retiraba de la medida de SK1 lo que ya se había comparado, y el final de la captura se saltaba el margen. Corregidos los dos. Además, medido después: el ticker de REST no dice de qué hora es la tasa de financiación; se toma del canal, que sí lo dice. Y el modelo de fallos encontró lo que no estaba escrito: tras un retroceso, el libro lleva el contenido del último mensaje y la hora del mayor. La prueba lo exige ahora con exactitud | Revisor y Claude |
 | 27 dic 2026 | **F5-K1b, el servicio del grabador de Kraken: precisiones de §7.10.** La primera vela de un contrato abre con el cierre oficial del minuto anterior, y el servicio lo pide si nadie iba a hacerlo; un minuto de mark o de index sin respuesta espera 48 h; una página cortada no acredita su último minuto; un paso espera a REST 40 s por minuto como mucho; y el contraste mira también el minuto sin operaciones. **Las dos primeras salen de fallos encontrados al parar el grabador en cada escritura**. **Y la vela propia lleva siempre una hora posterior a la anterior:** grabando 7 minutos de Kraken real, 13 de los 120 minutos comparados salieron discrepantes, porque dos operaciones pueden llevar la misma hora y se guardaba la vela de la primera | Claude |
-| 27 dic 2026 | **Diseño de F5-K1c: la instalación del grabador de Kraken** (§7.11), en su propio árbol de código y con su propia base, sin tocar la instalación de KuCoin | Claude |
+| 27 dic 2026 | **Diseño de F5-K1c: la instalación del grabador de Kraken** (§7.11), en su propio árbol de código y con su propio clúster de PostgreSQL, sin tocar la instalación de KuCoin. La subida al bucket comparte con ella el cerrojo (§7.11.5) | Claude, con F5K1C-01 a 04 del revisor |

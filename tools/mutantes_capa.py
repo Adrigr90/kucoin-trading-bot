@@ -7188,6 +7188,15 @@ FINALES = (
         "        if False:",
         "",
     ),
+    M(
+        "MF-12",
+        "dos que siguen con otro margen son una",
+        "R19",
+        CIERRE_PY,
+        "if a.position == name and x)",
+        'if a.position == name and x and a.kind != "futures_margin")',
+        "",
+    ),
 )
 # R19: when svc-broker gives what the owner asks
 PETICIONES = (

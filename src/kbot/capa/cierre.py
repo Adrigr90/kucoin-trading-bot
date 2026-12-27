@@ -25,13 +25,12 @@ import psycopg
 from kbot.capa.caso import Vida, grupo
 from kbot.capa.repeticion import Alimento
 from kbot.capa.riesgo import canonico, huella
-from kbot.ledger import accounts as acc
 from kbot.market.depth import SLOT_SECONDS, slot_start
 from kbot.market.store import slot_states
 from kbot.sim.clasificador import Clasificacion, Criterio, Criterios, Estado, Rama, clasificar
 from kbot.sim.libros import ultimo_libro
 from kbot.sim.motor import Asentado, Simulacion
-from kbot.sim.posicion import Posicion, SalidaMercado, Spot
+from kbot.sim.posicion import Posicion, SalidaMercado
 from kbot.sim.ramas import Resolucion
 from kbot.sim.resultado import Dependencia, Evaluacion, Series, SinClasificar
 from kbot.sim.vivo import Caso, Paso
@@ -160,16 +159,16 @@ def rama(paso: Paso) -> Rama:
 
 
 def _hecho(asentados: Iterable[Asentado], held: Posicion | None, res: Decimal | None) -> object:
-    """What tells one path from another: its events with their effect, its money and what it leaves
-    open, with its cost. The same events may take other amounts, as with a mark that came late."""
+    """What tells one path from another: its events with their effect, its money, and what it
+    leaves open, with its cost or its margin. The same events may take other amounts, as with a
+    mark that came late."""
     did = tuple((p.suceso.id, p.efecto) for a in asentados for p in a.partes)
     left: object = None
     if held is not None:
-        what, name = held.instrumento, held.id
-        cost = (
-            held.book.balance(acc.spot_cost(what.asset, name)) if isinstance(what, Spot) else None
-        )
-        left = held.abierto, cost, held.book.futures.get(name)
+        book, name = held.book, held.id
+        # all its accounts, so that none is forgotten: the margin of Futures, the cost of Spot
+        money = frozenset((a, x) for a, x in book.balances.items() if a.position == name and x)
+        left = held.abierto, book.futures.get(name), money
     return did, res, left
 
 

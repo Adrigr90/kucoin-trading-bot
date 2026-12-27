@@ -11,7 +11,12 @@ from types import MappingProxyType
 import pytest
 
 from kbot.capa.cierre import finales
+from kbot.ledger import accounts as acc
+from kbot.sim.libros import LibroRecibido
+from kbot.sim.lote import Libro, Nivel
 from kbot.sim.motor import Mercado, TasaFunding, ValorMark, Variante
+from kbot.sim.posicion import liquida
+from kbot.sim.ramas import Resolucion
 from kbot.sim.resultado import Series
 from kbot.sim.vivo import Caso, Paso, avanzar, iniciar
 from tests.unit.sim.test_index_5 import CORTO, Q, corto
@@ -150,3 +155,38 @@ def test_what_is_left_open_is_not_what_closed() -> None:
     other = replace(line, posicion=replace(open_, book=replace(open_.book, res=held)))
     worlds = replace(paso.mundos, mundos=(replace(paso.mundos.mundos[0], linea=other),))
     same("one of them open", replace(paso, mundos=worlds), (paso.retenido, 1))
+
+
+def test_what_goes_on_with_another_margin_is_another_one() -> None:
+    """The same events, result, contracts and notional, and a cent of margin more in one of them:
+    a mark liquidates only the other. It takes a funding on each side of a partial exit."""
+    m = corto(
+        ops=(op(1, 250, "105"),), marks=((271, "100"),), rates=((270, "0.01"),), sin=(60, 270)
+    )
+    thin = Libro("C2", (Nivel(D(105), D(50)),), (Nivel(D(106), D(1)),))
+    m = replace(
+        m, libros=(received("C1", 0, bid="100", ask="101"), LibroRecibido(thin, at(251), True))
+    )
+    p = plan(contracts=2, stop="105", target=None)
+    who, series = Caso(position(direction=-1), p, TIEMPOS, Q, 24, "r-p"), Series({}, {})
+    one = iniciar(who, m, at(380), series)
+    true = [ValorMark(at(60), D("106"), at(500)), ValorMark(at(270), D("97"), at(500))]
+    m = replace(m, marks=tuple(sorted((*m.marks, *true), key=lambda x: x.tau)))
+    paso = avanzar(one.vivo, who, m, at(520), series)
+    booked, free = paso.linea.posicion, paso.libre.posicion
+    margins = [a.book.balance(acc.margin(a.id)) for a in (booked, free)]
+    if margins != [D("99.90"), D("99.91")]:
+        raise AssertionError(f"it is not the case: {margins}")
+    assert (booked.abierto, booked.res, booked.book.futures) == (
+        free.abierto, free.res, free.book.futures
+    ), "they differ in something else"  # fmt: skip
+    mark = D("199.6654")
+    assert liquida(booked, mark, p.r_mod) and not liquida(free, mark, p.r_mod)
+    same("two that go on", paso, (None, 2))
+    same("in the next step", avanzar(paso.vivo, who, m, at(521), series), (None, 2))
+    # and what each one had done when it came to a component that nobody enumerated
+    lost = Resolucion(None, False, None, None, None, clave="otro")
+    line = replace(paso.linea, resoluciones=(lost,))
+    worlds = [replace(w, linea=replace(w.linea, resoluciones=(lost,))) for w in paso.mundos.mundos]
+    there = replace(paso, linea=line, mundos=replace(paso.mundos, mundos=tuple(worlds)))
+    same("two prefixes, and what goes on", there, (None, 4))

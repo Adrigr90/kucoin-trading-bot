@@ -1,23 +1,26 @@
-"""KI4 with two real processes: the upload that the server has installed and this one, with the
-same lock and the same bucket (02 §7.11.5 and §7.11.9). Only on Linux: ``flock`` and the alarm of
-the kernel."""
+"""KI4 and KI3 with two real processes: the upload that the server has installed and this one, with
+the same lock and the same bucket (02 §7.11.5 and §7.11.9). Only on Linux: ``flock`` and the alarm
+of the kernel."""
 
 from __future__ import annotations
 
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import tarfile
 import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from kbot.backup import local
+from kbot.upload.nombres import objects_of
 from tests.unit.upload.support import counter, publish
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="flock and SIGALRM (Linux)")
@@ -147,6 +150,38 @@ def test_theirs_says_that_there_is_another_one_and_repeats_later(server: Server)
     assert ours.wait(60) == 0 and server.has(OURS)
     assert server.start("kucoin").wait(60) == 0 and server.has(THEIRS)
     assert server.used <= 19 * GB
+
+
+@pytest.mark.parametrize("server", [10 * GB], indirect=True)
+def test_the_installed_one_does_not_touch_what_is_not_its_own(server: Server) -> None:
+    """KI3: its retention takes away its old copies, and none of Kraken's with the same names."""
+    long_ago = datetime.now(UTC) - timedelta(days=100)
+    old = [f"caliente-{long_ago:%Y%m%d}T0{n}4000Z" for n in range(1, 6)]
+    for prefix in ("", "kraken/"):
+        for name in old:
+            made = publish(server.root / "old" / (prefix or "kucoin"), name, prefix.encode() + b"x")
+            for file, target in zip(
+                (local.DUMP, local.MANIFEST), objects_of(name, prefix), strict=True
+            ):
+                shutil.copyfile(made.path / file, server.bucket / target.replace("/", "@"))
+    theirs = {p.name: p.read_bytes() for p in server.bucket.glob("kraken@*")}
+    assert len(theirs) == 2 * len(old)
+    assert server.start("kucoin").wait(60) == 0 and server.has(THEIRS)
+    deleted = (server.events / "kucoin.deleted").read_text(encoding="utf-8").splitlines()
+    assert deleted and not any(name.startswith("kraken/") for name in deleted), "KI3"
+    assert {p.name: p.read_bytes() for p in server.bucket.glob("kraken@*")} == theirs, "KI3"
+    state = server.state("kucoin")
+    verified = state["verificadas"]
+    assert isinstance(verified, dict)
+    inside = {p.name.split("@")[1] for p in server.bucket.glob("caliente@*")}
+    assert set(verified) == inside, "KI3"
+    # and afterwards ours has the same names, and leaves theirs
+    before = {p.name for p in server.bucket.glob("caliente@*")}
+    (server.events / "kucoin.deleted").unlink()
+    assert server.start("kraken").wait(60) == 0 and server.has(OURS)
+    ours = (server.events / "kraken.deleted").read_text(encoding="utf-8").splitlines()
+    assert ours and all(name.startswith("kraken/") for name in ours), "KI3"
+    assert {p.name for p in server.bucket.glob("caliente@*")} == before, "KI3"
 
 
 def _deaf() -> None:

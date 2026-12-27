@@ -4,7 +4,7 @@ bucket that is a directory (``test_turno_linux``). Its argument is a JSON with:
 * ``bucket``: one file per object, whose size is what the bucket says it holds;
 * ``backups`` and ``directory``: of the installation of this process;
 * ``events``: it writes there ``<name>.list`` and ``<name>.put`` when it asks for each, and a PUT
-  does not end while ``<name>.hold`` is there;
+  does not end while ``<name>.hold`` is there. In ``<name>.deleted``, what it deletes;
 * ``turn``, only of an installation that shares the bucket: the data of the other one, the minute
   that its clock says when it starts, and the minute of its alarm.
 """
@@ -76,7 +76,9 @@ class DiskBucket:
         return str(path.stat().st_ino), iter([path.read_bytes()])
 
     def delete(self, namespace: str, name: str, if_match: str | None = None) -> None:
-        raise AssertionError(f"nothing is deleted here: {name}")
+        with (self.events / f"{self.name}.deleted").open("a", encoding="utf-8") as log:
+            log.write(name + "\n")
+        self._path(name).unlink()
 
 
 class NoIntentions:

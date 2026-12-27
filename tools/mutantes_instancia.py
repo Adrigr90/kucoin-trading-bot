@@ -19,6 +19,12 @@ ESTADO, ENTRADAS = "src/kbot/upload/state.py", "src/kbot/restore/inputs.py"
 T = "tests/unit/upload/test_turno.py::test_"
 MODELO = "tests/unit/upload/test_turno_model.py"
 R = "tests/unit/restore/test_inputs.py::test_"
+C, VALORES = "tests/unit/db/test_conexion.py::test_", "tests/unit/core/test_instancia.py::test_"
+DOS = "tests/unit/upload/test_dos_instalaciones.py::test_each_one_keeps_to_its_own"
+U, G = "tests/ci/test_unidades_kraken.py::test_", "tests/ci/test_instala_kraken.py::test_"
+CONEXION, NOMBRES = "src/kbot/db/conexion.py", "src/kbot/upload/nombres.py"
+INSTANCIA, UNIDADES = "src/kbot/core/instancia.py", "deploy/systemd/"
+GUION = "deploy/install/11_kraken.sh"
 
 MUTANTES = (
     # --- KI4: its part of the hour and the lock
@@ -318,6 +324,157 @@ MUTANTES = (
         "    if INSTANCE.name != KUCOIN or not heads or not old:\n",
         "    if not heads or not old:\n",
         (R + "a_copy_is_restored_only_where_it_is_from",),
+    ),
+    # --- KI1 and KI2: whose the base is
+    M(
+        "una base que no dice nada es buena",
+        "KI1",
+        CONEXION,
+        "    if found != exchange:\n",
+        "    if found is not None and found != exchange:\n",
+        (C + "only_the_base_that_says_its_name_is_opened",),
+    ),
+    M(
+        "una base sin la tabla es buena",
+        "KI1",
+        CONEXION,
+        "    except psycopg.errors.UndefinedTable as error:\n",
+        "    except psycopg.errors.UndefinedTable as error:\n        return\n",
+        (C + "only_the_base_that_says_its_name_is_opened",),
+    ),
+    M(
+        "del clúster, solo el puerto",
+        "KI1",
+        CONEXION,
+        "    if row != expected:\n",
+        "    if row is None or row[0] != expected[0]:\n",
+        (C + "before_there_is_a_table_the_cluster_says_it",),
+    ),
+    M(
+        "del clúster, solo la carpeta",
+        "KI1",
+        CONEXION,
+        "    if row != expected:\n",
+        "    if row is None or row[1] != expected[1]:\n",
+        (C + "before_there_is_a_table_the_cluster_says_it",),
+    ),
+    M(
+        "una herramienta que abre la base sin mirar",
+        "KI1",
+        "src/kbot/upload/borrados.py",
+        "from kbot.db.conexion import connect\n",
+        "from psycopg import connect\n",
+        (VALORES + "every_connection_looks_first_at_whose_base_it_is",),
+    ),
+    M(
+        "una carpeta escrita a mano",
+        "KI2",
+        "src/kbot/archive/retirada.py",
+        'ARCHIVE_ROOT = INSTANCE.data / "archive"\n',
+        'ARCHIVE_ROOT = Path("/srv/kbot/archive")\n',
+        (VALORES + "no_path_and_no_database_is_written_outside_of_here",),
+    ),
+    M(
+        "una instancia vacía es la de KuCoin",
+        "KI2",
+        INSTANCIA,
+        ".get(VARIABLE, KUCOIN))\n",
+        ".get(VARIABLE) or KUCOIN)\n",
+        (VALORES + "an_unknown_name_stops_the_tool",),
+    ),
+    M(
+        "sin instancia, otro puerto",
+        "KI2",
+        INSTANCIA,
+        "        port=5432,\n",
+        "        port=5433,\n",
+        (VALORES + "without_a_name_it_is_kucoins_with_the_values_that_are_installed",),
+    ),
+    # --- KI3: whose an object is
+    M(
+        "reconoce como suyo un objeto de la otra",
+        "KI3",
+        NOMBRES,
+        "    if not name.startswith(INSTANCE.prefix):\n        return None\n",
+        "",
+        (DOS,),
+    ),
+    M(
+        "Kraken sube sin su prefijo",
+        "KI3",
+        NOMBRES,
+        "    installation = INSTANCE.prefix if installation is None else installation\n",
+        '    installation = "" if installation is None else installation\n',
+        (DOS,),
+    ),
+    # --- KI5: who gets into kbot_kraken
+    M(
+        "la estrategia entra en la base de Kraken",
+        "KI5",
+        "src/kbot/db/roles.py",
+        'KRAKEN_ROLES: tuple[str, ...] = ("kbot_ingest", ',
+        'KRAKEN_ROLES: tuple[str, ...] = ("kbot_strategy", "kbot_ingest", ',
+        (VALORES + "kbot_kraken_lets_in_the_five_roles_that_need_it",),
+    ),
+    # --- KI6: nothing of KuCoin's is touched by the installation
+    M(
+        "el guion reinicia el grabador de KuCoin",
+        "KI6",
+        GUION,
+        "  systemctl daemon-reload\n  systemd-analyze verify",
+        "  systemctl daemon-reload\n  systemctl restart svc-ingest.service\n"
+        "  systemd-analyze verify",
+        (G + "it_starts_or_stops_nothing_of_kucoins_but_its_two_copies",),
+    ),
+    M(
+        "el guion escribe en una carpeta de KuCoin",
+        "KI6",
+        GUION,
+        '    install -d -o "$owner" -g "$group" -m "$mode" "$own/$directory"\n',
+        '    install -d -o "$owner" -g "$group" -m "$mode" "$data/$directory"\n',
+        (G + "kucoins_tree_and_directories_are_only_read",),
+    ),
+    M(
+        "el guion borra el clúster para empezar otra vez",
+        "KI6",
+        GUION,
+        '    pg_createcluster "$version"',
+        '    pg_dropcluster "$version" "$cluster" || true\n    pg_createcluster "$version"',
+        (G + "it_deletes_nothing",),
+    ),
+    # --- KI7: it is not installed without a copy that can be restored
+    M(
+        "una subida aplazada vale como copia",
+        "KI7",
+        GUION,
+        "    sys.exit(3)\n",
+        "    sys.exit(0)\n",
+        (G + "the_upload_is_waited_for_and_its_deferral_is_not_a_success",),
+    ),
+    # --- KI8: a unit is KuCoin's but for the table
+    M(
+        "la subida de Kraken recupera la hora perdida",
+        "KI8",
+        UNIDADES + "kbot-upload-kraken.timer",
+        "OnCalendar=*-*-* 00/6:05,25:00 UTC\n",
+        "OnCalendar=*-*-* 00/6:05,25:00 UTC\nPersistent=true\n",
+        (U + "a_unit_of_kraken_is_that_of_kucoin_but_for_the_table",),
+    ),
+    M(
+        "una unidad de Kraken no dice de quién es",
+        "KI8",
+        UNIDADES + "kbot-backup-kraken.service",
+        "Environment=KBOT_INSTANCIA=kraken\n",
+        "",
+        (U + "a_unit_of_kraken_is_that_of_kucoin_but_for_the_table",),
+    ),
+    M(
+        "el grabador usa la variable de KuCoin para su cerrojo",
+        "KI8",
+        UNIDADES + "svc-ingest-kraken.service",
+        "Environment=KBOT_KRAKEN_REST_LOCK=",
+        "Environment=KBOT_REST_LOCK=",
+        (U + "a_unit_of_kraken_is_that_of_kucoin_but_for_the_table",),
     ),
 )
 

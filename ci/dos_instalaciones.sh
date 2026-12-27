@@ -10,7 +10,7 @@ installed=v0.2.19-estadisticas # what the server runs
 ours=v0.0.0-ci                 # this commit
 workspace="$PWD"
 data=/srv/kbot
-day="$(date -u -d '3 days ago' +%F)" # the newest one that is sealed
+day="$(date -u -d '4 days ago' +%F)" # the newest one that can be sealed, 72 h after its end
 
 say() { printf '\n#### %s\n' "$*"; }
 stop() {

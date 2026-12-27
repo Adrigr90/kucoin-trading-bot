@@ -158,8 +158,10 @@ def test_the_installed_one_does_not_touch_what_is_not_its_own(server: Server) ->
     long_ago = datetime.now(UTC) - timedelta(days=100)
     old = [f"caliente-{long_ago:%Y%m%d}T0{n}4000Z" for n in range(1, 6)]
     for prefix in ("", "kraken/"):
+        folder = server.root / "old" / (prefix or "kucoin")
+        folder.mkdir(parents=True)
         for name in old:
-            made = publish(server.root / "old" / (prefix or "kucoin"), name, prefix.encode() + b"x")
+            made = publish(folder, name, prefix.encode() + b"x")
             for file, target in zip(
                 (local.DUMP, local.MANIFEST), objects_of(name, prefix), strict=True
             ):

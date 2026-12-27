@@ -7237,6 +7237,16 @@ Se puede repetir entero, y no borra nada. Por orden:
 - **Los permisos:** los demás roles con entrada, rechazados por `kbot_kraken`.
 - **Las unidades y el guion:** KI8 línea a línea, `systemd-analyze` y `shellcheck` en la CI.
 
+#### 7.11.10 Precisiones al escribir el código
+
+- **Hay cinco unidades más que en la tabla de §7.11.4.** Tres son del ensayo de restauración, que también necesita su base y sus carpetas: `kbot-ensayo-kraken.service`, `kbot-ensayo-copia-kraken.service` y `kbot-restaurar-ejecutar-kraken@.service`. Las otras dos, `kbot-vigila-kraken.service` y su temporizador, son la comprobación de K1c de §7.11.5, que no tiene pareja en KuCoin.
+- **Un envío anotado puede tener dos huellas.** Si la copia local se rehízo con el mismo nombre entre dos intentos, el bucket pudo quedarse con cualquiera de las dos. La anotación guarda las dos huellas y el mayor de los dos tamaños, y vale lo que coincida con una.
+- **Con turno, una copia pide cinco peticiones y no cuatro:** cada objeto se relee antes de enviar el siguiente.
+- **Un estado de la subida que existe y no se lee la para con error.** El de KuCoin se empieza de nuevo, como hoy; el de Kraken puede decir qué hay en el aire, y eso no se olvida.
+- **Los minutos perdidos de KuCoin se cuentan por sus velas de mark.** Una vela de mark necesita sus 60 muestras y nada la rehace después, así que un minuto sin las 20 es un minuto que el grabador no oyó entero. KuCoin pierde algunos cada día por cortes de su red (el 27 dic 2026, 22 de 1.435 minutos en 24 h, todos dentro de huecos anotados). El guion dice cuántos fueron en las 24 h anteriores, y **se para si hay alguno desde el paso 1**, con su causa.
+- **El guion tiene una variable que solo usa la CI,** `KBOT_CI_STEPS`: los pasos que puede dar una máquina sin las dos plazas. Sin ella los da todos.
+- **La prueba de las dos instalaciones** (`ci/dos_instalaciones.sh`) instala de verdad la etiqueta `v0.2.19` y, a su lado, Kraken, dos veces. Compara de KuCoin el árbol, la configuración, el arranque del clúster, el del servicio, los objetos globales y el volcado de la base entera. De ese volcado se descuentan solo las dos tablas donde cada copia de KuCoin anota que empezó y que acabó: el propio guion pide una copia antes de instalar.
+
 ## 8. Concurrencia
 
 - **Orden global de bloqueo:** cuentas (id ascendente) → posiciones → reservas de riesgo → reservas de cierre → órdenes.

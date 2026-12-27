@@ -370,6 +370,11 @@ jobs:
             orden: uv run python -m tools.mutantes_kraken --parte 2/3
           - nombre: el grabador de Kraken 3/3
             orden: uv run python -m tools.mutantes_kraken --parte 3/3
+          # 02 §7.11: two installations in one machine (no database)
+          - nombre: las dos instalaciones 1/2
+            orden: uv run python -m tools.mutantes_instancia --parte 1/2
+          - nombre: las dos instalaciones 2/2
+            orden: uv run python -m tools.mutantes_instancia --parte 2/2
     env:
       KBOT_CI: "1"
     steps:

@@ -531,6 +531,12 @@ PROCESS_OWNED = (
 THIS_CONNECTION = "ops.this_connection()"
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED, THIS_CONNECTION)
 FUNCTION_OWNED |= {name: "migrations/versions/0010_procesos.sql" for name in PROCESS_OWNED}
+# F5-K1b (02 §7.10.3): of which exchange a database is, a row of the migration that the recorder
+# checks at its start; and the trigger that opens no account where it is not KuCoin's.
+EXCHANGE = "market.exchange"
+REJECT_FOREIGN_ACCOUNT = "trading.reject_foreign_account()"
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, REJECT_FOREIGN_ACCOUNT)
+FUNCTION_OWNED |= {REJECT_FOREIGN_ACCOUNT: "migrations/versions/0011_kraken.sql"}
 FUNCTION_OWNER_GRANTS |= frozenset(
     {
         *(
@@ -547,6 +553,8 @@ FUNCTION_OWNER_GRANTS |= frozenset(
             Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name)
             for name in (*PROCESS_OWNED, THIS_CONNECTION)
         ),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, EXCHANGE),
+        Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, REJECT_FOREIGN_ACCOUNT),
     }
 )
 RISK_EXECUTABLE = frozenset(
@@ -787,6 +795,7 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_ingest", "insert", TABLE, table) for table in MARKET_TABLES),
         # It reads the seals so as not to write late evidence of a sealed day (02 §3.9).
         Grant("kbot_ingest", "select", TABLE, "market.archive_seals"),
+        Grant("kbot_ingest", "select", TABLE, EXCHANGE),
         # The feed of the simulator (02 §7.3, F5-E3b): it writes it and reads the interest.
         *(Grant("kbot_ingest", "select", TABLE, table) for table in FEED_WRITTEN),
         *(Grant("kbot_ingest", "insert", TABLE, table) for table in FEED_WRITTEN),
@@ -885,6 +894,8 @@ def section_9_conflict(grant: Grant) -> str | None:
         return f"§9: {grant.role} has nothing in {schema}"
     if writes and grant.target in (*RISK_TABLES, *PROCESS_TABLES):
         return f"only the functions of 02 §7.5 and §7.7 write {grant.target}, not {grant.role}"
+    if writes and grant.target == EXCHANGE:
+        return "only its migration writes market.exchange (02 §7.10.3)"
     if writes and schema == "config":
         return "only kbot_owner writes config, through migrations (§6.1)"
     if writes and grant.target in APPROVAL_TABLES and grant.role != "kbot_risk":

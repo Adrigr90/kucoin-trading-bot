@@ -1090,6 +1090,16 @@
     "body_sha256": "187673fff4d2c8693f766322700e12fcf2f6359e609683bc03acab756c4a8c76"
   },
   {
+    "signature": "trading.reject_foreign_account()",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "764a765810c030b8bf5f2bf4969fcf38fb7d1c0364e8d7b7acbfad0b0b7c9029"
+  },
+  {
     "signature": "trading.release_life(bigint,uuid)",
     "owner": "kbot_fn_owner",
     "config": [

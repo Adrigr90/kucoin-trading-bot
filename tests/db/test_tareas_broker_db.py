@@ -21,6 +21,7 @@ from kbot.capa.alimento import corte
 from kbot.procesos.broker import Bucle
 from kbot.procesos.comun import Averias, RelojReal, Sesion, abrir, caducar
 from kbot.procesos.tareas_broker import TareasBroker
+from tests.db.test_alimento import after, batch_after, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_broker_db import MODELO, Mesa, Operativa
 from tests.db.test_broker_db import conectados as conectados
@@ -107,6 +108,13 @@ def turno(admin: psycopg.Connection, connect: Connect) -> Iterator[Turno]:
 def test_a_round_leaves_the_account_whole_and_its_watermark(turno: Turno) -> None:
     """The mark is of the life that is farthest behind, and nobody else gives it."""
     check("PR4", turno.medias(), "the account of a session that has just begun is whole")
+    if corte(turno.desk.conn, turno.desk.now()) is None:
+        turno.ronda()
+        check("PR4", turno.medias(), "whole, and the recorder has not written any batch")
+    # whatever other tests have left: a round needs one
+    batch = batch_after(turno.desk.conn, turno.desk.now())
+    write(turno.desk.conn, batch)
+    after(batch.hasta)
     turno.ronda()
     check("PR4", not turno.medias() and turno.estado() == "completa", "a round without any life")
     quiet, last = turno.marca(), corte(turno.desk.conn, turno.desk.now())

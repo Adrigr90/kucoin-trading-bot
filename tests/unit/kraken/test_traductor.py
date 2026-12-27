@@ -170,6 +170,20 @@ def test_a_change_with_the_time_of_the_last_one_is_of_its_second() -> None:
     assert [m["d"]["b"][0][1] for m in _obus(out)] == ["8.8"]
 
 
+def test_a_change_whose_time_goes_back_is_applied_and_counted() -> None:
+    kraken, translator = _kraken(), _traductor()
+    translator.mensaje(kraken.snapshot(2 * S + 5), T0)
+    out = translator.mensaje(kraken.cambia(S, True, 10_000, 77), T0 + 200 * MS)
+    (book,) = _obus(out)
+    assert (book["P"] - BASE_NS, book["d"]["b"][0][1]) == (2 * S + 5, "7.7")  # P does not go back
+    assert out.retrocesos == 1 and out.anomalias == [] and out.repetir == []
+    total = Salida()
+    total.suma(out)
+    assert total == out
+    # and it does not open the second it is of again
+    assert translator.mensaje(kraken.cambia(2 * S, True, 10_000, 88), T0 + 210 * MS).mensajes == []
+
+
 def test_a_new_snapshot_does_not_drop_the_end_of_the_second() -> None:
     kraken, translator = _kraken(), _traductor()
     translator.mensaje(kraken.snapshot(S - 2), T0)
@@ -239,7 +253,6 @@ def test_the_checksum_is_checked_also_when_the_book_goes_by_its_turn() -> None:
         {"bids": [{"price": "0", "qty": "1"}]},
         {"bids": [{"price": "1", "qty": "-1"}]},
         {"asks": [{"price": "100.005", "qty": "1"}]},  # more decimals than the contract has
-        {"timestamp": "2026-12-27T09:59:59Z"},  # it goes back
     ],
 )
 def test_a_change_that_cannot_be_applied_throws_the_book_away(spoil: dict[str, Any]) -> None:

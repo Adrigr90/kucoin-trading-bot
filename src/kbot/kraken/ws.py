@@ -59,6 +59,7 @@ PING_S = 20.0
 PONG_S = 10.0
 SILENCIO_S = 10.0  # with a heartbeat every second, a connection this quiet is dead
 RESPUESTA_S = 10.0
+PASO_S = 0.25  # how often the connection looks at its deadlines and at what is left to ask for
 RECONEXION_S, MAX_RECONEXION_S = 5.0, 60.0
 # Asking for a broken book again: the first time at once, and then ever less often.
 REPETIR_S, MAX_REPETIR_S = 5.0, 300.0
@@ -296,7 +297,7 @@ class Conexion:
                     limite = now + self._respuesta
                 elif not items and not self._hecho:
                     self._cumplida(len(confirmadas))
-                revisar = now + 0.25
+                revisar = now + PASO_S
             if enviadas and now >= limite:
                 raise ProtocolViolation(f"no answer to {sorted(enviadas)}")
             if now - ultimo >= self._silencio:
@@ -306,30 +307,28 @@ class Conexion:
             if pong_limite is None and now >= next_ping:
                 await self._envia(socket, budget, {"method": "ping", "req_id": next(self._ids)})
                 pong_limite, next_ping = now + self._pong, now + self._ping
-            # Short, so that ``stop``, a change and a book to repeat take effect on a quiet feed.
-            try:
-                async with asyncio.timeout(0.25):
-                    raw = await socket.recv()
-            except TimeoutError:
-                continue
-            at, ultimo = self._wall.now(), self._clock()
-            self._viva = at
-            message = _lee(raw)
-            metodo = message.get("method")
-            if metodo is None:
-                canal = message.get("channel")
-                if canal in CANALES:
-                    self._on_message(message, at)
-                elif canal in ("heartbeat", "status"):
-                    self._on_control(message, at)
-                else:
-                    self._on_state("unexpected_message", at, str(message)[:200])
-            elif metodo == "pong":
-                pong_limite = None
-                self._on_control(message, at)
-            else:
-                self._respondida(message, confirmadas, enviadas)
-                self._on_control(message, at)
+            # One wait for all the messages of a moment, and not one for each: there are
+            # thousands a second. Short, so that ``stop``, a change and a book to repeat take
+            # effect on a quiet feed.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(PASO_S):
+                    while True:
+                        raw = await socket.recv()
+                        self._viva, ultimo = self._wall.now(), self._clock()
+                        message = _lee(raw)
+                        if message.get("channel") in CANALES:
+                            self._on_message(message, self._viva)
+                            continue
+                        if message.get("method") == "pong":
+                            pong_limite = None
+                        elif "method" in message:
+                            self._respondida(message, confirmadas, enviadas)
+                        elif message.get("channel") not in ("heartbeat", "status"):
+                            self._on_state("unexpected_message", self._viva, str(message)[:200])
+                            continue
+                        self._on_control(message, self._viva)
+                        if not self._hecho and not enviadas:
+                            break  # the next ones to ask for, or all of them confirmed
 
     def _respondida(
         self,

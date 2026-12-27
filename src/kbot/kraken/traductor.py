@@ -114,12 +114,14 @@ class Salida:
     saltos: list[Salto] = field(default_factory=list)
     repetir: list[str] = field(default_factory=list)  # Kraken's names: subscribe the book again
     anomalias: list[str] = field(default_factory=list)
+    retrocesos: int = 0  # changes of a book with a time before that of the last one
 
     def suma(self, otra: Salida) -> None:
         self.mensajes += otra.mensajes
         self.saltos += otra.saltos
         self.repetir += otra.repetir
         self.anomalias += otra.anomalias
+        self.retrocesos += otra.retrocesos
 
 
 @dataclass
@@ -219,20 +221,19 @@ class Traductor:
             return  # of a book thrown away: its new snapshot has not arrived
         hora = a_ns(row.get("timestamp"))
         suma = _entero(row.get("checksum"), "checksum")
-        if state.libro is not None:
-            if hora < state.hora_ns and not snapshot:
-                raise LibroError("the time of the book went back")
-            if state.pendiente and hora // SEGUNDO_NS > state.hora_ns // SEGUNDO_NS:
-                self._emite(state, at, out)  # the book at the end of that second (KR3)
+        later = hora // SEGUNDO_NS > state.hora_ns // SEGUNDO_NS
+        if state.libro is not None and state.pendiente and later:
+            self._emite(state, at, out)  # the book at the end of that second (KR3)
         contrato, book = state.contrato, state.libro
         if snapshot or book is None:
             state.libro = book = LibroLocal(
                 contrato.profundidad, contrato.decimales_precio, contrato.decimales_cantidad
             )
             state.dados.clear()
-            hora = max(hora, state.hora_ns)
+        elif hora < state.hora_ns:
+            out.retrocesos += 1  # some ms, now and then: its checksum says if the book is right
         book.aplica(row.get("bids"), row.get("asks"))
-        state.hora_ns, state.suma, state.pendiente = hora, suma, True
+        state.hora_ns, state.suma, state.pendiente = max(hora, state.hora_ns), suma, True
         if state.emitido is None or at - state.emitido >= ENTRE_LIBROS:
             self._emite(state, at, out)
 

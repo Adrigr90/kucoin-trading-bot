@@ -223,9 +223,10 @@ class Operativa:
         mark: str | None = None,
         book: tuple[str, str] | None = None,
         tau: datetime | None = None,
+        size: str = "9",
     ) -> datetime:
-        """A batch with an operation, a mark (perhaps a late one, of ``tau``) and a book, all
-        received together."""
+        """A batch with an operation, a mark (perhaps a late one, of ``tau``) and a book, of that
+        size, all received together."""
         b = batch_after(self.desk.conn, self.desk.now())
         t = just_before(b)
         after(t)
@@ -237,7 +238,7 @@ class Operativa:
             said = ms if tau is None else int(tau.timestamp() * 1000)
             b.marks = [(t, self.symbol, str(said), mark)]
         if book:
-            sides = Jsonb([[book[0], "9"]]), Jsonb([[book[1], "9"]])
+            sides = Jsonb([[book[0], size]]), Jsonb([[book[1], size]])
             number = next(self.desk.sequence)
             b.books = [(second(t), t, self.market, self.symbol, 50, True, number, t, *sides, None)]
         b.proofs = [proof(t, self.market)]

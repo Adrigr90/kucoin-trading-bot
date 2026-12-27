@@ -3,6 +3,7 @@ and connections cut at any point (02 §7.10.10: KR2 to KR5 and KR12)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -37,26 +38,57 @@ def _obus(out: Salida) -> list[dict[str, Any]]:
     return [m for m in out.mensajes if m["T"] == "obu.FUTURES"]
 
 
-def _corre(profundidad: int, cambios: list[Any], con_faltas: bool) -> tuple[Kraken, list[Any]]:
-    """Kraken's side and what the translator gave, with the instant of each output."""
+@dataclass
+class Corrida:
+    """Kraken's side, and what the translator gave in each call with its instant. ``posibles``
+    says, of the same call, which books it may give, each with its ``P``: that of the last message
+    applied before it and that of the message it took (KR2, 02 §7.10.5, point 7)."""
+
+    kraken: Kraken
+    salidas: list[tuple[datetime, Salida]] = field(default_factory=list)
+    posibles: list[list[tuple[Libro, int]]] = field(default_factory=list)
+    _ultimo: tuple[Libro, int] | None = None
+
+    def anota(self, at: datetime, out: Salida, dado: tuple[int, Libro] | None = None) -> Salida:
+        """``dado``: Kraken's time and book of the message given, or None if it was only time."""
+        before = self._ultimo
+        if dado is not None:
+            ns, libro = dado
+            greatest = BASE_NS + ns if before is None else max(before[1], BASE_NS + ns)
+            self._ultimo = (libro, greatest)
+        self.salidas.append((at, out))
+        self.posibles.append([x for x in (before, self._ultimo) if x is not None])
+        return out
+
+
+def _corre(profundidad: int, cambios: list[Any], con_faltas: bool) -> Corrida:
     kraken = Kraken(profundidad)
     for i in range(profundidad + 3 if profundidad == 10 else 15):
         kraken.libro.bids[1_000 - i] = 5 + i
         kraken.libro.asks[1_001 + i] = 7 + i
     translator = Traductor([Contrato("PFXBTUSD", PRECIO, CANTIDAD, profundidad == 100)])
-    ns, at, given = 0, T0, []
-    given.append((at, translator.mensaje(kraken.snapshot(ns), at)))
-    crossed: dict[str, Any] | None = None
+    run = Corrida(kraken)
+    ns, at = 0, T0
+
+    def da(message: dict[str, Any], dado: tuple[int, Libro]) -> Salida:
+        return run.anota(at, translator.mensaje(message, at), dado)
+
+    def snapshot() -> None:
+        message = kraken.snapshot(ns)
+        da(message, kraken.estados[-1])
+
+    snapshot()
+    crossed: tuple[dict[str, Any], tuple[int, Libro]] | None = None
     for step, buy, distance, size, fault, wait in cambios:
         ns, at = ns + step, at + wait * MS
         if not con_faltas:
             fault = "llega"
         ticks = 1_000 - distance if buy else 1_001 + distance
-        message = kraken.cambia(ns, buy, ticks, size)
+        message = (kraken.cambia(ns, buy, ticks, size), kraken.estados[-1])
         if fault == "corte":
             translator.conexion()
             crossed = None
-            given.append((at, translator.mensaje(kraken.snapshot(ns), at)))
+            snapshot()
             continue
         arriving = [message]
         if fault == "se pierde":
@@ -68,18 +100,12 @@ def _corre(profundidad: int, cambios: list[Any], con_faltas: bool) -> tuple[Krak
         elif crossed is not None:
             arriving, crossed = [message, crossed], None
         for one in arriving:
-            given.append((at, translator.mensaje(one, at)))
-            if given[-1][1].repetir:
-                given.append((at, translator.mensaje(kraken.snapshot(ns), at)))
+            if da(*one).repetir:
+                snapshot()
                 crossed = None
-        given.append((at, translator.pendientes(at)))
-    given.append((at + 200 * MS, translator.pendientes(at + 200 * MS)))
-    return kraken, given
-
-
-def _en(kraken: Kraken, ns: int) -> list[Libro]:
-    """The books that Kraken had with that time: more than one if it was repeated."""
-    return [book for at, book in kraken.estados if BASE_NS + at == ns]
+        run.anota(at, translator.pendientes(at))
+    run.anota(at + 200 * MS, translator.pendientes(at + 200 * MS))
+    return run
 
 
 @settings(max_examples=250, deadline=None)
@@ -87,9 +113,15 @@ def _en(kraken: Kraken, ns: int) -> list[Libro]:
 def test_with_faults_every_valid_book_is_one_that_kraken_had(
     profundidad: int, cambios: Any
 ) -> None:
-    kraken, outputs = _corre(profundidad, cambios, True)
-    sequence, published = 0, 0
-    for _, out in outputs:
+    run = _corre(profundidad, cambios, True)
+    _todos_de_kraken(run)
+
+
+def _todos_de_kraken(run: Corrida) -> list[dict[str, Any]]:
+    """Every valid book is that of the last message applied, with the greatest time applied: they
+    are of the same instant but after a time that goes back, whose message rules."""
+    sequence, published, valid = 0, 0, []
+    for (_, out), possible in zip(run.salidas, run.posibles, strict=True):
         for message in _obus(out):
             assert message["d"]["C"] > sequence and message["P"] >= published  # KR4
             sequence, published = message["d"]["C"], message["P"]
@@ -97,9 +129,26 @@ def test_with_faults_every_valid_book_is_one_that_kraken_had(
                 continue
             seen = min(int(message["dp"]), 10)  # what the checksum covers
             book = (message["d"]["b"][:seen], message["d"]["a"][:seen])
-            # Kraken's time of the last change applied: its state then, or one of those with
-            # the same content that followed it (KR2)
-            assert book in [b.mejores(seen) for b in _en(kraken, message["P"])]
+            assert (book, message["P"]) in [(b.mejores(seen), p) for b, p in possible]
+            valid.append(message)
+    return valid
+
+
+def test_after_a_time_that_goes_back_the_book_is_that_of_the_message_with_the_greater_time() -> (
+    None
+):
+    """The trace that Hypothesis found (27 Dec 2026). The size of a level goes to 0 and, 1 ns
+    later, to 0.1, and the two messages come the other way round. The last one applied rules, as
+    its checksum says, and the book has not the level; its ``P`` is the greater of both."""
+    before = [(0, False, 0, 0, "llega", 40)] * 4
+    run = _corre(
+        100, [*before, (0, True, 8, 0, "se cruza", 1), (1, True, 8, 1, "llega", 120)], True
+    )
+    last = [m for m in _todos_de_kraken(run) if m["dp"] == "50"][-1]
+    assert last["P"] == BASE_NS + 1 == BASE_NS + run.kraken.estados[-1][0]
+    without = run.kraken.estados[-2][1].mejores(50)
+    assert (last["d"]["b"], last["d"]["a"]) == without != run.kraken.estados[-1][1].mejores(50)
+    assert sum(out.retrocesos for _, out in run.salidas) == 1
 
 
 @settings(max_examples=250, deadline=None)
@@ -107,7 +156,8 @@ def test_with_faults_every_valid_book_is_one_that_kraken_had(
 def test_without_faults_the_book_at_the_end_of_each_second_is_exact(
     profundidad: int, cambios: Any
 ) -> None:
-    kraken, outputs = _corre(profundidad, cambios, False)
+    run = _corre(profundidad, cambios, False)
+    kraken, outputs = run.kraken, run.salidas
     assert all(out.anomalias == [] and out.repetir == [] for _, out in outputs)
     for depth in (5, 50) if profundidad == 100 else (5,):
         given_books = [m for _, o in outputs for m in _obus(o) if m["dp"] == str(depth)]
@@ -122,7 +172,7 @@ def test_without_faults_the_book_at_the_end_of_each_second_is_exact(
 def test_a_depth_is_given_once_every_100_ms_at_most_but_for_the_end_of_a_second(
     profundidad: int, cambios: Any
 ) -> None:
-    _, outputs = _corre(profundidad, cambios, False)
+    outputs = _corre(profundidad, cambios, False).salidas
     given_at = [(at, m) for at, out in outputs for m in _obus(out) if m["dp"] == "5"]
     for (before, _), (after, message), (_, following) in zip(
         given_at, given_at[1:], [*given_at[2:], (T0, None)], strict=False

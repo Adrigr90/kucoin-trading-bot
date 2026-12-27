@@ -35,6 +35,7 @@ from kbot.ingest.contraste import (
     corte,
 )
 from kbot.ingest.silencios import Minuto, Prueba
+from kbot.market.reglas import KUCOIN, Reglas
 from kbot.market.timeutil import floor_to
 
 SEGUNDO = timedelta(seconds=1)
@@ -178,9 +179,12 @@ def _rows(conn: psycopg.Connection, lote: Lote) -> None:
             ],
         )
         cur.executemany(
-            "INSERT INTO market.feed_marks (recibido, batch_id, symbol, kucoin_time, value, orden)"
-            " VALUES (%s, %s, %s, %s, %s, %s)",
-            [(r.recibido, b, r.symbol, r.kucoin_time, r.value, r.orden) for r in lote.marks],
+            "INSERT INTO market.feed_marks (recibido, batch_id, symbol, kucoin_time, value, orden,"
+            " hora_ns) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            [
+                (r.recibido, b, r.symbol, r.kucoin_time, r.value, r.orden, r.hora_ns)
+                for r in lote.marks
+            ],
         )
         cur.executemany(
             "INSERT INTO market.feed_books (segundo, recibido, batch_id, market, symbol, depth,"
@@ -226,19 +230,28 @@ def _rows(conn: psycopg.Connection, lote: Lote) -> None:
 
 
 def por_contrastar(
-    conn: psycopg.Connection, desde: datetime, fuera: frozenset[tuple[str, str, datetime]], n: int
+    conn: psycopg.Connection,
+    desde: datetime,
+    fuera: frozenset[tuple[str, str, datetime]],
+    n: int,
+    reglas: Reglas = KUCOIN,
 ) -> list[Vela]:
     """Up to ``n`` REST candles of ``last`` from ``desde`` to check, oldest first: of a minute
     covered whole (an abierta from it or before that no cerrada ends inside it), with a batch
     written whose mark is not before the candle, without its check, and not in ``fuera``
-    (the minutes already found left out, S29)."""
+    (the minutes already found left out, S29). Where a candle opens at the close of the one
+    before (02 §7.10.8), only those whose previous one is known, with that close."""
     markets = [k[0] for k in fuera]
     symbols = [k[1] for k in fuera]
     minutes = [k[2] for k in fuera]
     rows = conn.execute(
         "SELECT c.market, c.symbol, c.open_time, c.recorded_at, c.open, c.high, c.low,"
-        " c.close, c.volume FROM market.candles c"
+        " c.close, c.volume, p.close FROM market.candles c"
+        " LEFT JOIN market.candles p ON %(anterior)s AND p.series = c.series"
+        " AND p.market = c.market AND p.symbol = c.symbol"
+        " AND p.open_time = c.open_time - interval '1 minute' AND p.state = ANY(%(estados)s)"
         " WHERE c.series = 'last' AND c.state = ANY(%(estados)s) AND c.open_time >= %(desde)s"
+        " AND (NOT %(anterior)s OR p.close IS NOT NULL)"
         " AND EXISTS (SELECT 1 FROM market.feed_coverage a"
         " WHERE a.kind = 'abierta' AND a.market = c.market AND a.symbol = c.symbol"
         " AND a.desde <= c.open_time AND NOT EXISTS (SELECT 1 FROM market.feed_coverage z"
@@ -257,13 +270,16 @@ def por_contrastar(
             "markets": markets,
             "symbols": symbols,
             "minutes": minutes,
+            "anterior": reglas.abre_en_el_cierre,
             "n": n,
         },
     ).fetchall()
     return [Vela(*row) for row in rows]
 
 
-def leer_comprobacion(conn: psycopg.Connection, vela: Vela) -> Comprobacion | None:
+def leer_comprobacion(
+    conn: psycopg.Connection, vela: Vela, reglas: Reglas = KUCOIN
+) -> Comprobacion | None:
     """The check of the minute of ``vela`` from what the base holds (``contraste.comprobar``):
     the batch of its candle, the answers of its instrument and their batches, the intervals
     lost and the disconnections of its market that may reach it, and its trades."""
@@ -300,7 +316,7 @@ def leer_comprobacion(conn: psycopg.Connection, vela: Vela) -> Comprobacion | No
         (vela.market, m + MINUTO + L, m, cut),
     ).fetchall()
     operaciones = operaciones_del_minuto(conn, vela.market, vela.symbol, m, cut)
-    return comprobar(vela, lotes, cobertura, [tuple(d) for d in downs], operaciones)
+    return comprobar(vela, lotes, cobertura, [tuple(d) for d in downs], operaciones, reglas)
 
 
 def operaciones_del_minuto(

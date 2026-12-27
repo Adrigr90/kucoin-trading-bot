@@ -67,10 +67,12 @@ from kbot.market.last_candles import (
 from kbot.market.mark_candles import (
     FlowState,
     MarkCandleBuilder,
+    MarkChannel,
     MinuteResult,
     OwnCandle,
     positive_price,
 )
+from kbot.market.reglas import KUCOIN, Reglas
 from kbot.market.timeutil import (
     MINUTE,
     as_utc,
@@ -79,7 +81,7 @@ from kbot.market.timeutil import (
     is_int,
 )
 
-MARKETS = ("SPOT", "FUTURES")
+MARKETS = KUCOIN.mercados
 LATENESS = timedelta(seconds=2)  # provisional until D26
 MAX_BACKFILL = timedelta(days=1)
 MAX_CANDLE_ATTEMPTS = 5  # answers from KuCoin without the candle, at most
@@ -237,8 +239,9 @@ def _new_instrument(
     resume_cause: GapCause,
     max_backfill: timedelta,
     gap_starts: ResumePoints | None = None,
+    reglas: Reglas = KUCOIN,
 ) -> _Instrument:
-    if spec.market not in MARKETS:
+    if spec.market not in reglas.mercados:
         raise ValueError(f"unknown market: {spec.market!r}")
     oldest = floor_to(started_at - max_backfill, MINUTE)
 
@@ -271,6 +274,7 @@ def _new_instrument(
         )
         for level in ((5, 50) if spec.l50 else (5,))
     }
+    builder = MarkCandleBuilder if reglas.mark_del_canal else MarkChannel
     return _Instrument(
         spec=spec,
         depth=depth,
@@ -278,7 +282,7 @@ def _new_instrument(
         kline=EventFlow(spec.market, spec.symbol, "kline", started_at=start("kline")),
         ws_candles=WsCandles(),
         mark=(
-            MarkCandleBuilder(spec.symbol, started_at=start("mark-price"))
+            builder(spec.symbol, started_at=start("mark-price"))
             if spec.market == "FUTURES"
             else None
         ),
@@ -307,6 +311,7 @@ class RecorderCore:
         max_backfill: timedelta = MAX_BACKFILL,
         lateness: timedelta = LATENESS,
         gap_starts: ResumePoints | None = None,
+        reglas: Reglas = KUCOIN,
     ) -> None:
         """``resume`` maps (market, symbol, channel) to where the previous run stopped
         recording that channel; the trackers resume there, so the stop is closed as a gap
@@ -316,6 +321,7 @@ class RecorderCore:
         begins: past the gaps already written that cover the resume point, such as the
         ones a stop writes (``stop``), so that the two do not overlap."""
         started_at = as_utc(started_at, "started_at")
+        self.reglas = reglas
         self.lateness = lateness
         self.max_backfill = max_backfill
         self.anomalies = 0
@@ -340,8 +346,8 @@ class RecorderCore:
         self._late_minutes: list[LateEvidence] = []
         # Per connection: whether it is up, and its last proof of life (any message or pong
         # received). While it is up, nothing is closed beyond that proof (``_proven``).
-        self._up: dict[str, bool] = dict.fromkeys(MARKETS, False)
-        self._alive: dict[str, datetime | None] = dict.fromkeys(MARKETS, None)
+        self._up: dict[str, bool] = dict.fromkeys(reglas.mercados, False)
+        self._alive: dict[str, datetime | None] = dict.fromkeys(reglas.mercados, None)
         for spec in specs:
             key = (spec.market, spec.symbol)
             if key in self._instruments:
@@ -353,6 +359,7 @@ class RecorderCore:
                 resume_cause=resume_cause,
                 max_backfill=max_backfill,
                 gap_starts=gap_starts,
+                reglas=reglas,
             )
 
     # --- what to record --------------------------------------------------------------------
@@ -414,6 +421,7 @@ class RecorderCore:
                     resume={},
                     resume_cause=GapCause.DESCONEXION,
                     max_backfill=self.max_backfill,
+                    reglas=self.reglas,
                 )
                 self._left.pop((*key, None), None)
                 self._left.pop((*key, 50), None)
@@ -531,6 +539,28 @@ class RecorderCore:
             else:
                 awaiting.active = True
 
+    def on_jump(
+        self, market: str, symbol: str, first: datetime, last: datetime, at: datetime
+    ) -> None:
+        """Trades of the minutes from ``first`` to ``last`` never arrived, known at ``at`` (KR5,
+        02 §7.10.4): those still open are not S1. One already closed is found by its REST
+        candle, with more volume than the own one."""
+        instrument = self._instruments.get((market, symbol))
+        if instrument is None:
+            return
+        for flow in (instrument.trade, instrument.kline):
+            minute = max(floor_to(as_utc(first, "first"), MINUTE), flow.next_minute)
+            while minute <= last:
+                flow.message(at, valid=False, minute=minute)
+                minute += MINUTE
+
+    def own_candle(self, market: str, symbol: str, minute: datetime) -> Ohlcv | None:
+        """The own candle of a minute in S1 that waits for that of REST, or None."""
+        awaiting = self._awaiting.get((market, symbol), {}).get(minute)
+        if awaiting is None or awaiting.flow.flow_state is not FlowState.S1:
+            return None
+        return awaiting.ws
+
     def on_alive(self, market: str, at: datetime) -> None:
         """A control message (pong, acknowledgement or welcome) received at ``at``: a proof
         of life of the connection even when no market data arrives."""
@@ -544,7 +574,7 @@ class RecorderCore:
         after ``end`` counts as healthy until the connection proves itself alive again. A
         connection that was already down stays down: only its stream can say it is back."""
         start, end = as_utc(start, "start"), as_utc(end, "end")
-        for market in MARKETS:
+        for market in self.reglas.mercados:
             if not self._up[market]:
                 continue
             alive = self._alive[market]
@@ -773,7 +803,11 @@ class RecorderCore:
         return requests
 
     def apply_rest_candles(
-        self, request: CandleRequest, rows: list[Ohlcv] | None, now: datetime
+        self,
+        request: CandleRequest,
+        rows: list[Ohlcv] | None,
+        now: datetime,
+        unanswered: frozenset[datetime] = frozenset(),
     ) -> list[CandleDecision]:
         """Decide the awaiting minutes of ``request``. ``rows`` is the full REST answer for
         the requested range, or None if the request failed.
@@ -790,7 +824,8 @@ class RecorderCore:
         either: none of them is chosen, and it is asked again like after a failure. KuCoin
         did it for DOT-USDT at 09:03 UTC of 18 November 2026 and gave one candle again by
         22:10 of the next day (``02`` §12.1, CD-19 and CD-20). Two identical candles are
-        one, and the other minutes of the answer count."""
+        one, and the other minutes of the answer count. Nor is there an answer for the minutes
+        ``unanswered``: what the exchange said of them is not whole yet."""
         now = as_utc(now, "now")
         key = (request.market, request.symbol)
         pending = self._awaiting.get(key, {})
@@ -799,7 +834,7 @@ class RecorderCore:
         for minute in [m for m in sorted(pending) if request.first <= m <= request.last]:
             awaiting = pending[minute]
             candles = by_minute.get(minute, [])
-            if rows is None or len(candles) > 1:
+            if rows is None or len(candles) > 1 or minute in unanswered:
                 awaiting.failures += 1
                 pause = RETRY_INTERVAL * 2 ** min(awaiting.failures - 1, 4)
                 awaiting.next_try = now + min(pause, MAX_FAILURE_PAUSE)
@@ -816,6 +851,7 @@ class RecorderCore:
                 awaiting.ws,
                 awaiting.tick_size,
                 active=awaiting.active,
+                exact=self.reglas.vela_exacta,
             )
             if decision.state in RETRIED and awaiting.attempts < MAX_CANDLE_ATTEMPTS:
                 continue

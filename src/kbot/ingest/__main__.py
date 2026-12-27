@@ -28,6 +28,7 @@ from kbot.ingest.comisiones import RegistroDB
 from kbot.ingest.rows import RowSink
 from kbot.ingest.service import Recorder
 from kbot.ingest.sinks import DatabaseSink, FileSink, Sink
+from kbot.market import store
 
 
 def _configure_logging() -> None:
@@ -70,6 +71,7 @@ async def _main(arguments: argparse.Namespace) -> int:
         return 0
     dsn = os.environ.get("KBOT_INGEST_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_ingest")
     with psycopg.connect(dsn, autocommit=True) as conn:
+        store.check_exchange(conn, Recorder.reglas.exchange)
         sink = DatabaseSink(conn)
         await Recorder(sink, comisiones=RegistroDB(dsn)).run(stop)
     return 0

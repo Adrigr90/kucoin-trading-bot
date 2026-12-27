@@ -169,10 +169,15 @@ class Mark:
     value: str
     recibido: datetime
     orden: int = 0  # its place among the rows of its key read at the same reading (R7)
+    hora_ns: str | None = None  # its time whole, where it is in ns; ``kucoin_time`` is in ms
 
     def __post_init__(self) -> None:
         _text(self.symbol, "the symbol of a mark")
         _digits(self.kucoin_time, "the time of a mark")
+        if self.hora_ns is not None:
+            _digits(self.hora_ns, "the time in ns of a mark")
+            same = int(self.hora_ns) // 1_000_000 == int(self.kucoin_time)
+            _require(same, "the two times of a mark are not the same one")
         _amount(self.value, "the value of a mark")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
         _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
@@ -340,6 +345,14 @@ def huella(lote_sin_huella: dict[str, object]) -> str:
     """The sha256 of the canonical content of a batch: every row, in its order, as JSON."""
     text = json.dumps(_plain_tree(lote_sin_huella), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonica(fila: Fila | Respuesta) -> dict[str, object]:
+    """A row as its batch's hash takes it: what KuCoin does not give is not in it (KR11)."""
+    row = asdict(fila)
+    if row.get("hora_ns", "") is None:
+        del row["hora_ns"]
+    return row
 
 
 def _plain_tree(value: object) -> object:
@@ -669,7 +682,7 @@ class Alimento:
             "hasta": hasta,
             "lost": self._perdido,
         }
-        canonical = head | {k: [asdict(r) for r in v] for k, v in parts.items()}
+        canonical = head | {k: [_canonica(r) for r in v] for k, v in parts.items()}
         self._pendiente = Lote(
             batch_id=self._ultimo + 1,
             previous=self._ultimo or None,

@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 import psycopg
@@ -51,7 +51,6 @@ from kbot.ingest.alimento import ANILLO, Alimento
 from kbot.ingest.alimento_db import LoteAjeno
 from kbot.ingest.comisiones import Comisiones, Registro
 from kbot.ingest.core import (
-    MARKETS,
     RECOVERY_HORIZON,
     CandleRequest,
     IndexRebuild,
@@ -65,7 +64,7 @@ from kbot.ingest.sinks import Sink
 from kbot.ingest.tasas import TasasEsperadas
 from kbot.kucoin.rest import ROUTES, KucoinApiError, KucoinRestClient
 from kbot.kucoin.ws import ConnectionPacer, PublicStream
-from kbot.market.last_candles import STABILIZATION, Ohlcv, rest_kline
+from kbot.market.last_candles import STABILIZATION, CandleDecision, Ohlcv, rest_kline
 from kbot.market.mark_candles import IndexMinute, index_candle_from_points
 from kbot.market.reference import (
     InstrumentRow,
@@ -75,6 +74,7 @@ from kbot.market.reference import (
     risk_tier_rows,
     settled_funding,
 )
+from kbot.market.reglas import KUCOIN, Reglas
 from kbot.market.timeutil import MINUTE, as_utc, floor_to, to_milliseconds
 from kbot.market.universe import UNIVERSE_SIZE, UniverseEntry, evaluate
 
@@ -92,7 +92,7 @@ FUNDING_EVERY = timedelta(minutes=10)
 SETTLED_EVERY = timedelta(hours=1)
 SETTLED_PER_STEP = 5  # rates asked for in one step, out of the sweep
 # What those rates leave free in the REST budget: a candle of every instrument of the universe.
-CANDLES_WEIGHT = len(MARKETS) * UNIVERSE_SIZE * ROUTES["uta.v2.kline"].weight
+CANDLES_WEIGHT = len(KUCOIN.mercados) * UNIVERSE_SIZE * ROUTES["uta.v2.kline"].weight
 INDEX_DELAY = timedelta(minutes=2)  # Classic history of a minute, asked this long after it
 INDEX_MAX_MINUTES = 6  # one Classic page holds 400 values: six whole minutes
 INDEX_REQUESTS_PER_MINUTE = 30
@@ -131,6 +131,12 @@ class _IndexTask:
 
 
 class Recorder:
+    """The recorder of KuCoin. What asks the exchange is in methods of its own, that the one of
+    Kraken replaces (``kbot.kraken.grabador``, 02 §7.10.8); the rest is the same for both."""
+
+    reglas: Reglas = KUCOIN
+    index_minutes = INDEX_MAX_MINUTES  # how many minutes one request for the index brings
+
     def __init__(
         self,
         sink: Sink,
@@ -176,15 +182,14 @@ class Recorder:
 
     async def startup(self, now: datetime) -> None:
         now = as_utc(now, "now")
-        if self._rest is None:
-            self._rest = KucoinRestClient()
+        self._open_rest()
         day = floor_to(now, DAY)
         entries = await self._db(self.sink.load_universe, day)
         listings = await self._listings()
-        if not all(listings[m][0] and listings[m][1] for m in MARKETS):
+        if not all(listings[m][0] and listings[m][1] for m in self.reglas.mercados):
             # Without the listings nothing can be recorded correctly: fail, and let systemd
             # start the service again later (02 §0 rule 1).
-            raise RuntimeError("KuCoin listings unavailable at start-up")
+            raise RuntimeError(f"{self.reglas.exchange} listings unavailable at start-up")
         if not entries:
             entries = self._evaluate(listings, evaluated_at=now)
             await self._db(self.sink.write_universe, entries)
@@ -209,7 +214,9 @@ class Recorder:
         specs = [replace(s, l50=s.l50 or (s.market, s.symbol) in promised) for s in specs]
         resume = await self._db(self.sink.resume_points, specs)
         gap_starts = await self._db(self.sink.stop_gap_starts, resume)
-        core = RecorderCore(specs, started_at=now, resume=resume, gap_starts=gap_starts)
+        core = RecorderCore(
+            specs, started_at=now, resume=resume, gap_starts=gap_starts, reglas=self.reglas
+        )
         self.core = core
         # The feed starts at the next whole second, after what the runs before wrote (§7.3.13).
         self.alimentador = Alimentador(
@@ -219,8 +226,10 @@ class Recorder:
                 marca=start.marca,
                 abiertas=start.abiertas,
                 desconexiones=start.desconexiones,
+                markets=self.reglas.mercados,
                 prometen=start.prometen,
-            )
+            ),
+            self.reglas,
         )
         self._feed_universe()
         self._feed_marks = deque([(now, self._monotonic())])
@@ -279,9 +288,9 @@ class Recorder:
             core.late_kept(kept)
         for rebuild in output.index_rebuilds:
             self._add_index_task(rebuild)
+        await self._open_own_candles(now)
         for request in core.candle_requests(now):
-            rows = await self._rest_candles(request)
-            decisions = core.apply_rest_candles(request, rows, now)
+            decisions = await self._decide_candles(request, now)
             with_candle = [d for d in decisions if d.has_candle]
             if with_candle:
                 await self._db(self.sink.write_last_candles, with_candle)
@@ -316,7 +325,7 @@ class Recorder:
         if changed:
             self.change_streams = True
             for stream in self._streams:
-                if subscriptions := core.subscriptions(stream.market):
+                if subscriptions := self._subscriptions(stream.market):
                     stream.stream.change(subscriptions)
         return changed
 
@@ -380,6 +389,21 @@ class Recorder:
             raise RuntimeError("the recorder has not started")
         return self._rest
 
+    def _open_rest(self) -> None:
+        if self._rest is None:
+            self._rest = KucoinRestClient()
+
+    async def _close_rest(self) -> None:
+        if self._rest is not None:
+            await self._rest.aclose()
+
+    async def _open_own_candles(self, now: datetime) -> None:
+        """What an own candle that is built here still needs. KuCoin's come by their channel."""
+
+    async def _decide_candles(self, request: CandleRequest, now: datetime) -> list[CandleDecision]:
+        rows = await self._rest_candles(request)
+        return self._require_core().apply_rest_candles(request, rows, now)
+
     async def _rest_candles(self, request: CandleRequest) -> list[Ohlcv] | None:
         first_s = to_milliseconds(request.first) // 1000
         last_s = to_milliseconds(request.last) // 1000
@@ -426,7 +450,7 @@ class Recorder:
             chunk = [first]
             while (
                 due
-                and len(chunk) < INDEX_MAX_MINUTES
+                and len(chunk) < self.index_minutes
                 and due[0].rebuild.symbol == first.rebuild.symbol
                 and due[0].rebuild.minute == chunk[-1].rebuild.minute + MINUTE
             ):
@@ -550,7 +574,7 @@ class Recorder:
     async def _listings(self) -> dict[str, tuple[list[Any], list[Any]]]:
         """Instruments and tickers of every symbol, per market (weights 4 and 15)."""
         result = {}
-        for market in MARKETS:
+        for market in self.reglas.mercados:
             instruments = await self._get("uta.v2.instrument", params={"tradeType": market})
             tickers = await self._get("uta.v2.ticker", params={"tradeType": market})
             result[market] = (
@@ -564,7 +588,7 @@ class Recorder:
         listings: Mapping[str, tuple[list[Any], list[Any]]], *, evaluated_at: datetime
     ) -> list[UniverseEntry]:
         entries: list[UniverseEntry] = []
-        for market in MARKETS:
+        for market in KUCOIN.mercados:
             instruments, tickers = listings[market]
             entries += evaluate(market, instruments, tickers, evaluated_at=evaluated_at)
         return entries
@@ -584,7 +608,7 @@ class Recorder:
         for market, symbol in sorted(needed - evaluated):
             log.warning("feed_instrument_without_evaluation", market=market, symbol=symbol)
         rows: dict[tuple[str, str], InstrumentRow] = {}
-        for market in MARKETS:
+        for market in self.reglas.mercados:
             for raw in listings[market][0]:
                 if not isinstance(raw, dict):
                     continue
@@ -655,7 +679,7 @@ class Recorder:
         """
         target = self._evaluation_for or floor_to(now, DAY) + DAY
         listings = await self._listings()
-        if not all(listings[m][0] and listings[m][1] for m in MARKETS):
+        if not all(listings[m][0] and listings[m][1] for m in self.reglas.mercados):
             self._next_evaluation = now + EVALUATION_RETRY
             log.warning(
                 "universe_not_evaluated",
@@ -949,7 +973,7 @@ class Recorder:
         self._streams = self._open_streams(pacer)
         watchdog = asyncio.create_task(self._watch_stalls(stop, clock))
         fees = self._start_fees(stop, clock)
-        self._silencios = Silencios(self._require_rest(), clock, CANDLES_WEIGHT)
+        self._silencios = self._start_quiet(clock)
         try:
             while not stop.is_set():
                 await self._supervised_step(clock, stop, self._streams, watchdog)
@@ -967,11 +991,11 @@ class Recorder:
             watchdog.cancel()
             if fees is not None:
                 fees.cancel()
-            self._silencios.parar()
+            if self._silencios is not None:
+                self._silencios.parar()
             await _close_streams(self._streams)
             await self._record_stop(stopped_at, clock.now())
-            if self._rest is not None:
-                await self._rest.aclose()
+            await self._close_rest()
             log.info("recorder_stopped")
 
     def _start_fees(self, stop: asyncio.Event, clock: Clock) -> asyncio.Task[None] | None:
@@ -981,6 +1005,10 @@ class Recorder:
             return None
         task = Comisiones(self._require_rest(), self._comisiones, clock, CANDLES_WEIGHT)
         return asyncio.create_task(task.run(stop))
+
+    def _start_quiet(self, clock: Clock) -> Silencios | None:
+        """The lists that credit a minute without trades (02 §7.6.4)."""
+        return Silencios(self._require_rest(), clock, CANDLES_WEIGHT)
 
     async def _supervised_step(
         self,
@@ -1060,15 +1088,22 @@ class Recorder:
         log.info("stop_recorded", gaps=len(gaps))
 
     def _open_streams(self, pacer: ConnectionPacer) -> list[_Stream]:
-        opened = (self._open_market(market, pacer) for market in MARKETS)
+        opened = (self._open_market(market, pacer) for market in self.reglas.mercados)
         return [stream for stream in opened if stream is not None]
 
     def _open_market(self, market: str, pacer: ConnectionPacer) -> _Stream | None:
-        subscriptions = self._require_core().subscriptions(market)
+        subscriptions = self._subscriptions(market)
         if not subscriptions:
             return None
         stop = asyncio.Event()
-        stream = _open_stream(
+        stream = self._connect(market, subscriptions, pacer)
+        return _Stream(market, stop, asyncio.create_task(stream.run(stop)), stream)
+
+    def _subscriptions(self, market: str) -> list[Any]:
+        return self._require_core().subscriptions(market)
+
+    def _connect(self, market: str, subscriptions: list[Any], pacer: ConnectionPacer) -> Stream:
+        return _open_stream(
             market,
             subscriptions,
             on_message=lambda message, at: self._on_message(market, message, at),
@@ -1078,18 +1113,16 @@ class Recorder:
             pacer=pacer,
             renewal=RENEWALS[market],
         )
-        return _Stream(market, stop, asyncio.create_task(stream.run(stop)), stream)
 
     async def _change_streams(
         self, streams: list[_Stream], pacer: ConnectionPacer, clock: Clock
     ) -> list[_Stream]:
         """Close the connection of a market left without instruments, and open that of one
         that had none. The others were told of the change with it (``_apply_universe``)."""
-        core = self._require_core()
         result = []
-        for market in MARKETS:
+        for market in self.reglas.mercados:
             stream = next((s for s in streams if s.market == market), None)
-            subscriptions = core.subscriptions(market)
+            subscriptions = self._subscriptions(market)
             if stream is not None and not subscriptions:
                 await _close_streams([stream])
                 self._on_state(
@@ -1103,12 +1136,19 @@ class Recorder:
         return result
 
 
+class Stream(Protocol):
+    """A connection that recovers by itself and whose subscriptions change without closing it."""
+
+    async def run(self, stop: asyncio.Event) -> None: ...
+    def change(self, subscriptions: list[Any]) -> None: ...
+
+
 @dataclass(frozen=True)
 class _Stream:
     market: str
     stop: asyncio.Event
     task: asyncio.Task[None]
-    stream: PublicStream
+    stream: Stream
 
 
 class TaskEnded(RuntimeError):

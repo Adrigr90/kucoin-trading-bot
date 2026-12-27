@@ -386,6 +386,13 @@ def price_differences(rest: Ohlcv, ws: Ohlcv, tick: Decimal) -> tuple[str, ...]:
     return tuple(name for name, a, b in pairs if abs(a - b) > tick)
 
 
+def exact_differences(rest: Ohlcv, ws: Ohlcv) -> tuple[str, ...]:
+    """Prices or volume that are not the same (KR6, 02 §7.10.6): the own candle is built from
+    every trade with the rule of REST, so nothing is to be tolerated."""
+    names = ("open", "high", "low", "close", "volume")
+    return tuple(name for name in names if getattr(rest, name) != getattr(ws, name))
+
+
 def decide(
     market: str,
     symbol: str,
@@ -395,6 +402,7 @@ def decide(
     tick: Decimal,
     *,
     active: bool = False,
+    exact: bool = False,
 ) -> CandleDecision:
     """The candle of one closed minute. ``flow`` is the minute of the ``trade`` channel;
     ``rest`` is None only when a successful REST answer covering the minute had no candle
@@ -406,7 +414,9 @@ def decide(
     against a REST candle of volume 0 is a contradiction (review of E2, third round).
     ``active`` says that it saw trading besides the trades that arrived in time: a candle of
     the minute with volume, in time or late, or a trade that arrived late. It never goes
-    away once seen, even if a later candle has volume 0 (fourth to sixth rounds)."""
+    away once seen, even if a later candle has volume 0 (fourth to sixth rounds).
+
+    ``exact`` is the rule of the exchange (``Reglas.vela_exacta``)."""
     minute, state_of_flow = flow.minute, flow.flow_state
     for candle in (rest, ws):
         if candle is not None and candle.open_time != minute:
@@ -430,7 +440,9 @@ def decide(
             if rest.volume == 0:
                 differences = (*differences, "volumen_rest_cero")
         else:
-            differences = price_differences(rest, ws, tick)
+            differences = (
+                exact_differences(rest, ws) if exact else price_differences(rest, ws, tick)
+            )
             if rest.volume == 0 and (ws.volume > 0 or traded):
                 # Not a tolerance (D26): KuCoin says no trade happened, the flow saw some.
                 differences = (*differences, "volumen_rest_cero")

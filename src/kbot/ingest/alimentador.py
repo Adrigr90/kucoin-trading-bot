@@ -2,12 +2,12 @@
 
 The service calls it from the callbacks of its two streams, in the event loop and in the
 order they come (``kbot.kucoin.ws`` takes ``received_at`` and calls them with no wait in
-between), and once a step it sets the frontiers of both markets at ``now``: everything
+between), and once a step it sets the frontiers of its markets at ``now``: everything
 received before ``now`` is already in (§7.3.4). Each message received, and each pong or
 acknowledgement, is a proof of life of its connection (§7.3.5). The rows are KuCoin's text:
 
 - a trade (``trade.<market>``): ``M`` and ``E`` as digits, ``p``, ``q`` and ``S``;
-- a mark (``mark-price``): ``ts`` as digits and ``mp``;
+- a mark (``mark-price``): ``ts`` as digits and ``mp``; and, from Kraken, ``ns`` (02 §7.10.3);
 - a book (``obu.<market>``, depth 5 or 50): valid when it passes the checks of §3.3 in its
   subscription, as the recorder's depth channel does (``parse_snapshot`` with the greatest
   ``C`` and ``P`` of its consistent books since it was confirmed; the same ``C`` as the last
@@ -33,7 +33,6 @@ from datetime import datetime
 from typing import Any
 
 from kbot.ingest.alimento import (
-    MARKETS,
     Alimento,
     AlimentoError,
     Desconexion,
@@ -46,6 +45,7 @@ from kbot.ingest.alimento import (
 )
 from kbot.market.depth import parse_snapshot
 from kbot.market.gaps import GapCause, cause_from_state_detail
+from kbot.market.reglas import KUCOIN, Reglas
 from kbot.market.timeutil import as_utc
 
 DEPTH = {"5": 5, "50": 50}
@@ -71,11 +71,12 @@ def _digits(value: Any) -> str:
 class Alimentador:
     """The rows, frontiers and disconnections of one run of the recorder for its feed."""
 
-    def __init__(self, feed: Alimento) -> None:
+    def __init__(self, feed: Alimento, reglas: Reglas = KUCOIN) -> None:
         self.feed = feed
+        self.reglas = reglas
         self.anomalias = 0
-        self._up: dict[str, datetime | None] = dict.fromkeys(MARKETS)  # when it came up
-        self._alive: dict[str, datetime | None] = dict.fromkeys(MARKETS)  # its last proof
+        self._up: dict[str, datetime | None] = dict.fromkeys(reglas.mercados)  # when it came up
+        self._alive: dict[str, datetime | None] = dict.fromkeys(reglas.mercados)  # its last proof
         # the greatest C and P of the consistent books of each subscription, and its last C
         self._books: dict[tuple[str, str, int], tuple[int | None, datetime | None, Any]] = {}
         self._universo: set[tuple[str, str, int]] = set()  # with the depth of each book
@@ -141,7 +142,7 @@ class Alimentador:
         up is down from its last proof, never after ``start``, and up again at ``end``. ``end``
         is a reading of the step or of the watchdog, like a frontier (R9)."""
         start, end = as_utc(start, "start"), self._paso(as_utc(end, "end"))
-        for market in MARKETS:
+        for market in self.reglas.mercados:
             if self._up[market] is None:
                 continue
             alive = self._alive[market]
@@ -168,7 +169,7 @@ class Alimentador:
         the last frontier (R9)."""
         now = self._paso(as_utc(now, "now"))
         self._frontera = now
-        for market in MARKETS:
+        for market in self.reglas.mercados:
             self.feed.frontera(market, now)
 
     # -- inside ------------------------------------------------------------------------------
@@ -243,7 +244,8 @@ class Alimentador:
                 received_at,
             )
         if topic == "mark-price" and market == "FUTURES":
-            return Mark(symbol, _digits(data["ts"]), data["mp"], received_at)
+            whole = _digits(data["ns"]) if self.reglas.mark_con_ns else None
+            return Mark(symbol, _digits(data["ts"]), data["mp"], received_at, hora_ns=whole)
         if topic == f"obu.{market}":
             depth = DEPTH.get(str(message.get("dp")))
             if depth is None or not isinstance(symbol, str):

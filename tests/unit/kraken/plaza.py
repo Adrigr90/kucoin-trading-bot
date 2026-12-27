@@ -6,6 +6,7 @@ not with what the recorder would say."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -261,7 +262,12 @@ class Plaza:
         intentos: int | None = None,
     ) -> Respuesta:
         self.peticiones.append((ruta, symbol, dict(params or {})))
-        self.gastado += self.tarda
+        if self.tarda:
+            began = asyncio.get_running_loop().time()
+            try:
+                await asyncio.sleep(self.tarda)
+            finally:  # also if whoever asked does not wait any more
+                self.gastado += asyncio.get_running_loop().time() - began
         if self.falla(ruta, symbol or (params or {}).get("symbol")):
             raise KrakenError(ruta, 503, "of the test")
         return Respuesta(ruta, "", self._datos(ruta, symbol, dict(params or {})), self.ahora, "")

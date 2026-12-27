@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import itertools
 from datetime import UTC, datetime, timedelta
+from decimal import Context, Inexact, Overflow, Rounded, Subnormal, Underflow, localcontext
 from decimal import Decimal as D
 from pathlib import Path
 from typing import Any
@@ -14,11 +15,13 @@ import pytest
 from kbot.kraken.referencia import (
     DatoError,
     VelaRest,
+    apalancamiento,
     categorias_nuevas,
     decimales,
     ejecuciones,
     elegible,
     instrumento,
+    paso_de_cantidad,
     perpetuos,
     precios,
     tasas,
@@ -184,6 +187,78 @@ def test_the_step_of_a_size_may_be_of_thousands() -> None:
 )
 def test_a_contract_that_cannot_be_read_is_none(change: dict[str, Any]) -> None:
     assert instrumento("PFXBTUSD", _fila(**change)) is None
+
+
+CONTEXTOS = {
+    "the usual": Context(prec=28),
+    "one digit": Context(prec=1),
+    "that of the accounts": Context(prec=100, Emin=-1000, Emax=1000, traps=[Inexact, Rounded]),
+    "a narrow one, that refuses to round": Context(
+        prec=1, Emin=-1, Emax=1, traps=[Inexact, Rounded, Subnormal, Overflow, Underflow]
+    ),
+}
+
+
+@pytest.mark.parametrize("name", CONTEXTOS)
+def test_the_numbers_of_a_contract_do_not_depend_on_who_asks(
+    name: str, real: dict[str, Any]
+) -> None:
+    """F5K1-12: the steps, the decimals and the leverages, whole, and the two of the review."""
+    contracts = perpetuos(real["instruments"]["instruments"])
+    level = {"numNonContractUnits": "0", "initialMargin": "0.15", "maintenanceMargin": "0.10"}
+    row = {"marginSchedules": {"europa": {"retail": [level]}}}
+
+    def everything() -> list[Any]:
+        rows = [(instrumento(s, row), tramos(s, row)) for s, row in contracts.items()]
+        steps = [(decimales(r.tick_size), decimales(r.quantity_step)) for r, _ in rows if r]
+        sizes = [paso_de_cantidad({"contractValueTradePrecision": str(k)}) for k in range(-9, 19)]
+        places = [decimales(size) for size in sizes]
+        return [rows, steps, [str(size) for size in sizes], places, decimales(D("0.25")), times()]
+
+    def times() -> int:
+        found = tramos("PFXBTUSD", row)
+        assert found is not None
+        return found[0].max_leverage
+
+    usual = everything()
+    assert usual[2][:1] + usual[2][8:12] == ["1E+9", "1E+1", "1", "0.1", "0.01"]
+    assert usual[3:] == [[0] * 9 + list(range(19)), 2, 6]
+    with localcontext(CONTEXTOS[name]):
+        try:
+            found = everything()
+        except ArithmeticError as exc:
+            raise AssertionError(f"it depends on the context: {exc!r}") from exc
+    assert found == usual
+
+
+@pytest.mark.parametrize(
+    ("step", "places"),
+    [
+        ("0.5", 1),
+        ("0.50", 1),
+        ("0.0100", 2),
+        ("1", 0),
+        ("1.000", 0),
+        ("10", 0),
+        ("1E+3", 0),
+        ("1e-05", 5),
+        ("2.5E-7", 8),
+        ("0", 0),
+        ("0.000", 0),
+        ("Infinity", 0),
+        ("0.1234567890123456789012345678901234567", 37),
+    ],
+)
+def test_the_decimals_of_a_step(step: str, places: int) -> None:
+    assert decimales(D(step)) == places
+
+
+@pytest.mark.parametrize(
+    ("initial", "times"),
+    [("1", 1), ("0.5", 2), ("0.3", 3), ("0.34", 2), ("0.02", 50), ("0.0200000000000000000001", 49)],
+)
+def test_the_leverage_is_the_whole_part_of_the_exact_ratio(initial: str, times: int) -> None:
+    assert apalancamiento(D(initial)) == times
 
 
 def test_the_state_of_a_contract() -> None:

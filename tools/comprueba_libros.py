@@ -31,6 +31,7 @@ from decimal import Decimal
 from typing import Any
 
 from kbot.kraken.libro import LibroError, LibroLocal
+from kbot.kraken.referencia import decimales
 from kbot.kraken.traductor import PROFUNDIDAD_L50, SEGUNDO_NS, a_ns
 from kbot.kraken.ws import Conexion, Suscripcion
 from kbot.kucoin.ws import ConnectionPacer
@@ -211,17 +212,12 @@ class Fuente:
         self.comparador.pierde(self.lado, contrato)
 
 
-def _decimales(value: Any) -> int:
-    exponent = Decimal(str(value)).normalize().as_tuple().exponent
-    return max(0, -int(exponent))
-
-
 def _contratos(nombres: list[str]) -> dict[str, tuple[int, int]]:
     with urllib.request.urlopen(INSTRUMENTOS, timeout=20) as answer:
         listed = {i["symbol"]: i for i in json.load(answer)["instruments"]}
     return {
         n: (
-            _decimales(listed[n]["tickSize"]),
+            decimales(Decimal(str(listed[n]["tickSize"]))),
             max(0, int(listed[n]["contractValueTradePrecision"])),
         )
         for n in nombres
@@ -229,9 +225,9 @@ def _contratos(nombres: list[str]) -> dict[str, tuple[int, int]]:
 
 
 async def mide(nombres: list[str], segundos: float) -> tuple[dict[str, Medida], list[Fuente]]:
-    decimales = _contratos(nombres)
-    comparador = Comparador(decimales)
-    fuentes = [Fuente(lado, decimales, comparador) for lado in LADOS]
+    precisiones = _contratos(nombres)
+    comparador = Comparador(precisiones)
+    fuentes = [Fuente(lado, precisiones, comparador) for lado in LADOS]
     stop = asyncio.Event()
     async with asyncio.TaskGroup() as tasks:
         for fuente in fuentes:

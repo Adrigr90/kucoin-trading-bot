@@ -127,8 +127,19 @@ def comprueba(message: Mapping[str, Any]) -> None:
 
 MessageHandler = Callable[[dict[str, Any], datetime], None]
 StateHandler = Callable[[str, datetime, str], None]
+
+
+class SinDesvios(websocket_connect):
+    """The library follows a redirect of the handshake to another wss address, of any host or
+    path. This one follows none: it is a failure of the connection, as any other answer, and
+    nothing is opened towards it (KR1)."""
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        return exc
+
+
 # The only way to open a connection: not a parameter. The tests replace it with a patch.
-_open_connection = websocket_connect
+_open_connection = SinDesvios
 
 
 @dataclass
@@ -250,7 +261,12 @@ class Conexion:
         async with (
             self._pacer.slot(),
             _open_connection(
-                ENDPOINT, open_timeout=15, close_timeout=5, ping_interval=None, max_size=2**22
+                ENDPOINT,
+                open_timeout=15,
+                close_timeout=5,
+                ping_interval=None,
+                max_size=2**22,
+                proxy=None,  # never one of the environment
             ) as socket,
         ):
             await self._habla(socket, stop)

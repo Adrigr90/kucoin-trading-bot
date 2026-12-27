@@ -99,6 +99,13 @@ def comprueba_peticion(request: httpx.Request) -> Route:
     others = {name.lower() for name in request.headers} - CABECERAS
     if others:  # no list of Kraken's headers for keys to keep up to date
         raise ForbiddenRequest(f"headers not allowed: {sorted(others)}")
+    hosts = [value for name, value in request.headers.multi_items() if name == "host"]
+    if hosts != [url.host]:  # whom the request says it is for, once and as its address
+        raise ForbiddenRequest(f"host not allowed: {hosts}, to {url.host}")
+    if not isinstance(request.stream, httpx.ByteStream) or b"".join(request.stream):
+        raise ForbiddenRequest("a request has no body")
+    if set(request.extensions) - {"timeout"}:  # one of them changes the path that is sent
+        raise ForbiddenRequest(f"extensions not allowed: {sorted(request.extensions)}")
     route = next((r for r in RUTAS.values() if r.matches(url.host, url.path)), None)
     if route is None:
         raise ForbiddenRequest(f"route not in the whitelist: {url.host}{url.path}")

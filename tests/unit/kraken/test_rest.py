@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import random
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
@@ -152,9 +153,66 @@ def test_no_header_of_a_key_goes(name: str) -> None:
         comprueba_peticion(request)
 
 
-def test_a_body_does_not_go() -> None:
-    with pytest.raises(ForbiddenRequest):
-        comprueba_peticion(httpx.Request("GET", VELAS, content=b"x"))
+def _llega(request: httpx.Request) -> int:
+    """How many times the network inside the guard sees it."""
+    red = Red()
+
+    async def go() -> None:
+        with contextlib.suppress(ForbiddenRequest):
+            await Guarda(red).handle_async_request(request)
+
+    asyncio.run(go())
+    return len(red.requests)
+
+
+async def _trozos() -> AsyncIterator[bytes]:
+    yield b"x"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"content": b"x"}, {"content": _trozos()}, {"stream": httpx.ByteStream(b"x")}, {"json": {}}],
+    ids=["bytes", "streaming", "prepared", "json"],
+)
+def test_a_body_does_not_go(body: dict[str, Any]) -> None:
+    """Of whatever kind, and whatever its headers say."""
+    request = httpx.Request("GET", VELAS, **body)
+    for name in ("Content-Length", "Content-Type", "Transfer-Encoding"):
+        request.headers.pop(name, None)
+    request.headers["Host"] = HOST
+    with pytest.raises(ForbiddenRequest, match="body"):
+        comprueba_peticion(request)
+    assert _llega(request) == 0
+    assert _llega(httpx.Request("GET", VELAS)) == 1
+
+
+@pytest.mark.parametrize(
+    "hosts",
+    [
+        ["unlisted.example.org"],
+        [f"{HOST}:8443"],
+        [f"{HOST}, unlisted.example.org"],
+        [HOST, HOST],
+        [HOST, "unlisted.example.org"],
+        [],
+    ],
+)
+def test_the_host_is_that_of_the_address_and_said_once(hosts: list[str]) -> None:
+    request = httpx.Request("GET", VELAS)
+    request.headers = httpx.Headers([("Host", value) for value in hosts])
+    with pytest.raises(ForbiddenRequest, match="host"):
+        comprueba_peticion(request)
+    assert _llega(request) == 0
+
+
+@pytest.mark.parametrize(
+    "extra", [{"target": b"/derivatives/api/v3/accounts"}, {"sni_hostname": "x"}]
+)
+def test_nothing_changes_the_address_behind_the_guard(extra: dict[str, Any]) -> None:
+    request = httpx.Request("GET", VELAS, extensions={"timeout": {}, **extra})
+    with pytest.raises(ForbiddenRequest, match="extensions"):
+        comprueba_peticion(request)
+    assert _llega(request) == 0
 
 
 def test_the_guard_is_under_every_client_and_a_refusal_never_goes_out() -> None:

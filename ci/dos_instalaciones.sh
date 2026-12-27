@@ -120,6 +120,12 @@ sudo install -d -o ubuntu -g ubuntu -m 0755 /opt/kbot
   sudo -u ubuntu -H git clone --quiet /srv/origen.git /opt/kbot
   sudo -u ubuntu -H git -C /opt/kbot -c advice.detachedHead=false checkout -q "$installed"
   sudo -u ubuntu -H uv sync --quiet --frozen --no-dev --directory /opt/kbot
+  sudo -u postgres /opt/kbot/.venv/bin/python -c 'import kbot.ops.bootstrap' || {
+    # Python passes over in silence a .pth that it cannot read
+    find /opt/kbot/.venv/lib -maxdepth 4 -name '*.pth' -exec ls -la {} + -exec cat {} +
+    namei -l /opt/kbot/src/kbot/ops/bootstrap.py
+    stop "postgres does not find the code of $installed"
+  }
 )
 sudo bash /opt/kbot/deploy/install/03_postgresql.sh
 sudo install -d -o root -g root -m 0755 /etc/kbot

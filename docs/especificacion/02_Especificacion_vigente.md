@@ -5630,7 +5630,7 @@ El simulador es prudente: si falta un dato, no supone nada. La posición espera,
 | **F5-E3d** | el cambio de universo sin corte (§7.6.2) y la tasa en segundos (§7.6.3) | el grabador, sin migración |
 | **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y dos tablas en la `0009`. **APROBADA en `d6d1721`** |
 | **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor. **APROBADA: la parte 1 en `e1cd63e`, la 2 en `08af5e1`** |
-| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En cuatro partes: el $T_k$ sin su mark (R18), lo que resuelve el propietario (R19), lo que declara (R19) y las objeciones (R20) | la capa y la `0009`. **APROBADAS: la parte 1 en `76e4b22`, la 2 en `c6de2f1`** |
+| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En cuatro partes: el $T_k$ sin su mark (R18), lo que resuelve el propietario (R19), lo que declara (R19) y las objeciones (R20) | la capa y la `0009`. **APROBADAS: la parte 1 en `76e4b22`, la 2 en `c6de2f1`, la 3 en `33cbd74` y la 4 en `443fc44`** |
 
 La `0009` no está instalada, así que se amplía en vez de añadir otra. **F5-E3d no depende de las demás y mejora también los datos de la Fase 2:** se instala antes, con el permiso del propietario.
 

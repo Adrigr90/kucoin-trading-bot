@@ -213,7 +213,7 @@ sudo env KBOT_INSTANCIA=kraken "$new" -m kbot.restore comprobar || {
   stop "the rehearsal"
 }
 sudo find "$data/kraken/restore/resultados" -name 'ensayo-*.json' -exec \
-  jq -c '{estado, dias: (.dias // {} | length)}' {} +
+  jq -c '{estado, dias: (.dias // [] | length)}' {} +
 
 say "the way back"
 sudo systemctl disable --now postgresql@18-kraken

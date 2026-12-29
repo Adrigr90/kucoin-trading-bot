@@ -187,8 +187,10 @@ FROM market.feed_batches b
 WHERE b.batch_id <= %(lote)s AND b.lost_from >= %(desde)s
 ORDER BY 2, 1
 """
+# With the open of a candle, only where it is the close of the one before (KS3, 02 §7.12.5).
 VELAS_HUECO: Final = """
-SELECT c.open_time, c.high, c.low, c.recorded_at
+SELECT c.open_time, c.high, c.low, c.recorded_at,
+       CASE WHEN (SELECT e.abre_en_el_cierre FROM market.exchange e) THEN c.open END
 FROM market.candles c
 WHERE c.series = 'last' AND c.market = %(market)s AND c.symbol = %(symbol)s
   AND c.open_time = ANY(%(minutos)s) AND c.recorded_at <= %(hasta)s
@@ -605,8 +607,8 @@ def _velas(lectura: Lectura, gaps: Sequence[Hueco]) -> tuple[VelaLast, ...]:
     hasta = lectura.given["hasta"]
     credited = {x.minuto: x.desde for gap in gaps for x in gap.acreditados if x.vale(hasta)}
     return tuple(
-        VelaLast(m, high, low, recorded, max(recorded, known[m]))
-        for m, high, low, recorded in lectura.rows(VELAS_HUECO, minutos=sorted(known))
+        VelaLast(m, high, low, recorded, max(recorded, known[m]), inherited)
+        for m, high, low, recorded, inherited in lectura.rows(VELAS_HUECO, minutos=sorted(known))
         if m not in credited or recorded < credited[m]
     )
 

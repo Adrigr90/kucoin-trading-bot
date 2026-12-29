@@ -100,13 +100,17 @@ Tramo = tuple[datetime, Decimal]
 @dataclass(frozen=True, slots=True)
 class VelaLast:
     """A 1-minute candle of the last, ``[minuto, minuto + 60 s)``, as released (replay,
-    §7.2.3): an interval, not an instant."""
+    §7.2.3): an interval, not an instant.
+
+    ``apertura``, only of an exchange whose candles open at the close of the one before (Kraken,
+    §7.12.5): its extremes include a price that no trade of the minute may have had."""
 
     minuto: datetime
     alto: Decimal
     bajo: Decimal
     disponible_en: datetime
     t_lib: datetime
+    apertura: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +261,16 @@ def _disparo_velas(
     return None
 
 
+def vela_atraviesa(direccion: int, objetivo: Decimal, vela: VelaLast) -> bool:
+    """Whether a candle proves a trade past the target (KS3, §7.12.5): its extreme is past it and,
+    if it inherits its open, past the open too. One that is not may still have had that trade: the
+    order waits, and nothing is made up."""
+    extreme = vela.alto if direccion == 1 else vela.bajo
+    if vela.apertura is not None and not objetivo_atravesado(direccion, vela.apertura, extreme):
+        return False
+    return objetivo_atravesado(direccion, objetivo, extreme)
+
+
 def cruce_objetivo_velas(
     velas: Sequence[VelaLast],
     t_act: datetime,
@@ -265,12 +279,7 @@ def cruce_objetivo_velas(
 ) -> VelaLast | None:
     """The first candle that proves a crossing after the target was active: only a candle
     with ``minuto >= t_act``; the candle of the minute it was placed in never executes it."""
-    crossing = [
-        v
-        for v in velas
-        if v.minuto >= t_act
-        and objetivo_atravesado(direccion, objetivo, v.alto if direccion == 1 else v.bajo)
-    ]
+    crossing = [v for v in velas if v.minuto >= t_act and vela_atraviesa(direccion, objetivo, v)]
     return min(crossing, key=lambda v: v.minuto) if crossing else None
 
 
@@ -344,4 +353,5 @@ __all__ = [
     "siguiente_intento",
     "stop_atravesado",
     "ultimo_liberado",
+    "vela_atraviesa",
 ]

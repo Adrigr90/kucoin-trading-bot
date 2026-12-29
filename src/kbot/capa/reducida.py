@@ -27,7 +27,7 @@ from kbot.sim.ordenes import (
     VelaLast,
     disparo_stop,
     disparo_stop_velas,
-    objetivo_atravesado,
+    vela_atraviesa,
 )
 from kbot.sim.posicion import FundingTk, Posicion, alcance
 from kbot.sim.resultado import Series
@@ -151,8 +151,7 @@ def _operaciones(
 
 
 def _cruza(vela: VelaLast, plan: Plan, direccion: int) -> bool:
-    extreme = vela.alto if direccion == 1 else vela.bajo
-    return plan.objetivo is not None and objetivo_atravesado(direccion, plan.objetivo, extreme)
+    return plan.objetivo is not None and vela_atraviesa(direccion, plan.objetivo, vela)
 
 
 def _marks(

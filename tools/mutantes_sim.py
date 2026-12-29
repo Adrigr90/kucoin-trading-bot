@@ -67,6 +67,7 @@ FIXED = [
     "tests/unit/sim/test_orden.py",
     "tests/unit/sim/test_ramas.py",
     "tests/unit/sim/test_ordenes.py",
+    "tests/unit/sim/test_apertura_heredada.py",
     "tests/unit/sim/test_motor.py",
     "tests/unit/sim/test_correccion.py",
     "tests/unit/sim/test_vivo.py",
@@ -534,6 +535,53 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        "propio: una vela de Kraken cuya apertura cuenta como operación",
+        "KS3",
+        (
+            Edit(
+                ORDENES,
+                "    if vela.apertura is not None and not"
+                " objetivo_atravesado(direccion, vela.apertura, extreme):\n",
+                "    if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "propio: una vela de Kraken solo vale si abre antes del objetivo",
+        "KS3",
+        (
+            Edit(
+                ORDENES,
+                "    if vela.apertura is not None and not"
+                " objetivo_atravesado(direccion, vela.apertura, extreme):\n",
+                "    if vela.apertura is not None and"
+                " objetivo_atravesado(direccion, objetivo, vela.apertura):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "propio: una versión de un minuto pierde la apertura de su vela",
+        "KS3",
+        (
+            Edit(
+                ALTERNATIVAS,
+                "            inherited = vela.apertura if vela is not None else None\n",
+                "            inherited = None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "propio: una versión dice que cruza sin mirar la apertura",
+        "KS3",
+        (
+            Edit(
+                ALTERNATIVAS,
+                '                    if motivo == "stop"\n',
+                "                    if True\n",
+            ),
+        ),
+    ),
+    Mutant(
         "propio: la supervisión que no mira el último last liberado al empezar",
         "S23",
         (
@@ -730,7 +778,10 @@ MUTANTS = (
         "S24",
         (
             Edit(
-                ORDENES, "        if v.minuto >= t_act\n", "        if v.minuto + _MINUTO > t_act\n"
+                ORDENES,
+                "        if v.minuto >= t_act and vela_atraviesa(direccion, objetivo, v)\n",
+                "        if v.minuto + _MINUTO > t_act"
+                " and vela_atraviesa(direccion, objetivo, v)\n",
             ),
         ),
     ),
@@ -2607,7 +2658,7 @@ MUTANTS = (
     ),
 )
 
-RULES_S = re.compile(r"^(S\d+(?:, S\d+)*) \| (.*)")
+RULES_S = re.compile(r"^(K?S\d+(?:, K?S\d+)*) \| (.*)")
 
 
 def _run(selection: list[str], examples: int) -> tuple[int, str, list[Failure]]:

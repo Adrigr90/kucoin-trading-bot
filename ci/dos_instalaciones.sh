@@ -114,6 +114,9 @@ git tag "$ours"
 git clone --quiet --bare "$workspace" /tmp/origen.git
 sudo mv /tmp/origen.git /srv/origen.git
 sudo chown -R ubuntu:ubuntu /srv/origen.git
+# Some runners give /opt default ACLs, that the server has not: what uv writes there would not be
+# readable by postgres (29 Dec 2026).
+sudo setfacl --remove-default /opt
 sudo install -d -o ubuntu -g ubuntu -m 0755 /opt/kbot
 (
   cd /

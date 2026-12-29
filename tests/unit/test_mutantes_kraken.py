@@ -1,0 +1,56 @@
+"""The measure of the mutants of Kraken's recorder (``tools/mutantes_kraken.py``), and the pure
+parts of its contract with the real Kraken (``tools/contrato_kraken.py``)."""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+
+import pytest
+
+from tools.contrato_kraken import CAMPOS, CAMPOS_REST, compara, decimales, forma
+from tools.mutantes_kraken import MUTANTES, REPO
+
+
+def test_each_mutant_applies_once_and_has_its_own_name() -> None:
+    assert len({m.nombre for m in MUTANTES}) == len(MUTANTES)
+    for m in MUTANTES:
+        assert m.ruta.read_text(encoding="utf-8").count(m.antes) == 1, m.nombre
+        assert m.antes != m.despues, m.nombre
+
+
+def test_each_mutant_names_tests_that_exist() -> None:
+    for m in MUTANTES:
+        assert m.pruebas, m.nombre
+        for prueba in m.pruebas:
+            file, name = prueba.split("::")
+            text = (REPO / file).read_text(encoding="utf-8")
+            assert re.search(rf"^def {name}\(", text, re.M), f"{m.nombre}: {prueba}"
+
+
+def test_every_rule_of_the_pure_code_has_a_mutant() -> None:
+    rules = {m.regla for m in MUTANTES}
+    assert {"KR1", "KR2", "KR3", "KR4", "KR5", "KR6", "KR9", "KR12", "KR13", "SK1"} == rules
+
+
+VELA = dict(zip(CAMPOS, ("1.0", "3", "0.5", "2", "7"), strict=True))
+SUYA = dict(zip(CAMPOS_REST, ("1", "3.0", "0.5", "2", "7.00"), strict=True)) | {"time": "60000"}
+
+
+@pytest.mark.parametrize("name", [*CAMPOS_REST, None])
+def test_a_candle_is_compared_by_its_numbers(name: str | None) -> None:
+    assert compara({60: VELA}, [SUYA]) == []
+    wrong = [] if name is None else [SUYA | {name: "9"}]  # another value, or no candle at all
+    assert len(compara({60: VELA}, wrong)) == 1
+
+
+def test_an_answer_without_a_field_says_so() -> None:
+    rate = {"timestamp": "t", "relativeFundingRate": "0"}
+    assert forma("funding", {"rates": [rate]}) is None
+    assert "relativeFundingRate" in str(forma("funding", {"rates": [rate, {"timestamp": "t"}]}))
+    assert forma("funding", {"rates": []}) == forma("funding", {}) == "no rates"
+    assert forma("tickers", {"tickers": [{"symbol": "FI_XBTUSD_270129"}]}) is not None
+
+
+def test_the_decimals_of_a_tick() -> None:
+    assert [decimales(x) for x in ("0.5", "1", "10", "1e-05", Decimal("0.0100"))] == [1, 0, 0, 5, 2]

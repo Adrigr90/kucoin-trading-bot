@@ -6,11 +6,13 @@ watermark and PR4 when the account is whole."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import psycopg
@@ -18,6 +20,8 @@ import pytest
 
 from kbot.capa import broker as capa_broker
 from kbot.capa.alimento import corte
+from kbot.capa.desmentidos import Llegado
+from kbot.capa.riesgo import canonico
 from kbot.procesos.broker import Bucle
 from kbot.procesos.comun import Averias, RelojReal, Sesion, abrir, caducar
 from kbot.procesos.tareas_broker import TareasBroker
@@ -31,6 +35,15 @@ from tests.db.test_resultados import accepted, call, check
 pytestmark = pytest.mark.db
 
 SEC = timedelta(seconds=1)
+
+
+def _then(first: Any, second: Any) -> Any:
+    def both(*args: Any) -> Any:
+        out = first(*args)
+        second(*args)
+        return out
+
+    return both
 
 
 class Turno:
@@ -246,6 +259,51 @@ def test_an_order_that_is_not_settled_in_its_time_is_told_once(turno: Turno) -> 
     turno.tareas.dichas.clear()
     accepted("PR12", "the look of another session", turno.tareas.sin_asentar)
     check("PR12", len(turno.alertas("orden_sin_asentar:")) == 1, "it is told twice")
+
+
+def test_what_a_life_supposed_and_is_not_so_is_told_once(
+    turno: Turno, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§7.6.6: with the step that saw it, or not at all. Another session says nothing more."""
+    life, step = turno.nace(), capa_broker.dar
+    found = [
+        Llegado("index_5", life.born, Decimal("120"), False, Decimal("106.05")),
+        Llegado("lista_sin_saltos", life.born, None, False),
+    ]
+
+    def sees(*args: Any) -> Any:
+        return replace(step(*args), desmentidos=tuple(found), par=("FUTURES", life.symbol))
+
+    def gives_a_step() -> None:
+        turno.alimenta()
+        plan = turno.tareas.plan()
+        assert plan is not None
+        turno.tareas.paso(life.reservation, plan.lote)
+
+    def dies(*_: Any) -> None:
+        raise RuntimeError("before its COMMIT")
+
+    monkeypatch.setattr(capa_broker, "dar", sees)
+    with monkeypatch.context() as undone:
+        undone.setattr(turno.tareas, "_desmentidos", _then(turno.tareas._desmentidos, dies))
+        with contextlib.suppress(RuntimeError):
+            gives_a_step()
+    check("R20", not turno.alertas("supuesto:"), "it is told, and the step was undone")
+    for _ in range(2):
+        accepted("R20", "a step", gives_a_step)
+    said = turno.alertas("supuesto:")
+    want = [
+        {"gravedad": "aviso", "motivo": "supuesto_desmentido", "vida": life.reservation}
+        | json.loads(canonico(x.dicho()))
+        for x in found
+    ]
+    check("R20", said == want, f"{said}")
+    turno.tareas.dichas.clear()
+    accepted("R20", "a step of another session", gives_a_step)
+    check("R20", len(turno.alertas("supuesto:")) == 2, "it is told twice")
+    of = "SELECT DISTINCT market, symbol FROM ops.events WHERE dedupe_key LIKE '%%supuesto:' || %s"
+    pairs = turno.desk.conn.execute(f"{of} || ':%%'", (life.reservation,)).fetchall()
+    check("R20", pairs == [("FUTURES", life.symbol)], f"{pairs}")
 
 
 def test_one_in_its_time_is_not_told(turno: Turno) -> None:

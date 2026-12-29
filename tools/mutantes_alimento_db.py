@@ -1,9 +1,10 @@
 """Mutation testing of the feed of the simulator in PostgreSQL (02 §7.3; F5-E3b).
 
 Each mutant changes what the ``0008`` installed in the database of the tests (one of its nine
-functions, or drops one of its triggers), runs ``tests/db/test_alimento.py`` with the plugin
-``tools/mutantes_causas.py``, and puts back what it changed, also when the run fails or is
-stopped; then it checks that every definition it touched is the original again.
+functions, the pruning as the ``0010`` left it, or drops one of its triggers), runs
+``tests/db/test_alimento.py`` with the plugin ``tools/mutantes_causas.py``, and puts back what it
+changed, also when the run fails or is stopped; then it checks that every definition it touched is
+the original again.
 
 A run is classified as in ``tools/mutantes_resultados_db.py``, with the rules A of those tests:
 a mutant is caught only when every cause of every failure is an ``AssertionError`` that names
@@ -38,13 +39,14 @@ from tools.mutantes_ledger_db import DATABASE, PYTEST, _connect, _function
 
 REPO = Path(__file__).resolve().parents[1]
 MIGRATION = REPO / "migrations" / "versions" / "0008_alimento.sql"
+PRUNING = REPO / "migrations" / "versions" / "0010_procesos.sql"
 TESTS = "tests/db/test_alimento.py"
 CHECK_FEED_ROW = "market.check_feed_row()"
 CHECK_FEED_BATCH = "market.check_feed_batch()"
 CHECK_FEED_COVERAGE = "market.check_feed_coverage()"
 CHECK_FEED_REST_CHECK = "market.check_feed_rest_check()"
 FEED_PREPARE = "market.feed_prepare_partitions()"
-FEED_DROP_DAY = "market.feed_drop_day(date)"
+FEED_PRUNE_DAY = "market.feed_prune_day(date)"  # of the 0010, that replaced feed_drop_day
 FEED_INTEREST_SET = "market.feed_interest_set(text, text, text, text, bool)"
 FEED_HOLD_OPEN = "market.feed_hold_open(uuid, int8)"
 FEED_HOLD_CLOSE = "market.feed_hold_close(uuid)"
@@ -54,7 +56,7 @@ FUNCTIONS = (
     CHECK_FEED_COVERAGE,
     CHECK_FEED_REST_CHECK,
     FEED_PREPARE,
-    FEED_DROP_DAY,
+    FEED_PRUNE_DAY,
     FEED_INTEREST_SET,
     FEED_HOLD_OPEN,
     FEED_HOLD_CLOSE,
@@ -254,7 +256,7 @@ MUTANTS = (
         "A21",
         "un día de los 14 últimos podado",
         "A5",
-        FEED_DROP_DAY,
+        FEED_PRUNE_DAY,
         "IF p_day IS NULL OR p_day >= current_date - 14 THEN",
         "IF p_day IS NULL OR p_day >= current_date - 13 THEN",
     ),
@@ -262,7 +264,7 @@ MUTANTS = (
         "A22",
         "un día retenido podado",
         "A5",
-        FEED_DROP_DAY,
+        FEED_PRUNE_DAY,
         "    IF EXISTS (\n        SELECT 1\n        FROM market.feed_holds h",
         "    IF false AND EXISTS (\n        SELECT 1\n        FROM market.feed_holds h",
     ),
@@ -270,7 +272,7 @@ MUTANTS = (
         "A23",
         "la retención cerrada que sigue reteniendo",
         "A5",
-        FEED_DROP_DAY,
+        FEED_PRUNE_DAY,
         "              WHERE c.hold_id = h.hold_id AND c.kind = 'cerrada'",
         "              WHERE false",
     ),
@@ -278,7 +280,7 @@ MUTANTS = (
         "A24",
         "una tabla ajena podada",
         "A5",
-        FEED_DROP_DAY,
+        FEED_PRUNE_DAY,
         "            RAISE EXCEPTION 'market: % is not the expected partition', v_name;",
         "            NULL;",
     ),
@@ -304,7 +306,7 @@ MUTANTS = (
         "A29",
         "la poda con una instantánea antigua",
         "A5",
-        FEED_DROP_DAY,
+        FEED_PRUNE_DAY,
         "    IF current_setting('transaction_isolation') <> 'read committed' THEN",
         "    IF false THEN",
     ),

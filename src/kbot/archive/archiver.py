@@ -120,10 +120,8 @@ def prepare_feed(conn: psycopg.Connection) -> int:
     return int(row[0]) if row else 0
 
 
-def prune_feed(conn: psycopg.Connection, today: date) -> tuple[list[date], date | None]:
-    """Drops each day of the volume of the feed older than 14 days, oldest first, each in its
-    own transaction (``conn`` in autocommit). The first day an open hold keeps stops it: the
-    later ones are newer than its desde too. Returns the days dropped and the one kept."""
+def feed_days(conn: psycopg.Connection) -> list[date]:
+    """The days of the volume of the feed that have some partition, in order."""
     names = conn.execute(
         "SELECT c.relname FROM pg_catalog.pg_inherits i"
         " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
@@ -137,11 +135,32 @@ def prune_feed(conn: psycopg.Connection, today: date) -> tuple[list[date], date 
         try:
             days.add(datetime.strptime(name.rsplit("_p", 1)[1], "%Y%m%d").date())
         except (IndexError, ValueError):
-            continue  # not a daily partition: feed_drop_day never touches it
+            continue  # not a daily partition: feed_prune_day never touches it
+    return sorted(days)
+
+
+def object_results(conn: psycopg.Connection, today: date) -> int:
+    """Looks in each day of the feed for what contradicts the lives already released (02 §7.6.6),
+    each in its own transaction (``conn`` in autocommit). Returns how many objections are new."""
+    found = 0
+    for day in feed_days(conn):
+        if day <= today:
+            row = conn.execute("SELECT market.object_results(%s)", (day,)).fetchone()
+            found += int(row[0]) if row else 0
+    return found
+
+
+def prune_feed(conn: psycopg.Connection, today: date) -> tuple[list[date], date | None]:
+    """Drops each day of the volume of the feed older than 14 days, oldest first, each in its
+    own transaction (``conn`` in autocommit), that also looks at it for the last time. The first
+    day an open hold keeps stops it: the later ones are newer than its desde too. Returns the days
+    dropped and the one kept."""
     dropped: list[date] = []
-    for day in sorted(d for d in days if d < today - timedelta(days=FEED_DAYS)):
+    for day in feed_days(conn):
+        if day >= today - timedelta(days=FEED_DAYS):
+            break
         try:
-            conn.execute("SELECT market.feed_drop_day(%s)", (day,))
+            conn.execute("SELECT market.feed_prune_day(%s)", (day,))
         except errors.RaiseException as error:
             if "open hold" in str(error):
                 return dropped, day

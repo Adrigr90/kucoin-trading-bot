@@ -26,7 +26,9 @@ database also names the ones that must catch it, and only those run.
 * ``recorrido``, without a database, and ``recorrido_db``: how long a crossing took (§7.7.10);
 * ``acreditados``, without a database, and ``acreditados_db``: what a life does with the minutes
   without trades and without a mark (§7.6.4 and §7.6.5);
-* ``index``, without a database: the T_k settled without their mark (§7.6.5).
+* ``index``, without a database: the T_k settled without their mark (§7.6.5);
+* ``desmentidos``, without a database, and ``desmentidos_db``: what contradicts what a life
+  supposes, before it is released (§7.6.6).
 
 It edits the files of the checkout and restores them: never while something else runs on it. The
 groups that need a database run only against one said to be the one of the tests:
@@ -90,6 +92,8 @@ TESTS = {
     "peticiones": "tests/unit/procesos/test_broker.py",
     "declaradas": "tests/unit/sim/test_declarados.py",
     "declaradas_db": "tests/db/test_declaraciones_db.py",
+    "desmentidos": "tests/unit/capa/test_desmentidos.py",
+    "desmentidos_db": "tests/db/test_index_5_db.py tests/db/test_tareas_broker_db.py",
     "renuncia": "tests/db/test_resolucion_db.py",
 }
 SIN_BASE = (
@@ -107,6 +111,7 @@ SIN_BASE = (
     "finales",
     "peticiones",
     "declaradas",
+    "desmentidos",
 )
 CUENTA = "capa/cuenta.py"
 COMISIONES_PY = "ingest/comisiones.py"
@@ -133,6 +138,7 @@ PUENTE_PY = "capa/puente.py"
 VELAS_PY = "capa/velas.py"
 BROKER_PY = "capa/broker.py"
 CASO_PY = "capa/caso.py"
+DESMENTIDOS_PY = "capa/desmentidos.py"
 CIERRE_PY = "capa/cierre.py"
 CONSUMO_PY = "capa/consumo.py"
 EVENTOS_PY = "capa/eventos.py"
@@ -7788,6 +7794,244 @@ DECLARADAS_DB = (
         "after_the_declared",
     ),
 )
+DESMENTIDOS = (
+    M(
+        "DM-01",
+        "un mark en el extremo de abajo del intervalo",
+        "R20",
+        DESMENTIDOS_PY,
+        "outside = [value for value in came if not low <= value <= high]",
+        "outside = [value for value in came if not low < value <= high]",
+        "true_mark",
+    ),
+    M(
+        "DM-02",
+        "un mark en el extremo de arriba",
+        "R20",
+        DESMENTIDOS_PY,
+        "outside = [value for value in came if not low <= value <= high]",
+        "outside = [value for value in came if not low <= value < high]",
+        "true_mark",
+    ),
+    M(
+        "DM-03",
+        "solo cuenta el primero que llega",
+        "R20",
+        DESMENTIDOS_PY,
+        "value = (outside or came)[0]",
+        "value = came[0]",
+        "true_mark",
+    ),
+    M(
+        "DM-04",
+        "cualquier mark de después",
+        "R20",
+        DESMENTIDOS_PY,
+        "if tau == t_k]",
+        "if tau >= t_k]",
+        "true_mark",
+    ),
+    M(
+        "DM-05",
+        "el que lo confirma no se guarda",
+        "R20",
+        DESMENTIDOS_PY,
+        "        if came:\n",
+        "        if outside:\n",
+        "true_mark",
+    ),
+    M(
+        "DM-06",
+        "toda tasa de verdad confirma la declarada",
+        "R20",
+        DESMENTIDOS_PY,
+        "rates[t_k] == used, used",
+        "True, used",
+        "true_rate",
+    ),
+    M(
+        "DM-07",
+        "también se avisa de lo que lo confirma",
+        "R20",
+        DESMENTIDOS_PY,
+        "if not x.confirma)",
+        "if x)",
+        "true_mark or true_rate",
+    ),
+    M(
+        "DM-08",
+        "se mira también lo de después de su final",
+        "R20",
+        DESMENTIDOS_PY,
+        "ended = all(line.posicion.cerrada for line in lines)",
+        "ended = False",
+        "trade_in",
+    ),
+    M(
+        "DM-09",
+        "un mundo que sigue no cuenta",
+        "R20",
+        DESMENTIDOS_PY,
+        "lines = (paso.linea, *(m.linea for m in paso.mundos.todos))",
+        "lines = (paso.linea,)",
+        "trade_in",
+    ),
+    M(
+        "DM-10",
+        "el final es el del primero que acaba",
+        "R20",
+        DESMENTIDOS_PY,
+        "last = max(a[-1].t_eco",
+        "last = min(a[-1].t_eco",
+        "trade_in",
+    ),
+    M(
+        "DM-11",
+        "lo declarado se dice acreditado",
+        "R20",
+        DESMENTIDOS_PY,
+        'kind = "minuto_vacio" if x.declarado else "lista_sin_saltos"',
+        'kind = "lista_sin_saltos"',
+        "trade_in",
+    ),
+    M(
+        "DM-12",
+        "una lista que nunca contó",
+        "R20",
+        DESMENTIDOS_PY,
+        "if x.desmentido is not None:",
+        "if x.hasta is not None:",
+        "trade_in",
+    ),
+    M(
+        "DM-13",
+        "lo que declaró el propietario no se mira",
+        "R20",
+        DESMENTIDOS_PY,
+        "creditos(lectura, first, last, vida.caso.posicion.id)",
+        "creditos(lectura, first, last)",
+        "trade_in",
+    ),
+    M(
+        "DM-14",
+        "un minuto con su vela S1 también se supone",
+        "R20",
+        DESMENTIDOS_PY,
+        "if s.index is not None and minuto_mark(s) is not Minuto.CUMPLE",
+        "if s.index is not None",
+        "index_bounds",
+    ),
+    M(
+        "DM-15",
+        "index_25, en el extremo de abajo",
+        "R20",
+        DESMENTIDOS_PY,
+        "        if not low <= value <= high:\n            told",
+        "        if not low < value <= high:\n            told",
+        "index_bounds",
+    ),
+    M(
+        "DM-16",
+        "index_25, en el extremo de arriba",
+        "R20",
+        DESMENTIDOS_PY,
+        "        if not low <= value <= high:\n            told",
+        "        if not low <= value < high:\n            told",
+        "index_bounds",
+    ),
+    M(
+        "DM-17",
+        "un aviso por cada mark del minuto",
+        "R20",
+        DESMENTIDOS_PY,
+        "            told.add(minute)\n",
+        "",
+        "index_bounds",
+    ),
+    M(
+        "DM-18",
+        "un minuto de fuera de la vida",
+        "R20",
+        DESMENTIDOS_PY,
+        " or not first <= minute <= last:",
+        ":",
+        "index_bounds",
+    ),
+)
+DESMENTIDOS_DB = (
+    M(
+        "DM-19",
+        "la evidencia no guarda lo que llegó",
+        "R20",
+        BROKER_PY,
+        '"llegados": [x.dicho() for x in llegados(paso, self.alimento)],',
+        '"llegados": [],',
+        "after_the_funding",
+    ),
+    M(
+        "DM-20",
+        "el paso no dice lo desmentido",
+        "R20",
+        BROKER_PY,
+        "desmentidos=desmentidos(lectura, vida, feed, states, paso)",
+        "desmentidos=()",
+        "after_the_funding",
+    ),
+    M(
+        "DM-21",
+        "la lectura no guarda el mark de un T_k",
+        "R20",
+        REPETICION_PY,
+        "if tau in supposed or (looked",
+        "if (looked",
+        "after_the_funding",
+    ),
+    M(
+        "DM-22",
+        "la lectura no guarda los de un minuto sin vela",
+        "R20",
+        REPETICION_PY,
+        " or (looked and tau.replace(second=0, microsecond=0) in looked)",
+        "",
+        "out_of_the_index",
+    ),
+    M(
+        "DM-23",
+        "el paso no pide los de un minuto sin vela",
+        "R20",
+        BROKER_PY,
+        ", frozenset(por_index(states))",
+        "",
+        "out_of_the_index",
+    ),
+    M(
+        "DM-24",
+        "el proceso no avisa",
+        "R20",
+        TAREAS_BROKER,
+        "            told.extend(self._desmentidos(done))\n",
+        "",
+        "told_once",
+    ),
+    M(
+        "DM-25",
+        "el aviso no dice de qué contrato",
+        "R20",
+        TAREAS_BROKER,
+        "said | x.dicho(), done.par)",
+        "said | x.dicho())",
+        "told_once",
+    ),
+    M(
+        "DM-26",
+        "el aviso no dice qué llegó",
+        "R20",
+        TAREAS_BROKER,
+        "said | x.dicho(), done.par)",
+        "said, done.par)",
+        "told_once",
+    ),
+)
 GROUPS = {
     "unidad": (*UNIDAD, *NECESITA, *ESTADOS),
     "capa": CAPA,
@@ -7824,6 +8068,8 @@ GROUPS = {
     "renuncia": RENUNCIA,
     "declaradas": DECLARADAS,
     "declaradas_db": DECLARADAS_DB,
+    "desmentidos": DESMENTIDOS,
+    "desmentidos_db": DESMENTIDOS_DB,
 }
 
 

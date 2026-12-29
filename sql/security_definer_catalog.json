@@ -120,16 +120,6 @@
     "body_sha256": "3bf0db779ff28869283f3cebc1b3eb065bfc4c069b25de4f1a3210741a2a2e19"
   },
   {
-    "signature": "market.feed_drop_day(date)",
-    "owner": "kbot_owner",
-    "config": [
-      "search_path=market, pg_temp",
-      "TimeZone=UTC",
-      "lock_timeout=5s"
-    ],
-    "body_sha256": "321f13aead6e2382a0753ef52df1c0e0f0e05d578bc4abf9621e823444e5177d"
-  },
-  {
     "signature": "market.feed_hold_close(uuid)",
     "owner": "kbot_fn_owner",
     "config": [
@@ -170,6 +160,16 @@
     "body_sha256": "9ccfcdb14defff7caec314022cbff638d8a72690ae093712005b31a9667e7833"
   },
   {
+    "signature": "market.feed_prune_day(date)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "ff5e8fe18adb41ff809efc07d6380c602dafa1204ba55c0f21902e33f4bef796"
+  },
+  {
     "signature": "market.last_fees()",
     "owner": "kbot_fn_owner",
     "config": [
@@ -198,6 +198,16 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "999cc95e47e19658169a38d5f57ec37fd100585ad04bb1878a21598f455bc9e6"
+  },
+  {
+    "signature": "market.object_results(date)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "e463310e6f8ee65e5f3bdae5b319bf8ecae952cf042ed92c2182505ff1e68f6d"
   },
   {
     "signature": "market.pending_day_copy_deletions(text)",

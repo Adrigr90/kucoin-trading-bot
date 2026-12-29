@@ -103,7 +103,7 @@ class TareasBroker:
     servicio: broker.Servicio
     latencia: timedelta  # lambda (§7.2.4), of each order that is consumed
     seguidor: Seguidor = field(init=False)
-    dichas: set[str] = field(default_factory=set)  # the orders already told
+    dichas: set[str] = field(default_factory=set)  # the keys of what is already told
     visto: Visto | None = None  # the last batch of a round
     mirada: tuple[int, datetime] | None = None  # the last query: up to which batch, and its start
     acotados: bool = False  # whether the steps of other sessions are confirmed
@@ -170,12 +170,14 @@ class TareasBroker:
 
     def _da(self, step: Paso) -> None:
         asks: datetime = self._uno(AHORA)
+        told: list[str] = []
 
         def work(
             conn: psycopg.Connection, at: datetime
         ) -> tuple[Seguidor, broker.Hecho, Corte | None]:
             after = self.seguidor.al_dia(conn)
             done, lote = step(conn, at, after)
+            told.extend(self._desmentidos(done))
             if done.calculado is not None and lote is not None:
                 seen = self.visto
                 if seen is None or seen.lote != lote.lote:
@@ -184,10 +186,23 @@ class TareasBroker:
             return after, done, lote
 
         self.seguidor, done, lote = en_cuenta(self.conn, self.cuenta, "broker", work)
+        self.dichas.update(told)
         if done.calculado is not None and lote is not None:
             self.hechos[done.vida, lote.lote] = self._confirmado()
         if done.agotada is not None:
             raise Agotada(done.agotada)
+
+    def _desmentidos(self, done: broker.Hecho) -> list[str]:
+        """What the life supposed and is not so (§7.6.6), once each, in the transaction of the step
+        that saw it: the next one may not see it, because the life is released. Its keys."""
+        told = []
+        for x in done.desmentidos:
+            key = f"supuesto:{done.vida}:{x.supuesto}:{x.instante.isoformat()}"
+            if key not in self.dichas:
+                said = {"gravedad": "aviso", "motivo": "supuesto_desmentido", "vida": done.vida}
+                self.sesion.alertar(key, said | x.dicho(), done.par)
+                told.append(key)
+        return told
 
     def _tiempos(
         self,

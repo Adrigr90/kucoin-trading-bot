@@ -381,6 +381,13 @@ jobs:
             orden: >-
               uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo declaradas_db
+          - nombre: las objeciones a una vida soltada
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo desmentidos
+              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo objeciones
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo desmentidos_db
           - nombre: la renuncia a una cota, en la capa
             orden: >-
               uv run python -m tools.mutantes_capa --grupo finales

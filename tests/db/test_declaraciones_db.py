@@ -21,8 +21,9 @@ from kbot.capa.repeticion import series
 from kbot.sim.marca import Acreditado
 from kbot.sim.ventanas import MinutoLast
 from tests.db.conftest import create_partitions
+from tests.db.objeciones import contradicha
 from tests.db.test_acreditados_db import ConHueco, L, lectura
-from tests.db.test_alimento import after
+from tests.db.test_alimento import after, batch_after, just_before, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
     Desk,
@@ -42,7 +43,7 @@ from tests.db.test_index_5_db import FUNDING, SinMark, next_minute, quiet
 from tests.db.test_intenciones_db import Connect
 from tests.db.test_resultados import accepted, call, check, refused
 from tests.db.test_riesgo_db import locked
-from tests.db.test_silencios_db import MIN, SEC, Mundo
+from tests.db.test_silencios_db import MIN, SEC, Mundo, ns
 from tests.db.test_silencios_db import mundo as mundo
 
 pytestmark = pytest.mark.db
@@ -482,7 +483,9 @@ def lives(connect: Connect, conectados: None) -> Iterator[dict[str, Declarada]]:
         yield made
 
 
-def test_a_life_is_settled_with_the_declared_rate(lives: dict[str, Declarada]) -> None:
+def test_a_life_is_settled_with_the_declared_rate(
+    lives: dict[str, Declarada], connect: Connect
+) -> None:
     """It waits for it, books it with its declaration, and ends as ``no_verificable``."""
     life = lives["fin"]
     for _ in range(2):
@@ -508,6 +511,9 @@ def test_a_life_is_settled_with_the_declared_rate(lives: dict[str, Declarada]) -
     check("R19", rests == [want], f"its evidence says {rests}")
     check("R19", datetime.fromisoformat(want["registrada"]) >= recorded, "known before its record")
     check("R19", life.released(), "it goes on after its end")
+    life.settled.rate = "0.0003"
+    what = ("tasa", life.due, "funding_rates")
+    contradicha(connect, life.desk.conn, life.position, what, life.settled.write_rate)
 
 
 def test_the_true_rate_comes_after_the_declared_one(lives: dict[str, Declarada]) -> None:
@@ -519,7 +525,8 @@ def test_the_true_rate_comes_after_the_declared_one(lives: dict[str, Declarada])
         life.settled.rate = value
         life.settled.write_rate()
         life.feed(**life.quiet)
-        life.step()
+        told = [(x.supuesto, x.valor) for x in life.step().desmentidos]
+        check("R20", told == [("tasa", D(value))], f"with {value}, it is told {told}")
         booked = [(audit, D("0.0002"), D("0.06"))]
         check("R19", life.funded() == booked, f"with {value}: {life.funded()}")
         life.until("the target", price="111", mark="110")
@@ -552,7 +559,7 @@ def test_the_true_rate_is_used_if_the_cut_has_it(lives: dict[str, Declarada]) ->
 
 
 def test_a_life_goes_on_after_a_minute_that_never_came(
-    desk: Mesa, monkeypatch: pytest.MonkeyPatch
+    desk: Mesa, monkeypatch: pytest.MonkeyPatch, connect: Connect
 ) -> None:
     """With a gap that waits for a minute, nothing of after it is processed until it is declared
     without trades; and its end is ``no_verificable``."""
@@ -588,3 +595,12 @@ def test_a_life_goes_on_after_a_minute_that_never_came(
     want = {"supuesto": "minuto_vacio", "minuto": empty.isoformat(), "registrada": at.isoformat()}
     check("R19", rests == [want], f"its evidence says {rests}")
     check("R19", life.released(), "it goes on after its end")
+
+    def comes() -> None:
+        b = batch_after(desk.conn, desk.now())
+        said = str(ns(empty + 30 * SECOND)), "1", "105", "1", "buy"
+        b.trades = [(just_before(b), "FUTURES", life.symbol, *said)]
+        write(desk.conn, b)
+
+    what = ("minuto_vacio", empty, "feed_trades")
+    contradicha(connect, desk.conn, life.position, what, comes)

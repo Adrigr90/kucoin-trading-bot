@@ -82,6 +82,7 @@ TESTS = {
     "supuestos": "tests/db/test_index_5_db.py",
     "renuncia": "tests/db/test_resolucion_db.py",
     "declaraciones": "tests/db/test_declaraciones_db.py",
+    "objeciones": "tests/db/test_objeciones_db.py",
 }
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
@@ -184,6 +185,8 @@ RESOLVE_ACTION = "ops.resolve_watchdog(int8, text, text)"
 DELIVER = "ops.deliver_alert(uuid, int4)"
 MARKET_FEES = "market.record_fees(jsonb)"
 LAST_FEES = "market.last_fees()"
+OBJECT = "market.object_results(date)"
+PRUNE = "market.feed_prune_day(date)"
 FUNCTIONS = (
     ASSERT_CLASS,
     LOCK,
@@ -286,6 +289,8 @@ FUNCTIONS = (
     DECLARED_VIEW,
     UP_TO_DATE,
     APPLY,
+    OBJECT,
+    PRUNE,
 )
 
 
@@ -6282,6 +6287,323 @@ DECLARED_MUTANTS = (
         only="never_changes",
     ),
 )
+# What contradicts a released life (02 §7.6.6)
+OBJECTED_MUTANTS = (
+    Mutant(
+        "Y320",
+        "la primera evidencia, y no la última",
+        "R20",
+        OBJECT,
+        (("ORDER BY v.revision DESC", "ORDER BY v.revision"),),
+        only="last_evidence",
+    ),
+    Mutant(
+        "Y321",
+        "un minuto declarado no se mira",
+        "R20",
+        OBJECT,
+        (
+            (
+                "WHERE s.kind IN ('lista_sin_saltos', 'minuto_vacio')",
+                "WHERE s.kind = 'lista_sin_saltos'",
+            ),
+        ),
+        only="had_none",
+    ),
+    Mutant(
+        "Y322",
+        "una operación de un minuto posterior",
+        "R20",
+        OBJECT,
+        (
+            (
+                "AND div(t.kucoin_time::numeric, 60000000000) = q.minute",
+                "AND div(t.kucoin_time::numeric, 60000000000) >= q.minute",
+            ),
+        ),
+        only="had_none and alimento",
+    ),
+    Mutant(
+        "Y323",
+        "una operación de otro mercado",
+        "R20",
+        OBJECT,
+        (
+            (
+                "JOIN market.feed_trades t ON t.market = q.market AND t.symbol",
+                "JOIN market.feed_trades t ON t.symbol",
+            ),
+        ),
+        only="had_none and alimento",
+    ),
+    Mutant(
+        "Y324",
+        "las operaciones de los días de después",
+        "R20",
+        OBJECT,
+        (
+            (
+                "WHERE t.recibido >= v_from AND t.recibido < v_from + interval '1 day'",
+                "WHERE t.recibido >= v_from",
+            ),
+        ),
+        only="never_pruned",
+    ),
+    Mutant(
+        "Y325",
+        "las operaciones de los días de antes",
+        "R20",
+        OBJECT,
+        (
+            (
+                "WHERE t.recibido >= v_from AND t.recibido < v_from + interval '1 day'",
+                "WHERE t.recibido < v_from + interval '1 day'",
+            ),
+        ),
+        only="never_pruned",
+    ),
+    Mutant(
+        "Y326",
+        "una vela de otro minuto",
+        "R20",
+        OBJECT,
+        (
+            (
+                "c.symbol = q.symbol AND c.open_time = q.moment",
+                "c.symbol = q.symbol AND c.open_time >= q.moment",
+            ),
+        ),
+        only="had_none and vela",
+    ),
+    Mutant(
+        "Y327",
+        "una vela sin volumen",
+        "R20",
+        OBJECT,
+        (("AND c.volume > 0", "AND c.volume >= 0"),),
+        only="had_none and vela",
+    ),
+    Mutant(
+        "Y328",
+        "una vela del WebSocket sin operaciones",
+        "R20",
+        OBJECT,
+        (
+            (
+                "AND w.open_time = q.moment AND w.traded",
+                "AND w.open_time >= q.moment - interval '1 minute'",
+            ),
+        ),
+        only="had_none and ws",
+    ),
+    Mutant(
+        "Y329",
+        "una vela tardía de otro minuto",
+        "R20",
+        OBJECT,
+        (("AND w.open_time = q.moment AND w.volume > 0", "AND w.open_time >= q.moment"),),
+        only="had_none and ws_tarde",
+    ),
+    Mutant(
+        "Y330",
+        "lo visto tarde de otro minuto",
+        "R20",
+        OBJECT,
+        (("AND l.minute_start = q.moment", "AND l.minute_start >= q.moment"),),
+        only="had_none and tarde",
+    ),
+    Mutant(
+        "Y331",
+        "los mensajes de otro canal",
+        "R20",
+        OBJECT,
+        (("AND d.channel = 'trade' AND", "AND"),),
+        only="had_none",
+    ),
+    Mutant(
+        "Y332",
+        "un minuto con su flujo y sin mensajes",
+        "R20",
+        OBJECT,
+        (("AND d.messages > 0", "AND d.messages >= 0"),),
+        only="had_none and mensajes",
+    ),
+    Mutant(
+        "Y333",
+        "con index_5, cualquier mark del minuto",
+        "R20",
+        OBJECT,
+        (("AND (s.kind = 'index_25'", "AND (s.kind IN ('index_25', 'index_5')"),),
+        only="interval",
+    ),
+    Mutant(
+        "Y334",
+        "con index_25, solo el mark del instante",
+        "R20",
+        OBJECT,
+        (("AND (s.kind = 'index_25'", "AND (s.kind = 'index_2'"),),
+        only="interval",
+    ),
+    Mutant(
+        "Y335",
+        "un mark en el extremo de abajo",
+        "R20",
+        OBJECT,
+        (("m.value::numeric < s.low", "m.value::numeric <= s.low"),),
+        only="interval",
+    ),
+    Mutant(
+        "Y336",
+        "un mark en el extremo de arriba",
+        "R20",
+        OBJECT,
+        (("m.value::numeric > s.high", "m.value::numeric >= s.high"),),
+        only="interval",
+    ),
+    Mutant(
+        "Y337",
+        "un mark por encima no se mira",
+        "R20",
+        OBJECT,
+        (
+            (
+                "(m.value::numeric < s.low OR m.value::numeric > s.high)",
+                "(m.value::numeric < s.low)",
+            ),
+        ),
+        only="interval",
+    ),
+    Mutant(
+        "Y338",
+        "un mark por debajo no se mira",
+        "R20",
+        OBJECT,
+        (
+            (
+                "(m.value::numeric < s.low OR m.value::numeric > s.high)",
+                "(m.value::numeric > s.high)",
+            ),
+        ),
+        only="interval",
+    ),
+    Mutant(
+        "Y339",
+        "una tasa prevista",
+        "R20",
+        OBJECT,
+        (("AND f.kind = 'liquidado' AND", "AND"),),
+        only="settled_rate",
+    ),
+    Mutant(
+        "Y340",
+        "una tasa de otro instante",
+        "R20",
+        OBJECT,
+        (("AND f.funding_time = s.moment AND", "AND f.funding_time >= s.moment AND"),),
+        only="settled_rate",
+    ),
+    Mutant(
+        "Y341",
+        "una tasa igual a la declarada",
+        "R20",
+        OBJECT,
+        (("AND f.rate <> s.value", "AND f.rate >= s.value"),),
+        only="settled_rate",
+    ),
+    Mutant(
+        "Y342",
+        "el último hecho, y no el primero",
+        "R20",
+        OBJECT,
+        (("f.moment, f.known, f.source", "f.moment, f.known DESC, f.source"),),
+        only="first_fact",
+    ),
+    Mutant(
+        "Y343",
+        "cada mirada lo escribe otra vez",
+        "R20",
+        OBJECT,
+        (
+            (
+                "WHERE o.result_id = f.result_id AND o.supposed = f.kind AND o.moment = f.moment",
+                "WHERE false",
+            ),
+        ),
+        only="had_none and tarde",
+    ),
+    Mutant(
+        "Y344",
+        "dos a la vez",
+        "R20",
+        OBJECT,
+        (("    PERFORM pg_advisory_xact_lock(9314);\n", ""),),
+        only="at_once",
+    ),
+    Mutant(
+        "Y345",
+        "con una vista antigua",
+        "R20",
+        OBJECT,
+        (
+            (
+                "    IF current_setting('transaction_isolation') <> 'read committed' THEN",
+                "    IF false THEN",
+            ),
+        ),
+        only="who_looks",
+    ),
+    Mutant(
+        "Y346",
+        "sin día",
+        "R20",
+        OBJECT,
+        (("    IF p_day IS NULL THEN", "    IF false THEN"),),
+        only="who_looks",
+    ),
+    Mutant(
+        "Y347",
+        "el hecho no se guarda entero",
+        "R20",
+        OBJECT,
+        (
+            (
+                "v_found.fact::text,\n            clock_timestamp()",
+                "'{}',\n            clock_timestamp()",
+            ),
+        ),
+        only="had_none and tarde",
+    ),
+    Mutant(
+        "Y348",
+        "la alerta no dice qué lo contradice",
+        "R20",
+        OBJECT,
+        (("'hecho', v_found.fact)", "'hecho', NULL)"),),
+        only="had_none and tarde",
+    ),
+    Mutant(
+        "Y349",
+        "se poda sin mirarlo",
+        "R20",
+        PRUNE,
+        (("    v_objected := market.object_results(p_day);\n", ""),),
+        only="never_pruned",
+    ),
+    Mutant(
+        "Y350",
+        "una objeción se cambia o se borra",
+        "R20",
+        drop=("result_objections_solo_insercion",),
+        only="who_looks",
+    ),
+    Mutant(
+        "Y351",
+        "se vacían las objeciones",
+        "R20",
+        drop=("result_objections_sin_vaciado",),
+        only="who_looks",
+    ),
+)
 GROUPS = {
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
@@ -6297,6 +6619,7 @@ GROUPS = {
     "supuestos": SUPPOSED_MUTANTS,
     "renuncia": WAIVER_MUTANTS,
     "declaraciones": DECLARED_MUTANTS,
+    "objeciones": OBJECTED_MUTANTS,
 }
 
 

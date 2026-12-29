@@ -101,3 +101,27 @@ def test_every_day_archived_ends_well(
     monkeypatch.setattr(archiver, "archive_pending", lambda *_: [uuid.uuid4()])
     assert entry.main(["archive"]) == 0
     assert "generations published: 1" in capsys.readouterr().out
+
+
+def test_the_recorder_starts_whatever_the_feed_says(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """02 §7.6.6: ``prepare``, without which svc-ingest does not start, only makes partitions; what
+    is looked at and pruned has its own step, and that one does fail."""
+    calls: list[str] = []
+
+    def fails(*_: object) -> int:
+        calls.append("look")
+        raise RuntimeError("a look that fails (simulated)")
+
+    monkeypatch.setattr(archiver, "prepare", lambda _conn: 1)
+    monkeypatch.setattr(archiver, "prepare_feed", lambda _conn: 4)
+    monkeypatch.setattr(archiver, "object_results", fails)
+    monkeypatch.setattr(archiver, "prune_feed", lambda *_: calls.append("prune") or ([], None))
+    assert entry.main(["prepare"]) == 0 and calls == [], f"R20 | prepare also did {calls}"
+    with pytest.raises(RuntimeError, match="simulated"):
+        entry.main(["feed"])
+    assert calls == ["look"], f"R20 | it prunes after a look that failed: {calls}"
+    monkeypatch.setattr(archiver, "object_results", lambda *_: 3)
+    assert entry.main(["feed"]) == 0 and calls == ["look", "prune"], f"R20 | {calls}"
+    assert "results of released lives objected: 3" in capsys.readouterr().out, "R20 | not said"

@@ -272,22 +272,29 @@ class _Envio:
         return out
 
     def _funding(self, s: FundingTk, p: Parte, t_con: datetime) -> dict[str, Any]:
-        market = self.alimento.mercado
-        rate = next(r for r in market.funding if r.t_k == s.instante)
         records = self._eventos(p.eventos)
         return {
             "position_id": self.vida.caso.posicion.id,
             "funding_time": _iso(s.instante),
-            "rate": {
-                "value": str(rate.tasa),
-                "available_at": _iso(self.alimento.tasas[s.instante]),
-                "released_at": _iso(rate.t_lib or s.instante),
-            },
+            "rate": self._tasa(s),
             "mark": self._supuesto(s) if s.supuesto else self._mark(s.instante),
             "known_at": _iso(t_con),
             "confirmation_us": _us(self.vida.caso.tiempos.c),
             "event": records[0] if records else None,
         }
+
+    def _tasa(self, s: FundingTk) -> dict[str, Any]:
+        """The rate that a funding is settled with: the published one, or that of the owner."""
+        feed, t_k = self.alimento, s.instante
+        known = feed.mercado.declaradas if s.declarada else feed.mercado.funding
+        rate = next(r for r in known if r.t_k == t_k)
+        audit, recorded = feed.declaradas[t_k] if s.declarada else (None, feed.tasas[t_k])
+        said = {
+            "value": str(rate.tasa),
+            "available_at": _iso(recorded),
+            "released_at": _iso(rate.t_lib or t_k),
+        }
+        return said if audit is None else said | {"declared": audit}
 
     def _mark(self, t_k: datetime) -> dict[str, Any]:
         mark = next(m for m in self.alimento.mercado.marks if m.tau == t_k)
@@ -551,7 +558,8 @@ def _paso(
     settled: datetime | None,
 ) -> Hecho:
     times = vida.caso.tiempos
-    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L)
+    held = vida.caso.posicion.id
+    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L, held)
     asked = Pedido(vida.caso, dudosos(states, until.hasta))
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)

@@ -102,6 +102,7 @@ SEARCH = [
     "tests/unit/sim/test_acreditados.py",
     "tests/unit/sim/test_descartes.py",
     "tests/unit/sim/test_index_5.py",
+    "tests/unit/sim/test_declarados.py",
 ]
 
 MUTANTS = (

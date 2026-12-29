@@ -142,7 +142,8 @@ class MinutoLast:
     * ``contradictoria``: two versions of one operation, and nothing says which is the true one.
 
     ``acreditado``: when the list that shows it without trades was recorded, while no trade of it is
-    known (§7.6.4). Then nothing else counts."""
+    known (§7.6.4). Then nothing else counts. ``declarado``: the same, said by the owner (§7.6.6):
+    it leaves the order as if there had been none, but nobody has shown it, so F2-V fails there."""
 
     estado: str | None
     terminal: str | None
@@ -150,6 +151,7 @@ class MinutoLast:
     maximos: tuple[str | Decimal, str | Decimal] | None = None
     contraste: str | None = None
     acreditado: datetime | None = None
+    declarado: datetime | None = None
 
 
 def _precio(text: str | Decimal) -> Decimal:
@@ -173,7 +175,7 @@ _CONTRASTE = {
 
 
 def minuto_last(minuto: MinutoLast, dimension: Dimension) -> Minuto:
-    if minuto.acreditado is not None:
+    if minuto.acreditado is not None or minuto.declarado is not None:
         return Minuto.CUMPLE
     if minuto.contraste is not None:
         if minuto.contraste not in _CONTRASTE:

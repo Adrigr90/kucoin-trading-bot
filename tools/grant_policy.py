@@ -319,6 +319,7 @@ RISK_BOOKING_TABLES = (
 RISK_FEE_TABLES = ("trading.fee_observations", "trading.fee_observation_pairs")
 # Stage F5-E5c (02 §7.6.6): what the owner decides of a life.
 RISK_OWNER_TABLES = (
+    "trading.declared_inputs",
     "trading.result_resolutions",
     "trading.result_resolution_ends",
 )
@@ -333,6 +334,7 @@ RISK_TABLES = (
     *RISK_OWNER_TABLES,
     *QUIET_TABLES,
 )
+TRADE_KNOWN = "market.trade_known(text,text,timestamp with time zone,bigint)"
 RECORD_QUIET = "market.record_quiet(jsonb)"
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
@@ -429,6 +431,7 @@ RISK_OWNED = (
     RELEASE_LIFE,
     RECORD_BRIDGE,
     "trading.record_fees(jsonb)",
+    TRADE_KNOWN,
     RECORD_QUIET,
     CHECK_POSITION_STOP,
     CHECK_CONSUMED_ALIVE,
@@ -497,6 +500,7 @@ RECORD_STEP = (
     "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean,numeric,integer)"
 )
 ASK_RESOLUTION = "trading.ask_resolution(bigint,jsonb)"
+DECLARE_INPUT = "trading.declare_input(bigint,jsonb)"
 APPLY_RESOLUTION = "trading.apply_resolution(bigint,text,bigint,jsonb)"
 SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
 RECORD_TIMES = "trading.record_times(bigint,uuid,bigint,jsonb)"
@@ -539,8 +543,10 @@ PROCESS_OWNED = (
     RESOLVE_WATCHDOG,
     DELIVER_ALERT,
     *INGEST_FEES,
+    "trading.declared_view(text)",
     "trading.resolution_view(text,timestamp with time zone)",
     ASK_RESOLUTION,
+    DECLARE_INPUT,
     "trading.is_up_to_date(uuid,bigint,timestamp with time zone)",
     APPLY_RESOLUTION,
 )
@@ -744,6 +750,7 @@ OWNER_EXECUTABLE = frozenset(
         RESOLVE_EVENT,
         RESOLVE_WATCHDOG,
         ASK_RESOLUTION,
+        DECLARE_INPUT,
     }
 )
 OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWNER_EXECUTABLE)

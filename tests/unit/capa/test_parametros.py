@@ -231,7 +231,7 @@ def test_a_set_says_whose_it_is_unless_it_is_kucoins() -> None:
     """KuCoin's keep the text and the fingerprint with which they were approved."""
     kucoin, kraken = params(exchange="kucoin"), params(exchange="kraken")
     assert "exchange" not in kucoin.model_dump()
-    assert kraken.model_dump()["exchange"] == "kraken"
+    assert kraken.model_dump().get("exchange") == "kraken"
     assert kucoin.fingerprint() != kraken.fingerprint()
     for found in (kucoin, kraken):
         assert RiskParameters.model_validate(found.model_dump()) == found

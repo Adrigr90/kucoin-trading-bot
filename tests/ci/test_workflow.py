@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.partes_db import SEGUNDOS, ficheros, partes
+from tools.partes_db import SEGUNDOS, SIMULADO, ficheros, partes
 
 # ubuntu-24.04-arm: the standard aarch64 runner, free for public repositories too
 # (P-F3-3, verified by the reviewer on 16 Nov 2026): F3-A3 runs on it.
@@ -87,6 +87,20 @@ def test_every_test_of_postgresql_runs_in_one_job(
     files = {p.relative_to(repo_root).as_posix() for p in (repo_root / "tests/db").glob("test_*")}
     found = [name for part in partes(ficheros(), n) for name in part]
     assert sorted(found) == sorted(files)
+
+
+def test_every_test_of_the_simulator_runs_in_the_base_of_kraken(
+    workflows: dict[str, str], repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "".join(workflows.values())
+    assert text.count('tools.partes_db "$MITAD" --kraken)') == 1
+    (named,) = re.findall(r"^ +mitad: \[(.*)\]$", text, re.M)
+    asked = re.findall(r"(\d+)/(\d+)", named)
+    n = len(asked)
+    assert n and asked == [(str(k), str(n)) for k in range(1, n + 1)], asked
+    monkeypatch.chdir(repo_root)
+    found = [name for part in partes(ficheros(kraken=True), n) for name in part]
+    assert sorted(found) == sorted(f"tests/db/{name}" for name in SIMULADO)
 
 
 def test_each_of_those_jobs_has_the_whole_history(workflows: dict[str, str]) -> None:

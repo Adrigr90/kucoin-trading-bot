@@ -65,7 +65,8 @@ from tools.sql_guard import DEFERRED_KEYS
 
 REPO = Path(__file__).resolve().parents[1]
 MIGRATIONS = tuple(
-    REPO / "migrations" / "versions" / f"{name}.sql" for name in ("0009_riesgo", "0010_procesos")
+    REPO / "migrations" / "versions" / f"{name}.sql"
+    for name in ("0009_riesgo", "0010_procesos", "0012_kraken_simulado")
 )
 TESTS = {
     "estado": "tests/db/test_riesgo_db.py",
@@ -83,7 +84,11 @@ TESTS = {
     "renuncia": "tests/db/test_resolucion_db.py",
     "declaraciones": "tests/db/test_declaraciones_db.py",
     "objeciones": "tests/db/test_objeciones_db.py",
+    "kraken": "tests/db/test_kraken_simulado_db.py",
 }
+CURRENCY = "ledger.check_currency()"
+FOREIGN_SET = "trading.reject_foreign_parameters()"
+CANDLE = "trading.check_target_candle()"
 ASSERT_CLASS = "trading.assert_class(text)"
 LOCK = "trading.lock_account(int8, text)"
 ASSERT_LOCK = "trading.assert_lock(int8, text[])"
@@ -291,6 +296,9 @@ FUNCTIONS = (
     APPLY,
     OBJECT,
     PRUNE,
+    CURRENCY,
+    FOREIGN_SET,
+    CANDLE,
 )
 
 
@@ -315,6 +323,12 @@ PATH_TRUNCATE_TRIGGERS = _named(_PATH, "sin_vaciado")
 QUIET_ROW_TRIGGERS = _named(QUIET_TABLES, "solo_insercion")
 QUIET_TRUNCATE_TRIGGERS = _named(QUIET_TABLES, "sin_vaciado")
 BOOKED = {"ledger.events": "events_a_medias", "trading.lots": "lots_a_medias"}
+OF_THE_EXCHANGE = (  # of the 0012
+    "accounts_de_su_moneda",
+    "parameter_sets_de_su_exchange",
+    "lots_con_su_vela",
+    "component_events_con_su_vela",
+)
 DEFERRED = (
     "risk_reservations_exclusion",
     "paper_positions_exclusion",
@@ -341,6 +355,7 @@ TRIGGERS = (
     *PROCESS_ROW_TRIGGERS,
     *PROCESS_TRUNCATE_TRIGGERS,
     *BOOKED.values(),
+    *OF_THE_EXCHANGE,
 )
 
 # the foreign keys of the events of a component that the commit checks, by the table they refer
@@ -6604,7 +6619,148 @@ OBJECTED_MUTANTS = (
         only="who_looks",
     ),
 )
+KRAKEN_MUTANTS = (
+    # KS5: the currency
+    Mutant(
+        "KS01",
+        "cualquier moneda vale en cualquier base",
+        "KS5",
+        CURRENCY,
+        (("NEW.unit IS DISTINCT FROM v_moneda THEN", "false THEN"),),
+        only="currency_of_its_base",
+    ),
+    Mutant(
+        "KS02",
+        "nadie mira la moneda",
+        "KS5",
+        drop=("accounts_de_su_moneda",),
+        only="currency_of_its_base",
+    ),
+    Mutant(
+        "KS03",
+        "la base suelta una reserva en USDT",
+        "KS5",
+        RELEASE,
+        (
+            (
+                "WHEN 'kraken' THEN 'USD' ELSE",
+                "WHEN 'kraken' THEN 'USDT' ELSE",
+            ),
+        ),
+        only="lets_go",
+    ),
+    # KS6: the parameters
+    Mutant(
+        "KS10",
+        "un conjunto de otra plaza",
+        "KS6",
+        FOREIGN_SET,
+        (("IF v_set IS DISTINCT FROM v_base THEN", "IF false THEN"),),
+        only="takes_only",
+    ),
+    Mutant(
+        "KS11",
+        "un conjunto que no dice de quién es vale en Kraken",
+        "KS6",
+        FOREIGN_SET,
+        (("'exchange', 'kucoin')", "'exchange', v_base)"),),
+        only="takes_only",
+    ),
+    Mutant(
+        "KS12",
+        "nadie mira el conjunto",
+        "KS6",
+        drop=("parameter_sets_de_su_exchange",),
+        only="takes_only",
+    ),
+    # KS3: the candle of a target
+    Mutant(
+        "KS20",
+        "el máximo puede ser la apertura",
+        "KS3",
+        CANDLE,
+        (("v_candle.high > v_price AND v_candle.high > v_candle.open", "v_candle.high > v_price"),),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS21",
+        "el mínimo puede ser la apertura",
+        "KS3",
+        CANDLE,
+        (("v_candle.low < v_price AND v_candle.low < v_candle.open", "v_candle.low < v_price"),),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS22",
+        "una venta se ejecuta en su precio",
+        "KS3",
+        CANDLE,
+        (("WHEN 1 THEN v_candle.high > v_price", "WHEN 1 THEN v_candle.high >= v_price"),),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS23",
+        "una compra se ejecuta en su precio",
+        "KS3",
+        CANDLE,
+        (("ELSE v_candle.low < v_price", "ELSE v_candle.low <= v_price"),),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS24",
+        "con el máximo en la apertura basta",
+        "KS3",
+        CANDLE,
+        (("v_candle.high > v_candle.open", "v_candle.high >= v_candle.open"),),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS25",
+        "con el mínimo en la apertura basta",
+        "KS3",
+        CANDLE,
+        (("v_candle.low < v_candle.open", "v_candle.low <= v_candle.open"),),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS26",
+        "sin vela también vale",
+        "KS3",
+        CANDLE,
+        (("END) IS NOT TRUE THEN", "END) THEN"),),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS27",
+        "un lote no mira su vela",
+        "KS3",
+        drop=("lots_con_su_vela",),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    Mutant(
+        "KS28",
+        "un componente no mira la vela que nombra",
+        "KS3",
+        drop=("component_events_con_su_vela",),
+        only="candle_executes or without_the_candle or names_no_crossing",
+    ),
+    # KS1: what is booked keeps the size of its contracts
+    Mutant(
+        "KS30",
+        "la financiación, con los contratos de ahora",
+        "KS1",
+        WRITE_FUNDING,
+        (
+            (
+                "SELECT (e.request ->> 'multiplier')::numeric INTO v_multiplier",
+                "SELECT 10 * (e.request ->> 'multiplier')::numeric INTO v_multiplier",
+            ),
+        ),
+        only="fraction and salida",
+    ),
+)
 GROUPS = {
+    "kraken": KRAKEN_MUTANTS,
     "estado": MUTANTS,
     "vidas": LIFE_MUTANTS,
     "asiento": ASIENTO_MUTANTS,
@@ -6629,7 +6785,7 @@ def _triggers(conn: Any) -> Named:
         " FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
         " JOIN pg_namespace n ON n.oid = c.relnamespace"
         " WHERE n.nspname || '.' || c.relname = ANY(%s) AND t.tgname = ANY(%s)",
-        ([*RISK_TABLES, *PROCESS_INSERT_ONLY, *BOOKED], list(TRIGGERS)),
+        ([*RISK_TABLES, *PROCESS_INSERT_ONLY, *BOOKED, "ledger.accounts"], list(TRIGGERS)),
     ).fetchall()
     # ``ops.events`` and ``ledger.events`` have triggers of the same name: of what is booked,
     # only its own

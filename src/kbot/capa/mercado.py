@@ -174,6 +174,15 @@ WHERE market = 'FUTURES' AND symbol = %(symbol)s AND kind = 'liquidado'
   AND funding_time >= %(desde)s AND funding_time <= %(at)s AND recorded_at <= %(at)s
 ORDER BY funding_time
 """
+# the first hour of the history that Kraken gives of a contract (§7.12.6): its rates begin before
+# there is any announcement. KuCoin's have no ``origen``
+HISTORIA: Final = """
+SELECT min(funding_time)
+FROM market.funding_rates
+WHERE market = 'FUTURES' AND symbol = %(symbol)s AND kind = 'liquidado' AND origen = 'historia'
+  AND funding_time > %(desde)s - interval '1 hour' AND funding_time <= %(at)s
+  AND recorded_at <= %(at)s
+"""
 # the announcements that hold somewhere after ``desde``: from the last one read a minute before it.
 # Of several equal in a row, the first and those read within the minute before a settlement of
 # their own sequence, which is what ``calendario`` needs
@@ -333,7 +342,7 @@ def _primera(following: datetime, step: timedelta, moment: datetime) -> datetime
 
 
 def calendario(
-    rows: Iterable[tuple[datetime, datetime, int | None]],
+    rows: Iterable[tuple[datetime, datetime, int | None]], historia: datetime | None = None
 ) -> FundingCalendar | None:
     """The calendar of the announcements (observed, next settlement, granularity in ms), in the
     order in which they were read, or None if one of them does not say its granularity.
@@ -344,7 +353,10 @@ def calendario(
     before a settlement, KuCoin already announces the next. So one that another announcement
     takes back in time is not expected, and one that had already passed still is.
 
-    The first settlement of the calendar, before its history, is only where it starts."""
+    The first settlement of the calendar, before its history, is only where it starts.
+
+    ``historia`` is the first hour that Kraken's own history gives: up to the first announcement,
+    its settlements are one each hour, and the history of the calendar starts there."""
     said: list[tuple[datetime, datetime, timedelta]] = []
     for observed, following, milliseconds in rows:
         if milliseconds is None or milliseconds < 60_000 or milliseconds % 1000:
@@ -364,6 +376,11 @@ def calendario(
             moment += step
     _, following, step = said[0]
     moments = [_primera(following, step, history) - step, *sorted(named)]
+    if historia is not None and historia < history:
+        hours = (min(moments[1:], default=history) - historia) // HORA
+        before = [historia + k * HORA for k in range(hours + 1)]
+        moments = [t for t in before if t < min(moments[1:], default=history)] + moments[1:]
+        history = historia
     # and the last one holds from now on
     observed, following, step = said[-1]
     since = max(observed, moments[-1]) + _TICK
@@ -515,7 +532,8 @@ def _instrumento(
     candles = read.rows(CANDLES, desde=minute - VENTANA_ATR, hasta=minute - MINUTO)
     funding = None
     if futures:
-        calendar = calendario(read.rows(ANNOUNCED, desde=desde))  # type: ignore[arg-type]
+        since = read.rows(HISTORIA, desde=desde)[0][0]
+        calendar = calendario(read.rows(ANNOUNCED, desde=desde), since)  # type: ignore[arg-type]
         if calendar is not None:
             funding = Funding(
                 next_rate=None

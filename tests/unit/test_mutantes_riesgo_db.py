@@ -1,6 +1,6 @@
 """The mutants of the layer of the risk in PostgreSQL (tools/mutantes_riesgo_db.py): each
-changes the 0009 or the 0010 as it says, and nothing is measured outside the database of the
-tests."""
+changes the 0009, the 0010 or the 0012 as it says, and nothing is measured outside the database
+of the tests."""
 
 from __future__ import annotations
 
@@ -14,8 +14,11 @@ SQL = "".join(path.read_text(encoding="utf-8") for path in tool.MIGRATIONS)
 
 
 def _function(signature: str) -> str:
+    """The last body that it was given: the 0012 changes two of the 0009."""
     name = signature.split("(", 1)[0]
-    start = SQL.index(f"CREATE FUNCTION {name}(")
+    created = f"CREATE FUNCTION {name}(", f"CREATE OR REPLACE FUNCTION {name}("
+    start = max(SQL.rfind(text) for text in created)
+    assert start >= 0, name
     return SQL[start : SQL.index("$$;", SQL.index("$$", start) + 2)]
 
 
@@ -35,8 +38,8 @@ def test_each_mutant_changes_the_migration(mutant: tool.Mutant) -> None:
         assert set(mutant.drop) <= set(tool.TRIGGERS) and set(mutant.keys) <= set(tool.KEYS)
 
 
-def test_every_function_and_trigger_of_the_two_is_known() -> None:
-    created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops|market)\.\w+)\(", SQL))
+def test_every_function_and_trigger_is_known() -> None:
+    created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops|market|ledger)\.\w+)\(", SQL))
     assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
     assert set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
     deferred = r"REFERENCES ([\w.]+) \([\w, ]+\)\s+DEFERRABLE INITIALLY DEFERRED"

@@ -27,8 +27,10 @@ from kbot.sim.ordenes import VelaLast, vela_atraviesa
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
     FUNDING,
+    SECOND,
     Desk,
     Settled,
+    Step,
     future_metadata,
     future_symbol,
     stamp,
@@ -36,8 +38,10 @@ from tests.db.test_asiento_db import (
 )
 from tests.db.test_asiento_db import desk as desk
 from tests.db.test_asiento_reglas_db import minute, tried
+from tests.db.test_componentes_db import HALF, Trace, rehearsed
 from tests.db.test_mercado_db import market, only
 from tests.db.test_resultados import accepted, call, check
+from tests.db.test_sucesos_db import acting
 
 pytestmark = pytest.mark.db
 
@@ -262,6 +266,33 @@ def test_without_the_candle_by_then_nothing_is_executed(desk: Desk) -> None:
     untouched(desk, "KS3", "one recorded later", lambda: tried(desk, early), "KS3")
     good = desk.hit(position, trigger, economic=half, released=came)[0]
     accepted("KS3", "the recorded one", lambda: tried(desk, good))
+
+
+@pytest.mark.skipif(not IN_KRAKEN, reason="KuCoin's base does not look at it")
+def test_a_component_names_no_crossing_that_its_candle_does_not_prove(desk: Desk) -> None:
+    """Nothing is left open when the candle would cross: there is no lot, and it is named all the
+    same, because it competed."""
+    trace = Trace(desk)
+    placed = minute(trace.acts)
+    acting(desk, trace.target, placed)
+    closed = trace.sold(3, trace.zero.at - 5 * SECOND)
+    for open_, proves in (("111", False), ("112", False), ("110.9", True)):
+        with desk.conn.transaction(force_rollback=True):
+            ohlc = open_, "111" if proves else open_, "99", "100"
+            came = desk.candle(trace.symbol, placed, ohlc=ohlc)
+            early: Step = (
+                f"objetivo:vela:{stamp(placed)}", "sin_efecto", (placed + MINUTE / 2, came)
+            )  # fmt: skip
+            latest = max(came, trace.zero.released)
+            steps = closed, early, trace.zero.nothing()
+            data = desk.component(trace.position, latest, *steps, delta_us=HALF)[0]
+            try:
+                with rehearsed(desk, data, "a crossing with nothing open"):
+                    pass
+                found = "named"
+            except AssertionError as error:
+                found = "KS3" if "KS3" in str(error) else f"another rule: {error}"
+        check("KS3", found == ("named" if proves else "KS3"), f"opening at {open_}: {found}")
 
 
 # KS1 and §7.12.4: what the risk service sees of a contract ----------------------------------

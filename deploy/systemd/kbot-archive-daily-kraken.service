@@ -17,6 +17,7 @@ ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive prepare --root /srv/
 ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive seal --root /srv/kbot/kraken/archive
 ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive verify --root /srv/kbot/kraken/archive
 ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive archive --root /srv/kbot/kraken/archive
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive feed
 TimeoutStartSec=4h
 MemoryMax=2G
 

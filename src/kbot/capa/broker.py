@@ -56,9 +56,10 @@ from kbot.sim.resultado import Evaluacion
 from kbot.sim.trabajo import Agotados, SinTrabajo
 from kbot.sim.vivo import Paso, avanzar, iniciar
 
-# The table of tiers that sized the entry, by its instant: it stays with the position.
+# The table of tiers that sized the entry, by its instant: it stays with the position. As in the
+# photo (``mercado.TIERS``), one without a ceiling has it where no position gets.
 TRAMOS: Final = """
-SELECT level, min_risk_limit, max_risk_limit, maintain_margin
+SELECT level, min_risk_limit, least(max_risk_limit, 1000000000000), maintain_margin
 FROM market.risk_tiers
 WHERE market = 'FUTURES' AND symbol = %s AND observed_at = %s
 ORDER BY level

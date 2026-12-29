@@ -29,10 +29,12 @@ import httpx
 import structlog
 
 from kbot.core.clock import Clock, SystemClock
+from kbot.ingest.comisiones import Registro
 from kbot.ingest.core import RECOVERY_HORIZON, CandleRequest, InstrumentSpec
 from kbot.ingest.service import INDEX_ATTEMPTS, INDEX_DELAY, Recorder, Stream, _IndexTask
 from kbot.ingest.silencios import Silencios
 from kbot.kraken.almacen import HORA, Almacen, Distinta
+from kbot.kraken.comisiones import ComisionesKraken
 from kbot.kraken.referencia import (
     HORA_MS,
     DatoError,
@@ -200,8 +202,9 @@ class GrabadorKraken(Recorder):
         *,
         rest: Rest | None = None,
         reloj: Callable[[], float] = time.monotonic,
+        comisiones: Registro | None = None,
     ) -> None:
-        super().__init__(sink)
+        super().__init__(sink, comisiones=comisiones)
         self._reloj = reloj  # that of the pauses of ``RestRateLimiter``
         self._almacen = sink
         self._kraken = rest
@@ -617,6 +620,13 @@ class GrabadorKraken(Recorder):
 
     def _salto(self, salto: Salto, at: datetime) -> None:
         self._require_core().on_jump(MARKET, salto.symbol, salto.desde, salto.hasta, at)
+
+    def _start_fees(self, stop: asyncio.Event, clock: Clock) -> asyncio.Task[None] | None:
+        if self._comisiones is None or self._kraken is None:
+            return None
+        return asyncio.create_task(
+            ComisionesKraken(self._kraken, self._comisiones, clock).run(stop)
+        )
 
     def _start_quiet(self, clock: Clock) -> Silencios | None:
         return None  # a minute without trades has its candle of volume 0 (02 §7.10.8)

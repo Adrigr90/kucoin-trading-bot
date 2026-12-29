@@ -28,7 +28,7 @@ from fractions import Fraction
 from math import floor
 
 from kbot.core.decimal import MAX_SCALE, RoundingEvent, quantize_scale, quantize_to_step
-from kbot.ledger.accounts import USDT
+from kbot.ledger.accounts import MONEDA
 from kbot.ledger.events import (
     CierreFutures,
     CierrePolvo,
@@ -65,7 +65,7 @@ class LoteError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Nivel:
     price: Decimal
-    qty: Decimal  # base units in Spot, contracts (an integral value) in Futures
+    qty: Decimal  # base units in Spot; in Futures, ``por_contrato`` for each contract
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +88,8 @@ class Spot:
 @dataclass(frozen=True, slots=True)
 class Futuros:
     symbol: str
-    multiplier: Decimal
+    multiplier: Decimal  # base units of one contract
+    por_contrato: Decimal = Decimal(1)  # what its books count for one contract
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +153,12 @@ def _q18(value: Decimal, rounding: str) -> Decimal:
 
 def _available(libro: Libro, side: str, level: Nivel, consumo: Consumo) -> Decimal:
     return level.qty - consumo.get((libro.book_id, side, level.price), ZERO)
+
+
+def _contratos(libro: Libro, side: str, level: Nivel, consumo: Consumo, futuros: Futuros) -> int:
+    """The whole contracts that a level has left: what is taken from it is counted in them."""
+    offered = int(level.qty // futuros.por_contrato)
+    return offered - int(consumo.get((libro.book_id, side, level.price), ZERO))
 
 
 def _take(consumo: dict, libro: Libro, side: str, price: Decimal, qty: Decimal) -> None:
@@ -373,7 +380,7 @@ def entrada_futuros(
     comision: Comision,
 ) -> Lote:
     """A Futures entry at market: whole contracts, each level with its margin Q(n m p), the
-    notional the ledger keeps (lambda = 1), and its taker fee in USDT (02 §7.2.5). A margin
+    notional the ledger keeps (lambda = 1), and its taker fee in the currency (02 §7.2.5). A margin
     of 0 would be refused by the ledger: the attempt ends before that level."""
     if direction not in (1, -1) or approved < 1:
         raise LoteError("an entry needs a direction and approved contracts")
@@ -390,7 +397,7 @@ def entrada_futuros(
         return _q18(n * m * price, ROUND_HALF_EVEN) + _q18(n * m * price * rate, ROUND_CEILING)
 
     for level in levels:
-        avail = int(_available(libro, side, level, taken_by))
+        avail = _contratos(libro, side, level, taken_by, futuros)
         if avail <= 0:
             continue
         room = reserved - spent
@@ -418,7 +425,7 @@ def entrada_futuros(
                 level.price,
                 margin,
                 False,
-                Fee(fee, USDT, rate, comision.source, at),
+                Fee(fee, MONEDA, rate, comision.source, at),
             )
         )
         _take(taken_by, libro, side, level.price, Decimal(n))
@@ -488,7 +495,7 @@ def salida_spot(
                 spot.asset,
                 q,
                 level.price,
-                Fee(fee, USDT, rate, comision.source, at),
+                Fee(fee, MONEDA, rate, comision.source, at),
                 TINY,
                 bid,
             )
@@ -528,7 +535,7 @@ def salida_futuros(
     events: list[Event] = []
     closed = 0
     for level in levels:
-        n = min(int(_available(libro, side, level, taken_by)), open_contracts - closed)
+        n = min(_contratos(libro, side, level, taken_by, futuros), open_contracts - closed)
         if n <= 0:
             continue
         fee = trace.scale(n * futuros.multiplier * level.price * rate, ROUND_CEILING, "comision")
@@ -539,7 +546,7 @@ def salida_futuros(
                 position,
                 n,
                 level.price,
-                Fee(fee, USDT, rate, comision.source, at),
+                Fee(fee, MONEDA, rate, comision.source, at),
             )
         )
         _take(taken_by, libro, side, level.price, Decimal(n))

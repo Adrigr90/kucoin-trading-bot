@@ -27,7 +27,13 @@ from kbot.market.timeutil import as_utc, from_milliseconds
 TRADING = {"SPOT": "TradingEnabled", "FUTURES": "Open"}
 
 
-ORDER_LIMITS = ("maxBaseOrderSize", "maxMarketOrderSize")
+# The last two are Kraken's: its largest position, and the cap of its funding (02 §7.12.6).
+ORDER_LIMITS = (
+    "maxBaseOrderSize",
+    "maxMarketOrderSize",
+    "maxPositionSize",
+    "maxRelativeFundingRate",
+)
 
 
 def order_limit(value: object) -> Decimal | None:
@@ -37,6 +43,13 @@ def order_limit(value: object) -> Decimal | None:
     except InvalidOperation:
         return None
     return number if number.is_finite() else None
+
+
+def por_contrato(step: Decimal) -> Decimal:
+    """What a Futures book counts for one contract of the model, whose contracts are whole. Where
+    the exchange counts whole contracts (KuCoin), 1. Where it counts coins and takes fractions of
+    one (Kraken), its step: with 0.0001, a contract is 0.0001 BTC (02 §7.12.4)."""
+    return min(step, Decimal(1))
 
 
 @dataclass(frozen=True)
@@ -56,7 +69,7 @@ class InstrumentRow:
     raw: Mapping[str, Any]
 
     def key_fields(self) -> tuple[object, ...]:
-        """What makes a new row worth storing: every field and the largest orders, which the
+        """What makes a new row worth storing: every field and the limits that the
         risk reads from the raw answer (02 §7.5.9). The rest of it stays out: some of its values
         (for example price limits) change all the time."""
         return (

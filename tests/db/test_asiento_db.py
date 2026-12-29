@@ -22,6 +22,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.ledger import accounts
+from kbot.ledger.accounts import MONEDA
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.db import payload
 from kbot.ledger.events import (
@@ -368,7 +369,7 @@ class Desk(Layer):
         book = self.quote(symbol)
 
         def events(known: datetime, key: str) -> list[Event]:
-            fee = Fee(D("0.18"), "USDT", D("0.0006"), "prueba", known)
+            fee = Fee(D("0.18"), MONEDA, D("0.0006"), "prueba", known)
             bought: Event = (
                 CompraSpot(known, f"{key}:1", reservation, position, symbol[:-5], D(3), p, fee,
                            False)

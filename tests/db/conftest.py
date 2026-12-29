@@ -21,6 +21,10 @@ from kbot.db.roles import DATABASE, SOCKET_DIR
 from tests.db.huerfanas import borra_huerfanas
 from tools.grant_policy import PARTITIONED_TABLES
 
+# That of KuCoin, or that of Kraken with ``KBOT_TEST_BASE=kbot_kraken KBOT_INSTANCIA=kraken``: the
+# rules of the simulator are the same in both (02 §7.12.8).
+BASE = os.environ.get("KBOT_TEST_BASE", DATABASE)
+
 # Below every date a fixed test writes (2026-11-07 and later), and below them goes on.
 FIRST_FREE_DAY = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -62,7 +66,7 @@ def pghost() -> str:
 @pytest.fixture(scope="session")
 def connect(pghost: str) -> Callable[..., psycopg.Connection]:
     def open_connection(
-        role: str, dbname: str = DATABASE, autocommit: bool = True
+        role: str, dbname: str = BASE, autocommit: bool = True
     ) -> psycopg.Connection:
         return psycopg.connect(
             host=pghost, dbname=dbname, user=role, autocommit=autocommit, connect_timeout=10

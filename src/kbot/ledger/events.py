@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Any, ClassVar
 
 from kbot.core.decimal import from_canonical
-from kbot.ledger.accounts import USDT
+from kbot.ledger.accounts import MONEDA
 from kbot.ledger.entries import Context
 
 # The fields that are the identity of the event, not its inputs.
@@ -257,7 +257,7 @@ def from_request(key: str, event_id: str, data: dict[str, Any]) -> Event:
 
 __all__ = [
     "EVENTS",
-    "USDT",
+    "MONEDA",
     "Apertura",
     "CierreFutures",
     "CierrePolvo",

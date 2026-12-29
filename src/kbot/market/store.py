@@ -925,7 +925,8 @@ def write_instruments(
             for row in conn.execute(
                 "SELECT DISTINCT ON (market, symbol) market, symbol, base_currency,"
                 " quote_currency, settle_currency, tick_size, quantity_step, multiplier,"
-                " min_quantity, min_funds, trading_status, is_trading, raw ->> %s, raw ->> %s"
+                " min_quantity, min_funds, trading_status, is_trading, raw ->> %s, raw ->> %s,"
+                " raw ->> %s, raw ->> %s"
                 " FROM market.instruments WHERE symbol = ANY(%s)"
                 " ORDER BY market, symbol, observed_at DESC",
                 (*ORDER_LIMITS, [row.symbol for row in rows]),

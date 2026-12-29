@@ -24,6 +24,7 @@ class UnknownInstance(RuntimeError):
 @dataclass(frozen=True)
 class Instance:
     name: str  # that of its exchange, as market.exchange says it
+    currency: str  # of the accounts of its ledger (02 §7.12.7, KS5)
     cluster: str  # of PostgreSQL
     port: int
     database: str
@@ -61,6 +62,7 @@ SOCKET_DIR = "/var/run/postgresql"
 INSTANCES = {
     KUCOIN: Instance(
         name=KUCOIN,
+        currency="USDT",
         cluster="main",
         port=5432,
         database="kbot",
@@ -73,6 +75,7 @@ INSTANCES = {
     ),
     KRAKEN: Instance(
         name=KRAKEN,
+        currency="USD",
         cluster="kraken",
         port=5434,  # 5433 is the restores'
         database="kbot_kraken",

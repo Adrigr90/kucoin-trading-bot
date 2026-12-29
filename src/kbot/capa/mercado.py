@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, Final
 
 import psycopg
@@ -32,6 +32,7 @@ from kbot.capa.captura import Par
 from kbot.history.timeframes import Quality
 from kbot.indicators.price import ATR
 from kbot.indicators.series import Point
+from kbot.market.reference import por_contrato
 from kbot.risk.quantize import exact
 from kbot.risk.snapshot import (
     Atr,
@@ -67,17 +68,22 @@ VENTANA_CIERRES: Final = timedelta(days=30)
 VIGENCIA_COMISION: Final = timedelta(hours=36)  # [R] (F5E5-11)
 EPOCA: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
+# Kraken's contract has other names (§7.12.6): it says its largest position, not an order, and the
+# cap of its funding, that in KuCoin comes with each rate
 INSTRUMENT: Final = """
 SELECT observed_at, base_currency, tick_size, quantity_step, multiplier, min_quantity, min_funds,
-       raw ->> 'maxBaseOrderSize', raw ->> 'maxMarketOrderSize'
+       coalesce(raw ->> 'maxBaseOrderSize', raw ->> 'maxPositionSize'),
+       coalesce(raw ->> 'maxMarketOrderSize', raw ->> 'maxPositionSize'),
+       raw ->> 'maxRelativeFundingRate'
 FROM market.instruments
 WHERE market = %(market)s AND symbol = %(symbol)s
   AND observed_at <= %(at)s AND recorded_at <= %(at)s
 ORDER BY observed_at DESC
 LIMIT 1
 """
+# the last tier of Kraken has no ceiling: a million millions, where no position gets
 TIERS: Final = """
-SELECT observed_at, level, min_risk_limit, max_risk_limit, maintain_margin
+SELECT observed_at, level, min_risk_limit, least(max_risk_limit, 1000000000000), maintain_margin
 FROM market.risk_tiers
 WHERE market = 'FUTURES' AND symbol = %(symbol)s AND recorded_at <= %(at)s
   AND observed_at = (
@@ -423,12 +429,12 @@ def _tramos(rows: Sequence[tuple[Any, ...]], symbol: str) -> RiskTierTable | Non
 
 def _metadatos(
     par: Par, read: _Lectura, identidad: str | None, topes: tuple[Decimal | None, Decimal | None]
-) -> tuple[str, SpotMetadata | FuturesMetadata]:
-    """The base asset and the metadata in force."""
+) -> tuple[str, SpotMetadata | FuturesMetadata, Decimal]:
+    """The base asset, the metadata in force and the base units of what the books count."""
     row = read.row(INSTRUMENT)
     if row is None:
         raise _SinForma("sin metadatos")
-    observed, base, tick, step, multiplier, min_quantity, min_funds, most, most_market = row
+    observed, base, tick, step, multiplier, min_quantity, min_funds, most, most_market, cap = row
     version = f"{par[1]}@{observed.astimezone(UTC).isoformat()}"
     sizes = [_positivo(most)] if par[0] == "SPOT" else [_positivo(most), _positivo(most_market)]
     if None in sizes:
@@ -440,30 +446,44 @@ def _metadatos(
             if identidad is not None:
                 category, text = identidad.split("|")[:2]
                 coefficient = Decimal(text)
-            return activo(base), SpotMetadata(
-                market="SPOT",
-                version=version,
-                base_order_step=step,
-                min_base_order_size=min_quantity,
-                min_funds=min_funds,
-                max_base_order_size=largest,
-                tick_size=tick,
-                fee_category=category,
-                taker_fee_coefficient=coefficient,
+            return (
+                activo(base),
+                SpotMetadata(
+                    market="SPOT",
+                    version=version,
+                    base_order_step=step,
+                    min_base_order_size=min_quantity,
+                    min_funds=min_funds,
+                    max_base_order_size=largest,
+                    tick_size=tick,
+                    fee_category=category,
+                    taker_fee_coefficient=coefficient,
+                ),
+                Decimal(1),
             )
-        if step != step.to_integral_value() or largest != largest.to_integral_value():
+        unit = por_contrato(step)
+        lot, orders = step / unit, largest / unit
+        if unit != 1:
+            orders = orders.to_integral_value(ROUND_FLOOR)
+        if lot != lot.to_integral_value() or orders != orders.to_integral_value():
             raise _SinForma("contratos que no son enteros")
-        return activo(base), FuturesMetadata(
-            market="FUTURES",
-            version=version,
-            lot_size=int(step),
-            multiplier=multiplier,
-            max_order_qty=int(largest),
-            tick_size=tick,
-            risk_tiers=_tramos(read.rows(TIERS), par[1]),
-            taker_fee_rate=None if identidad is None else Decimal(identidad),
-            funding_rate_cap=topes[0],
-            funding_rate_floor=topes[1],
+        if (limit := _positivo(cap)) is not None:
+            topes = limit, -limit
+        return (
+            activo(base),
+            FuturesMetadata(
+                market="FUTURES",
+                version=version,
+                lot_size=int(lot),
+                multiplier=multiplier * unit,
+                max_order_qty=int(orders),
+                tick_size=tick,
+                risk_tiers=_tramos(read.rows(TIERS), par[1]),
+                taker_fee_rate=None if identidad is None else Decimal(identidad),
+                funding_rate_cap=topes[0],
+                funding_rate_floor=topes[1],
+            ),
+            multiplier,
         )
     except ValidationError as error:
         raise _SinForma(f"metadatos sin su forma: {error.errors()[0]['msg']}") from error
@@ -486,8 +506,7 @@ def _instrumento(
     futures = par[0] == "FUTURES"
     following = read.row(NEXT_RATE) if futures else None
     topes = (following[3], following[4]) if following is not None else (None, None)
-    base, metadata = _metadatos(par, read, identidad, topes)
-    multiplier = metadata.multiplier if isinstance(metadata, FuturesMetadata) else Decimal(1)
+    base, metadata, multiplier = _metadatos(par, read, identidad, topes)
     covered = read.row(COVERAGE)
     deep = covered[0] if covered is not None else None
     row = None if deep is None else read.row(BOOK, depth=50 if deep else 5)

@@ -59,6 +59,7 @@ RUTAS: Mapping[str, Route] = {
     for route in (
         _ruta("instruments", "/derivatives/api/v3/instruments"),
         _ruta("tickers", "/derivatives/api/v3/tickers"),
+        _ruta("feeschedules", "/derivatives/api/v3/feeschedules"),
         _ruta("funding", "/derivatives/api/v4/historicalfundingrates", "symbol"),
         _ruta("velas.trade", "/api/charts/v1/trade/{symbol}/1m", *_VENTANA),
         _ruta("velas.mark", "/api/charts/v1/mark/{symbol}/1m", *_VENTANA),

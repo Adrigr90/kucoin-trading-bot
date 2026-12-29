@@ -18,6 +18,7 @@ import structlog
 
 from kbot.core.instancia import INSTANCES, KRAKEN
 from kbot.db import conexion
+from kbot.ingest.comisiones import RegistroDB
 from kbot.kraken.almacen import AlmacenDB
 from kbot.kraken.grabador import GrabadorKraken
 
@@ -42,8 +43,9 @@ async def _main(minutes: float) -> None:
     if minutes:
         loop.call_later(minutes * 60, stop.set)
     dsn = os.environ.get("KBOT_KRAKEN_DSN", INSTANCES[KRAKEN].dsn("kbot_ingest"))
+    fees = RegistroDB(dsn, INSTANCES[KRAKEN])
     with conexion.connect(dsn, autocommit=True, instance=INSTANCES[KRAKEN]) as conn:
-        await GrabadorKraken(AlmacenDB(conn)).run(stop)
+        await GrabadorKraken(AlmacenDB(conn), comisiones=fees).run(stop)
 
 
 def main() -> int:

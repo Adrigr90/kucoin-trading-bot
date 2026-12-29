@@ -32,6 +32,7 @@ BASES = {
     "0007": "30b68df",
     "0008": "f06c8fa",
     "0010": "c9214ab",
+    "0011": "13a524d",
 }
 
 
@@ -154,7 +155,7 @@ def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
         {"versiones": {"alembic": ["0009"]}},  # installed together with 0010
-        {"versiones": {"alembic": ["0012"]}},
+        {"versiones": {"alembic": ["0013"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )
@@ -163,25 +164,41 @@ def test_a_copy_of_any_other_head_is_refused(manifest: dict[str, object]) -> Non
         politica.for_manifest(manifest, REPO)
 
 
+KR14 = ("kbot_fn_owner", "execute", "function", "trading.reject_foreign_account()")
+
+
+def _policy_of(head: str) -> set[tuple[str, str, str, str]]:
+    policy = politica.for_manifest({"versiones": {"alembic": [head]}}, REPO)
+    assert policy.login_roles == LOGIN_ROLES and policy.tolerated == {}
+    return set(policy.grants)
+
+
 def test_a_copy_of_0010_has_its_own_without_the_exchange() -> None:
     """A copy taken before F5-K1b: the roles of today, and nothing of ``market.exchange``."""
-    policy = politica.for_manifest({"versiones": {"alembic": ["0010"]}}, REPO)
-    assert policy.login_roles == LOGIN_ROLES and policy.tolerated == {}
-    installed = set(pgcheck.policy_grants(REPO))
-    assert installed - set(policy.grants) == {
+    roles = ("kbot_ingest", "kbot_archive", "kbot_retire", "kbot_upload", "kbot_fn_owner")
+    then, after = _policy_of("0010"), _policy_of("0011")
+    assert after - then == {KR14, *((r, "select", "table", "market.exchange") for r in roles)}
+    assert then <= after
+
+
+def test_a_copy_of_0011_has_its_own_without_the_simulated_of_kraken() -> None:
+    """One taken before F5-K2a: the services did not look at the exchange, and KR14 was there."""
+    then, installed = _policy_of("0011"), set(pgcheck.policy_grants(REPO))
+    assert installed - then == {
         *(
             (role, "select", "table", "market.exchange")
-            for role in (
-                "kbot_ingest",
-                "kbot_archive",
-                "kbot_retire",
-                "kbot_upload",
-                "kbot_fn_owner",
+            for role in ("kbot_strategy", "kbot_risk", "kbot_broker", "kbot_watchdog")
+        ),
+        *(
+            ("kbot_fn_owner", "execute", "function", name)
+            for name in (
+                "ledger.check_currency()",
+                "trading.reject_foreign_parameters()",
+                "trading.check_target_candle()",
             )
         ),
-        ("kbot_fn_owner", "execute", "function", "trading.reject_foreign_account()"),
     }
-    assert set(policy.grants) <= installed
+    assert then - installed == {KR14}
 
 
 def test_a_snapshot_that_says_another_head_is_refused(tmp_path: Path) -> None:

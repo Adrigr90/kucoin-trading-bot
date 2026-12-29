@@ -781,8 +781,7 @@ MUTANTS = (
             Edit(
                 ORDENES,
                 "if v.minuto >= t_act and vela_atraviesa(direccion, objetivo, v)]\n",
-                "if v.minuto + _MINUTO > t_act"
-                " and vela_atraviesa(direccion, objetivo, v)]\n",
+                "if v.minuto + _MINUTO > t_act and vela_atraviesa(direccion, objetivo, v)]\n",
             ),
         ),
     ),

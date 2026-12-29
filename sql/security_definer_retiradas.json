@@ -20,5 +20,38 @@
     ],
     "body_sha256": "ebd9c2b5b1ad4d6cfc5e8a2f75004e94b921e54c7e49ed890d7712c80b640db6",
     "retirada_por": "migrations/versions/0005_elegibilidad.sql"
+  },
+  {
+    "signature": "trading.reject_foreign_account()",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "764a765810c030b8bf5f2bf4969fcf38fb7d1c0364e8d7b7acbfad0b0b7c9029",
+    "retirada_por": "migrations/versions/0012_kraken_simulado.sql"
+  },
+  {
+    "signature": "trading.release_reservation(bigint,uuid,text,text)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "99e3876ceac215ebd792b68d47851c175f20f2765dd3c8bcd9832847973ea4e9",
+    "sustituida_por": "migrations/versions/0012_kraken_simulado.sql"
+  },
+  {
+    "signature": "trading.write_funding(bigint,timestamp with time zone,uuid,jsonb,bigint)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "0da6b49d994a75acfb7105cd454684d0c985b3fdb02a9db30a71d10d61cbdd4f",
+    "sustituida_por": "migrations/versions/0012_kraken_simulado.sql"
   }
 ]

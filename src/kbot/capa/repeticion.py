@@ -190,7 +190,7 @@ ORDER BY 2, 1
 # With the open of a candle, only where it is the close of the one before (KS3, 02 §7.12.5).
 VELAS_HUECO: Final = """
 SELECT c.open_time, c.high, c.low, c.recorded_at,
-       CASE WHEN (SELECT e.abre_en_el_cierre FROM market.exchange e) THEN c.open END
+       CASE WHEN (SELECT e.name = 'kraken' FROM market.exchange e) THEN c.open END
 FROM market.candles c
 WHERE c.series = 'last' AND c.market = %(market)s AND c.symbol = %(symbol)s
   AND c.open_time = ANY(%(minutos)s) AND c.recorded_at <= %(hasta)s

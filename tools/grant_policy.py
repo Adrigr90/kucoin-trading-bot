@@ -560,6 +560,12 @@ PROCESS_OWNED = (
 THIS_CONNECTION = "ops.this_connection()"
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED, THIS_CONNECTION, FEED_PRUNE_DAY)
 FUNCTION_OWNED |= {name: "migrations/versions/0010_procesos.sql" for name in PROCESS_OWNED}
+# F5-K1b (02 §7.10.3): of which exchange a database is, a row of the migration that the recorder
+# checks at its start; and the trigger that opens no account where it is not KuCoin's.
+EXCHANGE = "market.exchange"
+REJECT_FOREIGN_ACCOUNT = "trading.reject_foreign_account()"
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, REJECT_FOREIGN_ACCOUNT)
+FUNCTION_OWNED |= {REJECT_FOREIGN_ACCOUNT: "migrations/versions/0011_kraken.sql"}
 FUNCTION_OWNER_GRANTS |= frozenset(
     {
         *(
@@ -576,6 +582,8 @@ FUNCTION_OWNER_GRANTS |= frozenset(
             Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name)
             for name in (*PROCESS_OWNED, THIS_CONNECTION)
         ),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, EXCHANGE),
+        Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, REJECT_FOREIGN_ACCOUNT),
         # what decides a life, besides what its other functions already read (§7.6.6)
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.minute_status"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_rest_checks"),
@@ -837,6 +845,7 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_ingest", "insert", TABLE, table) for table in MARKET_TABLES),
         # It reads the seals so as not to write late evidence of a sealed day (02 §3.9).
         Grant("kbot_ingest", "select", TABLE, "market.archive_seals"),
+        Grant("kbot_ingest", "select", TABLE, EXCHANGE),
         # The feed of the simulator (02 §7.3, F5-E3b): it writes it and reads the interest.
         *(Grant("kbot_ingest", "select", TABLE, table) for table in FEED_WRITTEN),
         *(Grant("kbot_ingest", "insert", TABLE, table) for table in FEED_WRITTEN),
@@ -870,6 +879,11 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
         *(Grant("kbot_upload", "execute", FUNCTION, name) for name in UPLOAD_EXECUTABLE),
         Grant("kbot_backup", "usage", SCHEMA, "market"),
         *(Grant("kbot_backup", "execute", FUNCTION, name) for name in BACKUP_EXECUTABLE),
+        # Whose base it is, before they act (02 §7.11.2, KI1); kbot_backup reads it all already.
+        *(
+            Grant(role, "select", TABLE, EXCHANGE)
+            for role in ("kbot_archive", "kbot_retire", "kbot_upload")
+        ),
         # svc-strategy (02 §12.6.3): reads, and inserts its signals.
         *(Grant("kbot_strategy", "usage", SCHEMA, s) for s in ("market", "trading", "config")),
         *(Grant("kbot_strategy", "select", TABLE, table) for table in STRATEGY_READS),
@@ -927,8 +941,8 @@ def section_9_conflict(grant: Grant) -> str | None:
         return "kbot_backup reads through pg_read_all_data only and never writes"
     if grant.role in (roles.RETIRE, roles.UPLOAD) and (schema != "market" or writes):
         return f"{grant.role} only reads market and executes its functions (E4c-4b)"
-    if grant.role == roles.UPLOAD and grant.kind == TABLE:
-        return "kbot_upload reads no table: only what its functions return (E4c-4b)"
+    if grant.role == roles.UPLOAD and grant.kind == TABLE and grant.target != EXCHANGE:
+        return "kbot_upload reads only whose base it is, and what its functions return (E4c-4b)"
     if grant.role == roles.ARCHIVE:
         if schema != "market":
             return "kbot_archive has nothing outside market (02 §3.9)"
@@ -938,6 +952,8 @@ def section_9_conflict(grant: Grant) -> str | None:
         return f"§9: {grant.role} has nothing in {schema}"
     if writes and grant.target in (*RISK_TABLES, *PROCESS_TABLES):
         return f"only the functions of 02 §7.5 and §7.7 write {grant.target}, not {grant.role}"
+    if writes and grant.target == EXCHANGE:
+        return "only its migration writes market.exchange (02 §7.10.3)"
     if writes and schema == "config":
         return "only kbot_owner writes config, through migrations (§6.1)"
     if writes and grant.target in APPROVAL_TABLES and grant.role != "kbot_risk":

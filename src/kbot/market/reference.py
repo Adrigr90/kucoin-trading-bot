@@ -95,6 +95,8 @@ class FundingRow:
     granularity_ms: int | None
     rate_cap: Decimal | None
     rate_floor: Decimal | None
+    # Where a settled one comes from, "vigente" or "historia" (02 §7.10.7); None: KuCoin's
+    origen: str | None = None
 
 
 def instrument_row(market: str, raw: Mapping[str, Any]) -> InstrumentRow | None:

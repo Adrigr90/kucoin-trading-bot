@@ -26,8 +26,8 @@ and what the check says. ``alimento_db`` reads its inputs and writes its row to
   and never the caller's (F5E3C2-13): ``contradictoria``, ``rest_sin_feed`` (the candle has
   volume and the feed no trade), ``feed_sin_rest`` (the
   reverse), ``apertura``, ``maximo``, ``minimo`` and ``cierre`` (by ``M`` and sequence, as
-  numbers) and ``volumen`` (the candle's volume is not ``LADOS`` times the sum of the sizes:
-  UTA counts the two sides of each trade in its candles). With none it is
+  numbers) and ``volumen`` (the candle's volume is not ``Reglas.lados`` times the sum of the
+  sizes: UTA counts the two sides of each trade in its candles). With none it is
   ``compatible``; otherwise ``discrepa``, with all its reasons. It says how the aggregates
   differ, not why: a discrepancy is no proven loss, and equal extremes do not rule out
   another first crossing (F5E3C2-12). F5-E5 resolves it.
@@ -53,14 +53,12 @@ from decimal import (
 )
 
 from kbot.ingest.alimento import Operacion
+from kbot.market.reglas import KUCOIN, Reglas
 from kbot.market.timeutil import floor_to
 
 MINUTO = timedelta(minutes=1)
 L = timedelta(seconds=2)  # D26: the delay of §7.3.6, the same as S29's
 VENTANA = timedelta(minutes=5)  # the quick read of the base; earlier rows are adelantadas
-# How many times a UTA candle counts each trade [H, 25 Dec 2026: 4,009 minutes with trades of
-# Spot and Futures, all exactly double; the Classic candles and the 24 h figures count it once].
-LADOS = 2
 MOTIVOS = (
     "contradictoria",
     "rest_sin_feed",
@@ -105,6 +103,7 @@ class Vela:
     low: Decimal
     close: Decimal
     volume: Decimal
+    anterior: Decimal | None = None  # the close of the minute before, where candles open at it
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +166,7 @@ def comprobar(
     cobertura: Iterable[Cobertura],
     desconexiones: Iterable[tuple[datetime, datetime, int]],
     operaciones: Iterable[tuple[int, Operacion]],
+    reglas: Reglas = KUCOIN,
 ) -> Comprobacion | None:
     """The check of the minute of ``vela``, or None while it has no cut (R11 to R13)."""
     lotes = list(lotes)
@@ -175,7 +175,7 @@ def comprobar(
         return None
     if fuera(vela.minute, lotes, desconexiones, cut.lote):
         return Comprobacion(vela, cut, None)
-    return Comprobacion(vela, cut, contraste(vela, operaciones, cut.lote))
+    return Comprobacion(vela, cut, contraste(vela, operaciones, cut.lote, reglas))
 
 
 def corte(vela: Vela, lotes: Iterable[LoteEscrito], cobertura: Iterable[Cobertura]) -> Corte | None:
@@ -216,17 +216,23 @@ def fuera(
 
 
 def contraste(
-    vela: Vela, operaciones: Iterable[tuple[int, Operacion]], hasta_lote: int
+    vela: Vela,
+    operaciones: Iterable[tuple[int, Operacion]],
+    hasta_lote: int,
+    reglas: Reglas = KUCOIN,
 ) -> Resultado:
     """The check of the minute of ``vela`` with the trades ``(batch_id, trade)`` of its
     instrument, of the batches up to ``hasta_lote``: by ``M`` and sequence as numbers, one
-    trade per sequence, with ``contradictoria`` if its versions differ."""
+    trade per sequence, with ``contradictoria`` if its versions differ. Where a candle opens at the
+    close of the one before (02 §7.10.8), that price is its first one, and has to be known."""
+    if reglas.abre_en_el_cierre and vela.anterior is None:
+        raise ValueError("without the close of the minute before there is nothing to compare")
     with localcontext(EXACTO):
-        return _contraste(vela, operaciones, hasta_lote)
+        return _contraste(vela, operaciones, hasta_lote, reglas)
 
 
 def _contraste(
-    vela: Vela, operaciones: Iterable[tuple[int, Operacion]], hasta_lote: int
+    vela: Vela, operaciones: Iterable[tuple[int, Operacion]], hasta_lote: int, reglas: Reglas
 ) -> Resultado:
     start = _ns(vela.minute)
     end = _ns(vela.minute + MINUTO)
@@ -252,13 +258,15 @@ def _contraste(
     trades = [(Decimal(o.price), Decimal(o.size)) for _, o in keyed]
     volume = sum((size for _, size in trades), Decimal(0))
     reasons: list[str] = ["contradictoria"] if contradictory else []
-    if not trades:
-        if vela.volume > 0:
-            reasons.append("rest_sin_feed")
-        return Resultado(0, None, None, None, None, volume, tuple(reasons))
-    if vela.volume == 0:
+    if not trades and vela.volume > 0:
+        reasons.append("rest_sin_feed")
+    if trades and vela.volume == 0:
         reasons.append("feed_sin_rest")
     prices = [price for price, _ in trades]
+    if reglas.abre_en_el_cierre and vela.anterior is not None:
+        prices = [vela.anterior, *prices]  # without trades, a flat candle at that price
+    if not prices:
+        return Resultado(0, None, None, None, None, volume, tuple(reasons))
     found = (prices[0], max(prices), min(prices), prices[-1])
     for name, mine, theirs in zip(
         ("apertura", "maximo", "minimo", "cierre"),
@@ -268,7 +276,9 @@ def _contraste(
     ):
         if mine != theirs:
             reasons.append(name)
-    if LADOS * volume != vela.volume:
+    if not trades:  # the aggregates are those of trades: there are none
+        return Resultado(0, None, None, None, None, volume, tuple(reasons))
+    if reglas.lados * volume != vela.volume:
         reasons.append("volumen")
     return Resultado(len(trades), *found, volume, tuple(reasons))
 

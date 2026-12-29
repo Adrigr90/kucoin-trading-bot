@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from kbot.kraken import referencia
 from kbot.kraken.rest import Rest
 from kbot.kraken.traductor import Contrato, Salida, Traductor, simbolo
 from kbot.kraken.ws import Conexion, suscripciones
@@ -64,8 +65,7 @@ def forma(ruta: str, datos: Mapping[str, Any]) -> str | None:
 
 
 def decimales(value: object) -> int:
-    exponent = Decimal(str(value)).normalize().as_tuple().exponent
-    return max(0, -int(exponent))
+    return referencia.decimales(Decimal(str(value)))
 
 
 def compara(own: Mapping[int, Mapping[str, Any]], rest: Iterable[Mapping[str, Any]]) -> list[str]:

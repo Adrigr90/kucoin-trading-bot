@@ -232,6 +232,69 @@ def test_the_owner_executes_only_its_procedure(
     assert any(message in str(problem) for problem in problems), problems
 
 
+KRAKEN_MIGRATION = "migrations/versions/0011_kraken.sql"
+ORIGEN = "ALTER TABLE market.funding_rates ADD COLUMN origen text;"
+EVIDENCE = "ALTER TABLE market.candles DROP CONSTRAINT candles_evidence_check;"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        # A new column is one of the two, of its table, and empty in the rows that are.
+        (ORIGEN, ORIGEN.replace("origen", "otra"), "not an added column"),
+        (ORIGEN, ORIGEN.replace("funding_rates", "candles"), "not an added column"),
+        (ORIGEN, ORIGEN.replace("COLUMN", "COLUMN IF NOT EXISTS"), "IF NOT EXISTS"),
+        (ORIGEN, ORIGEN.replace("text;", "text NOT NULL;"), "only its name and type"),
+        (ORIGEN, ORIGEN.replace("text;", "text DEFAULT 'vigente';"), "only its name and type"),
+        (ORIGEN, ORIGEN.replace("text;", "xml;"), "xml"),
+        (ORIGEN, "ALTER TABLE market.funding_rates DROP COLUMN kind;", "may only drop and add"),
+        (ORIGEN, "ALTER TABLE market.funding_rates ALTER COLUMN kind DROP NOT NULL;", "may only"),
+        # A CHECK is dropped only where a wider one is written, and those of the ledger are not
+        # of this migration.
+        (EVIDENCE, EVIDENCE.replace("evidence", "state"), "not a widened CHECK"),
+        (
+            EVIDENCE,
+            "ALTER TABLE ledger.events DROP CONSTRAINT events_kind_check;",
+            "not a widened CHECK",
+        ),
+        (
+            "ADD CONSTRAINT funding_rates_origen_check",
+            "ADD CONSTRAINT otra_check",
+            "not a widened CHECK",
+        ),
+        ("origen IS NULL OR (", "length(origen) = 0 OR (", "length"),
+        # The one row that is not a constant is exactly that one.
+        ("ELSE 'kucoin' END", "ELSE 'kraken' END", "INSERT must be exactly"),
+        ("SELECT\n    CASE", "SELECT pg_sleep(1),\n    CASE", "INSERT must be exactly"),
+        ("INSERT INTO market.exchange", "INSERT INTO config.risk_limits", "must be exactly"),
+        # Its triggers and its function.
+        ("BEFORE INSERT ON trading.paper_accounts", "AFTER INSERT ON trading.paper_accounts", ""),
+        ("IS DISTINCT FROM 'kucoin'", "= 'kraken'", "not the approved one"),
+        (
+            "GRANT SELECT ON TABLE market.exchange\n",
+            "GRANT SELECT, INSERT ON TABLE market.exchange\n",
+            "grant not allowed",
+        ),
+        ("kbot_retire, kbot_upload, kbot_fn_owner;", "kbot_strategy;", "grant not allowed"),
+    ],
+)
+def test_the_migration_of_kraken_does_only_what_it_says(
+    repo_root: Path, old: str, new: str, message: str
+) -> None:
+    text = (repo_root / KRAKEN_MIGRATION).read_text(encoding="utf-8")
+    assert check_migration_sql(text, KRAKEN_MIGRATION) == []
+    assert text.count(old) == 1, old
+    problems = check_migration_sql(text.replace(old, new), KRAKEN_MIGRATION)
+    assert any(message in str(problem) for problem in problems), problems
+
+
+def test_no_other_migration_adds_a_column_or_writes_that_row(repo_root: Path) -> None:
+    text = (repo_root / KRAKEN_MIGRATION).read_text(encoding="utf-8")
+    rejected = [str(p) for p in check_migration_sql(text, "migrations/versions/0012_otra.sql")]
+    assert sum("AlterTableStmt" in p for p in rejected) == 8
+    assert any("INSERT not allowed into market.exchange" in p for p in rejected)
+
+
 @pytest.mark.parametrize(
     "module",
     [

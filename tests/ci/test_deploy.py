@@ -537,14 +537,16 @@ def test_the_uploads_have_network_and_no_database_and_the_backups_the_opposite()
     assert "kbot.backup" not in unit and "SupplementaryGroups" not in unit
     timer = (DEPLOY / "systemd" / "kbot-upload.timer").read_text(encoding="utf-8")
     assert "OnCalendar=*-*-* *:55:00" in timer
-    # E4c-4b (point 7): a role in PostgreSQL, by peer, that reads no table and executes only
-    # the four functions of the deletions of the day copies.
+    # E4c-4b (point 7): a role in PostgreSQL, by peer, that executes only the four functions of
+    # the deletions of the day copies. Of the tables, it reads only whose base it is (§7.11.2).
     roles = (ROOT / "sql" / "roles.sql").read_text(encoding="utf-8")
     assert "CREATE ROLE kbot_upload LOGIN PASSWORD NULL CONNECTION LIMIT 2;" in roles
     upload = {g for g in grant_policy.ALLOWED_GRANTS if g.role == "kbot_upload"}
     assert {(g.kind, g.target) for g in upload if g.kind != grant_policy.FUNCTION} == {
-        (grant_policy.SCHEMA, "market")
+        (grant_policy.SCHEMA, "market"),
+        (grant_policy.TABLE, grant_policy.EXCHANGE),
     }
+    assert {g.privilege for g in upload if g.kind == grant_policy.TABLE} == {"select"}
     assert {g.target for g in upload if g.kind == grant_policy.FUNCTION} == (
         grant_policy.UPLOAD_EXECUTABLE
     )

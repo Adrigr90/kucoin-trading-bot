@@ -19,6 +19,7 @@ CARPETA = Path("tests/db")
 SEGUNDOS: Final = {
     "test_ingest.py": 1726,
     "test_broker_db.py": 828,
+    "test_kraken_db.py": 600,
     "test_declaraciones_db.py": 330,
     "test_index_5_db.py": 250,
     "test_actuaciones_db.py": 203,

@@ -346,9 +346,14 @@ MUTANTS = [
     _m(
         "R1 los niveles sin comprobar",
         "R1",
-        '        levels.append((_amount(level[0], f"{what}: a price"), '
-        '_amount(level[1], f"{what}: a size")))',
-        "        levels.append(tuple(level))  # type: ignore[arg-type]",
+        "            if not (isinstance(text, str) and _is_amount(text)):",
+        "            if False:",
+    ),
+    _m(
+        "R1 un nivel mal hecho que se da por bueno",
+        "R1",
+        "    except AlimentoError:\n        return False\n    return True",
+        "    except AlimentoError:\n        return True\n    return True",
     ),
     _m(
         "R6 el último lote fuera de int8",

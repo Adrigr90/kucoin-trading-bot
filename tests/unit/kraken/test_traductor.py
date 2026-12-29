@@ -24,6 +24,7 @@ from kbot.kraken.traductor import (
     nombre,
     simbolo,
 )
+from kbot.market.last_candles import WsCandles
 from tests.unit.kraken.kraken_falso import CANTIDAD, PRECIO, T0, Kraken, operacion
 
 CAPTURA = Path(__file__).parents[2] / "fixtures" / "kraken" / "uws_2026-12-27.jsonl.gz"
@@ -341,6 +342,24 @@ def test_the_candle_opens_at_the_close_of_the_minute_before() -> None:
         {"s": "PFXBTUSD", "O": start, "C": start + 60, "o": "100.00", "h": "101.00",
          "l": "100.00", "c": "100.50", "v": "3.0", "a": "302.000"}
     ]  # fmt: skip
+
+
+@pytest.mark.parametrize("later", [0, 1, 999, -5_000])
+def test_the_candle_with_every_trade_is_the_one_that_is_kept(later: int) -> None:
+    """Two trades of the same time, or closer than what the database keeps, or whose times go
+    back: the core and the database keep the candle of the latest time."""
+    translator, kept = _traductor(), WsCandles()
+    at = MINUTO + 10 * S
+    given = []
+    for number, ns in enumerate((0, at, at + later, at + 2 * later), start=1):
+        given += translator.mensaje(operacion(number, ns, 10_000 + number, 10), T0).mensajes
+    candles = [m for m in given if m["T"] == "kline.FUTURES"]
+    assert all(kept.add(m) for m in candles)
+    times = [m["P"] // 1000 for m in candles]
+    assert times == sorted(set(times)) and times[-1] <= (BASE_NS + at) // 1000 + 2
+    minute = T0 + timedelta(minutes=1)
+    last = kept.pop(minute)
+    assert last is not None and (last.volume, last.close) == (3, Decimal("100.04"))
 
 
 def test_a_lost_trade_is_seen_and_its_minute_has_no_candle() -> None:

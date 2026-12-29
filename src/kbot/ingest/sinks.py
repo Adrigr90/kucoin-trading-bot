@@ -43,6 +43,7 @@ from kbot.market.last_candles import (
 )
 from kbot.market.mark_candles import FlowState, IndexMinute, OwnCandle
 from kbot.market.reference import FundingRow, InstrumentRow, RiskTierRow
+from kbot.market.reglas import KUCOIN, Reglas
 from kbot.market.timeutil import floor_to
 from kbot.market.universe import UniverseEntry
 
@@ -99,8 +100,9 @@ def write_tick_to(conn: psycopg.Connection, output: TickOutput) -> list[KeptEvid
 class DatabaseSink:
     """PostgreSQL as kbot_ingest: SELECT and INSERT only (02 §9)."""
 
-    def __init__(self, conn: psycopg.Connection) -> None:
+    def __init__(self, conn: psycopg.Connection, reglas: Reglas = KUCOIN) -> None:
         self.conn = conn
+        self.reglas = reglas  # those of the check of a minute
 
     def resume_points(self, specs: Iterable[InstrumentSpec]) -> ResumePoints:
         points: dict[tuple[str, str, str], datetime | None] = {}
@@ -189,12 +191,12 @@ class DatabaseSink:
     def feed_check_candidates(
         self, since: datetime, skip: frozenset[tuple[str, str, datetime]], n: int
     ) -> list[Vela]:
-        return alimento_db.por_contrastar(self.conn, since, skip, n)
+        return alimento_db.por_contrastar(self.conn, since, skip, n, self.reglas)
 
     def check_feed_minute(self, vela: Vela) -> str:
         """``escrita``, ``igual`` or ``distinta`` (``alimento_db.escribir_comprobacion``),
         ``fuera`` for a minute left out (S29), ``sin_corte`` for one without its cut."""
-        hecha = alimento_db.leer_comprobacion(self.conn, vela)
+        hecha = alimento_db.leer_comprobacion(self.conn, vela, self.reglas)
         if hecha is None:
             return "sin_corte"
         if hecha.resultado is None:

@@ -145,6 +145,8 @@ class _Vela:
     c: Decimal
     v: Decimal = Decimal(0)
     a: Decimal = Decimal(0)
+    hora: int = 0  # of its last trade
+    abierta: bool = True  # False: the price it opens at is not known yet
 
 
 class _Estado:
@@ -163,6 +165,7 @@ class _Estado:
         self.trade: tuple[object, ...] | None = None
         self.ultima: tuple[datetime, Decimal] | None = None  # its minute and its price
         self.vela: _Vela | None = None
+        self.vela_ns = 0  # the time given to the last candle
         self.tasa: Tasa | None = None
 
     @property
@@ -319,7 +322,7 @@ class Traductor:
             if number < state.trade_id or content != state.trade:
                 out.anomalias.append(f"trade {symbol}: {number} after {state.trade_id}")
             return
-        before = state.ultima
+        before, primera = state.ultima, state.trade_id is None
         if state.trade_id is not None and before is not None and number != state.trade_id + 1:
             first, last = sorted((before[0], minute))
             out.saltos.append(Salto(symbol, first, last, number - state.trade_id - 1))
@@ -331,7 +334,7 @@ class Traductor:
                 "trade", {"s": symbol, "M": hora, "E": number, "p": price, "q": size, "S": side}
             )
         )
-        self._vela(state, before, state.ultima, Decimal(size), hora, out)
+        self._vela(state, before, state.ultima, Decimal(size), hora, out, primera=primera)
 
     def _vela(
         self,
@@ -341,30 +344,61 @@ class Traductor:
         size: Decimal,
         hora: int,
         out: Salida,
+        *,
+        primera: bool,
     ) -> None:
         """The candle of the minute with the rule of Kraken's REST: it opens at the close of
         the minute before, the price of the trade before, which its high and its low include
-        (02 §7.10.2). Without that trade, or after a hole, the minute has no candle here."""
+        (02 §7.10.2). After a hole the minute has no candle here. That of the first trade of all
+        waits for that close, which its official candle gives (``cierre``)."""
         minute, price = trade
         candle = state.vela
         if candle is None or candle.minuto != minute:
             state.vela = None
-            if before is None or before[0] >= minute:
+            # Before the first trade only an official close is known: nobody says that there was
+            # no trade in the minutes after its own.
+            stale = primera and (before is None or before[0] < minute - MINUTE)
+            if before is not None and before[0] < minute and not stale:
+                candle = _Vela(minute, before[1], before[1], before[1], before[1])
+            elif stale:
+                candle = _Vela(minute, price, price, price, price, abierta=False)
+            else:
                 return
-            candle = state.vela = _Vela(minute, before[1], before[1], before[1], before[1])
+            state.vela = candle
         with accounting():
             candle.h, candle.low = max(candle.h, price), min(candle.low, price)
             candle.c = price
             candle.v += size
             candle.a += price * size
-        start = int((minute - _EPOCA) // timedelta(seconds=1))
-        data = {"s": state.contrato.symbol, "O": start, "C": start + 60}
-        values = {"o": candle.o, "h": candle.h, "l": candle.low, "c": candle.c}
-        values |= {"v": candle.v, "a": candle.a}
-        data |= {key: format(value, "f") for key, value in values.items()}
-        out.mensajes.append({"T": f"kline.{MARKET}", "P": hora, "d": data})
+        candle.hora = hora
+        if candle.abierta:
+            out.mensajes.append(_kline(state, candle))
 
-    # --- the marks ----------------------------------------------------------------------------
+    def esperan(self) -> list[tuple[str, datetime]]:
+        """The contracts whose first candle waits for the close of the minute before, with it."""
+        return [
+            (state.contrato.symbol, state.vela.minuto - MINUTE)
+            for state in self._estados.values()
+            if state.vela is not None and not state.vela.abierta
+        ]
+
+    def cierre(self, symbol: str, minuto: datetime, precio: Decimal) -> Salida:
+        """The close of an official candle, for a contract without any trade yet: what the next
+        candle opens at. With a trade received, its price is that close, and this says nothing."""
+        out = Salida()
+        state = self._estados.get(nombre(symbol))
+        if state is None:
+            return out
+        if state.trade_id is None:
+            if state.ultima is None or state.ultima[0] < minuto:
+                state.ultima = (minuto, precio)  # a trade of the next minute opens at it
+            return out
+        candle = state.vela
+        if candle is not None and not candle.abierta and candle.minuto == minuto + MINUTE:
+            candle.o, candle.abierta = precio, True
+            candle.h, candle.low = max(candle.h, precio), min(candle.low, precio)
+            out.mensajes.append(_kline(state, candle))
+        return out
 
     def _mark(self, state: _Estado, row: Mapping[str, Any], out: Salida) -> None:
         hora = a_ns(row.get("timestamp"))
@@ -391,6 +425,19 @@ class Traductor:
             prevista=None if next_ is None else finito(next_),
             recibida=received_at,
         )
+
+
+def _kline(state: _Estado, candle: _Vela) -> dict[str, Any]:
+    """With the time of its last trade, or a µs more than the candle before if that is later: of
+    a minute, the candle with the latest time is kept, and it has to be the last one given, which
+    has every trade. Two trades may have the same time (seen on 27 December 2026)."""
+    state.vela_ns = max(candle.hora, (state.vela_ns // 1000 + 1) * 1000)
+    start = int((candle.minuto - _EPOCA) // timedelta(seconds=1))
+    data = {"s": state.contrato.symbol, "O": start, "C": start + 60}
+    values = {"o": candle.o, "h": candle.h, "l": candle.low, "c": candle.c}
+    values |= {"v": candle.v, "a": candle.a}
+    data |= {key: format(value, "f") for key, value in values.items()}
+    return {"T": f"kline.{MARKET}", "P": state.vela_ns, "d": data}
 
 
 def _mensaje(topic: str, data: dict[str, Any]) -> dict[str, Any]:

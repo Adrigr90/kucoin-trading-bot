@@ -101,9 +101,37 @@ REBUILD_MIGRATION = "migrations/versions/0003_particiones.sql"
 # F5-E2b (02 §7.2.9): the one migration that widens the closed lists of the ledger, the kinds
 # of event and the templates, by replacing their CHECK with the same name.
 WIDEN_MIGRATION = "migrations/versions/0007_resultados.sql"
-WIDENED_CHECKS = frozenset(
-    {("ledger", "events", "events_kind_check"), ("ledger", "journal", "journal_template_check")}
-)
+# F5-K1b (02 §7.10.6): and the one that adds where the mark and the index of Kraken come from.
+KRAKEN_MIGRATION = "migrations/versions/0011_kraken.sql"
+CheckNames = frozenset[tuple[str, str, str]]
+WIDENED_CHECKS: Mapping[str, CheckNames] = {
+    WIDEN_MIGRATION: frozenset(
+        {("ledger", "events", "events_kind_check"), ("ledger", "journal", "journal_template_check")}
+    ),
+    KRAKEN_MIGRATION: frozenset(
+        {
+            ("market", "candles", "candles_evidence_check"),
+            ("market", "candles", "candles_check1"),
+        }
+    ),
+}
+# The only columns that a migration adds to a table that already is, always empty in the rows
+# that it has (no NOT NULL and no DEFAULT), each with the CHECK that closes it.
+ADDED_COLUMNS: Mapping[str, Mapping[tuple[str, str], tuple[str, str]]] = {
+    KRAKEN_MIGRATION: {
+        ("market", "funding_rates"): ("origen", "funding_rates_origen_check"),
+        ("market", "feed_marks"): ("hora_ns", "feed_marks_hora_ns_check"),
+    }
+}
+# The one row that a migration writes from something that is not a constant, as the parser
+# prints it: the exchange of the database, by its name (02 §7.10.3).
+ONLY_ROW: Mapping[str, str] = {
+    KRAKEN_MIGRATION: (
+        "INSERT INTO market.exchange (name, book_levels)"
+        " SELECT CASE WHEN current_database() = 'kbot_kraken' THEN 'kraken' ELSE 'kucoin' END,"
+        " CASE WHEN current_database() = 'kbot_kraken' THEN 10 ELSE 50 END"
+    )
+}
 ACCESS_EXCLUSIVE = 8  # LockStmt.mode of IN ACCESS EXCLUSIVE MODE
 # F5-E3b (02 §7.3): the one migration that creates indexes, those of the feed: the batch of
 # each row (its counts and the reader of a replay), one valid book a second (F5E3-01) and one
@@ -339,6 +367,17 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
         )
         for name in grant_policy.PROCESS_INSERT_ONLY
     },
+    # F5-K1b (02 §7.10.3): the exchange of the database never changes, and only KuCoin's has
+    # accounts.
+    ("market", "exchange", "exchange_solo_insercion"): TriggerSpec(
+        grant_policy.FORBID_CHANGE, BEFORE, UPDATE | DELETE, row=True
+    ),
+    ("market", "exchange", "exchange_sin_vaciado"): TriggerSpec(
+        grant_policy.FORBID_CHANGE, BEFORE, TRUNCATE, row=False
+    ),
+    ("trading", "paper_accounts", "paper_accounts_de_su_exchange"): TriggerSpec(
+        grant_policy.REJECT_FOREIGN_ACCOUNT, BEFORE, INSERT, row=True
+    ),
     ("ledger", "events", "events_a_medias"): TriggerSpec(
         grant_policy.AFTER_BOOKING, AFTER, INSERT, row=True
     ),
@@ -486,8 +525,10 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
     dropped = {name for name, where in grant_policy.DROPPED_FUNCTIONS.items() if where == source}
     if dropped:
         allowed["DropStmt"] = lambda stmt: _drop_functions(stmt, dropped)
-    if source == WIDEN_MIGRATION:
-        allowed["AlterTableStmt"] = _widen_check
+    if source in WIDENED_CHECKS:
+        allowed["AlterTableStmt"] = lambda stmt: _alter_table(stmt, source)
+    if source in ONLY_ROW:
+        allowed["InsertStmt"] = lambda stmt: _only_row(stmt, ONLY_ROW[source])
     if source in INDEXES:
         allowed["IndexStmt"] = lambda stmt: _create_index(stmt, INDEXES[source])
     if source == REBUILD_MIGRATION:
@@ -1065,6 +1106,11 @@ def _insert(stmt: pg.InsertStmt) -> list[str]:
     return problems
 
 
+def _only_row(stmt: pg.InsertStmt, expected: str) -> list[str]:
+    written = RawStream()(stmt)
+    return [] if written == expected else [f"INSERT must be exactly: {expected}; not {written}"]
+
+
 # --- the rebuild migration (REBUILD_MIGRATION only) --------------------------------------
 
 
@@ -1107,9 +1153,11 @@ def _check_empty(stmt: pg.AlterTableStmt) -> list[str]:
     return []
 
 
-def _widen_check(stmt: pg.AlterTableStmt) -> list[str]:
-    """ALTER TABLE only to drop one of WIDENED_CHECKS, or to add it again as a CHECK that
-    passes the rules of every CHECK: a closed list replaced by a wider one (02 §7.2.9)."""
+def _alter_table(stmt: pg.AlterTableStmt, source: str) -> list[str]:
+    """ALTER TABLE only to drop one of the WIDENED_CHECKS of its migration, or to add it again as
+    a CHECK that passes the rules of every CHECK: a closed list replaced by a wider one (02
+    §7.2.9); or to add one of its ADDED_COLUMNS, and its CHECK (02 §7.10.8)."""
+    widened, added = WIDENED_CHECKS[source], ADDED_COLUMNS.get(source, {})
     commands = stmt.cmds or ()
     command = commands[0] if len(commands) == 1 else None
     relation = (stmt.relation.schemaname, stmt.relation.relname)
@@ -1127,9 +1175,18 @@ def _widen_check(stmt: pg.AlterTableStmt) -> list[str]:
         if constraint.skip_validation:
             problems.append("the CHECK must be validated")
         problems += _constraint(constraint)
+        if relation in added and name == added[relation][1]:
+            return problems
+    elif command.subtype == AlterTableType.AT_AddColumn and isinstance(constraint, pg.ColumnDef):
+        if relation not in added or constraint.colname != added[relation][0]:
+            return [f"not an added column: {'.'.join((*relation, str(constraint.colname)))}"]
+        problems = ["ADD COLUMN without IF NOT EXISTS"] if command.missing_ok else []
+        if constraint.constraints or constraint.raw_default:
+            problems.append("an added column is empty in the rows that are: only its name and type")
+        return problems + _column(constraint)
     else:
-        return ["ALTER TABLE may only drop and add one of the widened CHECKs"]
-    if (*relation, name) not in WIDENED_CHECKS:
+        return ["ALTER TABLE may only drop and add one of the widened CHECKs, or add a column"]
+    if (*relation, name) not in widened:
         problems.append(f"not a widened CHECK: {'.'.join(str(x) for x in (*relation, name))}")
     return problems
 

@@ -46,9 +46,16 @@ class M:
 LIBRO, TRADUCTOR = "src/kbot/kraken/libro.py", "src/kbot/kraken/traductor.py"
 WS, REST = "src/kbot/kraken/ws.py", "src/kbot/kraken/rest.py"
 HERRAMIENTA = "tools/comprueba_libros.py"
+GRABADOR, REFERENCIA = "src/kbot/kraken/grabador.py", "src/kbot/kraken/referencia.py"
+CONTRASTE, NUCLEO = "src/kbot/ingest/contraste.py", "src/kbot/ingest/core.py"
+VELAS, MARKS = "src/kbot/market/last_candles.py", "src/kbot/market/mark_candles.py"
+ALIMENTO = "src/kbot/ingest/alimento.py"
 T, F, W, R, C = (
     f"{PRUEBAS}test_{name}.py::test_"
     for name in ("traductor", "traductor_fallos", "ws", "rest", "comprueba_libros")
+)
+G, X, Q, J = (
+    f"{PRUEBAS}test_{name}.py::test_" for name in ("grabador", "referencia", "reglas", "corriente")
 )
 
 MUTANTES = (
@@ -375,12 +382,28 @@ MUTANTES = (
         (T + "the_candle_opens_at_the_close_of_the_minute_before",),
     ),
     M(
-        "una vela sin conocer el cierre anterior",
+        "una vela después de un hueco en su minuto",
         "KR6",
         TRADUCTOR,
-        "            if before is None or before[0] >= minute:\n                return",
-        "            if before is None:\n                before = trade",
-        (T + "the_candle_opens_at_the_close_of_the_minute_before",),
+        "            if before is not None and before[0] < minute and not stale:",
+        "            if before is not None and not stale:",
+        (T + "a_lost_trade_is_seen_and_its_minute_has_no_candle",),
+    ),
+    M(
+        "dos velas con la misma hora",
+        "KR6",
+        TRADUCTOR,
+        "    state.vela_ns = max(candle.hora, (state.vela_ns // 1000 + 1) * 1000)",
+        "    state.vela_ns = max(candle.hora, state.vela_ns)",
+        (T + "the_candle_with_every_trade_is_the_one_that_is_kept",),
+    ),
+    M(
+        "una vela un ns después, y no un µs",
+        "KR6",
+        TRADUCTOR,
+        "    state.vela_ns = max(candle.hora, (state.vela_ns // 1000 + 1) * 1000)",
+        "    state.vela_ns = max(candle.hora, state.vela_ns + 1)",
+        (T + "the_candle_with_every_trade_is_the_one_that_is_kept",),
     ),
     # --- KR12: the numbers and the times
     M(
@@ -573,6 +596,585 @@ MUTANTES = (
         "                medida.en_distintos.append(hora)",
         "                medida.en_iguales.append(hora)",
         (C + "a_change_lost_beyond_the_checksum_is_a_difference",),
+    ),
+    # --- F5-K1b: the service
+    M(
+        "en S1 basta con un tick",
+        "KR6",
+        VELAS,
+        "                exact_differences(rest, ws) if exact else "
+        "price_differences(rest, ws, tick)",
+        "                price_differences(rest, ws, tick)",
+        (Q + "in_s1_a_tenth_of_a_tick_is_a_disagreement_only_with_the_rule_of_kraken",),
+    ),
+    M(
+        "el volumen no decide",
+        "KR6",
+        VELAS,
+        '    names = ("open", "high", "low", "close", "volume")',
+        '    names = ("open", "high", "low", "close")',
+        (Q + "in_s1_a_tenth_of_a_tick_is_a_disagreement_only_with_the_rule_of_kraken",),
+    ),
+    M(
+        "el núcleo decide con la regla de KuCoin",
+        "KR6",
+        NUCLEO,
+        "                exact=self.reglas.vela_exacta,",
+        "                exact=False,",
+        (G + "a_lost_trade_seen_too_late_leaves_its_minute_in_disagreement",),
+    ),
+    M(
+        "el turnover propio con otro volumen",
+        "KR6",
+        GRABADOR,
+        "            elif own is not None and own.volume == vela.volume:",
+        "            elif own is not None:",
+        (G + "a_lost_trade_seen_too_late_leaves_its_minute_in_disagreement",),
+    ),
+    M(
+        "los decimales de un paso, redondeado por quien pregunta",
+        "KR12",
+        REFERENCIA,
+        "    _, digits, exponent = paso.as_tuple()",
+        "    _, digits, exponent = paso.normalize().as_tuple()",
+        (X + "the_numbers_of_a_contract_do_not_depend_on_who_asks",),
+    ),
+    M(
+        "los decimales de un paso cuentan sus ceros",
+        "KR12",
+        REFERENCIA,
+        "    return max(0, -exponent - zeros)",
+        "    return max(0, -exponent)",
+        (X + "the_decimals_of_a_step",),
+    ),
+    M(
+        "el paso de cantidad, con la cuenta de quien pregunta",
+        "KR12",
+        REFERENCIA,
+        "    return Decimal((0, (1,), -precision))",
+        "    return Decimal(1).scaleb(-precision)",
+        (X + "the_numbers_of_a_contract_do_not_depend_on_who_asks",),
+    ),
+    M(
+        "el apalancamiento, de una división redondeada",
+        "KR12",
+        REFERENCIA,
+        "    return under // over",
+        "    return int(1 / initial)",
+        (X + "the_numbers_of_a_contract_do_not_depend_on_who_asks",),
+    ),
+    M(
+        "el apalancamiento se redondea hacia arriba",
+        "KR12",
+        REFERENCIA,
+        "    return under // over",
+        "    return -(-under // over)",
+        (X + "the_leverage_is_the_whole_part_of_the_exact_ratio",),
+    ),
+    M(
+        "un turnover sin todas sus operaciones",
+        "KR6",
+        REFERENCIA,
+        ("        if volume != vela.volume:\n            return None"),
+        "",
+        (X + "the_turnover_is_the_sum_of_the_trades_that_make_the_candle",),
+    ),
+    M(
+        "el turnover cuenta dos veces una operación repetida",
+        "KR6",
+        REFERENCIA,
+        "    inside = {uid: (p, q) for uid, at, p, q in operaciones if since "
+        "<= at < since + 60_000}",
+        "    inside = {k: (p, q) for k, (_, at, p, q) in "
+        "enumerate(operaciones) if since <= at < since + 60_000}",
+        (X + "the_turnover_is_the_sum_of_the_trades_that_make_the_candle",),
+    ),
+    M(
+        "la operación del minuto siguiente",
+        "KR6",
+        REFERENCIA,
+        "if since <= at < since + 60_000}",
+        "if since <= at <= since + 60_000}",
+        (X + "the_turnover_is_the_sum_of_the_trades_that_make_the_candle",),
+    ),
+    M(
+        "un minuto a medias en la última página",
+        "KR6",
+        GRABADOR,
+        ("            if vela.minuto + MINUTE > whole:\n                break"),
+        "",
+        (G + "a_minute_cut_by_the_last_page_waits",),
+    ),
+    M(
+        "sin respuesta es una respuesta sin vela",
+        "KR6",
+        NUCLEO,
+        "            if rows is None or len(candles) > 1 or minute in unanswered:",
+        "            if rows is None or len(candles) > 1:",
+        (G + "a_turnover_that_the_history_does_not_support_is_no_answer",),
+    ),
+    M(
+        "la primera vela abre en su primera operación",
+        "KR6",
+        TRADUCTOR,
+        "                candle = _Vela(minute, price, price, price, price, abierta=False)",
+        "                candle = _Vela(minute, price, price, price, price)",
+        (Q + "the_first_candle_of_all_waits_for_the_official_close_before_it",),
+    ),
+    M(
+        "un cierre atrasado abre la primera vela",
+        "KR6",
+        TRADUCTOR,
+        "before is None or before[0] < minute - MINUTE)",
+        "before is None)",
+        (Q + "an_official_close_opens_only_the_minute_after_its_own",),
+    ),
+    M(
+        "un cierre anterior borra el último",
+        "KR6",
+        TRADUCTOR,
+        "            if state.ultima is None or state.ultima[0] < minuto:",
+        "            if True:",
+        (Q + "an_official_close_known_before_the_first_trade_opens_its_candle",),
+    ),
+    M(
+        "el cierre de otro minuto abre la vela",
+        "KR6",
+        TRADUCTOR,
+        "and not candle.abierta and candle.minuto == minuto + MINUTE:",
+        "and not candle.abierta:",
+        (Q + "the_first_candle_of_all_waits_for_the_official_close_before_it",),
+    ),
+    M(
+        "nadie pide el cierre que falta",
+        "KR6",
+        GRABADOR,
+        "        for symbol, before in self._corriente.traductor.esperan():",
+        "        for symbol, before in []:",
+        (G + "after_a_restart_the_first_candle_of_a_contract_opens_at_the_official_close",),
+    ),
+    M(
+        "el cierre se pide sin esperar",
+        "KR6",
+        GRABADOR,
+        "            if not before + MINUTE + STABILIZATION <= now < before + 3 * MINUTE:",
+        "            if not now < before + 3 * MINUTE:",
+        (G + "after_a_restart_the_first_candle_of_a_contract_opens_at_the_official_close",),
+    ),
+    M(
+        "el contraste cuenta dos veces cada operación",
+        "KR6",
+        CONTRASTE,
+        "    if reglas.lados * volume != vela.volume:",
+        "    if 2 * volume != vela.volume:",
+        (Q + "a_candle_of_kraken_opens_at_the_close_before_and_counts_each_trade_once",),
+    ),
+    M(
+        "el contraste abre en la primera operación",
+        "KR6",
+        CONTRASTE,
+        "        prices = [vela.anterior, *prices]  # without trades, a flat candle at that price",
+        "        pass",
+        (
+            Q + "a_candle_of_kraken_opens_at_the_close_before_and_counts_each_trade_once",
+            Q + "a_quiet_candle_of_kraken_is_flat_at_the_close_before",
+        ),
+    ),
+    M(
+        "sin el cierre anterior se contrasta igual",
+        "KR6",
+        CONTRASTE,
+        "    if reglas.abre_en_el_cierre and vela.anterior is None:",
+        "    if False:",
+        (Q + "without_the_close_before_nothing_is_compared",),
+    ),
+    M(
+        "el contraste de KuCoin mira el cierre anterior",
+        "KR11",
+        CONTRASTE,
+        "    if reglas.abre_en_el_cierre and vela.anterior is not None:",
+        "    if vela.anterior is not None:",
+        (Q + "a_candle_of_kucoin_is_as_it_was",),
+    ),
+    M(
+        "un salto no quita el S1",
+        "KR5",
+        NUCLEO,
+        "                flow.message(at, valid=False, minute=minute)",
+        "                flow.message(at, valid=True, minute=minute)",
+        (Q + "only_the_open_minutes_that_a_jump_touches_leave_s1",),
+    ),
+    M(
+        "un salto quita solo el primer minuto",
+        "KR5",
+        NUCLEO,
+        ("            while minute <= last:\n                flow.message(at, valid=False"),
+        ("            while minute <= first:\n                flow.message(at, valid=False"),
+        (Q + "only_the_open_minutes_that_a_jump_touches_leave_s1",),
+    ),
+    M(
+        "el salto no llega al núcleo",
+        "KR5",
+        GRABADOR,
+        "        self._require_core().on_jump(MARKET, salto.symbol, salto.desde, salto.hasta, at)",
+        "        return",
+        (G + "a_lost_trade_seen_in_its_minute_takes_it_out_of_s1",),
+    ),
+    M(
+        "el salto se dice después de la operación",
+        "KR5",
+        GRABADOR,
+        (
+            "            self._on_jump(salto, at)\n        for message in out.mensajes:\n"
+            "            self._on_message(message, at)\n"
+        ),
+        (
+            "            pass\n        for message in out.mensajes:\n"
+            "            self._on_message(message, at)\n"
+            "        for salto in out.saltos:\n            self._on_jump(salto, at)\n"
+        ),
+        (J + "a_jump_is_told_before_the_trade_that_shows_it",),
+    ),
+    M(
+        "una vela de mark con 59 segundos",
+        "KR7",
+        REFERENCIA,
+        (
+            "    if len(seconds) != 60:\n        return None\n"
+            "    ordered = [seconds[k] for k in range(60)]"
+        ),
+        (
+            "    if len(seconds) < 59:\n        return None\n"
+            "    ordered = [seconds[k] for k in sorted(seconds)]"
+        ),
+        (X + "a_mark_needs_its_60_seconds_and_one_value_in_each",),
+    ),
+    M(
+        "dos valores de un segundo",
+        "KR7",
+        REFERENCIA,
+        (
+            "        if 0 <= second < 60 and seconds.setdefault(second, value) != value:\n"
+            "            return None"
+        ),
+        ("        if 0 <= second < 60:\n            seconds.setdefault(second, value)"),
+        (X + "a_mark_needs_its_60_seconds_and_one_value_in_each",),
+    ),
+    M(
+        "el segundo del minuto siguiente",
+        "KR7",
+        REFERENCIA,
+        "        if 0 <= second < 60 and seconds",
+        "        if 0 <= second <= 60 and seconds",
+        (X + "a_mark_needs_its_60_seconds_and_one_value_in_each",),
+    ),
+    M(
+        "el canal del mark puede ser S1",
+        "KR7",
+        MARKS,
+        ("        if result.flow_state is not FlowState.S1:\n            return result"),
+        "        return result",
+        (Q + "the_mark_channel_of_kraken_never_is_s1",),
+    ),
+    M(
+        "un mark que no es un precio prueba su minuto",
+        "KR7",
+        MARKS,
+        (
+            "        if mark is None:\n"
+            "            slot.anomalies += 1\n"
+            "            return\n"
+            "        slot.values.setdefault(timestamp // 1000 * 1000, (mark, mark))"
+        ),
+        (
+            "        slot.anomalies += mark is None\n"
+            "        slot.values.setdefault(timestamp // 1000 * 1000, (Decimal(1), Decimal(1)))"
+        ),
+        (Q + "a_mark_that_is_no_price_does_not_prove_its_minute",),
+    ),
+    M(
+        "sin respuesta gasta un intento",
+        "KR7",
+        GRABADOR,
+        "            if not (whole and given is not None):  # no answer yet: it is not an attempt",
+        "            if False:",
+        (G + "kraken_without_rest_for_an_hour_loses_nothing",),
+    ),
+    M(
+        "el index se escribe sin esperar al mark",
+        "KR7",
+        GRABADOR,
+        (
+            "            if mark is not None and index is not None:\n"
+            "                candles.append(index)"
+        ),
+        ("            if index is not None:\n                candles.append(index)"),
+        (G + "a_minute_without_a_second_of_its_mark_has_no_mark_and_keeps_its_index",),
+    ),
+    M(
+        "el mark espera al index",
+        "KR7",
+        GRABADOR,
+        ("            if mark is not None:\n                candles.append(mark)"),
+        (
+            "            if mark is not None and index is not None:\n"
+            "                candles.append(mark)"
+        ),
+        (G + "a_minute_without_its_index_keeps_its_mark_and_says_so",),
+    ),
+    M(
+        "un minuto sin index no se dice",
+        "KR7",
+        GRABADOR,
+        "            await self._db(self.sink.write_exhausted_index, exhausted)",
+        "            pass",
+        (G + "a_minute_without_its_index_keeps_its_mark_and_says_so",),
+    ),
+    M(
+        "la tasa se escribe antes de los 30 s",
+        "KR9",
+        GRABADOR,
+        ("        if now >= hour + TASA_TRAS:\n            due"),
+        ("        if now >= hour:\n            due"),
+        (G + "the_rate_of_an_hour_is_written_30_seconds_after_it_begins",),
+    ),
+    M(
+        "la tasa de otra hora",
+        "KR9",
+        GRABADOR,
+        "        current = [t for t in rates if t.desde == hour]",
+        "        current = rates",
+        (G + "the_rate_of_an_hour_waits_for_the_ticker_that_says_it",),
+    ),
+    M(
+        "la predicción de la hora en curso",
+        "KR9",
+        GRABADOR,
+        "        funding_time=tasa.desde + HORA,",
+        "        funding_time=tasa.desde,",
+        (G + "the_rate_of_an_hour_is_written_30_seconds_after_it_begins",),
+    ),
+    M(
+        "una hora sin tasa se olvida",
+        "KR9",
+        GRABADOR,
+        "            asked.horas -= set(found)",
+        "            asked.horas = set()",
+        (G + "the_hours_of_a_stop_come_from_the_history",),
+    ),
+    M(
+        "la historia se pide en cada paso",
+        "KR9",
+        GRABADOR,
+        "            asked.desde = now + HISTORIA_CADA",
+        "            pass",
+        (G + "the_hours_of_a_stop_come_from_the_history",),
+    ),
+    M(
+        "la historia pasa delante del minuto",
+        "KR9",
+        GRABADOR,
+        "            if self._kraken is None or self._kraken.limitador.room() "
+        "< LIBRE_PARA_HISTORIA:",
+        "            if self._kraken is None:",
+        (G + "the_history_waits_for_the_requests_of_the_minute",),
+    ),
+    M(
+        "tras una reconexión no se mira qué falta",
+        "KR9",
+        GRABADOR,
+        "            self._mirar_historia = True\n",
+        "            pass\n",
+        (G + "the_hours_without_a_rate_are_looked_for_after_each_reconnection",),
+    ),
+    M(
+        "el día anterior no se compara",
+        "KR9",
+        GRABADOR,
+        "                await self._compara(symbol, asked.dia, given)",
+        "                pass",
+        (G + "a_rate_kept_with_another_value_is_told_and_never_changed",),
+    ),
+    M(
+        "la tasa absoluta",
+        "KR9",
+        REFERENCIA,
+        '        rate = _finito(row.get("relativeFundingRate"))',
+        '        rate = _finito(row.get("fundingRate"))',
+        (X + "the_rate_is_the_relative_one_from_its_hour",),
+    ),
+    M(
+        "una tasa a la media hora",
+        "KR9",
+        REFERENCIA,
+        "T[0-9]{2}:00:00(?:",
+        "T[0-9]{2}:[0-9]{2}:00(?:",
+        (X + "a_rate_that_is_not_of_an_hour_makes_the_answer_useless",),
+    ),
+    M(
+        "dos tasas de una hora",
+        "KR9",
+        REFERENCIA,
+        "        if found.setdefault(hour, rate) != rate:",
+        "        if found.setdefault(hour, rate) is None:",
+        (X + "two_rates_of_an_hour_make_the_answer_useless",),
+    ),
+    M(
+        "una categoría desconocida entra",
+        "KR10",
+        REFERENCIA,
+        '        and row.get("category") in DE_MONEDA',
+        '        and row.get("category") not in DE_OTRA_COSA',
+        (X + "only_a_coin_that_trades_in_europe_can_be_in",),
+    ),
+    M(
+        "un contrato de fuera de Europa",
+        "KR10",
+        REFERENCIA,
+        "        and PLATAFORMA in allowed\n",
+        "",
+        (X + "only_a_coin_that_trades_in_europe_can_be_in",),
+    ),
+    M(
+        "el oro con forma de moneda",
+        "KR10",
+        REFERENCIA,
+        '        and row.get("base") not in FUERA\n',
+        "",
+        (X + "only_a_coin_that_trades_in_europe_can_be_in",),
+    ),
+    M(
+        "un contrato suspendido",
+        "KR10",
+        REFERENCIA,
+        '    return row.get("tradeable") is True and row.get("suspended") is False',
+        '    return row.get("tradeable") is True',
+        (X + "only_a_coin_that_trades_in_europe_can_be_in",),
+    ),
+    M(
+        "un libro cruzado en el ticker",
+        "KR10",
+        REFERENCIA,
+        "        if bid < ask:",
+        "        if bid <= ask:",
+        (X + "a_contract_of_which_nothing_is_known_is_out",),
+    ),
+    M(
+        "la huella de KuCoin cambia",
+        "KR11",
+        ALIMENTO,
+        ('    if row.get("hora_ns", "") is None:\n        del row["hora_ns"]'),
+        "",
+        (Q + "the_batch_of_a_mark_of_kucoin_has_the_hash_it_had",),
+    ),
+    M(
+        "dos horas de un mark que no son la misma",
+        "KR12",
+        ALIMENTO,
+        "            same = int(self.hora_ns) // 1_000_000 == int(self.kucoin_time)",
+        "            same = True",
+        (Q + "a_mark_has_one_time_in_two_units",),
+    ),
+    M(
+        "un libro pendiente no sale por tiempo",
+        "KR3",
+        GRABADOR,
+        "            self.pulso(self._clock.now())",
+        "            pass",
+        (J + "a_book_held_back_goes_out_by_time_without_another_message",),
+    ),
+    M(
+        "tras una desconexión sigue el libro",
+        "KR2",
+        GRABADOR,
+        "            self.traductor.conexion()  # no book is known until the "
+        "snapshot of the next one",
+        "            pass",
+        (J + "after_a_disconnection_no_book_is_known",),
+    ),
+    M(
+        "el grabador no vuelve a pedir un libro roto",
+        "KR2",
+        GRABADOR,
+        "            self._conexion.repite(out.repetir)",
+        "            pass",
+        (J + "a_broken_book_is_asked_for_again_and_told_as_invalid",),
+    ),
+    M(
+        "media conexión sigue sola",
+        "KR3",
+        GRABADOR,
+        (
+            "            if not stop.is_set():\n"
+            '                raise RuntimeError("a half of the stream ended by itself")'
+        ),
+        "",
+        (J + "half_a_stream_that_ends_by_itself_ends_it_all",),
+    ),
+    M(
+        "un paso espera sin límite",
+        "KR9",
+        GRABADOR,
+        "        if not starts and (refused or left <= 0):",
+        "        if not starts and refused:",
+        (G + "what_is_left_of_the_minute_is_the_deadline_of_a_request",),
+    ),
+    M(
+        "lo que queda del minuto se mira y no es el plazo",
+        "KR9",
+        GRABADOR,
+        "            async with asyncio.timeout(None if starts else left):",
+        "            async with asyncio.timeout(None):",
+        (
+            G + "what_is_left_of_the_minute_is_the_deadline_of_a_request",
+            G + "a_slow_kraken_never_holds_a_step_for_long",
+        ),
+    ),
+    M(
+        "cada petición tiene el tope entero",
+        "KR9",
+        GRABADOR,
+        "            async with asyncio.timeout(None if starts else left):",
+        "            async with asyncio.timeout(None if starts else tope):",
+        (G + "no_minute_waits_more_than_its_limit",),
+    ),
+    M(
+        "el arranque también tiene plazo",
+        "KR9",
+        GRABADOR,
+        "            async with asyncio.timeout(None if starts else left):",
+        "            async with asyncio.timeout(left):",
+        (G + "the_start_waits_for_what_it_needs",),
+    ),
+    M(
+        "una petición cortada no se cuenta",
+        "KR9",
+        GRABADOR,
+        """        finally:
+            if not starts:
+                ended = self._reloj()
+                self._esperas.append((ended, ended - now))""",
+        """        else:
+            if not starts:
+                ended = self._reloj()
+                self._esperas.append((ended, ended - now))""",
+        (G + "what_is_left_of_the_minute_is_the_deadline_of_a_request",),
+    ),
+    M(
+        "una petición cortada para el servicio",
+        "KR9",
+        GRABADOR,
+        "        except (KrakenError, httpx.HTTPError, TimeoutError) as exc:",
+        "        except (KrakenError, httpx.HTTPError) as exc:",
+        (G + "what_is_left_of_the_minute_is_the_deadline_of_a_request",),
+    ),
+    M(
+        "se pide mientras Kraken descansa",
+        "KR9",
+        GRABADOR,
+        "        refused = not starts and self._kraken.limitador.blocked_until > now",
+        "        refused = False",
+        (G + "nothing_is_asked_while_kraken_is_left_alone",),
     ),
 )
 

@@ -31,6 +31,7 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from functools import lru_cache
 
 from kbot.market.timeutil import as_utc, floor_to
 
@@ -117,6 +118,17 @@ def _moment(value: object, what: str) -> datetime:
         raise AlimentoError(str(error)) from None
 
 
+@lru_cache(maxsize=1 << 16)
+def _is_amount(value: str) -> bool:
+    """Whether ``_amount`` takes a text. A book repeats most of the levels of the one before it,
+    up to ten times a second, so each text is looked at once."""
+    try:
+        _amount(value, "")
+    except AlimentoError:
+        return False
+    return True
+
+
 def _niveles(value: object, what: str) -> tuple[Nivel, ...] | None:
     """The levels of a book, copied into tuples: what a hash names never changes after it
     (F5E3C-03)."""
@@ -125,8 +137,12 @@ def _niveles(value: object, what: str) -> tuple[Nivel, ...] | None:
     _require(isinstance(value, tuple | list), f"{what} are a list of levels")
     levels: list[Nivel] = []
     for level in value:  # type: ignore[attr-defined]
-        _require(isinstance(level, tuple | list) and len(level) == 2, f"{what}: [price, size]")
-        levels.append((_amount(level[0], f"{what}: a price"), _amount(level[1], f"{what}: a size")))
+        if not (isinstance(level, tuple | list) and len(level) == 2):
+            raise AlimentoError(f"{what}: [price, size]")
+        for text, name in zip(level, ("price", "size"), strict=True):
+            if not (isinstance(text, str) and _is_amount(text)):
+                _amount(text, f"{what}: a {name}")
+        levels.append((level[0], level[1]))
     return tuple(levels)
 
 
@@ -169,10 +185,15 @@ class Mark:
     value: str
     recibido: datetime
     orden: int = 0  # its place among the rows of its key read at the same reading (R7)
+    hora_ns: str | None = None  # its time whole, where it is in ns; ``kucoin_time`` is in ms
 
     def __post_init__(self) -> None:
         _text(self.symbol, "the symbol of a mark")
         _digits(self.kucoin_time, "the time of a mark")
+        if self.hora_ns is not None:
+            _digits(self.hora_ns, "the time in ns of a mark")
+            same = int(self.hora_ns) // 1_000_000 == int(self.kucoin_time)
+            _require(same, "the two times of a mark are not the same one")
         _amount(self.value, "the value of a mark")
         _fija(self, "recibido", _moment(self.recibido, "recibido"))
         _integer(self.orden, 0, ORDEN_MAX, "the order of a row in its reading")
@@ -340,6 +361,14 @@ def huella(lote_sin_huella: dict[str, object]) -> str:
     """The sha256 of the canonical content of a batch: every row, in its order, as JSON."""
     text = json.dumps(_plain_tree(lote_sin_huella), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonica(fila: Fila | Respuesta) -> dict[str, object]:
+    """A row as its batch's hash takes it: what KuCoin does not give is not in it (KR11)."""
+    row = asdict(fila)
+    if row.get("hora_ns", "") is None:
+        del row["hora_ns"]
+    return row
 
 
 def _plain_tree(value: object) -> object:
@@ -669,7 +698,7 @@ class Alimento:
             "hasta": hasta,
             "lost": self._perdido,
         }
-        canonical = head | {k: [asdict(r) for r in v] for k, v in parts.items()}
+        canonical = head | {k: [_canonica(r) for r in v] for k, v in parts.items()}
         self._pendiente = Lote(
             batch_id=self._ultimo + 1,
             previous=self._ultimo or None,

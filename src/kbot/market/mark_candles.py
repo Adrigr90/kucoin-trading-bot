@@ -24,7 +24,7 @@ arrival; values of a minute already closed are ignored.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -45,6 +45,8 @@ SECONDS = 60
 class Evidence(StrEnum):
     FLOW = "construida_flujo"
     CLASSIC = "reconstruida_classic"
+    SECONDS = "segundos_exchange"  # the mark, from the 60 seconds that the exchange keeps
+    CANDLE = "vela_exchange"  # the index, as the exchange gives its candle
 
 
 class FlowState(StrEnum):
@@ -62,7 +64,7 @@ class OwnCandle:
     high: Decimal
     low: Decimal
     close: Decimal
-    samples: int
+    samples: int | None  # None: a candle of the exchange, without its values
     evidence: Evidence
 
 
@@ -221,6 +223,35 @@ class MarkCandleBuilder:
 
     def _minute(self, minute: datetime) -> _Minute:
         return self._minutes.setdefault(minute, _Minute())
+
+
+class MarkChannel(MarkCandleBuilder):
+    """The mark-price channel of an exchange that does not bring in it the 60 values of a minute
+    nor their index (``Reglas.mark_del_canal``, 02 §7.10.6). It says how the channel went, S2 with
+    some value and S3 without any, and never gives a candle: both come from the history."""
+
+    def on_message(self, message: dict[str, Any]) -> None:
+        data = message.get("d") or {}
+        if data.get("s") != self.symbol:
+            return
+        timestamp, mark = data.get("ts"), positive_price(data.get("mp"))
+        if not is_int(timestamp):
+            self._minute(self._next_minute).anomalies += 1
+            return
+        minute = minute_of(timestamp)
+        if minute < self._next_minute:
+            return
+        slot = self._minute(minute)
+        if mark is None:
+            slot.anomalies += 1
+            return
+        slot.values.setdefault(timestamp // 1000 * 1000, (mark, mark))
+
+    def _close(self, minute: datetime, data: _Minute) -> MinuteResult:
+        result = super()._close(minute, data)
+        if result.flow_state is not FlowState.S1:
+            return result
+        return replace(result, flow_state=FlowState.S2, mark=None, index=None)
 
 
 @dataclass(frozen=True)

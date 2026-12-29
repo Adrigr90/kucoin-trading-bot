@@ -31,6 +31,7 @@ BASES = {
     "0006": "72eed8f",
     "0007": "30b68df",
     "0008": "f06c8fa",
+    "0010": "c9214ab",
 }
 
 
@@ -153,13 +154,34 @@ def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
         {"versiones": {"alembic": ["0009"]}},  # installed together with 0010
-        {"versiones": {"alembic": ["0011"]}},
+        {"versiones": {"alembic": ["0012"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )
 def test_a_copy_of_any_other_head_is_refused(manifest: dict[str, object]) -> None:
     with pytest.raises(politica.UnknownHead):
         politica.for_manifest(manifest, REPO)
+
+
+def test_a_copy_of_0010_has_its_own_without_the_exchange() -> None:
+    """A copy taken before F5-K1b: the roles of today, and nothing of ``market.exchange``."""
+    policy = politica.for_manifest({"versiones": {"alembic": ["0010"]}}, REPO)
+    assert policy.login_roles == LOGIN_ROLES and policy.tolerated == {}
+    installed = set(pgcheck.policy_grants(REPO))
+    assert installed - set(policy.grants) == {
+        *(
+            (role, "select", "table", "market.exchange")
+            for role in (
+                "kbot_ingest",
+                "kbot_archive",
+                "kbot_retire",
+                "kbot_upload",
+                "kbot_fn_owner",
+            )
+        ),
+        ("kbot_fn_owner", "execute", "function", "trading.reject_foreign_account()"),
+    }
+    assert set(policy.grants) <= installed
 
 
 def test_a_snapshot_that_says_another_head_is_refused(tmp_path: Path) -> None:

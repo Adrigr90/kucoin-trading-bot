@@ -30,7 +30,8 @@ def test_each_mutant_names_tests_that_exist() -> None:
 
 def test_every_rule_of_the_pure_code_has_a_mutant() -> None:
     rules = {m.regla for m in MUTANTES}
-    assert {"KR1", "KR2", "KR3", "KR4", "KR5", "KR6", "KR9", "KR12", "KR13", "SK1"} == rules
+    # KR8 and KR14 are of the database (tests/db/test_kraken_db.py)
+    assert {f"KR{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13)} | {"SK1"} == rules
 
 
 VELA = dict(zip(CAMPOS, ("1.0", "3", "0.5", "2", "7"), strict=True))

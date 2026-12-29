@@ -40,6 +40,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from functools import lru_cache
 from typing import Any
 
 from kbot.core.decimal import accounting
@@ -442,6 +443,17 @@ def _event_time(snapshot: Snapshot) -> datetime:
     return snapshot.published_at if snapshot.published_at is not None else snapshot.received_at
 
 
+@lru_cache(maxsize=1 << 16)
+def _number(text: str) -> tuple[Decimal, str | None]:
+    """The number of a text, or its problem. A book repeats most of the levels of the one before
+    it, up to ten times a second, so each text is read once."""
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return Decimal(0), "a book level is not numeric"
+    return value, None if value.is_finite() else "a book level is not finite"
+
+
 def _levels(raw: Any) -> tuple[tuple[Level, ...], str | None]:
     if not isinstance(raw, list):
         return (), "a book side is not a list"
@@ -451,12 +463,10 @@ def _levels(raw: Any) -> tuple[tuple[Level, ...], str | None]:
             isinstance(item, list) and len(item) == 2 and all(isinstance(v, str) for v in item)
         ):
             return (), "a book level is not [price, size] as text"
-        try:
-            price, size = Decimal(item[0]), Decimal(item[1])
-        except InvalidOperation:
-            return (), "a book level is not numeric"
-        if not (price.is_finite() and size.is_finite()):
-            return (), "a book level is not finite"
+        (price, wrong), (size, wrong_size) = _number(item[0]), _number(item[1])
+        if wrong is not None or wrong_size is not None:
+            problems = [w for w in (wrong, wrong_size) if w is not None]
+            return (), max(problems)  # not numeric goes before not finite
         levels.append((price, size))
     return tuple(levels), None
 

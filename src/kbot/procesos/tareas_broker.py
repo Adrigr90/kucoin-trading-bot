@@ -3,7 +3,7 @@ of its own with the library of §7.5. Nothing is decided here: the order is of `
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -60,6 +60,15 @@ WHERE r.paper_account_id = %s AND NOT EXISTS (
 )
 ORDER BY s.recorded_at NULLS FIRST, c.consumed_at, r.reservation_id
 """
+# What the owner asked and has no end yet (§7.6.6).
+PETICIONES: Final = """
+SELECT r.audit_id
+FROM trading.result_resolutions r
+WHERE r.paper_account_id = %s AND NOT EXISTS (
+    SELECT 1 FROM trading.result_resolution_ends e WHERE e.audit_id = r.audit_id
+)
+ORDER BY r.asked_at, r.audit_id
+"""
 SUPERVISAR: Final = "SELECT trading.supervise(%s, %s, %s)"
 TIEMPOS: Final = "SELECT trading.record_times(%s, %s, %s, %s)"
 CONFIRMAR: Final = "SELECT trading.confirm_step(%s, %s, %s, %s)"
@@ -73,6 +82,10 @@ WHERE t.paper_account_id = %s AND t.run_id <> %s AND NOT EXISTS (
 )
 ORDER BY t.escrito_at, t.reservation_id
 """
+
+
+# A step of a life with its account taken, and the batch that it is given up to.
+Paso = Callable[[psycopg.Connection, datetime, Seguidor], tuple[broker.Hecho, Corte | None]]
 
 
 @dataclass(frozen=True)
@@ -90,7 +103,7 @@ class TareasBroker:
     servicio: broker.Servicio
     latencia: timedelta  # lambda (§7.2.4), of each order that is consumed
     seguidor: Seguidor = field(init=False)
-    dichas: set[str] = field(default_factory=set)  # the orders already told
+    dichas: set[str] = field(default_factory=set)  # the keys of what is already told
     visto: Visto | None = None  # the last batch of a round
     mirada: tuple[int, datetime] | None = None  # the last query: up to which batch, and its start
     acotados: bool = False  # whether the steps of other sessions are confirmed
@@ -143,23 +156,53 @@ class TareasBroker:
         consumo.consumir(self.conn, self.cuenta, intencion, self.latencia)
 
     def paso(self, vida: str, lote: Corte) -> None:
+        self._da(
+            lambda conn, at, after: (broker.dar(conn, at, self.servicio, after, vida, lote), lote)
+        )
+
+    def peticiones(self) -> Sequence[str]:
+        return [row[0] for row in self.conn.execute(PETICIONES, (self.cuenta,)).fetchall()]
+
+    def resolver(self, peticion: str) -> None:
+        self._da(
+            lambda conn, at, after: broker.resolver(conn, at, self.servicio, after, peticion)[:2]
+        )
+
+    def _da(self, step: Paso) -> None:
         asks: datetime = self._uno(AHORA)
-        seen = self.visto
-        if seen is None or seen.lote != lote.lote:
-            seen = Visto(lote.lote, None, asks)
+        told: list[str] = []
 
-        def work(conn: psycopg.Connection, at: datetime) -> tuple[Seguidor, broker.Hecho]:
+        def work(
+            conn: psycopg.Connection, at: datetime
+        ) -> tuple[Seguidor, broker.Hecho, Corte | None]:
             after = self.seguidor.al_dia(conn)
-            done = broker.dar(conn, at, self.servicio, after, vida, lote)
-            if done.calculado is not None:
+            done, lote = step(conn, at, after)
+            told.extend(self._desmentidos(done))
+            if done.calculado is not None and lote is not None:
+                seen = self.visto
+                if seen is None or seen.lote != lote.lote:
+                    seen = Visto(lote.lote, None, asks)
                 self._tiempos(conn, done, lote, seen, asks)  # the last thing before its COMMIT
-            return after, done
+            return after, done, lote
 
-        self.seguidor, done = en_cuenta(self.conn, self.cuenta, "broker", work)
-        if done.calculado is not None:
-            self.hechos[vida, lote.lote] = self._confirmado()
+        self.seguidor, done, lote = en_cuenta(self.conn, self.cuenta, "broker", work)
+        self.dichas.update(told)
+        if done.calculado is not None and lote is not None:
+            self.hechos[done.vida, lote.lote] = self._confirmado()
         if done.agotada is not None:
             raise Agotada(done.agotada)
+
+    def _desmentidos(self, done: broker.Hecho) -> list[str]:
+        """What the life supposed and is not so (§7.6.6), once each, in the transaction of the step
+        that saw it: the next one may not see it, because the life is released. Its keys."""
+        told = []
+        for x in done.desmentidos:
+            key = f"supuesto:{done.vida}:{x.supuesto}:{x.instante.isoformat()}"
+            if key not in self.dichas:
+                said = {"gravedad": "aviso", "motivo": "supuesto_desmentido", "vida": done.vida}
+                self.sesion.alertar(key, said | x.dicho(), done.par)
+                told.append(key)
+        return told
 
     def _tiempos(
         self,

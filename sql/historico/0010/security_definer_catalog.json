@@ -120,16 +120,6 @@
     "body_sha256": "3bf0db779ff28869283f3cebc1b3eb065bfc4c069b25de4f1a3210741a2a2e19"
   },
   {
-    "signature": "market.feed_drop_day(date)",
-    "owner": "kbot_owner",
-    "config": [
-      "search_path=market, pg_temp",
-      "TimeZone=UTC",
-      "lock_timeout=5s"
-    ],
-    "body_sha256": "321f13aead6e2382a0753ef52df1c0e0f0e05d578bc4abf9621e823444e5177d"
-  },
-  {
     "signature": "market.feed_hold_close(uuid)",
     "owner": "kbot_fn_owner",
     "config": [
@@ -170,6 +160,16 @@
     "body_sha256": "9ccfcdb14defff7caec314022cbff638d8a72690ae093712005b31a9667e7833"
   },
   {
+    "signature": "market.feed_prune_day(date)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "ff5e8fe18adb41ff809efc07d6380c602dafa1204ba55c0f21902e33f4bef796"
+  },
+  {
     "signature": "market.last_fees()",
     "owner": "kbot_fn_owner",
     "config": [
@@ -198,6 +198,16 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "999cc95e47e19658169a38d5f57ec37fd100585ad04bb1878a21598f455bc9e6"
+  },
+  {
+    "signature": "market.object_results(date)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "e463310e6f8ee65e5f3bdae5b319bf8ecae952cf042ed92c2182505ff1e68f6d"
   },
   {
     "signature": "market.pending_day_copy_deletions(text)",
@@ -237,7 +247,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "55e91eb6c851f408319e891fceb730a7f426fc2deb59bb4ea58a71c38a24d406"
+    "body_sha256": "7008c9af14be091c3319c981c686204b75b1043ed1060f87b489367a71ca892b"
   },
   {
     "signature": "market.require_proof()",
@@ -268,6 +278,16 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "73afd6f22e757123330c08f85732933e96ffae85ebb67afd94727c378f5d6f27"
+  },
+  {
+    "signature": "market.trade_known(text,text,timestamp with time zone,bigint)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "3647c511faf87baa0b953ef0501414fb99f2472ae99d90b161a9872893df1002"
   },
   {
     "signature": "ops.applied_action(bigint)",
@@ -560,6 +580,26 @@
     "body_sha256": "b31e2aa95458f44acaaa17f0ecb1a11325eb141aa4874cb8e854b394274183d7"
   },
   {
+    "signature": "trading.apply_resolution(bigint,text,bigint,jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "e365909897692b142a26a8dfd61a4244decd5af11a402ca06205d98bd3f60a4b"
+  },
+  {
+    "signature": "trading.ask_resolution(bigint,jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "9a5f3c6ca9713835c5da76eed66fd85b45db5e9093a6a651ef428ad1bd13525b"
+  },
+  {
     "signature": "trading.assert_class(text)",
     "owner": "kbot_fn_owner",
     "config": [
@@ -760,6 +800,26 @@
     "body_sha256": "13f3aa3c6f21b70c6d2ccfc7cc99f0a12183d68e2e0b91be754ad1b4aad7673b"
   },
   {
+    "signature": "trading.declare_input(bigint,jsonb)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "014836c675580c70aa9502f21d50a68fc904a66e0758a83d459b100530db4e00"
+  },
+  {
+    "signature": "trading.declared_view(text)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "f0a1f2b11ea4dbd1cf81bb88024648c53c791eb1d1fce7aebdf23fa9f8608541"
+  },
+  {
     "signature": "trading.expire_reservation(bigint,uuid)",
     "owner": "kbot_fn_owner",
     "config": [
@@ -858,6 +918,26 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "3776cf343347b53957d52978f87274d373b6c4e9f51127101030ba9a96979f2b"
+  },
+  {
+    "signature": "trading.is_resolved(uuid,integer)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "fa6171a6d7035b46cfe764e6e087ecfa27336826c87b289497cdb92282cd7835"
+  },
+  {
+    "signature": "trading.is_up_to_date(uuid,bigint,timestamp with time zone)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "a918c7daefbe06cd9d0d4890de45a274c70b7eb5c0f852bb9b154c262f58b9da"
   },
   {
     "signature": "trading.judge_step(uuid,bigint)",
@@ -1050,14 +1130,14 @@
     "body_sha256": "ba03984caef4338b8cc1df8a780452f8cede74f23e8a7dfa7b2ace6bf00f02f8"
   },
   {
-    "signature": "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean)",
+    "signature": "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean,numeric,integer)",
     "owner": "kbot_fn_owner",
     "config": [
       "search_path=trading, ledger, pg_temp",
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "2d128ec44c047ee50c0029e40b7d6c952f633caf5cd3052f83e29ca8d4e45dbe"
+    "body_sha256": "334026e063724b836bd8348c19e46041515b7ba44786f40fb0ade0948cd580cb"
   },
   {
     "signature": "trading.record_times(bigint,uuid,bigint,jsonb)",
@@ -1097,7 +1177,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "d357103f4033e1c6c8ee69579cf97a9c196339686a51774a357a01bcd2b7f985"
+    "body_sha256": "e3c6166370404f8ca30b5aec2589d1976fe5fa1624669f4a0ea8dfc705af60f1"
   },
   {
     "signature": "trading.release_reservation(bigint,uuid,text,text)",
@@ -1128,6 +1208,16 @@
       "lock_timeout=5s"
     ],
     "body_sha256": "2c3aaf32bcaef65cc44a5da920e75b1913ce528d75e4ce79ba19e28c31e721de"
+  },
+  {
+    "signature": "trading.resolution_view(text,timestamp with time zone)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "a4e32efa5bb3c0fe9466dc945f90a9e2c2fe8defbee617827f4a1e779c043b8b"
   },
   {
     "signature": "trading.settle_closes(bigint,text,uuid,text,text,numeric,numeric,timestamp with time zone)",
@@ -1217,7 +1307,7 @@
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],
-    "body_sha256": "7f8d22ba20600d7291865e5b51b294c4143337df96120194ab529a46810de1de"
+    "body_sha256": "0da6b49d994a75acfb7105cd454684d0c985b3fdb02a9db30a71d10d61cbdd4f"
   },
   {
     "signature": "trading.write_lot(bigint,timestamp with time zone,uuid,jsonb)",

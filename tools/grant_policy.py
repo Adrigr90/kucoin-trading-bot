@@ -317,6 +317,12 @@ RISK_BOOKING_TABLES = (
     "trading.bridge_effects",
 )
 RISK_FEE_TABLES = ("trading.fee_observations", "trading.fee_observation_pairs")
+# Stage F5-E5c (02 §7.6.6): what the owner decides of a life.
+RISK_OWNER_TABLES = (
+    "trading.declared_inputs",
+    "trading.result_resolutions",
+    "trading.result_resolution_ends",
+)
 # Stage F5-E3e (02 §7.6.4): the lists that show a minute without trades, and those minutes. The
 # recorder writes them, only through its function.
 QUIET_TABLES = ("market.quiet_lists", "market.quiet_minutes")
@@ -325,8 +331,10 @@ RISK_TABLES = (
     *RISK_LIFE_TABLES,
     *RISK_BOOKING_TABLES,
     *RISK_FEE_TABLES,
+    *RISK_OWNER_TABLES,
     *QUIET_TABLES,
 )
+TRADE_KNOWN = "market.trade_known(text,text,timestamp with time zone,bigint)"
 RECORD_QUIET = "market.record_quiet(jsonb)"
 LOCK_ACCOUNT = "trading.lock_account(bigint,text)"
 ACCOUNT_IS_NEW = "trading.account_is_new(bigint)"
@@ -419,9 +427,11 @@ RISK_OWNED = (
     "trading.check_component_event(uuid,integer)",
     "trading.component_view(uuid)",
     SETTLE_COMPONENT,
+    "trading.is_resolved(uuid,integer)",
     RELEASE_LIFE,
     RECORD_BRIDGE,
     "trading.record_fees(jsonb)",
+    TRADE_KNOWN,
     RECORD_QUIET,
     CHECK_POSITION_STOP,
     CHECK_CONSUMED_ALIVE,
@@ -467,6 +477,7 @@ PROCESS_INSERT_ONLY = (
     "trading.crossings",
     "trading.step_times",
     "trading.step_confirmations",
+    "trading.result_objections",
 )
 PROCESS_UPDATED = {
     "ops.heartbeats": ("run_id", "number", "beat_at", "state"),
@@ -475,6 +486,8 @@ PROCESS_UPDATED = {
         "processed_until",
         "exhausted",
         "settled",
+        "worst_known",
+        "open_ends",
         "recorded_at",
     ),
 }
@@ -484,7 +497,12 @@ BEGIN_SESSION = "ops.begin_session(bigint,text)"
 BEAT = "ops.beat(bigint,text)"
 RECORD_STARTUP = "ops.record_startup(bigint,boolean,text)"
 RAISE_ALERT = "ops.raise_alert(bigint,text,text,text,text)"
-RECORD_STEP = "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean)"
+RECORD_STEP = (
+    "trading.record_step(bigint,uuid,bigint,timestamp with time zone,boolean,numeric,integer)"
+)
+ASK_RESOLUTION = "trading.ask_resolution(bigint,jsonb)"
+DECLARE_INPUT = "trading.declare_input(bigint,jsonb)"
+APPLY_RESOLUTION = "trading.apply_resolution(bigint,text,bigint,jsonb)"
 SUPERVISE = "trading.supervise(bigint,bigint,timestamp with time zone)"
 RECORD_TIMES = "trading.record_times(bigint,uuid,bigint,jsonb)"
 CONFIRM_STEP = "trading.confirm_step(bigint,uuid,bigint,timestamp with time zone)"
@@ -495,6 +513,10 @@ WATCHDOG_ACT = "ops.watchdog_act(bigint,text,text)"
 UNSEEN_BREACHES = "ops.unseen_breaches(bigint,text[],timestamp with time zone)"
 WATCHDOG_CONFLICT = "ops.watchdog_conflict(bigint,text,text)"
 RESOLVE_WATCHDOG = "ops.resolve_watchdog(bigint,text,text)"
+# What the archiver does with the feed (§7.6.6): it looks at each day, and prunes one only by the
+# function that looks at it once more. That one is of kbot_owner, the owner of the partitions.
+OBJECT_RESULTS = "market.object_results(date)"
+FEED_PRUNE_DAY = "market.feed_prune_day(date)"
 INGEST_FEES = ("market.record_fees(jsonb)", "market.last_fees()")
 INGEST_EXECUTABLE = (*INGEST_FEES, RECORD_QUIET)
 PROCESS_OWNED = (
@@ -526,10 +548,17 @@ PROCESS_OWNED = (
     RESOLVE_WATCHDOG,
     DELIVER_ALERT,
     *INGEST_FEES,
+    "trading.declared_view(text)",
+    "trading.resolution_view(text,timestamp with time zone)",
+    ASK_RESOLUTION,
+    DECLARE_INPUT,
+    "trading.is_up_to_date(uuid,bigint,timestamp with time zone)",
+    APPLY_RESOLUTION,
+    OBJECT_RESULTS,
 )
 # Of kbot_owner, that owns the sequence that it reads: nobody has any right on it (F5E6A-01).
 THIS_CONNECTION = "ops.this_connection()"
-DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED, THIS_CONNECTION)
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *PROCESS_OWNED, THIS_CONNECTION, FEED_PRUNE_DAY)
 FUNCTION_OWNED |= {name: "migrations/versions/0010_procesos.sql" for name in PROCESS_OWNED}
 # F5-K1b (02 §7.10.3): of which exchange a database is, a row of the migration that the recorder
 # checks at its start; and the trigger that opens no account where it is not KuCoin's.
@@ -555,6 +584,9 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         ),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, EXCHANGE),
         Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, REJECT_FOREIGN_ACCOUNT),
+        # what decides a life, besides what its other functions already read (§7.6.6)
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.minute_status"),
+        Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_rest_checks"),
     }
 )
 RISK_EXECUTABLE = frozenset(
@@ -586,6 +618,7 @@ BROKER_EXECUTABLE = frozenset(
         RECORD_TIMES,
         CONFIRM_STEP,
         SUPERVISE,
+        APPLY_RESOLUTION,
         LOCK_ACCOUNT,
         REGISTER_INTENT,
         CONSUME,
@@ -628,6 +661,7 @@ SERVICE_READS = (
     *SIM_TABLES,
     *RISK_LIFE_TABLES,
     *RISK_BOOKING_TABLES,
+    *RISK_OWNER_TABLES,
     *RISK_FEE_TABLES,
     *FEED_TABLES,
     "market.instruments",
@@ -694,6 +728,8 @@ WATCHDOG_READS = (
     "trading.position_states",
     "trading.position_stops",
     "trading.reservation_ends",
+    "trading.result_resolution_ends",
+    "trading.result_resolutions",
     "trading.risk_evaluations",
     "trading.risk_reservations",
     "trading.risk_states",
@@ -721,12 +757,24 @@ BROKER_READS = (
 # functions, so it needs their EXECUTE, granted after their change of owner. No service has it
 # (but the lock, that each takes with its own class).
 OWNER_EXECUTABLE = frozenset(
-    {LOCK_ACCOUNT, OWNER_ACTION, OWNER_HALT, RESOLVE_EVENT, RESOLVE_WATCHDOG}
+    {
+        LOCK_ACCOUNT,
+        OWNER_ACTION,
+        OWNER_HALT,
+        RESOLVE_EVENT,
+        RESOLVE_WATCHDOG,
+        ASK_RESOLUTION,
+        DECLARE_INPUT,
+        OBJECT_RESULTS,  # from the pruning, that it owns
+    }
 )
 OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWNER_EXECUTABLE)
 # Dropped by a later migration: they stay in the list above for the migration that created
 # them, and are not in the live database.
-DROPPED_FUNCTIONS = {"market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql"}
+DROPPED_FUNCTIONS = {
+    "market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql",
+    FEED_DROP_DAY: "migrations/versions/0010_procesos.sql",
+}
 # Who executes what: kbot_archive never retires (E4C4-19); kbot_retire only retires;
 # kbot_upload only the four functions of the deletions of the bucket; kbot_backup those and
 # its two of the copies. Nobody executes the trigger function.
@@ -736,7 +784,9 @@ ARCHIVE_EXECUTABLE = frozenset(
         "market.seal_day(date)",
         MAKE_ELIGIBLE,
         FEED_PREPARE,
-        FEED_DROP_DAY,
+        FEED_DROP_DAY,  # until 0010
+        OBJECT_RESULTS,
+        FEED_PRUNE_DAY,
     }
 )
 RETIRE_EXECUTABLE = frozenset({RETIRE_DAY})
@@ -813,7 +863,10 @@ ALLOWED_GRANTS: frozenset[Grant] = frozenset(
             for table in (*PARTITIONED_TABLES, *ARCHIVE_TABLES)
         ),
         *(Grant("kbot_archive", "insert", TABLE, table) for table in ARCHIVE_WRITABLE),
-        *(Grant("kbot_archive", "execute", FUNCTION, name) for name in ARCHIVE_EXECUTABLE),
+        *(
+            Grant("kbot_archive", "execute", FUNCTION, name)
+            for name in ARCHIVE_EXECUTABLE - DROPPED_FUNCTIONS.keys()
+        ),
         # The retirement (02 §13.1, point 4, E4c-4b): reads, and retires through its function.
         Grant("kbot_retire", "usage", SCHEMA, "market"),
         *(
@@ -916,6 +969,15 @@ def section_9_conflict(grant: Grant) -> str | None:
     if writes and grant.role == "kbot_strategy" and grant.target not in STRATEGY_WRITABLE:
         return f"§9: kbot_strategy only inserts signals and intents, not {grant.target}"
     return None
+
+
+# What a migration granted over a function that a later one dropped: the guard admits it there, and
+# no base at the last head has it.
+DROPPED_GRANTS: frozenset[Grant] = frozenset(
+    Grant(role, "execute", FUNCTION, name)
+    for role, names in EXECUTABLE.items()
+    for name in names & DROPPED_FUNCTIONS.keys()
+)
 
 
 def check_policy(grants: Iterable[Grant] = ALLOWED_GRANTS) -> list[str]:

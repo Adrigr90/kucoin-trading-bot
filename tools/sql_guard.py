@@ -39,7 +39,7 @@ from pglast.stream import RawStream
 
 from kbot.db import roles
 from tools import grant_policy
-from tools.grant_policy import ALLOWED_GRANTS, Grant, section_9_conflict
+from tools.grant_policy import ALLOWED_GRANTS, DROPPED_GRANTS, Grant, section_9_conflict
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -1050,7 +1050,7 @@ def _grants_outside_the_matrix(stmt: pg.GrantStmt, targets: list[tuple[str, str]
             for grantee in stmt.grantees or ():
                 for object_kind, name in objects:
                     grant = Grant(str(_role_name(grantee)), privilege.priv_name, object_kind, name)
-                    if grant in ALLOWED_GRANTS:
+                    if grant in ALLOWED_GRANTS or grant in DROPPED_GRANTS:
                         continue
                     reason = section_9_conflict(grant) or "not in the role matrix (grant_policy.py)"
                     problems.append(f"grant not allowed: {grant}: {reason}")

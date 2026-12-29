@@ -277,9 +277,14 @@ jobs:
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo consumidor
           # 02 §7.5.19
-          - nombre: capa, el alcance de lo que lee un paso
+          - nombre: capa, el alcance de lo que lee un paso 1/2
             orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo reducida
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo reducida --parte 1/2
+          - nombre: capa, el alcance de lo que lee un paso 2/2
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo reducida --parte 2/2
           - nombre: capa, lo que lee un paso 1/2
             orden: >-
               uv run python -m tools.mutantes_capa --destino /var/run/postgresql
@@ -358,6 +363,37 @@ jobs:
               --grupo supuestos
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo index_db
+          # 02 §7.6.6, F5-E5c: what the owner gives up
+          - nombre: la renuncia a una cota, en la base
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo renuncia
+          - nombre: lo que declara el propietario 1/3
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo declaradas
+              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo declaraciones --parte 1/2
+          - nombre: lo que declara el propietario 2/3
+            orden: >-
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo declaraciones --parte 2/2
+          - nombre: lo que declara el propietario 3/3
+            orden: >-
+              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo declaradas_db
+          - nombre: las objeciones a una vida soltada
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo desmentidos
+              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
+              --grupo objeciones
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo desmentidos_db
+          - nombre: la renuncia a una cota, en la capa
+            orden: >-
+              uv run python -m tools.mutantes_capa --grupo finales
+              && uv run python -m tools.mutantes_capa --grupo peticiones
+              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
+              --grupo renuncia
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

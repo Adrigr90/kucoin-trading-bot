@@ -524,6 +524,25 @@ CREATE TABLE trading.stop_crossings (
         REFERENCES trading.position_stops (paper_account_id, position_id, seq)
 );
 
+-- What the owner declares of a life when a datum never came (§7.6.6): that a minute had no trades,
+-- or the rate of a T_k. Once each, and only for that position.
+CREATE TABLE trading.declared_inputs (
+    audit_id text NOT NULL PRIMARY KEY CHECK (audit_id <> ''),
+    paper_account_id int8 NOT NULL,
+    position_id text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('minuto_vacio', 'tasa')),
+    moment timestamptz NOT NULL,
+    value numeric CHECK (value > -1 AND value < 1),
+    reason text NOT NULL CHECK (reason <> ''),
+    request_sha256 text NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
+    recorded_by text NOT NULL,
+    recorded_at timestamptz NOT NULL,
+    UNIQUE (position_id, kind, moment),
+    FOREIGN KEY (paper_account_id, position_id)
+        REFERENCES trading.paper_positions (paper_account_id, position_id),
+    CHECK ((kind = 'tasa') = (value IS NOT NULL))
+);
+
 -- Each T_k booked of a position (§7.5.7), also with amount 0, with its two inputs.
 CREATE TABLE trading.funding_bookings (
     paper_account_id int8 NOT NULL,
@@ -538,6 +557,7 @@ CREATE TABLE trading.funding_bookings (
     mark_available_at timestamptz NOT NULL,
     mark_released_at timestamptz NOT NULL,
     supposed text CHECK (supposed = 'index_5'),  -- a mark that never came (§7.6.5)
+    declared text REFERENCES trading.declared_inputs (audit_id),  -- and a rate (§7.6.6)
     confirmation_us int8 NOT NULL CHECK (confirmation_us >= 0),
     known_at timestamptz NOT NULL,
     request_sha256 text NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
@@ -629,6 +649,36 @@ CREATE TABLE trading.life_releases (
         REFERENCES trading.risk_reservations (paper_account_id, position_id, reservation_id),
     FOREIGN KEY (result_id, classification_seq)
         REFERENCES trading.sim_classifications (result_id, seq)
+);
+
+-- What the owner asks about a result without a bound (§7.6.6): that the account goes on with what
+-- is booked. It is of one revision of its evidence, with what was shown: the worst end known and
+-- how many continuations had none, by which batch.
+CREATE TABLE trading.result_resolutions (
+    audit_id text NOT NULL PRIMARY KEY CHECK (audit_id <> ''),
+    paper_account_id int8 NOT NULL,
+    result_id uuid NOT NULL,
+    revision int4 NOT NULL,
+    reason text NOT NULL CHECK (reason <> ''),
+    worst_known numeric NOT NULL,
+    open_ends int4 NOT NULL CHECK (open_ends >= 0),
+    batch_id int8 NOT NULL REFERENCES market.feed_batches (batch_id),
+    request_sha256 text NOT NULL CHECK (request_sha256 ~ '^[0-9a-f]{64}$'),
+    recorded_by text NOT NULL,
+    asked_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL CHECK (expires_at > asked_at),
+    FOREIGN KEY (result_id, paper_account_id)
+        REFERENCES trading.sim_results (result_id, paper_account_id),
+    FOREIGN KEY (result_id, revision) REFERENCES trading.sim_evidence (result_id, revision)
+);
+
+-- The one end of each, with the cut that it was applied at.
+CREATE TABLE trading.result_resolution_ends (
+    audit_id text NOT NULL PRIMARY KEY REFERENCES trading.result_resolutions (audit_id),
+    outcome text NOT NULL CHECK (outcome IN ('aplicada', 'rechazada', 'caducada')),
+    batch_id int8 REFERENCES market.feed_batches (batch_id),
+    ended_at timestamptz NOT NULL,
+    CHECK (outcome <> 'aplicada' OR batch_id IS NOT NULL)
 );
 
 -- The record of the bridge (§7.5.8): each evaluation, with what it read and decided.
@@ -928,6 +978,12 @@ CREATE TRIGGER stop_crossings_solo_insercion
 CREATE TRIGGER stop_crossings_sin_vaciado
     BEFORE TRUNCATE ON trading.stop_crossings
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER declared_inputs_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.declared_inputs
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER declared_inputs_sin_vaciado
+    BEFORE TRUNCATE ON trading.declared_inputs
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER funding_bookings_solo_insercion
     BEFORE UPDATE OR DELETE ON trading.funding_bookings
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
@@ -957,6 +1013,18 @@ CREATE TRIGGER life_releases_solo_insercion
     FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER life_releases_sin_vaciado
     BEFORE TRUNCATE ON trading.life_releases
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolutions_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.result_resolutions
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolutions_sin_vaciado
+    BEFORE TRUNCATE ON trading.result_resolutions
+    FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolution_ends_solo_insercion
+    BEFORE UPDATE OR DELETE ON trading.result_resolution_ends
+    FOR EACH ROW EXECUTE FUNCTION ledger.forbid_change();
+CREATE TRIGGER result_resolution_ends_sin_vaciado
+    BEFORE TRUNCATE ON trading.result_resolution_ends
     FOR EACH STATEMENT EXECUTE FUNCTION ledger.forbid_change();
 CREATE TRIGGER bridge_evaluations_solo_insercion
     BEFORE UPDATE OR DELETE ON trading.bridge_evaluations
@@ -4120,8 +4188,9 @@ END
 $$;
 
 -- The funding of a T_k (F5E5-18), by itself or in its place of a component: in order, and never
--- before its rate and its mark are known, also with amount 0. A mark that never came is supposed,
--- by the cut p_batch of the step. The amount is computed here:
+-- before its rate and its mark are known, also with amount 0. By the cut p_batch of the step, a
+-- mark that never came is supposed, and a rate that never came is the one that the owner declared
+-- (§7.6.6). The amount is computed here:
 -- d·rate·N·m·mark, rounded against the account to 18 decimals (§7.2.5). It returns its event of
 -- the ledger, if it has one. Nobody executes it.
 CREATE FUNCTION trading.write_funding(
@@ -4144,6 +4213,7 @@ DECLARE
     v_position trading.paper_positions%ROWTYPE;
     v_last trading.position_states%ROWTYPE;
     v_multiplier numeric;
+    v_until timestamptz;
     v_supposed jsonb;
     v_amount numeric;
     v_ids text[] := '{}';
@@ -4181,7 +4251,28 @@ BEGIN
         RAISE EXCEPTION 'orden_del_funding: % does not follow what is booked of %', v_time, v_id;
     END IF;
     -- its two inputs, as recorded, and when each is known
-    IF NOT EXISTS (
+    IF v_rate ->> 'declared' IS NOT NULL THEN
+        SELECT b.hasta INTO v_until FROM market.feed_batches b WHERE b.batch_id = p_batch;
+        IF EXISTS (
+            SELECT 1 FROM market.funding_rates r
+            WHERE r.market = 'FUTURES' AND r.symbol = v_position.symbol AND r.kind = 'liquidado'
+              AND r.funding_time = v_time AND r.recorded_at <= v_until
+        ) THEN
+            RAISE EXCEPTION 'tasa_conocida: the batch % has the rate of % in %', p_batch, v_time,
+                v_position.symbol;
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM trading.declared_inputs d
+            WHERE d.audit_id = v_rate ->> 'declared' AND d.position_id = v_id
+              AND d.kind = 'tasa' AND d.moment = v_time
+              AND d.value = (v_rate ->> 'value')::numeric
+              AND d.recorded_at = (v_rate ->> 'available_at')::timestamptz
+              AND d.recorded_at <= v_until
+        ) THEN
+            RAISE EXCEPTION 'insumo_ausente: the rate of % in % is not declared so by %', v_time,
+                v_position.symbol, v_until;
+        END IF;
+    ELSIF NOT EXISTS (
         SELECT 1 FROM market.funding_rates r
         WHERE r.market = 'FUTURES' AND r.symbol = v_position.symbol AND r.kind = 'liquidado'
           AND r.funding_time = v_time AND r.rate = (v_rate ->> 'value')::numeric
@@ -4246,15 +4337,15 @@ BEGIN
     END IF;
     INSERT INTO trading.funding_bookings (
         paper_account_id, position_id, funding_time, amount, event_id, rate, rate_available_at,
-        rate_released_at, mark, mark_available_at, mark_released_at, supposed, confirmation_us,
-        known_at, request_sha256
+        rate_released_at, mark, mark_available_at, mark_released_at, supposed, declared,
+        confirmation_us, known_at, request_sha256
     )
     VALUES (
         p_paper_account, v_id, v_time, v_amount, v_ids[1], (v_rate ->> 'value')::numeric,
         (v_rate ->> 'available_at')::timestamptz, (v_rate ->> 'released_at')::timestamptz,
         (v_mark ->> 'value')::numeric, (v_mark ->> 'available_at')::timestamptz,
-        (v_mark ->> 'released_at')::timestamptz, v_mark ->> 'supposed', v_confirmation,
-        v_known, trading.request_hash(p_request)
+        (v_mark ->> 'released_at')::timestamptz, v_mark ->> 'supposed', v_rate ->> 'declared',
+        v_confirmation, v_known, trading.request_hash(p_request)
     );
     INSERT INTO trading.position_states (
         paper_account_id, position_id, seq, status, contracts, entry_notional, opening_value,
@@ -4664,10 +4755,30 @@ BEGIN
 END
 $$;
 
+-- Whether the owner gave up the bound of a result, in that revision of its evidence (§7.6.6):
+-- with another one it is worth nothing. Nobody executes it.
+CREATE FUNCTION trading.is_resolved(p_result uuid, p_revision int4) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = trading, ledger, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+BEGIN
+    RETURN EXISTS (
+        SELECT 1
+        FROM trading.result_resolutions r
+        JOIN trading.result_resolution_ends e ON e.audit_id = r.audit_id
+        WHERE r.result_id = p_result AND r.revision = p_revision AND e.outcome = 'aplicada'
+    );
+END
+$$;
+
 -- The release of what a life retains (F5E5-04), once: only when it holds nothing open and its
 -- result is resolved: its last revision is classified, and its evidence names the components
 -- booked and says that no uncertainty is left without a bound (sin_cota). Evidence that does not
--- say it does not release anything.
+-- say it does not release anything. The owner may give up the bound (trading.is_resolved): then
+-- it is released 49 h after its closing.
 CREATE FUNCTION trading.release_life(p_paper_account int8, p_reservation uuid) RETURNS bool
     LANGUAGE plpgsql
     SECURITY DEFINER
@@ -4683,6 +4794,8 @@ DECLARE
     v_seq int4;
     v_f1 text;
     v_evidence text;
+    v_resolved bool;
+    v_closed_at timestamptz;
     v_low int8;
     v_closed text;
 BEGIN
@@ -4711,10 +4824,23 @@ BEGIN
     SELECT c.seq, c.f1 INTO v_seq, v_f1
     FROM trading.sim_classifications c
     WHERE c.result_id = v_result AND c.revision = v_revision;
-    IF v_f1 IS NULL OR v_f1 = 'falla' OR v_evidence::jsonb ->> 'sin_cota' IS DISTINCT FROM 'false'
+    v_resolved := trading.is_resolved(v_result, v_revision);
+    IF v_f1 IS NULL
         OR NOT trading.names_components(p_paper_account, v_reservation.position_id, v_evidence)
+        OR (NOT v_resolved AND (
+            v_f1 = 'falla' OR v_evidence::jsonb ->> 'sin_cota' IS DISTINCT FROM 'false'
+        ))
     THEN
         RAISE EXCEPTION 'resultado_pendiente: the result of % is not resolved', p_reservation;
+    END IF;
+    IF v_resolved THEN  -- once no source that repeats can bring anything else (§7.3.13)
+        SELECT max(s.recorded_at) INTO v_closed_at
+        FROM trading.position_states s
+        WHERE s.paper_account_id = p_paper_account
+          AND s.position_id = v_reservation.position_id AND s.status = 'cerrada';
+        IF v_at < v_closed_at + interval '49 hours' THEN
+            RAISE EXCEPTION 'resolucion_reciente: % closed at %', p_reservation, v_closed_at;
+        END IF;
     END IF;
     v_low := market.feed_interest_set(
         v_reservation.market, v_reservation.symbol, 'intencion',
@@ -4942,6 +5068,55 @@ BEGIN
 END
 $$;
 
+-- Whether a trade of a minute is known, by any of the ways that one can be received: in the feed,
+-- up to a batch; in its candles; or in its flow (§7.6.4). Nobody executes it.
+CREATE FUNCTION market.trade_known(
+    p_market text, p_symbol text, p_minute timestamptz, p_batch int8
+) RETURNS bool
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = market, pg_temp
+    SET TimeZone = 'UTC'
+    SET lock_timeout = '5s'
+AS $$
+DECLARE
+    v_start int8 := (extract(epoch FROM p_minute) * 1000000000)::int8;
+BEGIN
+    RETURN EXISTS (
+        SELECT 1 FROM market.feed_trades t
+        WHERE t.market = p_market AND t.symbol = p_symbol AND t.batch_id <= p_batch
+          AND t.recibido >= p_minute - interval '5 minutes'
+          AND t.kucoin_time::numeric >= v_start
+          AND t.kucoin_time::numeric < v_start + 60000000000
+    ) OR EXISTS (
+        SELECT 1 FROM market.feed_trades t
+        WHERE t.market = p_market AND t.symbol = p_symbol AND t.batch_id <= p_batch
+          AND t.adelantada
+          AND t.kucoin_time::numeric >= v_start
+          AND t.kucoin_time::numeric < v_start + 60000000000
+    ) OR EXISTS (
+        SELECT 1 FROM market.candles c
+        WHERE c.series = 'last' AND c.market = p_market AND c.symbol = p_symbol
+          AND c.open_time = p_minute AND c.volume > 0
+    ) OR EXISTS (
+        SELECT 1 FROM market.ws_candles w
+        WHERE w.market = p_market AND w.symbol = p_symbol AND w.open_time = p_minute
+          AND w.traded
+    ) OR EXISTS (
+        SELECT 1 FROM market.late_ws_candles w
+        WHERE w.market = p_market AND w.symbol = p_symbol AND w.open_time = p_minute
+          AND w.volume > 0
+    ) OR EXISTS (
+        SELECT 1 FROM market.trading_seen_late l
+        WHERE l.market = p_market AND l.symbol = p_symbol AND l.minute_start = p_minute
+    ) OR EXISTS (
+        SELECT 1 FROM market.data_quality_minute q
+        WHERE q.market = p_market AND q.symbol = p_symbol AND q.channel = 'trade'
+          AND q.minute_start = p_minute AND q.messages > 0
+    );
+END
+$$;
+
 -- The minutes without trades that a list shows (§7.6.4). The base reads the list again: each
 -- minute has the two trades that the recorder says around it, the nearest ones, and none inside.
 -- If not, all of it is refused. What was received of the minute by any other way wins over the
@@ -5037,38 +5212,7 @@ BEGIN
             WHERE q.market = v_market AND q.symbol = v_symbol AND q.minute = v_minute
         ) THEN
             v_said := v_said || jsonb_build_object(v_asked ->> 'minute', 'ya');
-        ELSIF EXISTS (
-            SELECT 1 FROM market.feed_trades t
-            WHERE t.market = v_market AND t.symbol = v_symbol AND t.batch_id <= v_batch
-              AND t.recibido >= v_minute - interval '5 minutes'
-              AND t.kucoin_time::numeric >= v_start
-              AND t.kucoin_time::numeric < v_start + 60000000000
-        ) OR EXISTS (
-            SELECT 1 FROM market.feed_trades t
-            WHERE t.market = v_market AND t.symbol = v_symbol AND t.batch_id <= v_batch
-              AND t.adelantada
-              AND t.kucoin_time::numeric >= v_start
-              AND t.kucoin_time::numeric < v_start + 60000000000
-        ) OR EXISTS (
-            SELECT 1 FROM market.candles c
-            WHERE c.series = 'last' AND c.market = v_market AND c.symbol = v_symbol
-              AND c.open_time = v_minute AND c.volume > 0
-        ) OR EXISTS (
-            SELECT 1 FROM market.ws_candles w
-            WHERE w.market = v_market AND w.symbol = v_symbol AND w.open_time = v_minute
-              AND w.traded
-        ) OR EXISTS (
-            SELECT 1 FROM market.late_ws_candles w
-            WHERE w.market = v_market AND w.symbol = v_symbol AND w.open_time = v_minute
-              AND w.volume > 0
-        ) OR EXISTS (
-            SELECT 1 FROM market.trading_seen_late l
-            WHERE l.market = v_market AND l.symbol = v_symbol AND l.minute_start = v_minute
-        ) OR EXISTS (
-            SELECT 1 FROM market.data_quality_minute q
-            WHERE q.market = v_market AND q.symbol = v_symbol AND q.channel = 'trade'
-              AND q.minute_start = v_minute AND q.messages > 0
-        ) THEN
+        ELSIF market.trade_known(v_market, v_symbol, v_minute, v_batch) THEN
             v_said := v_said || jsonb_build_object(v_asked ->> 'minute', 'con_operaciones');
         ELSE
             IF NOT v_kept THEN  -- a list is kept only if it credits something
@@ -5351,9 +5495,11 @@ REVOKE ALL ON FUNCTION trading.book_funding(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_component_event(uuid, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.component_view(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.settle_component(int8, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trading.is_resolved(uuid, int4) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.release_life(int8, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_bridge(int8, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.record_fees(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION market.trade_known(text, text, timestamptz, int8) FROM PUBLIC;
 REVOKE ALL ON FUNCTION market.record_quiet(jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_position_stop() FROM PUBLIC;
 REVOKE ALL ON FUNCTION trading.check_consumed_alive() FROM PUBLIC;
@@ -5373,9 +5519,10 @@ GRANT SELECT, INSERT ON TABLE
     trading.risk_reservations, trading.paper_positions, trading.position_states,
     trading.consumptions, trading.position_stops, trading.sim_orders, trading.close_reservations,
     trading.lots, trading.close_reservation_moves, trading.reservation_ends,
-    trading.lot_events, trading.stop_crossings, trading.funding_bookings, trading.components,
+    trading.lot_events, trading.stop_crossings, trading.declared_inputs,
+    trading.funding_bookings, trading.components,
     trading.component_events, trading.stop_watermarks, trading.life_releases,
-    trading.bridge_evaluations,
+    trading.result_resolutions, trading.result_resolution_ends, trading.bridge_evaluations,
     trading.bridge_signal_states, trading.bridge_cursors, trading.bridge_readings,
     trading.bridge_effects, trading.fee_observations, trading.fee_observation_pairs,
     market.quiet_lists, market.quiet_minutes
@@ -5443,8 +5590,9 @@ GRANT SELECT ON TABLE
     trading.position_states, trading.consumptions, trading.position_stops, trading.sim_orders,
     trading.close_reservations, trading.lots, trading.close_reservation_moves,
     trading.reservation_ends, trading.lot_events, trading.stop_crossings,
-    trading.funding_bookings, trading.components, trading.component_events,
-    trading.stop_watermarks, trading.life_releases,
+    trading.declared_inputs, trading.funding_bookings, trading.components,
+    trading.component_events, trading.stop_watermarks, trading.life_releases,
+    trading.result_resolutions, trading.result_resolution_ends,
     trading.bridge_evaluations, trading.bridge_signal_states, trading.bridge_cursors,
     trading.bridge_readings, trading.bridge_effects, trading.fee_observations,
     trading.fee_observation_pairs, market.feed_batches, market.feed_trades, market.feed_marks,
@@ -5651,6 +5799,9 @@ RESET ROLE;
 ALTER FUNCTION trading.settle_component(int8, jsonb) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
+ALTER FUNCTION trading.is_resolved(uuid, int4) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
 ALTER FUNCTION trading.release_life(int8, uuid) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
@@ -5658,6 +5809,9 @@ ALTER FUNCTION trading.record_bridge(int8, jsonb) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION trading.record_fees(jsonb) OWNER TO kbot_fn_owner;
+SET ROLE kbot_owner;
+RESET ROLE;
+ALTER FUNCTION market.trade_known(text, text, timestamptz, int8) OWNER TO kbot_fn_owner;
 SET ROLE kbot_owner;
 RESET ROLE;
 ALTER FUNCTION market.record_quiet(jsonb) OWNER TO kbot_fn_owner;

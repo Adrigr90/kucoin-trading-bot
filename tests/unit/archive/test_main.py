@@ -24,7 +24,7 @@ def no_database(*_: Any, **__: Any) -> Iterator[object]:
 
 @pytest.fixture(autouse=True)
 def without_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entry.psycopg, "connect", no_database)
+    monkeypatch.setattr(entry.conexion, "connect", no_database)
 
 
 def catalog(

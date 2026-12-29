@@ -371,19 +371,19 @@ class Desk(Layer):
         """The lot of an entry of 3, ready to be sent; its reservation and its position."""
         entry, reservation, position = self.consumed(symbol, direction)
         order, acts = self.order(entry["intent_id"], "entrada")
-        spot, p = "-" in symbol, D(price)
+        spot, p, m = "-" in symbol, D(price), D(parts.pop("multiplier", 1))
         book = self.quote(symbol)
 
         def events(known: datetime, key: str) -> list[Event]:
-            fee = Fee(D("0.18"), MONEDA, D("0.0006"), "prueba", known)
+            fee = Fee(D("0.18") * m, MONEDA, D("0.0006"), "prueba", known)
             bought: Event = (
                 CompraSpot(known, f"{key}:1", reservation, position, symbol[:-5], D(3), p, fee,
                            False)
                 if spot
                 else MargenFutures(known, f"{key}:1", reservation, position, symbol, direction,
-                                   D(1), 3, p, 3 * p, False, fee)
+                                   m, 3, p, 3 * p * m, False, fee)
             )  # fmt: skip
-            left = D("300.3") - 3 * p - fee.amount
+            left = D("300.3") - 3 * p * m - fee.amount
             return [bought, Liberacion(known, f"{key}:2", reservation, position, left, True)]
 
         start = parts.pop("start", self.target(position, "110" if direction == 1 else "90"))

@@ -7317,7 +7317,7 @@ Se puede repetir entero, y no borra nada. Por orden:
 - **El guion tiene una variable que solo usa la CI,** `KBOT_CI_STEPS`: los pasos que puede dar una máquina sin las dos plazas. Sin ella los da todos.
 - **La prueba de las dos instalaciones** (`ci/dos_instalaciones.sh`) instala de verdad la etiqueta `v0.2.19` y, a su lado, Kraken, dos veces. Compara de KuCoin el árbol, la configuración, el arranque del clúster, el del servicio, los objetos globales y el volcado de la base entera. De ese volcado se descuentan solo las dos tablas donde cada copia de KuCoin anota que empezó y que acabó: el propio guion pide una copia antes de instalar.
 
-### 7.12 F5-K2: el simulado con Kraken [diseño del 27 dic 2026, rama `fase-5-k2`; pendiente de revisión]
+### 7.12 F5-K2: el simulado con Kraken [diseño APROBADO en `024f38a`; código de K2a, rama `fase-5-k2a`, pendiente de revisión]
 
 #### 7.12.1 Qué es
 
@@ -7403,7 +7403,13 @@ Las dos comisiones de una vida son 10 pb. En esa muestra, la media con signo es 
 #### 7.12.6 Las comisiones y los parámetros
 
 - **La captura diaria** (§7.7.9) lee `feeschedules`, una ruta pública más de la lista blanca. Su identidad es la primera fila de las tablas lineales que no son «Consumer». Vale si todas dicen lo mismo, y la tasa es la de tomador; si difieren o cambian, avisa como hoy y las entradas se paran hasta que se apruebe un conjunto nuevo.
-- **Lo que la foto lee del documento de un contrato** (`raw`) cambia de nombre: el tope de la financiación es `maxRelativeFundingRate`. Kraken no da un máximo por orden en contratos, sino 20 millones USD para todas [H]. La foto toma `maxPositionSize`, el de la posición, porque necesita uno: con 10.000 USD de capital, ninguno de los dos se alcanza. **La lectura es una por plaza,** y un campo que falta deja la foto sin ese dato, como hoy: no se abre nada.
+- **Lo que la foto lee del documento de un contrato** (`raw`) cambia de nombre: el tope de la financiación es `maxRelativeFundingRate`. Kraken no da un máximo por orden en contratos, sino 20 millones USD para todas [H]. La foto toma `maxPositionSize`, el de la posición, porque necesita uno: con 10.000 USD de capital, ninguno de los dos se alcanza. **La lectura es una para las dos plazas** [precisado al escribirla]: busca los nombres de KuCoin y, si no están, los de Kraken. Un campo que falta deja la foto sin ese dato, como hoy: no se abre nada.
+- **El tamaño: un contrato es un paso** [añadido al escribir K2a]. Kraken cuenta en monedas y admite fracciones: 0,0001 BTC, 0,001 ETH. El riesgo, el simulador y el ledger cuentan contratos enteros, y con 1 BTC por contrato no se habría abierto nunca una posición. Por eso, **para ellos un contrato es el paso de cantidad si es menor que una moneda, y una moneda si no;** el lote son los pasos que caben en él (uno, o 1.000 si el paso es de 1.000 monedas), y el multiplicador, las monedas que lleva.
+  - **La base guarda lo que Kraken dice, en monedas:** libros, operaciones y metadatos. La conversión se hace al leer: en la foto, y en los niveles del libro que usa una ejecución, con la parte de un paso que sobre sin contar.
+  - **La posición máxima se redondea hacia abajo** a pasos enteros.
+  - **Si Kraken cambia el paso con una posición abierta,** lo asentado conserva el suyo.
+  - **En KuCoin el paso es de 1 contrato o más,** y nada cambia (KS1).
+- **El último tramo de margen de Kraken no tiene techo** (`Infinity` en la base). La foto y el bróker lo leen como $10^{12}$ USD, porque un valor sin fin no cabe en su formato, y ninguna posición llega ahí.
 - **Un conjunto de parámetros propio, `k1`.** Un conjunto dice de qué plaza es, y la base rechaza el de otra. Sale de la misma herramienta de §6.11:
   - $b_d$, $g$ y $g(\tau)$, de las velas de last y de mark de la historia pública y del grabador, el mayor de las dos;
   - $s_{min}$, $\kappa$ y $k_{ATR}$, de los libros de 5 niveles del grabador;
@@ -7431,10 +7437,11 @@ Las dos comisiones de una vida son 10 pb. En esa muestra, la media con signo es 
 
 Una migración, detrás de `0011_kraken`. En la de KuCoin no cambia ningún resultado.
 
-- **La moneda.** `market.exchange` gana `moneda` (`USDT` o `USD`), fija según el nombre. Los `CHECK` del ledger que hoy dicen `unit = 'USDT'` admiten las dos, y las funciones que escriben asientos toman la de su base: un asiento con la otra se rechaza. En Python, `kbot.ledger.accounts` la recibe de la instancia.
-- **La cuenta.** El disparador que hoy la prohíbe en Kraken (KR14) pasa a exigir que el conjunto de parámetros sea de la plaza de la base.
-- **El cruce por vela** de §7.12.5, en la función que comprueba los sucesos de un componente y en la que asienta un lote, según la plaza. En Python, en todo lo que lee velas: el motor, las alternativas, sus firmas y la lectura reducida.
-- **Los permisos.** `kbot_strategy`, `kbot_risk`, `kbot_broker` y `kbot_watchdog` reciben `CONNECT` en `kbot_kraken`. Cambia la matriz de la instancia, que `pgcheck` compara.
+- **La moneda.** Es `USD` si la base es de Kraken y `USDT` si no: sale del nombre de `market.exchange`, sin una columna nueva que pudiera contradecirlo [precisado al escribirla]. Los `CHECK` del ledger que hoy dicen `unit = 'USDT'` admiten las dos, y un disparador de `ledger.accounts` rechaza la que no es de su base. La única función que escribe asientos por su cuenta, `trading.release_reservation`, usa la suya. En Python, `kbot.ledger.accounts` la recibe de la instancia.
+- **La cuenta.** El disparador que hoy la prohíbe en Kraken (KR14) se va, y otro de `trading.parameter_sets` exige que el conjunto sea de la plaza de la base. El conjunto la dice en su campo `exchange`; uno de KuCoin no lo lleva, y conserva su texto y su huella.
+- **El cruce por vela** de §7.12.5, en un disparador de `trading.lots` y de `trading.component_events`, que solo mira en la base de Kraken: la vela tiene que estar guardada cuando se dio por conocida, y su extremo pasar del objetivo y de su propia apertura. Las funciones de la 0009 no cambian. En Python, en todo lo que lee velas: el motor, las alternativas, sus firmas y la lectura reducida.
+- **El multiplicador de un pago de financiación** es el del asiento con el que se abrió la posición, y no el que el instrumento tenga al cobrarlo (§7.12.6, el tamaño).
+- **Los permisos.** `kbot_strategy`, `kbot_risk`, `kbot_broker` y `kbot_watchdog` reciben `CONNECT` en `kbot_kraken`. Cambia la matriz de la instancia, que `pgcheck` compara. En una base ya instalada los da la instalación de K2d, antes de su `pgcheck`, porque una migración no sabe cómo se llama su base.
 
 #### 7.12.8 Los procesos
 

@@ -43,9 +43,10 @@ OWNER_ROLES: tuple[str, ...] = (OWNER, FUNCTION_OWNER)
 LOGIN_ROLES: tuple[str, ...] = (*SERVICE_ROLES, BACKUP, ARCHIVE, RETIRE, UPLOAD)
 PROJECT_ROLES: tuple[str, ...] = (*OWNER_ROLES, *LOGIN_ROLES)
 
-# Who may connect to the database of each installation (02 §7.11.3, KI5): Kraken's has no
-# simulated, no news and nobody who looks at it from outside.
-KRAKEN_ROLES: tuple[str, ...] = ("kbot_ingest", BACKUP, ARCHIVE, RETIRE, UPLOAD)
+# Who may connect to the database of each installation (02 §7.11.3, KI5): Kraken's has no news and
+# nobody who looks at it from outside. Those of its simulated, since F5-K2 (§7.12.7).
+SIMULATED: tuple[str, ...] = ("kbot_strategy", "kbot_risk", "kbot_broker", "kbot_watchdog")
+KRAKEN_ROLES: tuple[str, ...] = ("kbot_ingest", BACKUP, ARCHIVE, RETIRE, UPLOAD, *SIMULATED)
 
 
 def connect_roles(

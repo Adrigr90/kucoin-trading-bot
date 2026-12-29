@@ -410,12 +410,12 @@ MUTANTES = (
     ),
     # --- KI5: who gets into kbot_kraken
     M(
-        "la estrategia entra en la base de Kraken",
+        "la web entra en la base de Kraken",
         "KI5",
         "src/kbot/db/roles.py",
         'KRAKEN_ROLES: tuple[str, ...] = ("kbot_ingest", ',
-        'KRAKEN_ROLES: tuple[str, ...] = ("kbot_strategy", "kbot_ingest", ',
-        (VALORES + "kbot_kraken_lets_in_the_five_roles_that_need_it",),
+        'KRAKEN_ROLES: tuple[str, ...] = ("kbot_web", "kbot_ingest", ',
+        (VALORES + "kbot_kraken_lets_in_the_roles_that_need_it",),
     ),
     # --- KI6: nothing of KuCoin's is touched by the installation
     M(

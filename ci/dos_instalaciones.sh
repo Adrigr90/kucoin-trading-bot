@@ -178,7 +178,8 @@ done
 allowed="$(kraken_psql -c "SELECT string_agg(rolname, ' ' ORDER BY rolname) FROM pg_roles
   WHERE rolname LIKE 'kbot\_%' AND rolcanlogin
     AND has_database_privilege(oid, 'kbot_kraken', 'CONNECT')")"
-[[ "$allowed" == "kbot_archive kbot_backup kbot_ingest kbot_retire kbot_upload" ]] ||
+[[ "$allowed" == "kbot_archive kbot_backup kbot_broker kbot_ingest kbot_retire kbot_risk\
+ kbot_strategy kbot_upload kbot_watchdog" ]] ||
   stop "they connect to kbot_kraken: $allowed"
 kucoin_as_it_was "after the refusals"
 

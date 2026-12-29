@@ -20,11 +20,20 @@ import pytest
 from kbot.core.instancia import INSTANCE, INSTANCES, KRAKEN, KUCOIN
 from kbot.kraken import referencia
 from kbot.ledger.accounts import MONEDA
+from kbot.ledger.events import Liquidacion
 from kbot.market.store import write_instruments, write_risk_tiers
 from kbot.risk.snapshot import FuturesMetadata
 from kbot.sim.ordenes import VelaLast, vela_atraviesa
 from tests.db.test_alimento import feed_partitions as feed_partitions
-from tests.db.test_asiento_db import Desk, future_symbol, stamp, untouched
+from tests.db.test_asiento_db import (
+    FUNDING,
+    Desk,
+    Settled,
+    future_metadata,
+    future_symbol,
+    stamp,
+    untouched,
+)
 from tests.db.test_asiento_db import desk as desk
 from tests.db.test_asiento_reglas_db import minute, tried
 from tests.db.test_mercado_db import market, only
@@ -308,3 +317,73 @@ def _seen(symbol: str, row: dict[str, Any], seen: Any) -> None:
         f"{symbol}: its tiers, {tiers}",
     )
     check("KS1", tiers[-1].max_risk_limit == D(10) ** 12, f"{symbol}: the last tier, {tiers[-1]}")
+
+
+SIZES = ["1", "0.01", "0.0001"]
+
+
+@pytest.mark.parametrize("ending", ["objetivo", "salida", "liquidacion"])
+@pytest.mark.parametrize("size", SIZES)
+def test_a_life_of_contracts_of_a_fraction_of_a_coin(desk: Desk, size: str, ending: str) -> None:
+    """Three contracts of ``size`` coins, from the entry to each end, with a funding. The step of
+    the contract changes with the position open, and what is booked keeps the one it had: the
+    funding is of the contracts of the position, not of those that Kraken has now."""
+    m, symbol = D(size), future_symbol()
+    before = desk.balance("cash_free")
+    future_metadata(desk, symbol)
+    built, _, position = desk.entered(symbol, multiplier=size)
+    desk.settle(built)
+    check("KS1", desk.balance(f"futures_margin:{position}") == 300 * m, "another margin")
+    # ten times larger from now on
+    desk.conn.execute(
+        "INSERT INTO market.instruments (market, symbol, observed_at, base_currency,"
+        " quote_currency, settle_currency, tick_size, quantity_step, multiplier, trading_status,"
+        " is_trading, raw) VALUES ('FUTURES', %s, %s, 'XBT', %s, %s, 0.1, %s, %s, 'Open', true,"
+        " '{}')",
+        (symbol, desk.now(), MONEDA, MONEDA, 10 * m, 10 * m),
+    )
+    due = Settled(desk, symbol)
+    rate_at, mark_at = due.write_rate(), due.write_mark()
+    paid = D("0.03012") * m  # 3 contracts, the rate of 0.0001 and the mark of 100.4
+    wrong = due.request(position, str(10 * paid), rate_at, mark_at)[0]
+    untouched(
+        desk,
+        "KS1",
+        "the funding of the new contracts",
+        lambda: desk.send(FUNDING, wrong),
+        "importe",
+    )
+    data, book = due.request(position, str(paid), rate_at, mark_at)
+    accepted("KS1", "the funding of its contracts", lambda: desk.send(FUNDING, data))
+    desk.libro.book = book
+    if ending == "objetivo":
+        desk.settle(desk.hit(position, economic=desk.now()))
+        won = 30 * m
+    elif ending == "salida":
+        desk.settle(desk.exit(desk.closing(position, "3"), position, 3, symbol))
+        won = (_sold_at(desk, position) - 100) * 3 * m
+    else:
+        t = desk.now()
+        desk.settle(
+            desk.lot(
+                str(uuid.uuid4()), f"mark:{stamp(t)}", "liquidacion", t,
+                lambda known, _: [Liquidacion(known, f"{position}:liquidacion", position)],
+                position, order={"class": "liquidacion", "position_id": position, "asset": None},
+            )
+        )  # fmt: skip
+        won = paid - 300 * m  # the margin was all there was, and the funding came out of it
+    check("KS1", desk.last(position)[1:] == ("cerrada", 0), f"its end: {desk.last(position)}")
+    check("KS1", desk.balance(f"futures_margin:{position}") == 0, "margin is left")
+    left = desk.balance("cash_free") - before
+    check("KS1", left == won - paid - D("0.18") * m, f"{ending}: the cash changes in {left}")
+
+
+def _sold_at(desk: Desk, position: str) -> D:
+    price: str = call(
+        desk.conn,
+        "SELECT request ->> 'price' FROM ledger.events WHERE paper_account_id = %s"
+        " AND kind = 'cierre_futures' AND request ->> 'position' = %s",
+        desk.paper,
+        position,
+    )
+    return D(price)

@@ -520,7 +520,7 @@ def test_an_instant_goes_and_comes_back_whole(
     ingest: psycopg.Connection, jefe: psycopg.Connection, connect: Connect
 ) -> None:
     """KR12: the same instant, with a fraction below the ms, by a trade, a book and a mark, from
-    Kraken's text to the base."""
+    Kraken's text to the base. KS4: of a contract recorded with 50 levels, the feed has 5."""
     with connect("kbot_archive", dbname=BASE) as conn:
         conn.execute("SELECT market.feed_prepare_partitions()")
     import uuid
@@ -552,8 +552,8 @@ def test_an_instant_goes_and_comes_back_whole(
             ),
             KRAKEN,
         )
-        feeder.universo([("FUTURES", "PFXBTUSD")])
-        translator = Traductor([Contrato("PFXBTUSD", PRECIO, CANTIDAD, False)])
+        feeder.universo([("FUTURES", "PFXBTUSD")], l50=[("FUTURES", "PFXBTUSD")])
+        translator = Traductor([Contrato("PFXBTUSD", PRECIO, CANTIDAD, True)])
         feeder.estado("FUTURES", "connected", ahora(), "", ahora())
         interest(jefe, f"kraken-{uuid.uuid4()}", True, symbol="PFXBTUSD")
         at = ahora()
@@ -587,8 +587,12 @@ def test_an_instant_goes_and_comes_back_whole(
     assert trade == (str(exact), "7", "1.5")
     mark = jefe.execute("SELECT kucoin_time, hora_ns FROM market.feed_marks").fetchone()
     assert mark == (str(exact // 1_000_000), str(exact))
-    published = jefe.execute("SELECT published_at FROM market.feed_books").fetchone()
-    assert published == (micros,)
+    books = jefe.execute("SELECT depth, published_at FROM market.feed_books").fetchall()
+    assert books == [(5, micros)]
+    promised = jefe.execute(
+        "SELECT l50 FROM market.feed_coverage WHERE kind = 'abierta'"
+    ).fetchall()
+    assert promised == [(False,)]
 
 
 # --- what the base refuses --------------------------------------------------------------------

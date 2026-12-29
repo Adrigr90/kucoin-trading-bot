@@ -25,6 +25,10 @@ S = "tests/unit/capa/test_parametros.py::test_"
 C = "tests/unit/capa/test_mercado.py::test_"
 G = "tests/unit/kraken/test_grabador.py::test_"
 D = "tests/unit/kraken/test_comisiones.py::test_"
+ALIMENTADOR, REGLAS = "src/kbot/ingest/alimentador.py", "src/kbot/market/reglas.py"
+LIBRO = (
+    "tests/unit/kraken/test_reglas.py::test_the_simulated_has_only_the_levels_the_checksum_vouches_for",
+)
 TABLAS = (F + "what_the_tables_do_not_say_alike_is_no_fee",)
 OTRAS = (F + "the_other_tables_and_the_other_rows_do_not_count",)
 HISTORIA = (C + "the_history_of_kraken_goes_before_its_announcements",)
@@ -187,6 +191,31 @@ MUTANTES = (
         "    return taker.scaleb(-2)\n",
         "    return taker\n",
         (F + "the_real_tables_say_five_hundredths",),
+    ),
+    # --- KS4: the book
+    M(
+        "Kraken da por buenos los 50 niveles",
+        "KS4",
+        REGLAS,
+        "    libro_50=False,\n",
+        "    libro_50=True,\n",
+        LIBRO,
+    ),
+    M(
+        "se promete la profundidad 50",
+        "KS4",
+        ALIMENTADOR,
+        "        if self.reglas.libro_50:\n",
+        "        if True:\n",
+        LIBRO,
+    ),
+    M(
+        "se guarda el libro de 50 que nadie ha prometido",
+        "KS4",
+        ALIMENTADOR,
+        "            if depth == 50 and not self.reglas.libro_50:\n",
+        "            if False:\n",
+        LIBRO,
     ),
 )
 

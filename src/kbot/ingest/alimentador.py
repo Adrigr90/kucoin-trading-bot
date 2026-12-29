@@ -93,7 +93,9 @@ class Alimentador:
         """The instruments the recorder records from now on, and those with depth 50. In a
         connection that goes on (02 §7.6.2), what it did not record before waits for its
         subscription, and what leaves forgets its books: they would come with a new one."""
-        now = {(*key, 5) for key in instrumentos} | {(*key, 50) for key in l50}
+        now = {(*key, 5) for key in instrumentos}
+        if self.reglas.libro_50:
+            now |= {(*key, 50) for key in l50}
         nuevos = {
             (market, symbol)
             for market, symbol, _ in now - self._universo
@@ -250,6 +252,8 @@ class Alimentador:
             depth = DEPTH.get(str(message.get("dp")))
             if depth is None or not isinstance(symbol, str):
                 raise _SinFila
+            if depth == 50 and not self.reglas.libro_50:
+                return None  # it is recorded, and nothing is executed with it (KS4)
             return self._book(market, symbol, depth, message, received_at)
         raise _SinFila  # a candle, or a topic of no feed table
 

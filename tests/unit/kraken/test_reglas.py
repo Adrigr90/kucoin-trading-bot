@@ -10,14 +10,15 @@ from decimal import Decimal as D
 import pytest
 
 from kbot.ingest.alimentador import Alimentador
-from kbot.ingest.alimento import Alimento, AlimentoError, Mark, Operacion, _canonica
+from kbot.ingest.alimento import Alimento, AlimentoError, Alta, Lote, Mark, Operacion, _canonica
 from kbot.ingest.contraste import Resultado, Vela, contraste
 from kbot.ingest.core import InstrumentSpec, RecorderCore
 from kbot.kraken.traductor import Contrato, Salida, Traductor
 from kbot.market.last_candles import CandleState, FlowMinute, Ohlcv, decide
 from kbot.market.mark_candles import FlowState, MarkChannel
-from kbot.market.reglas import KRAKEN, KUCOIN
-from tests.unit.kraken.kraken_falso import CANTIDAD, PRECIO, T0, operacion
+from kbot.market.reglas import KRAKEN, KUCOIN, Reglas
+from tests.unit.ingest.messages import book
+from tests.unit.kraken.kraken_falso import CANTIDAD, PRECIO, T0, Kraken, operacion
 from tests.unit.sim.reglas import rechaza
 
 MINUTO, SEGUNDO = timedelta(minutes=1), timedelta(seconds=1)
@@ -212,6 +213,48 @@ def test_the_feed_of_each_exchange_has_its_connections() -> None:
             started_at=T0,
             reglas=KRAKEN,
         )
+
+
+# --- the book the simulator executes with (KS4, 02 §7.12.5) -------------------------------------
+
+
+def _con_los_dos_libros(reglas: Reglas, market: str, messages: list[dict[str, object]]) -> Lote:
+    """A second of a contract recorded with both depths, and an interest in it."""
+    key = (market, "PFXBTUSD")
+    feeder = Alimentador(Alimento(T0, markets=reglas.mercados), reglas)
+    feeder.universo([key], l50=[key])
+    for of in reglas.mercados:
+        feeder.estado(of, "connected", T0, "", T0)
+    for message in messages:
+        feeder.mensaje(market, message, T0 + SEGUNDO / 2)
+    feeder.frontera(T0 + SEGUNDO)
+    feeder.feed.interes([Alta(1, *key, T0 + SEGUNDO / 4)], [])
+    lote = feeder.feed.lote()
+    assert lote is not None and feeder.anomalias == 0
+    return lote
+
+
+def test_the_simulated_has_only_the_levels_the_checksum_vouches_for() -> None:
+    """KS4: the recorder keeps the 50 levels, and nothing is executed with those past 10."""
+    kraken = Kraken(100)
+    for i in range(30):
+        kraken.libro.bids[10_000 - i] = 5 + i
+        kraken.libro.asks[10_001 + i] = 7 + i
+    translator = Traductor([Contrato("PFXBTUSD", PRECIO, CANTIDAD, True)])
+    messages = translator.mensaje(kraken.snapshot(0), T0).mensajes
+    assert [m["dp"] for m in messages] == ["5", "50"]
+    lote = _con_los_dos_libros(KRAKEN, "FUTURES", messages)
+    depths = [(b.depth, len(b.bids or ()), len(b.asks or ())) for b in lote.libros]
+    promised = [r.l50 for r in lote.cobertura]
+    assert depths == [(5, 5, 5)], f"KS4 | {depths}"
+    assert promised == [False], f"KS4 | {promised}"
+
+
+def test_kucoin_goes_on_with_its_book_of_fifty() -> None:
+    messages = [book("FUTURES", "PFXBTUSD", 7, T0, depth) for depth in ("5", "50")]
+    lote = _con_los_dos_libros(KUCOIN, "FUTURES", messages)
+    assert [b.depth for b in lote.libros] == [5, 50]
+    assert [r.l50 for r in lote.cobertura] == [True]
 
 
 # --- the candle of the first trade (02 §7.10.4) -----------------------------------------------

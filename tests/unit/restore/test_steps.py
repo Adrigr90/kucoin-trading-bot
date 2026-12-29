@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from datetime import date
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from kbot.core.instancia import INSTANCES, Instance
+from kbot.db.roles import database_of
 from kbot.ops import pgcheck
 from kbot.restore import steps
+from kbot.restore.cluster import Cluster
 from kbot.restore.steps import StepFailed
 
 ROLES = Path(__file__).resolve().parents[3] / "sql" / "roles.sql"
@@ -53,6 +59,52 @@ def test_the_global_objects_lose_only_the_grantor_postgres() -> None:
 def test_a_roles_sql_without_the_database_is_refused() -> None:
     with pytest.raises(ValueError, match="does not create the database"):
         steps.database_sql("CREATE ROLE x;")
+
+
+class _Roles:
+    """A connection to a cluster made by roles.sql."""
+
+    def execute(self, sql: str) -> Any:
+        rows: list[tuple] = [("kbot_restore", True, True)]  # its bootstrap superuser
+        if sql == pgcheck.ATTRIBUTES_QUERY:
+            rows = _attribute_rows()
+        elif sql == "SELECT rolname FROM pg_roles":
+            rows = [(name,) for name in pgcheck.EXPECTED_ATTRIBUTES]
+        return _Filas(rows)
+
+
+class _Filas(list):
+    def fetchall(self) -> list[tuple]:
+        return list(self)
+
+
+@pytest.mark.parametrize("instance", INSTANCES.values(), ids=lambda i: i.name)
+@pytest.mark.parametrize("integral", [False, True], ids=["ensayo", "integral"])
+def test_each_installation_restores_into_its_own_database(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, instance: Instance, integral: bool
+) -> None:
+    """The one that the later steps connect to. The rehearsal of Kraken made KuCoin's, and did not
+    find its own (27 Dec 2026)."""
+    sent: list[bytes] = []
+    monkeypatch.setattr(steps, "DATABASE", instance.database)
+    monkeypatch.setattr(steps, "database_of", partial(database_of, instance=instance))
+    monkeypatch.setattr(steps, "_psql", lambda *_, stdin=None: sent.append(stdin))
+    everyone = tmp_path / "globals.sql"
+    everyone.write_text("CREATE ROLE kbot_owner;\n", encoding="utf-8")
+    inputs = steps.Inputs(
+        kind="integral" if integral else "ensayo",
+        hot=tmp_path / "hot",
+        manifest={},
+        roles_sql=ROLES,
+        catalog_json=tmp_path / "catalog",
+        allowed_grants=[],
+        globals_sql=everyone if integral else None,
+    )
+    steps._roles(Cluster(tmp_path), lambda _: nullcontext(_Roles()), inputs)
+    made = [
+        line for text in sent for line in text.decode().splitlines() if "CREATE DATABASE" in line
+    ]
+    assert made == [f"CREATE DATABASE {instance.database} OWNER kbot_owner;"]
 
 
 def test_the_isolated_policy_admits_its_bootstrap_superuser_and_nothing_more() -> None:

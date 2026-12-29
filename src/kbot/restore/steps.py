@@ -226,7 +226,7 @@ def _psql(cluster: Cluster, dbname: str, args: list[str], stdin: bytes | None = 
 def _roles(cluster: Cluster, conn_factory: Callable[[str], psycopg.Connection], i: Inputs) -> None:
     roles_text = i.roles_sql.read_text(encoding="utf-8")
     if i.globals_sql is None:
-        _psql(cluster, "postgres", ["-f", str(i.roles_sql)])
+        _psql(cluster, "postgres", [], stdin=database_of(roles_text).encode("utf-8"))
     else:
         globals_text = globals_for_cluster(i.globals_sql.read_text(encoding="utf-8"))
         _psql(cluster, "postgres", [], stdin=globals_text.encode("utf-8"))

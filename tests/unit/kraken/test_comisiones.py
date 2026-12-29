@@ -58,7 +58,7 @@ def test_it_keeps_the_two_answers_and_the_fee_of_each_contract() -> None:
     world = Mundo()
     assert world.vuelta() == MIRA
     (kept,) = world.kept
-    assert kept["pairs"] == [{"market": "FUTURES", "symbol": "PF_XBTUSD", "identity": "0.0005"}]
+    assert kept["pairs"] == [{"market": "FUTURES", "symbol": "PFXBTUSD", "identity": "0.0005"}]
     assert datetime.fromisoformat(kept["received_at"]) == DUE + timedelta(seconds=1)
     body = json.loads(kept["body"])
     assert body[KRAKEN_FEES] == SAID["feeschedules"]

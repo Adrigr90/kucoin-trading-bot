@@ -141,6 +141,14 @@ MUTANTES = (
     ),
     # --- KS7: the fees
     M(
+        "la comisión, con el nombre de Kraken y no con el nuestro",
+        "KS7",
+        CAPTURA,
+        '        ("FUTURES", symbol): rate\n        for name, contract',
+        '        ("FUTURES", name): rate\n        for name, contract',
+        (F + "the_fee_is_of_the_symbols_that_the_recorder_keeps",),
+    ),
+    M(
         "vale la primera tabla aunque otra diga otra cosa",
         "KS7",
         CAPTURA,

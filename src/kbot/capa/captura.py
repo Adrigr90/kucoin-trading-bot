@@ -25,6 +25,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final
 
+from kbot.kraken.traductor import simbolo
 from kbot.risk.costs import FEE_CLASSES
 
 INDEX: Final = "captura.json"
@@ -185,10 +186,11 @@ def _de_kraken(files: Archivos, answers: Mapping[str, Respuesta]) -> dict[Par, s
         raise CapturaNoValida(f"falta en la captura: {KRAKEN_CONTRACTS}")
     rate = _plain(kraken_taker_rate(files[KRAKEN_FEES]))
     contracts = _by_symbol(_answer(files[KRAKEN_CONTRACTS], "instruments"))
+    # by our symbol, which is the one of the contracts that the recorder keeps
     return {
         ("FUTURES", symbol): rate
-        for symbol, contract in contracts.items()
-        if symbol.startswith("PF_") and contract is not None
+        for name, contract in contracts.items()
+        if contract is not None and (symbol := simbolo(name)) is not None
     }
 
 

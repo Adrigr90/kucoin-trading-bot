@@ -4,6 +4,7 @@ tables do not agree on, is no fee."""
 from __future__ import annotations
 
 import copy
+import gzip
 import json
 from collections.abc import Callable
 from decimal import Decimal as D
@@ -23,6 +24,7 @@ from kbot.capa.captura import (
     identidades,
     kraken_taker_rate,
 )
+from kbot.kraken.referencia import instrumento, perpetuos
 from tests.unit.capa.test_captura import capture as de_kucoin
 from tests.unit.capa.test_captura import indexed
 
@@ -65,14 +67,29 @@ def test_the_real_tables_say_five_hundredths() -> None:
     check(kraken_taker_rate(tablas()) == D("0.0005"), "0.05 is not read as 0.0005")
     files = indexed({KRAKEN_FEES: tablas(), KRAKEN_CONTRACTS: contratos("PF_XBTUSD", "PF_ETHUSD")})
     found = identidades(files)
-    expected = {("FUTURES", s): "0.0005" for s in ("PF_XBTUSD", "PF_ETHUSD")}
+    expected = {("FUTURES", s): "0.0005" for s in ("PFXBTUSD", "PFETHUSD")}
     check(found == expected, f"the identities: {found}")
+
+
+def test_the_fee_is_of_the_symbols_that_the_recorder_keeps() -> None:
+    """With the real contracts: with any other name, no contract would ever have a fee."""
+    path = Path(__file__).parents[2] / "fixtures/kraken/rest_2026-12-27.json.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as file:
+        answer = json.load(file, parse_float=str, parse_int=str)["instruments"]
+    kept = {
+        row.symbol
+        for symbol, contract in perpetuos(answer["instruments"]).items()
+        if (row := instrumento(symbol, contract)) is not None
+    }
+    files = indexed({KRAKEN_FEES: tablas(), KRAKEN_CONTRACTS: json.dumps(answer).encode()})
+    found = {symbol for _, symbol in identidades(files)}
+    check(len(kept) > 10 and kept <= found, f"without a fee: {sorted(kept - found)}")
 
 
 def test_only_the_perpetuals_have_it_and_one_that_comes_twice_has_none() -> None:
     given = contratos("PF_XBTUSD", "FF_XBTUSD_270326", "PI_XBTUSD", "PF_ETHUSD", "PF_ETHUSD")
     found = identidades(indexed({KRAKEN_FEES: tablas(), KRAKEN_CONTRACTS: given}))
-    check(set(found) == {("FUTURES", "PF_XBTUSD")}, f"with a fee: {sorted(found)}")
+    check(set(found) == {("FUTURES", "PFXBTUSD")}, f"with a fee: {sorted(found)}")
 
 
 def _first(name: str, field: str, value: Any) -> Callable[[Tablas], object]:
@@ -123,7 +140,10 @@ def _otra(name: str) -> dict[str, Any]:
 def test_the_other_tables_and_the_other_rows_do_not_count(
     change: Callable[[Tablas], object],
 ) -> None:
-    rate = kraken_taker_rate(tablas(change))
+    try:
+        rate = kraken_taker_rate(tablas(change))
+    except CapturaNoValida as error:
+        check(False, f"no fee, because of a table that does not count: {error}")
     check(rate == D("0.0005"), f"the fee: {rate}")
 
 

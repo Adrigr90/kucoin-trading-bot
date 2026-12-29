@@ -90,7 +90,9 @@ class Dependencia:
     """Something supposed that a result rests on (§7.6.6): ``lista_sin_saltos``, that a minute had
     no trades; ``index_25``, that its marks were within the interval of its candle of the index;
     ``index_5``, that the mark of a T_k was within that of the candles of the two minutes that touch
-    it, with the ``valor`` that it was settled with."""
+    it, with the ``valor`` that it was settled with. And what the owner declared (§7.6.6):
+    ``minuto_vacio``, that a minute had no trades; and ``tasa``, the rate of a T_k, with the
+    ``valor`` declared."""
 
     supuesto: str
     minuto: datetime  # or the T_k
@@ -308,6 +310,17 @@ def sin_mark(sim: Simulacion) -> dict[datetime, Decimal]:
     }
 
 
+def declaradas(sim: Simulacion) -> dict[datetime, Decimal]:
+    """The T_k that any of its lines and branches settles with a declared rate (§7.6.6), and it."""
+    return {
+        s.instante: s.tasa
+        for vida in sim.vidas
+        for a in vida.asentados
+        for s in a.declaradas
+        if s.tasa is not None
+    }
+
+
 def dependencias(
     tabla: tuple[Ventana, ...],
     series: Series,
@@ -316,22 +329,28 @@ def dependencias(
 ) -> tuple[Dependencia, ...]:
     """What the minutes of the windows are supposed to be: the credited ones, from the first window
     to the last, because one of a gap also lets what comes after it be processed; those of the
-    mark that fulfil by the index; and each T_k that any of the lines settles without its mark."""
+    mark that fulfil by the index; and each T_k that any of the lines settles without its mark or
+    with a declared rate."""
     if not tabla:
         return ()
     first, last = _floor(min(v.desde for v in tabla)), max(v.hasta for v in tabla)
-    out = [
-        Dependencia("lista_sin_saltos", m, s.acreditado)
-        for m, s in sorted(series.last.items())
-        if s.acreditado is not None and first <= m <= last
-    ]
+    out = []
+    for m, s in sorted(series.last.items()):
+        if first <= m <= last and s.acreditado is not None:
+            out.append(Dependencia("lista_sin_saltos", m, s.acreditado))
+        elif first <= m <= last and s.declarado is not None:
+            out.append(Dependencia("minuto_vacio", m, s.declarado))
     for m, state in sorted(descartados.items()):
         index: VelaIndex | None = series.mark[m].index
         if state is Minuto.CUMPLE and index is not None:
             ends = index.bajo, index.alto
             out.append(Dependencia("index_25", m, index.registrada, ends, index.intervalo()))
     used: dict[datetime, Dependencia] = {}
+    rates: dict[datetime, Dependencia] = {}
     for sim, mercado in lineas:
+        said = {f.t_k: f.t_lib or f.t_k for f in mercado.declaradas}
+        for t_k, value in declaradas(sim).items():
+            rates.setdefault(t_k, Dependencia("tasa", t_k, said[t_k], valor=value))
         around = {s.t_k: s for s in mercado.sin_mark}
         for t_k, value in sin_mark(sim).items():
             if t_k in used:
@@ -341,14 +360,14 @@ def dependencias(
             used[t_k] = Dependencia(
                 "index_5", t_k, s.registrada, ends, s.intervalo(), s.velas, value
             )
-    return (*out, *(used[t_k] for t_k in sorted(used)))
+    return (*out, *(used[t_k] for t_k in sorted(used)), *(rates[t_k] for t_k in sorted(rates)))
 
 
 def _minutos(
     ventana: Ventana, series: Series, descartados: Descartes, sin: Mapping[datetime, Minuto]
 ) -> list[tuple[datetime, Minuto]]:
     """The state of each minute of the window, with its minute. ``sin``: those of the T_k without
-    their mark, whatever else came of the minute."""
+    their mark or their rate, whatever else came of the minute."""
     out: list[tuple[datetime, Minuto]] = []
     liquidacion = ventana.motivo == "liquidacion" and ventana.uso is Uso.DESCARTE
     for minute in ventana.minutos():
@@ -360,6 +379,8 @@ def _minutos(
                 raise SinClasificar("a window of the last without its dimension")
             whole = ventana.uso is Uso.MIRADA
             state = minuto_entero(last) if whole else minuto_last(last, ventana.dimension)
+            if last.declarado is not None:
+                state = Minuto.FALLA
             out.append((minute, state))
         else:
             mark = series.mark.get(minute)
@@ -390,12 +411,13 @@ def f2_vela(
     minute needs its versions simulated, in the joint worlds of the result
     (``kbot.sim.alternativas``), and these a bound, and the precautionary exit its own: then
     ``parcial``; without a bound, or not simulated, ``falla``. A T_k without its mark, the same
-    with its two ends (``Mundos.mejor``)."""
+    with its two ends (``Mundos.mejor``). What the owner declared ``falla`` always (§7.6.6)."""
     lines = (sim, *(w.linea for w in (mundos.todos if mundos else ())))
     con = mundos is not None and mundos.mejor is not None
     sin = {
         _floor(t): Minuto.ALTERNATIVA if con else Minuto.FALLA for x in lines for t in sin_mark(x)
     }
+    sin |= {_floor(t): Minuto.FALLA for x in lines for t in declaradas(x)}
     minutos: list[Minuto] = []
     pedidas: set[tuple[datetime, str]] = set()
     for v in tabla:

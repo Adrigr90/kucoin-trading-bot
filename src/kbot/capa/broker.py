@@ -37,6 +37,7 @@ from kbot.capa import caso as casos
 from kbot.capa import cierre
 from kbot.capa.alimento import Corte, Lectura, corte
 from kbot.capa.caso import MICRO, CasoInvalido, Modelo, Vida
+from kbot.capa.desmentidos import Llegado, desmentidos, llegados, por_index
 from kbot.capa.libro import Seguidor
 from kbot.capa.reducida import dudosos
 from kbot.capa.repeticion import Alimento, Pedido, leer, series
@@ -68,6 +69,18 @@ ULTIMO: Final = """
 SELECT s.batch_id, s.processed_until, s.exhausted
 FROM trading.life_steps s
 WHERE s.reservation_id = %s
+"""
+
+# What the owner asks about a result without a bound: its life, the revision, until when and its
+# end, if it has one.
+PETICION: Final = """
+SELECT v.reservation_id::text, r.revision, r.expires_at, e.outcome
+FROM trading.result_resolutions r
+JOIN trading.sim_results s ON s.result_id = r.result_id
+JOIN trading.risk_reservations v ON v.paper_account_id = s.paper_account_id
+  AND v.position_id = s.position_id
+LEFT JOIN trading.result_resolution_ends e ON e.audit_id = r.audit_id
+WHERE r.paper_account_id = %s AND r.audit_id = %s
 """
 
 AHORA: Final = "SELECT clock_timestamp()"
@@ -103,6 +116,8 @@ class Hecho:
     # step that writes a crossing or books something
     calculado: datetime | None = None
     recibidos: dict[str, str] = field(default_factory=dict)
+    desmentidos: tuple[Llegado, ...] = ()  # what the life supposed and is not so (§7.6.6)
+    par: tuple[str, str] | None = None  # its instrument, to tell them
 
 
 def _iso(moment: datetime) -> str:
@@ -204,6 +219,7 @@ class _Envio:
                 "corregidos": sorted(state.corregidos),
                 "libros": sorted(paso.libros),
                 "retenido": paso.retenido,
+                "llegados": [x.dicho() for x in llegados(paso, self.alimento)],
                 "lote": self.alimento.corte.lote,
                 "modelo": self.vida.modelo.registro(),
                 "grupo": None if asentado is None else casos.grupo(asentado),
@@ -260,22 +276,29 @@ class _Envio:
         return out
 
     def _funding(self, s: FundingTk, p: Parte, t_con: datetime) -> dict[str, Any]:
-        market = self.alimento.mercado
-        rate = next(r for r in market.funding if r.t_k == s.instante)
         records = self._eventos(p.eventos)
         return {
             "position_id": self.vida.caso.posicion.id,
             "funding_time": _iso(s.instante),
-            "rate": {
-                "value": str(rate.tasa),
-                "available_at": _iso(self.alimento.tasas[s.instante]),
-                "released_at": _iso(rate.t_lib or s.instante),
-            },
+            "rate": self._tasa(s),
             "mark": self._supuesto(s) if s.supuesto else self._mark(s.instante),
             "known_at": _iso(t_con),
             "confirmation_us": _us(self.vida.caso.tiempos.c),
             "event": records[0] if records else None,
         }
+
+    def _tasa(self, s: FundingTk) -> dict[str, Any]:
+        """The rate that a funding is settled with: the published one, or that of the owner."""
+        feed, t_k = self.alimento, s.instante
+        known = feed.mercado.declaradas if s.declarada else feed.mercado.funding
+        rate = next(r for r in known if r.t_k == t_k)
+        audit, recorded = feed.declaradas[t_k] if s.declarada else (None, feed.tasas[t_k])
+        said = {
+            "value": str(rate.tasa),
+            "available_at": _iso(recorded),
+            "released_at": _iso(rate.t_lib or t_k),
+        }
+        return said if audit is None else said | {"declared": audit}
 
     def _mark(self, t_k: datetime) -> dict[str, Any]:
         mark = next(m for m in self.alimento.mercado.marks if m.tau == t_k)
@@ -440,6 +463,9 @@ class _Envio:
 
     # the end
 
+    def soltar(self) -> bool:
+        return bool(self.pedir("trading.release_life", self.vida.reserva))
+
     def terminar(self, juicio: Evaluacion) -> bool:
         """The classification of the result, in a revision of the evidence that says what it
         rests on, and the release of the life if nothing keeps it. Whether it is released."""
@@ -450,9 +476,7 @@ class _Envio:
             n, sha = said["revision"], said["evidence_sha256"]
             asked = cierre.clasificacion(self.conn, self.vida, juicio, self.paso, n, sha)
             self.pedir("trading.classify_result", said["result_id"], n, asked)
-        if self.paso.vivo.bloqueada or juicio.criterios.f1 is Criterio.FALLA:
-            return False
-        return bool(self.pedir("trading.release_life", self.vida.reserva))
+        return juicio.criterios.f1 is not Criterio.FALLA and self.soltar()
 
 
 def _tramos(conn: psycopg.Connection, vida: Vida) -> str:
@@ -520,9 +544,12 @@ def _llega(
     until: Corte,
     settled: datetime | None,
     exhausted: bool,
+    ends: tuple[Decimal | None, int] | None = None,
 ) -> None:
-    sql = "SELECT trading.record_step(%s, %s, %s, %s, %s)"
-    _pedir(conn, sql, servicio.cuenta, reserva, until.lote, settled, exhausted)
+    """``ends``: what a step that simulated the life knows of its ends (``cierre.finales``)."""
+    sql = "SELECT trading.record_step(%s, %s, %s, %s, %s, %s, %s)"
+    given = (servicio.cuenta, reserva, until.lote, settled, exhausted, *(ends or (None, None)))
+    _pedir(conn, sql, *given)
 
 
 def _paso(
@@ -535,12 +562,15 @@ def _paso(
     settled: datetime | None,
 ) -> Hecho:
     times = vida.caso.tiempos
-    states = series(Lectura(conn, until, vida.par), vida.caso.plan.t_d, times.L)
-    asked = Pedido(vida.caso, dudosos(states, until.hasta))
+    held = vida.caso.posicion.id
+    lectura = Lectura(conn, until, vida.par)
+    states = series(lectura, vida.caso.plan.t_d, times.L, held)
+    asked = Pedido(vida.caso, dudosos(states, until.hasta), frozenset(por_index(states)))
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
-    wait = vida.agotados is not None and vida.agotados.esperan(until.hasta)
+    given_up = vida.renunciada is not None  # also the worlds for which there was no work
+    wait = vida.agotados is not None and (given_up or vida.agotados.esperan(until.hasta))
 
     def play(life: Vida) -> Paso:
         if before is None:
@@ -583,11 +613,13 @@ def _paso(
         if _cambia(vida, paso) or (not booked and send.agotados != vida.agotados):
             send.corregir()
     released = False
-    if not booked and before is not None:
+    if not booked and before is not None and not paso.vivo.bloqueada:
         juicio = cierre.juzgar(conn, vida, feed, states, paso)
         released = juicio is not None and send.terminar(juicio)
+    elif vida.renunciada is not None and send.revision == vida.revision:
+        released = at >= vida.renunciada and send.soltar()
     if not released:
-        _llega(conn, servicio, vida.reserva, until, reached, False)
+        _llega(conn, servicio, vida.reserva, until, reached, False, cierre.finales(paso))
     return Hecho(
         vida.reserva,
         until.hasta,
@@ -599,7 +631,34 @@ def _paso(
         reached,
         calculado=ended,
         recibidos=send.recibidos,
+        desmentidos=desmentidos(lectura, vida, feed, states, paso),
+        par=vida.par,
     )
+
+
+def resolver(
+    conn: psycopg.Connection, at: datetime, servicio: Servicio, seguidor: Seguidor, peticion: str
+) -> tuple[Hecho, Corte | None, str | None]:
+    """The step that a petition of the owner asks for (§7.6.6), inside the transaction that has the
+    account taken: up to the last batch, read after taking it. With the batch and the end of the
+    petition; None while the life has something left to process, or without a new batch."""
+    row = conn.execute(PETICION, (servicio.cuenta, peticion)).fetchone()
+    if row is None:
+        raise CasoInvalido(f"{peticion}: no petition of the account {servicio.cuenta}")
+    reserva, revision, expires, outcome = row
+    until, done, asked = None, Hecho(reserva), None
+    if outcome is not None:
+        return done, None, outcome
+    if at <= expires:
+        until = corte(conn, at)
+        done = dar(conn, at, servicio, seguidor, reserva, until)
+        if done.paso is not None and done.revision == revision:
+            life = casos.leer(conn, servicio.cuenta, reserva, servicio.modelo)
+            asked = Jsonb(cierre.renuncia(conn, life, done.paso))
+        elif done.revision == revision:
+            return done, until, None
+    sql = "SELECT trading.apply_resolution(%s, %s, %s, %s)"
+    return done, until, _pedir(conn, sql, servicio.cuenta, peticion, until and until.lote, asked)
 
 
 def soltar(conn: psycopg.Connection, at: datetime, cuenta: int, reserva: str) -> bool:
@@ -622,4 +681,4 @@ def soltar(conn: psycopg.Connection, at: datetime, cuenta: int, reserva: str) ->
     return bool(_pedir(conn, "SELECT trading.release_life(%s, %s)", cuenta, reserva))
 
 
-__all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar", "soltar"]
+__all__ = ["Arranque", "Hecho", "Servicio", "cruce", "dar", "resolver", "soltar"]

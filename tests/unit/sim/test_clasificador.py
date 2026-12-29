@@ -122,6 +122,13 @@ def test_the_same_or_an_earlier_revision_is_refused() -> None:
             clasificar(revision, TODOS, None, one.rama, one)
 
 
+def test_a_result_with_an_objection_counts_apart() -> None:
+    """Something contradicts what a released life rested on (§7.6.6)."""
+    for one in (first(), first(Criterios(P, C, N, C), (D("10"), D("-5")), res="-5")):
+        assert estadistica(one, objetada=True) is Estado.NO_VERIFICABLE, "R20 | it counts as it was"
+    assert estadistica(None, objetada=True) is None, "R20 | a provisional one is not counted yet"
+
+
 def test_a_provisional_result_never_reaches_the_statistics() -> None:
     assert estadistica(None) is None, "S13 | a provisional result never reaches the statistics"
     assert estadistica(first()) is Estado.FINAL_MODELO, (

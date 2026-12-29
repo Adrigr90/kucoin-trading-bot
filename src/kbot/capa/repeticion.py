@@ -29,7 +29,7 @@ from typing import Any, Final
 
 import psycopg
 
-from kbot.capa.acreditados import acreditados
+from kbot.capa.acreditados import acreditados, creditos
 from kbot.capa.alimento import PRUEBAS, VENTANA, Corte, Lectura, huecos
 from kbot.capa.captura import Par
 from kbot.capa.mercado import EPOCA, _positivo
@@ -203,6 +203,13 @@ WHERE r.market = 'FUTURES' AND r.symbol = %(symbol)s AND r.kind = 'liquidado'
   AND r.funding_time BETWEEN %(desde)s AND %(hasta)s AND r.recorded_at <= %(hasta)s
 ORDER BY r.funding_time
 """
+# Those that the owner declared for a position (§7.6.6), also of a T_k whose true one came later.
+DECLARADAS: Final = """
+SELECT d.moment, d.value, d.recorded_at, d.audit_id
+FROM trading.declared_inputs d
+WHERE d.position_id = %(posicion)s AND d.kind = 'tasa' AND d.recorded_at <= %(hasta)s
+ORDER BY d.moment
+"""
 # The candles of the index of the two minutes that touch each T_k: what its mark is supposed from if
 # it never came (§7.6.5).
 VELAS_INDEX: Final = """
@@ -282,7 +289,11 @@ class Alimento:
     # when each mark and each rate came: what the base asks for of what a funding used
     marks: dict[datetime, datetime]
     tasas: dict[datetime, datetime]
+    # and the rates that the owner declared, each with the audit_id of its declaration (§7.6.6)
+    declaradas: dict[datetime, tuple[str, datetime]]
     nivel: int  # the depth of its books: 50, or 5 without that channel
+    # what came of the marks that the index supposes, each value as it was received (§7.6.6)
+    vistos: tuple[tuple[datetime, Decimal], ...] = ()
 
 
 def _instante(kucoin: str, nanosegundos: bool) -> datetime:
@@ -492,6 +503,7 @@ class Pedido:
 
     caso: Caso
     dudas: tuple[datetime, ...] = ()  # the minutes that may give more than one world
+    sin_vela: frozenset[datetime] = frozenset()  # those whose marks the index supposes
 
 
 def leer(
@@ -502,9 +514,10 @@ def leer(
     L: timedelta,
     V: timedelta,
     pedido: Pedido | None = None,
+    posicion: str | None = None,
 ) -> Alimento:
     """The feed of the life of ``interes`` up to the cut: all of it or, with ``pedido``, what is
-    enough to know the same."""
+    enough to know the same. With what the owner declared of ``posicion``, the one of the life."""
     lectura, hasta = Lectura(conn, corte, par), corte.hasta
     found = lectura.row(COBERTURA, interes=interes)
     if found is None or found[0] is None:
@@ -512,7 +525,8 @@ def leer(
     desde, l50 = found
     futuros, nivel = par[0] == "FUTURES", 50 if l50 else 5
     pruebas = tuple(p for (p,) in lectura.rows(PRUEBAS, antes=desde, fin=hasta))
-    gaps = huecos(lectura, desde, L)
+    posicion = pedido.caso.posicion.id if pedido is not None else posicion
+    gaps = huecos(lectura, desde, L, posicion)
     last, mark = CanalSucesos("last", pruebas, gaps), []
 
     values: dict[tuple[datetime, Decimal], datetime] = {}
@@ -538,14 +552,19 @@ def leer(
             marks.append(ValorMark(tau, value, when))
             received[tau] = recibido
 
-    tasas, tks = {}, ()
-    funding = []
+    tasas, declared, tks = {}, {}, ()
+    funding, said = [], []
     if futuros:
         for t_k, rate, recorded in lectura.rows(TASAS, desde=desde):
             when = liberada(t_k, recorded)
             if when is not None:
                 funding.append(TasaFunding(t_k, rate, when))
                 tasas[t_k] = recorded
+        for t_k, rate, recorded, audit in lectura.rows(DECLARADAS, posicion=posicion):
+            when = liberada(t_k, recorded)
+            if when is not None:
+                said.append(TasaFunding(t_k, rate, when))
+                declared[t_k] = (audit, recorded)
         due = lectura.row(VENCIMIENTOS, desde=desde)
         tks = tuple(due[0]) if due is not None else ()
     mercado = Mercado(
@@ -556,6 +575,14 @@ def leer(
         canales=canales,
         sin_mark=_sin_mark(lectura, {*tks, *(f.t_k for f in funding)}),
         velas=_velas(lectura, gaps),
+        declaradas=tuple(said),
+    )
+    supposed = {s.t_k for s in mercado.sin_mark}
+    looked: frozenset[datetime] = pedido.sin_vela if pedido is not None else frozenset()
+    seen = tuple(
+        (tau, value)
+        for tau, value in values
+        if tau in supposed or (looked and tau.replace(second=0, microsecond=0) in looked)
     )
     marks.sort(key=lambda m: m.tau)
     base = Base(lectura, desde, nivel, liberar)
@@ -573,7 +600,7 @@ def leer(
             libros=_libros(lectura, nivel, lectura.rows(LIBROS, desde=desde, nivel=nivel)),
             variantes=base.variantes(),
         )
-    return Alimento(corte, mercado, received, tasas, nivel)
+    return Alimento(corte, mercado, received, tasas, declared, nivel, seen)
 
 
 def _sin_mark(lectura: Lectura, tks: Collection[datetime]) -> tuple[SinMark, ...]:
@@ -625,7 +652,7 @@ def _discrepancia(extremos: Sequence[tuple[Any, Any]]) -> tuple[tuple[Any, Any],
     return (min(bajos), max(bajos)), (min(altos), max(altos))
 
 
-def series(lectura: Lectura, desde: datetime, L: timedelta) -> Series:
+def series(lectura: Lectura, desde: datetime, L: timedelta, posicion: str | None = None) -> Series:
     """The state of each minute, of the last and of the mark, from that of ``desde``, as it was
     known at the mark of the cut: they give worlds and corrections, so a later row does not exist
     yet, whatever it is (F5E5B-06).
@@ -635,7 +662,8 @@ def series(lectura: Lectura, desde: datetime, L: timedelta) -> Series:
     candle (F5E5B-05): one that ``discrepa`` has not all of them, even with the same extremes. And
     until the check comes, nothing says that they are all there.
 
-    One credited as without trades (§7.6.4) needs nothing else while no trade of it is known. And
+    One credited as without trades (§7.6.4) needs nothing else while no trade of it is known; nor
+    one of a gap that the owner declared so for ``posicion`` (§7.6.6), that counts apart. And
     one of the mark without its S1 candle waits for that of the index as long as a gap waits for its
     own (§7.2.8): later, it counts no more than that one would."""
     given = lectura.given
@@ -674,6 +702,10 @@ def series(lectura: Lectura, desde: datetime, L: timedelta) -> Series:
             last[minute] = MinutoLast(None, terminal)
     for minute, recorded in acreditados(lectura, primero, hasta).items():
         last[minute] = MinutoLast(None, None, acreditado=recorded)
+    if posicion is not None:
+        for x in creditos(lectura, primero, hasta, posicion):
+            if x.declarado and x.vale(hasta) and de_hueco(x.minuto):
+                last[x.minuto] = MinutoLast(None, None, declarado=x.desde)
     mark = {}
     if lectura.par[0] == "FUTURES":
         for minute, own, flow, low, high, recorded in lectura.rows(PROPIAS, **span):

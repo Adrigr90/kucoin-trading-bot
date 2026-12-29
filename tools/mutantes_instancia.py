@@ -19,6 +19,7 @@ ESTADO, ENTRADAS = "src/kbot/upload/state.py", "src/kbot/restore/inputs.py"
 T = "tests/unit/upload/test_turno.py::test_"
 MODELO = "tests/unit/upload/test_turno_model.py"
 R = "tests/unit/restore/test_inputs.py::test_"
+P = "tests/unit/restore/test_steps.py::test_"
 C, VALORES = "tests/unit/db/test_conexion.py::test_", "tests/unit/core/test_instancia.py::test_"
 DOS = "tests/unit/upload/test_dos_instalaciones.py::test_each_one_keeps_to_its_own"
 U, G = "tests/ci/test_unidades_kraken.py::test_", "tests/ci/test_instala_kraken.py::test_"
@@ -441,6 +442,14 @@ MUTANTES = (
         '    pg_createcluster "$version"',
         '    pg_dropcluster "$version" "$cluster" || true\n    pg_createcluster "$version"',
         (G + "it_deletes_nothing",),
+    ),
+    M(
+        "el ensayo crea siempre la base de KuCoin",
+        "KI1",
+        "src/kbot/restore/steps.py",
+        "stdin=database_of(roles_text)",
+        "stdin=roles_text",
+        (P + "each_installation_restores_into_its_own_database",),
     ),
     # --- KI7: it is not installed without a copy that can be restored
     M(

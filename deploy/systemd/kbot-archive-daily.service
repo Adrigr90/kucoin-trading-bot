@@ -3,6 +3,9 @@
 # Parquet. The check goes before the archive (E4C3-33): a new day that fails stops the unit,
 # and what was archived before must still be checked that night. Runs as kbot_archive; the
 # archive root /srv/kbot/archive exists beforehand (E3b-02) and is the only path it writes.
+# The last step looks at the feed of the simulator for what contradicts a released life, and prunes
+# its old days (§7.6.6): if it fails, neither the archive nor the recorder waits for it, and only
+# the eligibility does, until the next night.
 # When it ends well, the eligibility goes next in a unit of its own («E4c-4b», point 4),
 # which alone gets the group kbot_upload of the verifier of the external disk.
 [Unit]
@@ -21,6 +24,7 @@ ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive prepare --root /srv/kbot/ar
 ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive seal --root /srv/kbot/archive
 ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive verify --root /srv/kbot/archive
 ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive archive --root /srv/kbot/archive
+ExecStart=/opt/kbot/.venv/bin/python -m kbot.archive feed
 TimeoutStartSec=4h
 MemoryMax=2G
 

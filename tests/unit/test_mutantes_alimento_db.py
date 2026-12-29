@@ -14,8 +14,10 @@ SQL = tool.MIGRATION.read_text(encoding="utf-8")
 
 def _body(signature: str) -> str:
     name = signature.split("(", 1)[0]
-    start = SQL.index(f"CREATE FUNCTION {name}(")
-    return SQL[start : SQL.index("$$;", SQL.index("$$", start) + 2)]
+    pruning = signature == tool.FEED_PRUNE_DAY
+    text = tool.PRUNING.read_text(encoding="utf-8") if pruning else SQL
+    start = text.index(f"CREATE FUNCTION {name}(")
+    return text[start : text.index("$$;", text.index("$$", start) + 2)]
 
 
 @pytest.mark.parametrize("mutant", tool.MUTANTS, ids=[m.number for m in tool.MUTANTS])
@@ -32,6 +34,7 @@ def test_each_mutant_changes_the_migration_once(mutant: tool.Mutant) -> None:
 
 def test_every_function_and_trigger_of_the_0008_is_known() -> None:
     created = set(re.findall(r"CREATE FUNCTION (market\.\w+)\(", SQL))
+    created = created - {"market.feed_drop_day"} | {"market.feed_prune_day"}  # the 0010
     assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
     assert set(re.findall(r"CREATE TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
 

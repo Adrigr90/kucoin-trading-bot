@@ -130,12 +130,13 @@ def corrige(anterior: Clasificacion, nueva: Clasificacion) -> bool:
     return nueva.rama_retenida != anterior.rama_retenida
 
 
-def estadistica(clasificacion: Clasificacion | None) -> Estado | None:
+def estadistica(clasificacion: Clasificacion | None, objetada: bool = False) -> Estado | None:
     """What the statistics take: final_modelo and acotada, with what is retained, and
-    no_verificable apart; a provisional result (no classification yet), never."""
+    no_verificable apart; a provisional result (no classification yet), never. One with an
+    objection to what it rests on (§7.6.6) counts as no_verificable, whatever it says."""
     if clasificacion is None:
         return None
-    return clasificacion.estado_retenido
+    return Estado.NO_VERIFICABLE if objetada else clasificacion.estado_retenido
 
 
 __all__ = [

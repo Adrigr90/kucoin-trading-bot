@@ -154,7 +154,8 @@ def test_theirs_says_that_there_is_another_one_and_repeats_later(server: Server)
 
 @pytest.mark.parametrize("server", [10 * GB], indirect=True)
 def test_the_installed_one_does_not_touch_what_is_not_its_own(server: Server) -> None:
-    """KI3: its retention takes away its old copies, and none of Kraken's with the same names."""
+    """KI3: it takes away its old copies that nothing verified, and none of Kraken's with the
+    same names; and afterwards Kraken's does the same with its own."""
     long_ago = datetime.now(UTC) - timedelta(days=100)
     old = [f"caliente-{long_ago:%Y%m%d}T0{n}4000Z" for n in range(1, 6)]
     for prefix in ("", "kraken/"):
@@ -165,7 +166,9 @@ def test_the_installed_one_does_not_touch_what_is_not_its_own(server: Server) ->
             for file, target in zip(
                 (local.DUMP, local.MANIFEST), objects_of(name, prefix), strict=True
             ):
-                shutil.copyfile(made.path / file, server.bucket / target.replace("/", "@"))
+                kept = server.bucket / target.replace("/", "@")
+                shutil.copyfile(made.path / file, kept)
+                os.utime(kept, (long_ago.timestamp(), long_ago.timestamp()))
     theirs = {p.name: p.read_bytes() for p in server.bucket.glob("kraken@*")}
     assert len(theirs) == 2 * len(old)
     assert server.start("kucoin").wait(60) == 0 and server.has(THEIRS)

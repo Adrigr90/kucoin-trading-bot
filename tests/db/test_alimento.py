@@ -983,7 +983,7 @@ def old_partitions(admin: psycopg.Connection, day: date) -> None:
 
 
 def drop_day(conn: psycopg.Connection, day: date) -> int:
-    row = conn.execute("SELECT market.feed_drop_day(%s)", (day,)).fetchone()
+    row = conn.execute("SELECT market.feed_prune_day(%s)", (day,)).fetchone()
     assert row is not None
     return int(row[0])
 
@@ -1101,7 +1101,10 @@ def test_a_snapshot_older_than_a_hold_never_drops_its_day(
     write(ingest, b)
     holds: list[uuid.UUID] = []
     try:
-        for isolation, because in ((level, "READ COMMITTED"), ("READ COMMITTED", "open hold")):
+        for isolation, because in (
+            (level, "feed_prune_day runs only"),
+            ("READ COMMITTED", "open hold"),
+        ):
             with connect("kbot_archive", autocommit=False) as conn:
                 conn.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation}")
                 conn.execute("SELECT 1").fetchone()  # its snapshot, in RR and SERIALIZABLE
@@ -1213,7 +1216,7 @@ def test_who_writes_and_executes(connect: Connect) -> None:
                 (function,),
             ).fetchall()
             check("A6", rows == [], f"nobody executes {function} in F5-E3: {rows}")
-        for function in ("market.feed_prepare_partitions()", "market.feed_drop_day(date)"):
+        for function in ("market.feed_prepare_partitions()", "market.feed_prune_day(date)"):
             rows = conn.execute(
                 "SELECT r.rolname FROM pg_catalog.pg_roles r"
                 " WHERE has_function_privilege(r.oid, %s, 'EXECUTE')"

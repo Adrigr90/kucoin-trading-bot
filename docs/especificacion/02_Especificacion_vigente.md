@@ -557,7 +557,7 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 - **`python -m kbot.archive`:**
   - `archive` termina con 1 y nombra cada día no archivado (`NOT ARCHIVED`);
   - el paso nuevo `check` imprime por separado la frescura (`--max-age-days`, 5) y la completitud (`--max-pending-hours`, 6), con el problema en mayúsculas, y falla con el catálogo vacío.
-- **`kbot-archive-daily`:** `prepare`, `seal`, `verify`, `archive`. `06_externo.sh` ya la reinstala.
+- **`kbot-archive-daily`:** `prepare`, `seal`, `verify`, `archive` (y `feed` desde F5-E5c, §7.6.6). `06_externo.sh` ya la reinstala.
 - **`04_verificar.sh`:** «the daily archive: result, freshness and completeness (E4C3-33)», con el `Result` de la unidad y `kbot.archive check` como `kbot_archive`.
 - **`tools/pc/sincronizar.ps1`:**
   - en UTF-8 con BOM (E4C3-34);
@@ -3553,7 +3553,7 @@ Así, un objetivo largo necesita el máximo para su cruce y el mínimo para desc
 3. todos cumplen o no aplican: `final_modelo`;
 4. sin clasificar todavía: `provisional`.
 
-**Cuándo se clasifica:** cuando la posición está cerrada (o su entrada, cancelada sin ejecución), cada minuto de cada ventana de su tabla, y de la de cada mundo de sus minutos dudosos, tiene su vela cerrada o su estado terminal (§3.5), y el intervalo de cada libro del que depende (§7.2.12, punto 15) tiene su estado terminal. Hasta entonces el resultado es `provisional`: cuenta para el riesgo y el ledger con la rama asentada y **nunca entra en las estadísticas** (§7.1). El de la cartera residual se clasifica con cada venta, cuando el intervalo de su libro tiene su estado terminal, y cada venta es una revisión suya.
+**Cuándo se clasifica:** cuando la posición está cerrada (o su entrada, cancelada sin ejecución), cada minuto de cada ventana de su tabla, y de la de cada mundo de sus minutos dudosos, tiene su vela cerrada o su estado terminal (§3.5), y el intervalo de cada libro del que depende (§7.2.12, punto 15) tiene su estado terminal. Uno sin cota no se clasifica: la cota puede llegar, y lo retenido nunca mejora; solo lo hace si el propietario renuncia a ella (§7.6.6). Hasta entonces el resultado es `provisional`: cuenta para el riesgo y el ledger con la rama asentada y **nunca entra en las estadísticas** (§7.1). El de la cartera residual se clasifica con cada venta, cuando el intervalo de su libro tiene su estado terminal, y cada venta es una revisión suya.
 
 **Las revisiones de la evidencia** (F5E2-11). La evidencia de un resultado no se reescribe: cada evidencia nueva (un mensaje tardío, el relleno, los estados terminales) es **una revisión nueva**, enlazada a la anterior, y cada clasificación se refiere a una revisión exacta. **Lo retenido nunca mejora:**
 - el **estado retenido** es el peor entre el de la revisión y el retenido anterior (`final_modelo` < `acotada` < `no_verificable`);
@@ -3566,7 +3566,7 @@ Así, un objetivo largo necesita el máximo para su cruce y el mínimo para desc
 #### 7.2.8 Los huecos de datos (C24) y los asientos correctivos (F5E2-10)
 
 - **En suspenso:** una posición sin las entradas de su supervisión (`procesado_hasta` viejo, velas sin cerrar en sus minutos, el mark de un $T_k$, o sucesos que compiten sin ninguna rama con resultado) queda en suspenso: valoración prudente (§6.9.7), entradas bloqueadas en el instrumento (§6.10.3) y sus órdenes esperando. No se inventa ninguna ejecución.
-- **El relleno, durante 24 h:** las velas de last por REST y el index desde Classic (§3.7). El mark y los libros no se recuperan. Si el relleno muestra que el stop o el objetivo se atravesó durante el hueco, el disparo se decide cuando se libera esa evidencia, en $t_d = t_{lib} + q$, y se ejecuta en $t_x$ con el libro admisible de entonces. **Nunca hay una ejecución con fecha pasada.** El resultado lleva el hueco en F2-V, así que es `no_verificable`. Mientras el relleno no resuelva un minuto de una ventana de la tabla (§7.2.7), sus alternativas no tienen resultado y la incertidumbre queda sin cota (§7.2.6); pasadas las 24 h, ya solo la resuelve el propietario.
+- **El relleno, durante 24 h:** las velas de last por REST y el index desde Classic (§3.7). El mark y los libros no se recuperan. Si el relleno muestra que el stop o el objetivo se atravesó durante el hueco, el disparo se decide cuando se libera esa evidencia, en $t_d = t_{lib} + q$, y se ejecuta en $t_x$ con el libro admisible de entonces. **Nunca hay una ejecución con fecha pasada.** El resultado lleva el hueco en F2-V, así que es `no_verificable`. Mientras el relleno no resuelva un minuto de una ventana de la tabla (§7.2.7), sus alternativas no tienen resultado y la incertidumbre queda sin cota (§7.2.6); pasadas las 24 h, ya solo la resuelve el propietario, que puede declarar el minuto sin operaciones (§7.6.6).
 - **Un $T_k$ sin mark:** el funding espera, como el resto de la posición. Si a las 24 h sigue sin mark (que no se recupera), la posición se queda en suspenso y abre un incidente con alerta; resolverlo necesita su propio diseño.
 
 **Los asientos correctivos** son para el caso de §3.6: una evidencia nueva cambia la rama asentada de una posición a otra peor (§7.2.7), o da cota a una incertidumbre cuya peor rama no es la asentada (§7.2.6). Se hacen con un evento **`correccion`**, un tipo nuevo de la lista cerrada de §5.8.3 (F5-E2a):
@@ -4119,7 +4119,7 @@ Un lote con la frontera parada (el núcleo retrasado) repite `hasta` sin filas o
 
 #### 7.3.7 La retención, las copias y lo que se puede comprobar (F5E3-04 y F5E3-05)
 
-- **Se poda el volumen y nada más:** `feed_trades`, `feed_marks`, `feed_books` y `feed_proofs`, por particiones diarias, con `market.feed_drop_day(día)` (SECURITY DEFINER) desde el temporizador diario de mantenimiento. Las tablas pequeñas (`feed_batches`, `feed_coverage`, `feed_interest`, `feed_disconnections` y `feed_holds`) no se podan nunca.
+- **Se poda el volumen y nada más:** `feed_trades`, `feed_marks`, `feed_books` y `feed_proofs`, por particiones diarias, con `market.feed_prune_day(día)` (SECURITY DEFINER; hasta la `0010`, `feed_drop_day`) desde el temporizador diario de mantenimiento. Antes de borrar un día, mira lo que dice de las vidas ya soltadas (§7.6.6). Las tablas pequeñas (`feed_batches`, `feed_coverage`, `feed_interest`, `feed_disconnections` y `feed_holds`) no se podan nunca.
 - **Una vida abierta retiene su alimento** (F5E3-04). El motor aprobado repite cada vida desde la posición anterior a la entrada (`vivo.avanzar`), así que necesita todo su alimento mientras esté abierta, también con el bróker sano. Por eso cada vida tiene una **retención** en `market.feed_holds` (solo inserción: se abre con su `desde` y se cierra con su id), que F5-E5 abre con la vida y cierra cuando la posición está cerrada, su resultado clasificado sin revisión pendiente y ninguna alternativa sin cota (§7.2.6). **El `desde` es la dependencia más antigua de la vida, no su día de apertura** (F5E3-04): lo calcula la función que abre la retención (`market.feed_hold_open`, SECURITY DEFINER), en el momento del alta del interés, como el menor `recibido` entre el inicio de la cobertura que responde a esa alta (con el anillo de 120 s), el último libro de cada nivel del instrumento, la última prueba de su mercado y el último mark, todos con `recibido` hasta ese momento: cualquier insumo posterior de la vida es más nuevo que ellos. Una entrada justo después de medianoche retiene así el día anterior si su libro o sus pruebas son de él. **Un día se borra solo si tiene más de 14 días y es anterior al `desde` de toda retención abierta.** No hay checkpoint incremental: sería otra interfaz del motor, con su propio diseño.
 - **El coste de una vida larga:** retiene todo el alimento desde su día de inicio, también el de los demás instrumentos (las particiones son por día). Una retención abierta más de 14 días salta como alerta, con el espacio ocupado; el aviso de disco existente sigue valiendo. Nunca se borra un día retenido.
 - **Las copias:** las cuatro tablas de volumen no se archivan en Parquet ni entran en la copia en caliente (§13): su contenido no se puede rehacer, como los mensajes del WebSocket (§3.7). Las tablas pequeñas sí entran. **Tras una restauración no hay volumen:** las vidas abiertas quedan en suspenso, como en un hueco (§7.2.8). Es una pérdida declarada.
@@ -4184,7 +4184,7 @@ Un lote con la frontera parada (el núcleo retrasado) repite `hasta` sin filas o
 
   Es idempotente con el mismo interés y rechaza otro. `market.feed_hold_close` la cierra una vez, también con dos llamadas a la vez: toma el cerrojo 9311, como la apertura y la poda (F5E3B-05).
 - **Solo en READ COMMITTED (F5E3B-02).** Las cuatro funciones y los tres disparadores leen después de su cerrojo, así que se niegan en REPEATABLE READ y SERIALIZABLE: con una instantánea anterior al cerrojo, la poda podría no ver una retención recién abierta, o un alta la de otro. En READ COMMITTED cada lectura ve lo confirmado por quien soltó el cerrojo.
-- **Las particiones y la poda (§7.3.7).** `market.feed_prepare_partitions()` crea los días de hoy − 1 a hoy + 14. `market.feed_drop_day(día)` rechaza un día de los 14 últimos o un día que retiene una retención abierta, comprueba que cada tabla sea la partición esperada de ese día, y la separa y la borra. El archivador (`kbot.archive`) prepara y poda en su paso diario: del día más antiguo al más nuevo, y para en el primero retenido.
+- **Las particiones y la poda (§7.3.7).** `market.feed_prepare_partitions()` crea los días de hoy − 1 a hoy + 14. `market.feed_drop_day(día)` rechaza un día de los 14 últimos o un día que retiene una retención abierta, comprueba que cada tabla sea la partición esperada de ese día, y la separa y la borra. La `0010` la cambia por `market.feed_prune_day(día)`, que hace lo mismo después de mirar el día (§7.6.6). El archivador (`kbot.archive`) prepara en su paso diario y poda en el último, `feed`: del día más antiguo al más nuevo, y para en el primero retenido.
 - **Las copias.** El volumen nunca va a la copia caliente (`modo: fuera`, origen `alimento`). Tras restaurar, el control está y el volumen, vacío: es una pérdida declarada. Una retención abierta sigue abierta, y el grabador sigue la cadena. La restauración acepta la cabeza `0008` y las anteriores, de la `0004` a la `0007`.
 - **Los permisos.**
   - `kbot_ingest` puede leer y escribir en las 7 tablas que escribe, y leer el interés.
@@ -4659,6 +4659,9 @@ La segunda entrega de F5-E4: `kbot.puente`, pura (no lee ningún reloj ni ningun
 | Tabla | Qué guarda | Clave y únicas |
 |---|---|---|
 | `trading.fee_observations` | Cada respuesta oficial de comisiones (§6.11.7): fuente, hora de recepción, el texto tal como llegó y su huella, y por par los campos exactos de su identidad de comisión (§7.5.9) | (fuente, recepción); (par, recepción) |
+| `trading.result_resolutions` y `trading.result_resolution_ends` | Lo que pide el propietario de un resultado sin cota, con lo que se le enseñó, y su único final (§7.6.6) | `audit_id` |
+| `trading.declared_inputs` | Lo que declara el propietario de un dato que nunca llegó: un minuto sin operaciones o una tasa, para una sola posición (§7.6.6) | `audit_id`; una por posición, clase e instante |
+| `trading.result_objections` | Un hecho que contradice algo en lo que se apoya un resultado ya soltado, entero (§7.6.6) | (`result_id`, supuesto, instante) |
 | `market.quiet_lists` y `market.quiet_minutes` | Las listas públicas que muestran un minuto sin operaciones, enteras, y esos minutos (§7.6.4) | (instrumento, recepción); (instrumento, minuto) |
 | `ops.halt_flags` | Las paradas que no son del estado de riesgo (§7.5.9): cada fila pone o quita un tipo, con su causa, su origen y su ámbito | `seq`; un tipo se quita solo si está puesto, y solo lo quita quien puede (§7.5.9) |
 | `ops.events` | Los eventos persistentes (§4.1): `event_id` (UUIDv7), tipo, consumidor, `dedupe_key`, `correlation_id`, la cuenta y el instrumento si los hay, el evento del que nace si lo hay (`origen`), la carga en JCS y si es de riesgo | `event_id`; `dedupe_key`, que empieza siempre por el espacio de su productor (§7.5.10) |
@@ -5489,7 +5492,8 @@ Lo que hace `svc-broker` con una cuenta: consume lo autorizado, da los pasos de 
 **La clasificación.** Cuando un paso no asienta nada y las ventanas del resultado tienen su estado, se escribe una revisión de la evidencia con el campo `final` (los criterios, el rango, la huella de lo asentado y cuántas ventanas se miraron) y se clasifica. No se repite mientras `final` no cambie.
 - **La rama clasificada es la asentada,** con sus correcciones: su resultado es lo retenido. En el rango, el peor extremo también es lo retenido. Si lo asentado fuera mejor que el peor final, no se clasifica.
 - **F3 de cada libro es el estado de los intervalos de 10 s en los que se usa.** Si el motor solo da su nombre, responde por todos los intervalos en los que estuvo vigente.
-- **La vida se suelta** en la misma transacción si la cuenta no está bloqueada por ella y F1 no falla.
+- **Mientras la cuenta esté bloqueada por él, no se clasifica** (F5-E5c). Clasificado como `no_verificable`, ya no dejaría de serlo aunque la cota llegara en el paso siguiente.
+- **La vida se suelta** en la misma transacción si F1 no falla.
 
 **Lo que no llegó a actuar también se suelta** (§7.5.6 y §7.5.7):
 - **una entrada que no tomó nada** devuelve su dinero, sigue leyendo su alimento hasta que se puede clasificar, y se suelta: es un ciclo sin operación, con F2 `no_aplica`;
@@ -5626,7 +5630,7 @@ El simulador es prudente: si falta un dato, no supone nada. La posición espera,
 | **F5-E3d** | el cambio de universo sin corte (§7.6.2) y la tasa en segundos (§7.6.3) | el grabador, sin migración |
 | **F5-E3e** | la prueba del minuto sin operaciones (§7.6.4) | el grabador, y dos tablas en la `0009`. **APROBADA en `d6d1721`** |
 | **F5-E2d** | lo que el motor hace con esa prueba (§7.6.4), el minuto sin mark y el $T_k$ sin mark (§7.6.5) | el motor. **APROBADA: la parte 1 en `e1cd63e`, la 2 en `08af5e1`** |
-| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En tres partes: el $T_k$ sin su mark (R18), lo que resuelve y declara el propietario (R19) y las objeciones (R20) | la capa y la `0009`. **La parte 1, APROBADA en `76e4b22`** |
+| **F5-E5c** | lo que la base comprueba de todo ello, y la resolución del propietario (§7.6.6). En cuatro partes: el $T_k$ sin su mark (R18), lo que resuelve el propietario (R19), lo que declara (R19) y las objeciones (R20) | la capa y la `0009`. **APROBADAS: la parte 1 en `76e4b22`, la 2 en `c6de2f1`, la 3 en `33cbd74` y la 4 en `443fc44`** |
 
 La `0009` no está instalada, así que se amplía en vez de añadir otra. **F5-E3d no depende de las demás y mejora también los datos de la Fase 2:** se instala antes, con el permiso del propietario.
 
@@ -5706,7 +5710,7 @@ Son dos $T_k$ y 12 contratos: dicen a qué hora empezar a preguntar, no un plazo
 **Si después aparece una operación de ese minuto,** la acreditación deja de valer. **No lo decide un registro aparte, sino el propio dato:** en un corte, un minuto está acreditado si su fila está registrada y ninguna operación del alimento (de un lote del corte) ni ninguna vela con volumen (registrada en él) cae en él.
 - **La hora en que se conoce la contradicción** es la de esa operación o esa vela. Repetir un corte anterior da lo mismo que dio; desde el primero que la conoce, el minuto vuelve a ser lo que era sin acreditar, con esa operación.
 - **La corrección sale una sola vez,** por el camino de siempre: la línea libre deja de hacer lo mismo que la asentada (§7.2.12, punto 7).
-- **Mientras la vida no se suelta, alerta el paso que la incorpora.** Para las ya soltadas está la tarea diaria de §7.6.6.
+- **Mientras la vida no se suelta, alerta el paso que la incorpora** (F5-E5c, parte 4). Para las ya soltadas está la tarea diaria de §7.6.6.
 
 **Lo que precisa el código de F5-E3e:**
 
@@ -5807,7 +5811,7 @@ Si no, el minuto `falla`, como hoy. Los valores del mark que sí llegaron se pro
 **Si el mark de verdad llega después,** es una observación como otra cualquiera, desde su liberación:
 - lo asentado no se toca. La línea asentada conserva el extremo con el que se asentó, y la libre usa el mark de verdad;
 - la tabla de §7.2.12, punto 7, decide: `corregida` si el resultado es peor, que es lo que pasa cuando cae fuera del intervalo por el lado malo; `conservada` si es mejor; `sin_cota` si con él la vida hace otra cosa y no se pueden comparar;
-- la evidencia guarda el valor y si caía dentro del intervalo. Uno de fuera alerta: el supuesto ha fallado.
+- la evidencia guarda el valor y si caía dentro del intervalo (en `llegados`, F5-E5c, parte 4). Uno de fuera alerta: el supuesto ha fallado.
 
 **El coste del intervalo:** con una tasa del 0,01 %, los dos extremos se separan cerca de un 0,001 % del nocional más lo que se mueva el index en esos dos minutos. El 5 % es más que la mayor separación medida (3,83 %), pero no la multiplica como el 25 %: aquí un margen mayor sí cambia lo que se asienta. **Es una convención del modelo, no una cota demostrada.**
 
@@ -5842,7 +5846,7 @@ Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepa
 
 **El propietario lo pide y el bróker lo aplica,** dentro de un paso suyo. Entre lo que ve la herramienta y lo que decide el propietario siempre pueden llegar lotes, así que un corte leído antes no sirve, por reciente que sea.
 
-1. **La petición.** `trading.ask_resolution(cuenta, resultado, revisión, motivo)` escribe la renuncia sobre una revisión concreta, con lo que se le enseñó. Exige que la posición esté **cerrada** en lo asentado y que la revisión sea la última, esté clasificada y diga `sin_cota`. Con la posición abierta no se puede: los stops siguen, y el propietario puede cerrarla (§7.2.2) y pedirlo después. No cambia nada por sí sola y caduca a los 5 minutos.
+1. **La petición.** `trading.ask_resolution(cuenta, resultado, revisión, motivo)` escribe la renuncia sobre una revisión concreta, con lo que se le enseñó. Exige que la posición esté **cerrada** en lo asentado, que la revisión sea la última y diga `sin_cota`, y que lo enseñado sea lo que sabe el último paso de la vida. Con la posición abierta no se puede: los stops siguen, y el propietario puede cerrarla (§7.2.2) y pedirlo después. No cambia nada por sí sola y caduca a los 5 minutos.
 2. **El punto de lectura.** El paso siguiente del bróker en esa vida toma la cuenta y, **con ella tomada,** lee el último lote publicado, como en todos sus pasos (§7.5.18). Ese es el corte de la resolución. Fija los lotes y, por su marca, todo lo demás que decide una vida: tasas, velas, estados, comprobaciones y acreditaciones registradas hasta ella.
 3. **El paso** procesa la vida hasta ese corte.
 4. **La aplicación.** En la misma transacción, `trading.apply_resolution(petición, corte)` comprueba que:
@@ -5856,6 +5860,15 @@ Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepa
 - **El bróker no puede resolver nada por su cuenta:** sin la petición no hay nada que aplicar. Con el bróker parado, la petición caduca y la cuenta sigue bloqueada.
 - **La herramienta espera el final y lo dice.** Repetir la petición con el mismo `audit_id` devuelve la que hay, con su final y su corte.
 
+**Lo que precisa el código de la resolución (F5-E5c, parte 2; R19).**
+1. **La petición no exige que el resultado esté clasificado.** El diseño lo pedía, y con eso no se podía resolver justo el caso para el que existe: con una continuación abierta, sus ventanas llegan hasta ahora y siempre les falta el estado del último minuto, así que nunca se clasifica. Ahora ninguno sin cota se clasifica solo (§7.2.7). **Lo clasifica la resolución al aplicarse:** F1, F2-V y F3 cuentan como fallados, porque nadie los ha demostrado, y la rama es la asentada. Queda `no_verificable` para siempre.
+2. **Lo que se enseña lo escribe cada paso** en `trading.life_steps`: el peor final conocido y cuántas continuaciones no tienen ninguno. Cuenta lo asentado con sus correcciones, la línea de cada mundo y las ramas que no siguen. **Dos son una solo si hicieron lo mismo con el mismo dinero** (F5E5C-02): los mismos sucesos y efectos, el mismo resultado y lo mismo abierto, con su coste o su margen (F5E5C-03): cuentan todas las cuentas de la posición en los libros. Un mark de verdad que llega tarde deja dos líneas con los mismos sucesos y otro funding, y cuentan las dos. Una rama sin final se distingue también por lo que su línea había hecho hasta ella. No va en la evidencia, porque cambia sin que se decida nada. Si faltan mundos por simular, la evidencia dice por qué (`falta`).
+3. **Una petición a la vez por resultado.** Una caducada no estorba a la siguiente, aunque nadie haya escrito su final.
+4. **El corte es el último lote publicado al tomar la cuenta,** y la base lo comprueba, con el paso de la vida en ese lote, simulado entero y sin nada asentado después. Lo registrado después de la marca se mira en las tasas liquidadas, las velas de REST y del WebSocket, el estado y la calidad de cada minuto, las comprobaciones y los minutos acreditados, desde 24 h antes de la entrada.
+5. **`svc-broker` la atiende lo primero de cada ronda,** en un paso aparte. Una vida cerrada puede tardar más de 5 minutos en su turno (§7.7.5).
+6. **Con los mundos sin trabajo también se puede renunciar.** Ya no se vuelven a intentar: cada intento sería otra revisión, y volvería a bloquear la cuenta.
+7. **Las 49 h** se cuentan desde que se asentó el cierre. Las comprueban el bróker y `release_life`.
+
 **Después de resolver,** lo que llega tiene su camino:
 - **mientras la vida no se suelta,** el bróker la sigue procesando como a cualquiera. La resolución es de **una** revisión: si aparece otra, ya no vale. Si dice `sin_cota`, la cuenta se vuelve a bloquear; si trae una corrección, se asienta;
 - **no se suelta antes de 49 h** desde su cierre, que es cuando acaba el último plazo de las fuentes que se repiten (§7.3.13). `release_life` la admite entonces si la resolución es de la última revisión;
@@ -5868,15 +5881,30 @@ Con lo anterior quedan pocos casos: una componente sin cota, un minuto `discrepa
 | `lista_sin_saltos` | el instrumento, el minuto y la fila de `quiet_minutes` | una operación del alimento o una vela con volumen en ese minuto |
 | `index_25` | el minuto, la vela del index y su intervalo, de $0{,}75$ por el mínimo a $1{,}25$ por el máximo | un mark de ese minuto fuera del intervalo |
 | `index_5` | el $T_k$, las dos velas del index y su intervalo | el mark de $T_k$ fuera del intervalo |
-| `minuto_vacio`, declarado | el minuto y la declaración | lo mismo que en `lista_sin_saltos` |
-| `tasa`, declarada | el $T_k$ y el valor declarado | una tasa liquidada de ese $T_k$ con otro valor |
+| `minuto_vacio`, declarado | el minuto y desde cuándo está declarado, que con la posición es una sola declaración | lo mismo que en `lista_sin_saltos` |
+| `tasa`, declarada | el $T_k$, desde cuándo está declarada y su valor | una tasa liquidada de ese $T_k$ con otro valor |
 
-- **Quién lo mira:** el archivador, con su rol, en su paso diario y **antes de podar** (§7.3.12). Llama a `trading.object_results(día)`, SECURITY DEFINER, para cada día del alimento que sigue en la base. Las velas y las tasas no se podan, y se miran siempre.
-- **Un día no se poda sin haberlo mirado después de acabar.** `feed_drop_day` lo comprueba. Cada día se mira así más de diez veces antes de borrarse, y una tarea parada no pierde nada: tampoco se poda.
+- **Quién lo mira:** el archivador, con su rol, en su paso diario y **antes de podar** (§7.3.12). Llama a `market.object_results(día)`, SECURITY DEFINER, para cada día del alimento que sigue en la base. Las velas y las tasas no se podan, y se miran siempre.
+- **Un día no se poda sin haberlo mirado después de acabar.** Lo mira la propia poda (`feed_prune_day`), en su transacción. Cada día se mira así más de diez veces antes de borrarse, y una tarea parada no pierde nada: tampoco se poda.
 - **Qué escribe,** en `trading.result_objections`, solo de inserción: el resultado, la dependencia, el hecho entero (su valor, su hora, su recepción y su lote) y la hora de registro. Así queda la prueba aunque después se pode el alimento. Su clave es (resultado, dependencia): repetir la tarea no escribe nada más.
 - **La alerta** es un evento de §7.5.10, en la misma transacción y con esa clave: una por objeción.
 - **La exclusión de las estadísticas no se escribe,** se deduce: un resultado con una objeción cuenta como `no_verificable`. No mueve dinero, no bloquea la cuenta ni reactiva la vida. Mientras quede su alimento, se puede repetir la vida a mano.
-- **Antes de soltarla,** los mismos hechos los ve el paso: comparan las dos líneas y alertan (§7.6.4 y §7.6.5).
+- **Antes de soltarla,** los mismos hechos los ve el paso: compara las dos líneas y alerta (§7.6.4 y §7.6.5).
+
+**Lo que precisa el código de las objeciones (F5-E5c, parte 4; R20).**
+1. **La función es del esquema `market`,** y no de `trading`: el rol del archivador no tiene nada fuera de `market` (§3.9). Solo él puede llamarla.
+2. **Contradice un minuto sin operaciones lo mismo que impide acreditarlo** (G5): una operación del alimento, una vela con volumen (de REST, del WebSocket o tardía), el aviso de una operación tardía o los mensajes que contó el grabador.
+3. **Se mira la última evidencia de cada vida,** en `final.supuestos`. Lo que supuso una revisión anterior y la última ya no usa no es de nadie.
+4. **De cada dependencia se guarda un hecho:** de los que encuentra la primera mirada, el que se conoció antes. Los demás no cambian nada.
+5. **La poda y la mirada van en un paso aparte, `feed`,** el último de `kbot-archive-daily`. En `prepare` no pueden ir: `svc-ingest` lo exige para arrancar, y un fallo al mirar dejaría parado el grabador. Si `feed` falla, el resto de la noche ya está hecho y nada se poda.
+6. **Dos miradas a la vez se esperan** (candado 9314). La poda toma antes el de las retenciones (9311), así que ninguna vida se suelta mientras se mira su día.
+7. **Quién lee las estadísticas** todavía no existe. La regla está en `kbot.capa.recuento`: lo que no tiene clasificada su última evidencia no cuenta, y lo objetado cuenta como `no_verificable`.
+8. **El aviso de antes de soltarla** (`kbot.capa.desmentidos`) sale en la transacción del paso que lo ve, una vez por vida, supuesto e instante. Avisa de un supuesto que falla aunque el resultado no cambie:
+   - un minuto acreditado o declarado que contaba y deja de contar, y un mark fuera de `index_25`, en cualquier minuto entre la entrada y el final de la vida, también si solo sigue uno de sus mundos;
+   - el mark de un $T_k$ asentado con `index_5`, si cae fuera del intervalo; y la tasa de verdad de uno asentado con una declarada, si es otra.
+
+   La evidencia guarda en `llegados` el mark o la tasa de verdad de cada uno de esos $T_k$, con el valor que se usó y si lo confirma.
+9. **Un mark fuera de `index_25` que llega antes de soltar la vida** solo alerta: el descarte se queda como estaba, y ese mark se procesa como cualquiera. Una vez soltada, la primera mirada lo objeta y el resultado sale de las estadísticas. Lo mismo pasa con un `index_5` o una tasa declarada que ya se sabían falsos: lo asentado se apoya en ellos.
 
 **2. `trading.declare_input(cuenta, posición, clase, instante, valor, motivo)`: declarar un dato que nunca llegó,** pasadas 24 h (§7.2.8). Dos clases:
 - **`minuto_vacio`:** un minuto de un hueco del last sin vela y sin acreditar. El motor lo da por resuelto sin operaciones;
@@ -5886,7 +5914,16 @@ La función toma la cuenta con la clase `propietario` y comprueba que el dato si
 
 **El dato de verdad manda siempre,** desde el primer corte que lo conoce. Lo declarado solo se usa en los cortes en los que falta. Si llega y con él la vida hace otra cosa, es el mismo caso que el mark de verdad de §7.6.5: `corregida`, `conservada` o `sin_cota`. El resultado sigue `no_verificable`, porque lo retenido nunca mejora.
 
-Las dos escriben en tablas de solo inserción, como el resto (`trading.result_resolutions`, con la petición y su final, y `trading.declared_inputs`). Repetir una con el mismo `audit_id` y la misma solicitud, comparada entera, devuelve lo que se hizo, también si la respuesta se perdió; con otra solicitud es `conflicto_idempotencia`.
+**Lo que precisa el código de lo declarado (F5-E5c, parte 3; R19).**
+1. **La solicitud es un solo documento** (`declare_input(cuenta, solicitud)`), como la de la renuncia, y la respuesta dice desde cuándo vale lo declarado.
+2. **Las 24 h de un minuto** se cuentan desde su final; las de una tasa, desde su $T_k$. Una vela o una lista que llega pasado ese plazo ya no resuelve el minuto (§3.7), así que tampoco impide declararlo. **Una operación conocida lo impide siempre.**
+3. **Un minuto declarado cuenta como uno acreditado,** con las mismas condiciones: solo dentro de un hueco, desde su registro y mientras ninguna operación lo contradiga. La diferencia es el juicio: su ventana `falla` en F2-V, en vez de cumplir. Vale para los de un hueco de hasta 24 h antes de la entrada, que son los que mira la vida.
+4. **Una tasa declarada se asienta como una publicada,** con su $T_k$ y su mark. Si el mark también falta, con el supuesto de §7.6.5 calculado con ella. La fila del funding dice qué declaración usó (`funding_bookings.declared`), y la base comprueba que es de esa posición y ese $T_k$, con ese valor y desde esa hora, y que el corte no conoce la de verdad.
+5. **Lo que ya está en el corte y el motor todavía no ve** ($c$ antes del corte) tampoco se declara: ese paso espera a verlo, como con el mark de verdad.
+6. **Cada dato se declara una vez** y no se corrige ni se retira. Un valor equivocado se queda; el resultado ya es `no_verificable`.
+7. **Declarar no necesita un lote nuevo.** La renuncia a una cota espera a que un paso haya visto lo último que se declaró de esa vida.
+
+Las dos escriben en tablas de solo inserción, como el resto (`trading.result_resolutions`, con su final en `trading.result_resolution_ends`, y `trading.declared_inputs`). Repetir una con el mismo `audit_id` y la misma solicitud, comparada entera, devuelve lo que se hizo, también si la respuesta se perdió; con otra solicitud es `conflicto_idempotencia`. Cada fila guarda la huella de su solicitud, y es lo que se compara: el orden de las claves no cuenta, y un número o un instante escrito de otra forma, o una propiedad de más, ya es otra (F5E5C-04).
 
 #### 7.6.7 Las reglas comprobables y las pruebas
 
@@ -5940,6 +5977,39 @@ Las dos escriben en tablas de solo inserción, como el resto (`trading.result_re
 | `tests/unit/capa/test_reducida.py` y `tests/db/test_reducida_db.py` | la lectura de un paso da lo mismo que el alimento entero, con $T_k$ sin mark y marks que llegan tarde (R17) |
 
 - **Mutantes:** el grupo `supuestos` (18) de `tools/mutantes_riesgo_db.py`, y los grupos `index_db` (10) y `reducida` (tres más) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+
+**Lo que prueba el código de F5-E5c, parte 2 (R19: la renuncia a una cota):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/db/test_resolucion_db.py` | lo que no se puede pedir, una exigencia a la vez, y quién puede hacer qué. Una vida entera: bloquea, se renuncia, sigue y se suelta a las 49 h, sin asentar nada. Una revisión nueva antes de aplicarla, y después. Lo registrado tras la marca, tabla a tabla, y un lote que llega tras la lectura. La que caduca. Que nada de lo pedido se cambia ni se borra. Y la ronda de `svc-broker` |
+| `tests/unit/capa/test_finales.py` | el peor final conocido y las continuaciones sin final |
+| `tests/unit/procesos/test_broker.py` | las peticiones, en el mundo simulado del bucle: ninguna se queda sin intentar con un lote nuevo (PR1) |
+
+- **Mutantes:** el grupo `renuncia` (52, con los dos que añade la parte 3) de `tools/mutantes_riesgo_db.py`, y los grupos `renuncia` (13), `finales` (7) y `peticiones` (3) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+
+**Lo que prueba el código de F5-E5c, parte 3 (R19: lo que declara el propietario):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/unit/sim/test_declarados.py` | en el motor, con mundos al azar: un minuto declarado da lo mismo que uno acreditado, y una tasa declarada lo mismo que una publicada, salvo que el resultado nunca es verificable y dice en qué se apoya. La operación o la tasa que se conocen después corrigen solo a peor, y ningún paso cambia lo asentado |
+| `tests/db/test_declaraciones_db.py` | lo que no se puede declarar, una exigencia a la vez, y quién puede. Lo que lee cada corte. Lo que la base rechaza al asentar una tasa declarada. Y vidas enteras: con la tasa declarada, con la de verdad después, con la de verdad en ese margen, y una que sigue tras un minuto que nunca llegó |
+| `tests/unit/capa/test_reducida.py` | la lectura de un paso da lo mismo que el alimento entero, también con tasas declaradas y con la de verdad que llega después (R17) |
+
+- **Mutantes:** el grupo `declaraciones` (35) de `tools/mutantes_riesgo_db.py`, y los grupos `declaradas` (15), `declaradas_db` (12) y `reducida` (uno más) de `tools/mutantes_capa.py`. Los cazan todos sus pruebas, por su regla.
+
+**Lo que prueba el código de F5-E5c, parte 4 (R20):**
+
+| Dónde | Qué |
+|---|---|
+| `tests/db/test_objeciones_db.py` | cada señal de una operación en un minuto que no la tenía, y la que se le parece y no lo es; un mark dentro, en el borde y fuera de cada intervalo; una tasa igual y otra distinta. Una mirada repetida, dos a la vez y la de un día ya podado. Ningún día se poda sin mirarlo. Que nada se mueve en la cuenta. Y quién puede mirar |
+| `tests/db/test_acreditados_db.py`, `test_index_5_db.py` y `test_declaraciones_db.py` | al final de cada vida entera, con la evidencia que escribe el motor: tal como está nada la objeta, y con el hecho que la contradice, ese y ningún otro. Y con la vida sin soltar, el mark o la tasa de verdad que llega después: lo que guarda la evidencia y lo que avisa el paso |
+| `tests/unit/capa/test_desmentidos.py` | lo que avisa el paso de cada supuesto, en los bordes de su intervalo y en los de la vida |
+| `tests/db/test_tareas_broker_db.py` | el aviso sale con el paso o no sale, y una sola vez, también con otra sesión |
+| `tests/unit/sim/test_clasificador.py` | un resultado objetado cuenta como `no_verificable` |
+| `tests/unit/archive/test_main.py` y `tests/ci/test_deploy.py` | el paso `feed`: mira todos los días antes de podar ninguno, y va el último |
+
+- **Mutantes:** el grupo `objeciones` (32) de `tools/mutantes_riesgo_db.py`; los grupos `desmentidos` (18) y `desmentidos_db` (8) de `tools/mutantes_capa.py`; y los de la poda, en `tools/mutantes_alimento_db.py`, ahora sobre `feed_prune_day`. Los cazan todos sus pruebas, por su regla.
 
 Cada regla, con sus mutantes, en los grupos de siempre. **Antes de instalar F5-E3d** se ensaya un cambio de universo real en el PC, con `--sink file`. Hecho el 26 de diciembre de 2026, con el grabador 45 minutos en marcha: a las 00:00 UTC entró un contrato, no se cortó ninguna conexión y el minuto de las 00:00 quedó S1 en todos los canales menos en los tres del contrato nuevo. Después se mide en el servidor ese minuto los tres primeros días.
 
@@ -6024,7 +6094,7 @@ Los que ya estaban siguen, el corte del día se aplica y las medidas se calculan
 1. **Lo que un servicio avisa por su cuenta** lo escribe `ops.raise_alert(cuenta, mercado, símbolo, clave, texto)`, desde su sesión. La clave lleva delante el servicio y la cuenta, así que nadie avisa por otro. La misma clave no se repite nunca, tampoco tras un reinicio, y queda el primer texto.
 2. **Una avería se avisa una vez por cosa y clase de error:** dos que solo cambian en sus números y sus horas son la misma. El diario las lleva todas.
 3. **Un paso que asienta la entrada deja la vida sin poner al día,** aunque en su corte no haya nada más (F5E6A-03): su objetivo, o su cierre, nace con ella, y lo que ese paso repitió no lo tenía. La ronda siguiente la completa. Si la entrada no ejecutó nada, no nace nada y la vida queda al día. Un paso que agota su límite en lo asentado guarda que lo agotó y nada más, y se reintenta cada minuto, como el que falla.
-4. **Una vida cuyos mundos esperan no se clasifica ni se suelta:** ya es `no_verificable`, y puede dejar de serlo en el intento siguiente.
+4. **Una vida cuyos mundos esperan no se clasifica ni se suelta:** no tiene cota, y puede tenerla en el intento siguiente.
 5. **`svc-risk` mira si la cuenta está a medias antes de evaluarla,** cada 250 ms. Al llegar a los 3 s evalúa una vez con ella a medias, y sigue mirando: en cuanto está completa, evalúa otra vez. En una vuelta hay, como mucho, una de cada clase.
 6. **Ninguna solicitud se decide antes de la primera evaluación de la sesión,** tampoco una salida. Son 60 s como mucho, si el watchdog no late.
 7. **La memoria del puente se carga en cuanto falta algo,** al empezar la sesión o tras perder una evaluación, de una en una y sin parar las solicitudes. Con todo cargado, basta el repaso de $E_n$ − 8 s.
@@ -6148,7 +6218,7 @@ Si solo el watchdog pierde la base, `svc-risk` puede seguir aprobando hasta 60 s
 
 #### 7.7.5 `svc-broker`
 
-**Una ronda:**
+**Una ronda:** lo primero, si el propietario ha pedido renunciar a una cota y hay un lote nuevo, el paso que la aplica (§7.6.6). Después:
 1. **Un paso de las vidas ya cerradas** que faltan por clasificar o soltar: **de todas, si la cuenta está a medias;** si no, de una por ronda, por turno. Si esa da una corrección, la cuenta pasa a estar a medias y la ronda siguiente las lleva todas. Así, dos correcciones de −300 y +300 tampoco se ven por separado.
 2. **Un paso de cada vida abierta,** hasta el último lote que había al empezar la ronda, el mismo para todas, empezando por la que lleva más tiempo sin paso.
 3. **Declarar la marca de supervisión,** que si la ronda es completa termina `cuenta_a_medias` (§7.7.1), y el latido.
@@ -8754,7 +8824,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
   - **Contextos afectados y comprobación obligatoria** (F2-A10): desde `kbot_ingest`, `kbot_archive` y `kbot_sync` (sesión SFTP real) una petición al servicio de metadatos falla; desde `kbot_backup` la subida funciona. Es el aislamiento que se acredita, en lugar de una unidad artificial con `IPAddressDeny=any`.
   - Las direcciones de KuCoin cambian (CDN), así que «solo KuCoin» (§1.1) lo garantiza la lista blanca de hosts del cliente de E1, no systemd [R]. Prueba B19 (punto 35): un servicio de prueba con `IPAddressDeny=any` conecta a PostgreSQL por el socket y no llega a KuCoin.
 - **`KBOT_REST_LOCK`** (condición de E1; E4-D06): `/run/kbot/kucoin-rest.lock`, **precreado** por `tmpfiles.d` con el directorio `/run/kbot` de `root:kbot` y modo `0750` (ningún servicio puede sustituir el archivo) y el archivo de `root:kbot` y modo `0660`. Cada servicio que use REST lleva `SupplementaryGroups=kbot`, `ReadWritePaths=/run/kbot/kucoin-rest.lock` (lo único escribible con `ProtectSystem=strict` [H]) y la misma variable. Prueba en el servidor: dos usuarios de servicio distintos comparten el bloqueo, el segundo recibe `RestBudgetInUse`, y cuando el primero lo suelta el segundo lo adquiere.
-- **Temporizadores del archivo** (`kbot.archive`, como `kbot_archive`): `prepare` antes de arrancar `svc-ingest` (`Before=`/`Requires=`) y a diario a las 00:05 UTC; `seal`, `archive` y `verify` a diario, en ese orden.
+- **Temporizadores del archivo** (`kbot.archive`, como `kbot_archive`): `prepare` antes de arrancar `svc-ingest` (`Before=`/`Requires=`) y a diario a las 00:05 UTC; `seal`, `verify`, `archive` y, desde F5-E5c, `feed` a diario, en ese orden.
 
 **3. PostgreSQL 18 de producción** (E4b)
 - Paquetes de PGDG para arm64 [H], como en la CI; clúster con los datos en `/srv/kbot/postgresql`.
@@ -11375,9 +11445,18 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 26 dic 2026 | **Primera revisión de F5-E2d, parte 2 (`13c75c3`): APROBABLE CON CORRECCIONES.** Un hallazgo, corregido. F5E2D-03 (MEDIO): el signo del cobro supuesto se calculaba con la aritmética decimal de quien llama; con una de límites muy estrechos salía cero y se asentaba el extremo favorable. Ahora se decide comparando, sin ninguna operación (§7.6.5). El resto del camino de S50, revisado: lo exacto lleva su propio contexto o usa fracciones |
 | 26 dic 2026 | **Código de F5-E5c, parte 1: lo que la base comprueba de un $T_k$ sin su mark** (R18, §7.6.5). La capa lee el index alrededor de cada $T_k$, pide el funding con su supuesto y guarda el valor en la evidencia; la base lo calcula de nuevo con lo que había en el corte y solo asienta si coincide. El motor deja de suponer un mark en cuanto el corte tiene el de verdad, aunque todavía no lo vea. F5-E5c va en tres partes: siguen lo que resuelve y declara el propietario (R19) y las objeciones (R20). Pendiente de su revisión |
 | 26 dic 2026 | **Primera revisión del código de F5-E5c, parte 1 (`bcee773`): APROBABLE CON CORRECCIONES.** Un hallazgo, MEDIO. **F5E5C-01:** al recuperar el estado de una vida se volvía a simular el supuesto de un $T_k$ cuyo mark ya había llegado, y el paso no lo había hecho: un límite de trabajo suficiente para el paso podía no bastar para recuperarlo. La recuperación prepara ahora el mercado como el paso (`retomar`), y una prueba lo comprueba con cada límite. |
+| 26 dic 2026 | **Código de F5-E5c, parte 2: la renuncia del propietario a una cota** (R19, §7.6.6). `ask_resolution` la pide con lo que se le enseñó y el bróker la aplica en un paso suyo, con el último lote leído con la cuenta tomada. Cambia el diseño en un punto: un resultado sin cota ya no se clasifica solo (§7.2.7), porque con una continuación abierta nunca llegaba a estarlo y no se habría podido resolver. Lo que declara el propietario pasa a una parte propia. |
+| 26 dic 2026 | **Código de F5-E5c, parte 3: lo que declara el propietario** (R19, §7.6.6). `declare_input` da por vacío un minuto de un hueco, o pone la tasa de un $T_k$ que KuCoin nunca publicó, pasadas 24 h y solo para una vida. El motor lo usa mientras falte el dato de verdad y el resultado queda `no_verificable`. |
+| 26 dic 2026 | **Código de F5-E5c, parte 4: las objeciones a una vida soltada** (R20, §7.6.6). Cada noche, y antes de podar, el archivador busca lo que contradice los datos supuestos o declarados en los que se apoya cada resultado. Lo que encuentra se guarda, avisa y saca el resultado de las estadísticas, sin mover dinero. Mientras la vida no se suelta, avisa el paso. La poda sale de `prepare`, del que depende el grabador para arrancar, a un paso propio. |
+| 26 dic 2026 | **Primera revisión del código de F5-E5c, parte 2 (`33aaf90`): APROBABLE CON CORRECCIONES.** Conforme el cambio de diseño: una renuncia no exige una clasificación previa. Un hallazgo MEDIO. **F5E5C-02:** el resumen de los finales reunía dos recorridos por los nombres de sus sucesos, sin mirar su dinero, y el propietario podía ver un peor final conocido mejor que uno ya calculado. Ahora cuentan también el resultado y lo que queda abierto (§7.6.6), con la traza del revisor, otra en PostgreSQL desde el paso hasta la petición aplicada por otro proceso, y cuatro mutantes nuevos, MF-08 a MF-11 |
 | 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 1 (`e1cd63e`): APROBADO,** sin hallazgos nuevos. F5E2D-01 y F5E2D-02, cerrados | Revisor |
 | 27 dic 2026 | **Segunda revisión del código de F5-E2d, parte 2 (`08af5e1`): APROBADO,** sin hallazgos nuevos. F5E2D-03, cerrado | Revisor |
 | 27 dic 2026 | **Segunda revisión del código de F5-E5c, parte 1 (`76e4b22`): APROBADO,** sin hallazgos nuevos. F5E5C-01, cerrado | Revisor |
+| 27 dic 2026 | **Segunda revisión del código de F5-E5c, parte 2 (`24b9879`): APROBABLE CON CORRECCIONES.** F5E5C-02, cerrado. Un hallazgo BAJO. **F5E5C-03:** dos recorridos con los mismos sucesos y el mismo resultado podían seguir abiertos con otro margen, y contaban como uno. Ahora se comparan todas las cuentas de la posición (§7.6.6), con la traza del revisor hasta la base: un cobro a cada lado de una salida parcial | Revisor y Claude |
+| 27 dic 2026 | **Primera revisión del código de F5-E5c, parte 3 (`d5c6bba`): APROBABLE CON CORRECCIONES.** Un hallazgo BAJO. **F5E5C-04:** al repetir una declaración se comparaban sus campos ya convertidos, no la solicitud entera: `0.0001` y `0.00010`, o una propiedad de más, pasaban por la misma. Ahora se compara la huella de la solicitud (§7.6.6). La renuncia a una cota, de la parte 2, tenía el mismo defecto y se corrige igual | Revisor y Claude |
+| 27 dic 2026 | **Tercera revisión del código de F5-E5c, parte 2 (`c6de2f1`): APROBADO,** sin hallazgos nuevos. F5E5C-03, cerrado | Revisor |
+| 27 dic 2026 | **Segunda revisión del código de F5-E5c, parte 3 (`33cbd74`): APROBADO,** sin hallazgos nuevos. F5E5C-04, cerrado, también en `ask_resolution` | Revisor |
+| 27 dic 2026 | **Primera revisión del código de F5-E5c, parte 4 (`443fc44`): APROBADO,** sin hallazgos | Revisor |
 | 27 dic 2026 | **Diseño de F5-K1: el grabador de Kraken** (§7.10). El propietario elige Kraken el 27 dic 2026, tras la prohibición de la UE de las transacciones con KuCoin Global | Propietario y Claude |
 | 27 dic 2026 | **Primera revisión del diseño de F5-K1 (`3138980`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5K1-01 a F5K1-06, medios. Corregido: el libro de nivel 50 solo está acreditado en 10 niveles y el resto depende de un supuesto que se mide aparte (01); la emisión al cambiar de segundo es la única excepción a los 100 ms, y cada libro se conoce desde que se emite (02); la interfaz lleva las reglas de calidad (03); tabla de unidades, con los ns del mark en su columna (04); las tasas de las horas paradas salen de la historia (05); y la vela oficial no acredita cruces, ni se abre una cuenta en esa base, hasta F5-K2 (06) | Revisor y Claude |
 | 27 dic 2026 | **Segunda revisión del diseño de F5-K1 (`24e6959`): APROBABLE CON CORRECCIONES DE DISEÑO.** F5K1-01 a F5K1-06, cerrados para K1. Un hallazgo BAJO, que no impide el traductor ni la persistencia. **F5K1-07:** dos conexiones pueden tener la misma hora sin haber recibido los mismos mensajes de esa hora. La herramienta compara solo grupos de una hora cerrados en las dos. Además, medido después: la hora de un cambio del libro sí puede retroceder unos milisegundos; se aplica y se cuenta, y ya no tira el libro | Revisor y Claude |
@@ -11388,3 +11467,9 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 27 dic 2026 | **Primera revisión del código de F5-K1b (`8044f7c`): APROBABLE CON CORRECCIONES.** Dos hallazgos. **F5K1-11,** MEDIO: el tiempo de espera se miraba antes de pedir, pero la petición admitida podía pasarse del tope (39 + 9 = 48 s). Ahora lo que queda es el plazo de la petición entera. **F5K1-12,** BAJO: los decimales de un paso, el paso de cantidad y el apalancamiento dependían del contexto decimal de quien llamaba. Ahora salen de los dígitos y de la razón exacta | Revisor |
 | 27 dic 2026 | **Diseño de F5-K2, el simulado con Kraken (§7.12).** Los modelos de KuCoin se quedan. El cobro de la financiación se comparó con el exacto de Kraken en un año de tasas de 20 contratos: error mediano de 0,07 puntos básicos por vida, sin sesgo, frente a 10 de comisiones. Cambian la moneda, el cruce de un objetivo por una vela (cierra F5K1-06), el libro que ejecuta, la captura de las comisiones y el conjunto de parámetros, que necesita 14 días del grabador | Propietario (cambio a Kraken) y medidas |
 | 27 dic 2026 | **Primera revisión del diseño de F5-K2 (`58748ca`): APROBABLE CON CORRECCIONES DE DISEÑO.** Cuatro hallazgos, medios. **F5K2-01:** la cota del error de la financiación no contaba los cierres parciales ni los signos; ahora se define por hora y se mide tramo a tramo. **F5K2-02:** el modelo de liquidación no es una cota de Kraken; se declara como convención y una herramienta aparta las vidas en que las lecturas de su regla no coinciden. **F5K2-03:** el motor de la F3 que da $T_{max}$ tenía el mismo cruce falso por vela. **F5K2-04:** los 14 días no eran compatibles con la ventana de 30; ventanas, cortes y carga de tasas, fijados | Revisor |
+| 27 dic 2026 | **Segunda revisión del código de F5-K1a (`a7ed402`): APROBADO,** sin hallazgos nuevos. F5K1-09 y F5K1-10, cerrados | Revisor |
+| 27 dic 2026 | **Segunda revisión del código de F5-K1b (`3123fbf`): APROBADO,** sin hallazgos nuevos. F5K1-11 y F5K1-12, cerrados | Revisor |
+| 27 dic 2026 | **Revisiones primera a tercera del diseño de F5-K1c: APROBABLE CON CORRECCIONES DE DISEÑO.** F5K1C-01 a F5K1C-06, corregidos: el límite conjunto del bucket, los permisos globales que la instalación antigua no conocía, la identidad de una base sin su tabla, lo que se puede perder si cae el servidor, una subida de resultado incierto y la franja de KuCoin. De la tercera queda F5K1C-07: un ciclo limpio no demuestra que se resolviera la subida de otro anterior | Revisor |
+| 27 dic 2026 | **Cuarta revisión del diseño de F5-K1c: APROBABLE CON CORRECCIONES DE DISEÑO.** F5K1C-07, cerrado, y con él el resto de F5K1C-05. Un hallazgo BAJO. **F5K1C-08:** al código instalado de KuCoin se le atribuía una reacción que no tiene ante lo que no es suyo; corregido | Revisor |
+| 27 dic 2026 | **Quinta revisión del diseño de F5-K1c (`2a160ff`): APROBADO,** sin hallazgos nuevos. F5K1C-08, cerrado | Revisor |
+| 29 dic 2026 | **Código de F5-K1c: la instalación** (§7.11.10). Un trabajo de la CI instala KuCoin con la versión del servidor, y Kraken dos veces a su lado, y comprueba el archivo, las copias, el ensayo de restaurar y la vuelta atrás. Encontró que el ensayo de Kraken creaba la base de KuCoin; corregido | Claude |

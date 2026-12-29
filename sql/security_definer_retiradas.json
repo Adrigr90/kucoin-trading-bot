@@ -1,5 +1,16 @@
 [
   {
+    "signature": "market.feed_drop_day(date)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "321f13aead6e2382a0753ef52df1c0e0f0e05d578bc4abf9621e823444e5177d",
+    "retirada_por": "migrations/versions/0010_procesos.sql"
+  },
+  {
     "signature": "market.retire_day(date)",
     "owner": "kbot_owner",
     "config": [

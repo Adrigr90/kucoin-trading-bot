@@ -28,6 +28,7 @@ from typing import Any, Final
 import psycopg
 
 from kbot.capa.captura import INDEX, CapturaNoValida, Par, identidades
+from kbot.core.instancia import INSTANCE
 from kbot.risk.params import Approval, NotApproved, RiskParameters, approved_set
 
 COMMIT: Final = re.compile(r"[0-9a-f]{40}")
@@ -103,12 +104,20 @@ def _calibradas(
         raise _CadenaRota(f"la captura no se lee: {error}") from error
 
 
+def _de_la_plaza(cuerpo: bytes, lista: bytes) -> tuple[RiskParameters, Approval]:
+    """An approved set of the exchange of this installation (KS6); its base takes no other."""
+    params, approval = approved_set(cuerpo, lista)
+    if params.exchange != INSTANCE.name:
+        raise NotApproved(f"it is of {params.exchange}, and not of {INSTANCE.name}")
+    return params, approval
+
+
 def propuesta(conjunto: Path, aprobados: Path, registro: Path, captura: Path) -> Conjunto:
     """The set that the configuration names, whole, or ``PropuestaInvalida``."""
     try:
         cuerpo, lista, record = (p.read_bytes() for p in (conjunto, aprobados, registro))
         files = {p.name: p.read_bytes() for p in sorted(captura.iterdir()) if p.is_file()}
-        params, approval = approved_set(cuerpo, lista)
+        params, approval = _de_la_plaza(cuerpo, lista)
         if not COMMIT.fullmatch(approval.commit):
             raise _CadenaRota("el dictamen no es un commit entero")
         found = _calibradas(params, approval, record, files)
@@ -155,7 +164,7 @@ def recuperado(
 ) -> Conjunto:
     """The set of those bytes, as the base kept them."""
     try:
-        params, approval = approved_set(cuerpo, aprobados.read_bytes())
+        params, approval = _de_la_plaza(cuerpo, aprobados.read_bytes())
     except (OSError, NotApproved) as error:
         raise Irrecuperable(str(error)) from error
     found: Mapping[Par, str] | None = None

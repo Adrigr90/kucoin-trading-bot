@@ -24,7 +24,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from kbot.core.jcs import canonicalize
 from kbot.risk.quantize import significant_scale
@@ -97,9 +104,13 @@ class SpotFeeTable(_Frozen):
 
 
 class RiskParameters(_Frozen):
-    """D22 and D30, the spot fee table, the reservation lifetime and the execution delay."""
+    """D22 and D30, the spot fee table, the reservation lifetime and the execution delay.
+
+    ``exchange`` is the one whose data gave them (02 §7.12.6). KuCoin's is not written: its sets
+    were approved before there was another, and keep their text and their fingerprint."""
 
     version: str
+    exchange: Literal["kucoin", "kraken"] = "kucoin"
     s_min: RatesBySymbol
     kappa: RatesBySymbol
     k_atr: RatesBySymbol
@@ -151,6 +162,13 @@ class RiskParameters(_Frozen):
         if any(s <= 0 for versions in self.t_max_seconds.values() for s in versions.values()):
             raise ValueError("t_max must be positive")
         return self
+
+    @model_serializer(mode="wrap")
+    def _without_the_first(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        found: dict[str, Any] = dump(self)
+        if self.exchange == "kucoin":
+            del found["exchange"]
+        return found
 
     def covers(self, symbol: str) -> bool:
         """Whether ``symbol`` is one of the instruments of the set (§6.11.4)."""

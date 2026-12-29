@@ -24,6 +24,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.core import jcs
+from kbot.core.instancia import INSTANCE, KUCOIN
 from kbot.db.roles import LOGIN_ROLES, OWNER
 from tests.db.test_alimento import batch_after, write
 from tests.db.test_ledger import book, new_paper
@@ -115,8 +116,12 @@ def state_text(version: int, note: str = "", unreliable: bool = False) -> str:
     return canonical({"note": note, "unreliable": unreliable, "version": version})
 
 
+# what a set says of its exchange (02 §7.12.7, KS6): one of KuCoin says nothing, as before
+OF_THE_EXCHANGE = {} if INSTANCE.name == KUCOIN else {"exchange": INSTANCE.name}
+
+
 def parameter_set(version: str = "v1") -> dict[str, Any]:
-    body = canonical({"conjunto": version})
+    body = canonical({"conjunto": version} | OF_THE_EXCHANGE)
     calibration = canonical({"captura": ["comisiones.json"], "de": version})
     capture = canonical({"comisiones": version})
     return {

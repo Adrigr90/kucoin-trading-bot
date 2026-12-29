@@ -91,6 +91,9 @@ Events = Callable[[datetime, str], list[Event]]
 Step = tuple[str, str, Any]
 
 
+OHLC = ("100", "111", "99", "100.5")
+
+
 def future_symbol() -> str:
     return f"T{uuid.uuid4().hex[:10].upper()}USDTM"
 
@@ -162,7 +165,9 @@ class Desk(Layer):
         write(self.conn, b)
         return t
 
-    def candle(self, symbol: str, start: datetime, series: str = "last") -> datetime:
+    def candle(
+        self, symbol: str, start: datetime, series: str = "last", ohlc: tuple[str, ...] = OHLC
+    ) -> datetime:
         """The candle of a minute, with the state of its flow: when it was recorded."""
         market = "SPOT" if "-" in symbol else "FUTURES"
         channel = "trade" if series == "last" else "mark-price"
@@ -180,13 +185,14 @@ class Desk(Layer):
                 "INSERT INTO market.candles (series, market, symbol, open_time, flow_channel,"
                 " volume, turnover, ws_volume, ws_turnover, samples, state, evidence, flow_state,"
                 " open, high, low, close) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                " 'S1', 100, 111, 99, 100.5) RETURNING recorded_at",
+                " 'S1', %s, %s, %s, %s) RETURNING recorded_at",
                 series,
                 market,
                 symbol,
                 start,
                 channel,
                 *(flow if series == "last" else built),
+                *ohlc,
             )
         return at
 

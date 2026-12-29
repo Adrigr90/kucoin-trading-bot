@@ -43,6 +43,7 @@ from tests.db.test_resultados import accepted, call, check, refused
 from tests.db.test_resultados import request as result_request
 from tests.db.test_riesgo_db import (
     LIFE_TABLES,
+    OF_THE_EXCHANGE,
     Risk,
     broker,
     canonical,
@@ -81,6 +82,7 @@ def ttl_set(seconds: int) -> dict[str, Any]:
             "tau_exec_seconds": 12,
             "tau_fresh_seconds": 30,
         }
+        | OF_THE_EXCHANGE
     )
     calibration, capture = canonical({"de": "v1"}), canonical({"comisiones": "v1"})
     return {

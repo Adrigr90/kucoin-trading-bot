@@ -15,10 +15,13 @@ import pytest
 
 from kbot.capa.acreditados import acreditados
 from kbot.capa.alimento import DESCONEXIONES, PERDIDOS, Corte, Lectura, huecos
+from kbot.capa.recuento import estadisticas
 from kbot.capa.repeticion import _velas, series
+from kbot.sim.clasificador import Estado
 from kbot.sim.marca import Acreditado, Hueco
 from kbot.sim.resultado import Series
 from kbot.sim.ventanas import MinutoLast, MinutoMark, VelaIndex
+from tests.db.objeciones import contradicha, mira, objeciones
 from tests.db.test_alimento import after
 from tests.db.test_broker_db import MINUTE, SECOND, Mesa, Operativa
 from tests.db.test_broker_db import desk as desk
@@ -283,3 +286,21 @@ def test_a_life_ends_with_what_it_rests_on(desk: Mesa, connect: Connect) -> None
     ]
     check("S49", rests == said, f"its evidence says {rests}, and it is {said}")
     check("S48", life.released(), "it goes on after its end")
+    counted = list(estadisticas(desk.conn, desk.paper).values())
+    check("R20", counted == [Estado.FINAL_MODELO], f"it counts as {counted}")
+
+    def comes() -> None:
+        desk.conn.execute(
+            "INSERT INTO market.trading_seen_late (market, symbol, minute_start, received_at)"
+            " VALUES ('FUTURES', %s, %s, now())",
+            (life.symbol, credit),
+        )
+
+    what = ("lista_sin_saltos", credit, "trading_seen_late")
+    contradicha(connect, desk.conn, life.position, what, comes)
+    counted = list(estadisticas(desk.conn, desk.paper).values())
+    check("R20", counted == [Estado.NO_VERIFICABLE], f"with its objection, it counts as {counted}")
+    life.feed(mark="1000", tau=index)  # and the mark of the other one, out of its interval
+    mira(connect)
+    found = [row[0] for row in objeciones(desk.conn, life.position)]
+    check("R20", found == ["index_25", "lista_sin_saltos"], f"there is {found}")

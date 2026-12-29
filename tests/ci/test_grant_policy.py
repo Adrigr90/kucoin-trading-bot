@@ -6,6 +6,9 @@ import pytest
 
 from tools.grant_policy import (
     ALLOWED_GRANTS,
+    DROPPED_FUNCTIONS,
+    DROPPED_GRANTS,
+    FEED_DROP_DAY,
     FUNCTION,
     SCHEMA,
     TABLE,
@@ -81,3 +84,13 @@ def test_section_9_allows_what_the_table_grants(grant: Grant) -> None:
 )
 def test_a_bad_entry_in_the_matrix_is_reported(bad: Grant) -> None:
     assert check_policy(ALLOWED_GRANTS | {bad})
+
+
+def test_a_dropped_function_is_asked_of_no_base() -> None:
+    """What the last head must have (pgcheck, the restore) and what an earlier migration granted
+    are two lists: with one, the server would lack a permission over what does not exist."""
+    dropped = set(DROPPED_FUNCTIONS)
+    assert not {g for g in ALLOWED_GRANTS if g.target in dropped}
+    assert Grant("kbot_archive", "execute", FUNCTION, FEED_DROP_DAY) in DROPPED_GRANTS
+    assert {g.target for g in DROPPED_GRANTS} <= dropped
+    assert not check_policy(DROPPED_GRANTS)

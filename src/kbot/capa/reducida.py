@@ -174,18 +174,20 @@ def _marks(
     for around in base.sin_mark:
         high = around.intervalo()[1]
         values[around.t_k] = max(high, values.get(around.t_k, high))
-    reach = alcance(
-        entrada, plan.r_mod, [FundingTk("", t, rates.get(t), values.get(t)) for t in tks]
-    )
+    # A T_k may be settled with the declared rate and with the true one (02 §7.6.6): with both at
+    # once the margin moves no less than with any of them.
+    due = [(t, rates.get(t)) for t in tks]
+    due += [(f.t_k, f.tasa) for f in base.declaradas if f.t_k in tks]
+    reach = alcance(entrada, plan.r_mod, [FundingTk("", t, r, values.get(t)) for t, r in due])
     if reach is None:
         return ()
-    top, due = reach.tope(), set(tks)
+    top, settled = reach.tope(), set(tks)
     long = entrada.direccion == 1
     kept: set[int] = set()
     asked = {bisect_left(taus, t, start) for t in tks}
     for i in range(start, len(marks)):
         value = marks[i].valor
-        if taus[i] in due or top is None or (value <= top if long else value >= top):
+        if taus[i] in settled or top is None or (value <= top if long else value >= top):
             kept.add(i)
     # From the last one to the first: the witness of all those not after it.
     first = None

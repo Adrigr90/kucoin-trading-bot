@@ -21,6 +21,8 @@ DATOS = {  # those of the data that are missing (§7.6.7)
     **dict.fromkeys(("acreditados", "acreditados_db"), "S4[89]"),
     "index": "S50|S47",
     "index_db": "R1[68]",
+    **dict.fromkeys(("finales", "peticiones", "renuncia", "declaradas", "declaradas_db"), "R19"),
+    **dict.fromkeys(("desmentidos", "desmentidos_db"), "R20"),
 }
 ALL = tuple((group, m) for group, mutants in tool.GROUPS.items() for m in mutants)
 

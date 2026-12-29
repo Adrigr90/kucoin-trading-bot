@@ -157,11 +157,14 @@ def _hechos(linea: Simulacion) -> tuple[object, ...]:
 def _sin_los_llegados(mercado: Mercado, hasta: datetime, fijado: tuple[Fijado, ...]) -> Mercado:
     """Without what the index leaves of a T_k whose mark has come by ``hasta``: it is seen at
     ``c`` later, and meanwhile nothing is supposed in its place, because the cut has the true one
-    (02 §7.6.6, R18). What was booked with it stays."""
+    (02 §7.6.6, R18). The same with a declared rate (R19). What was booked with them stays."""
     came = {m.tau for m in mercado.marks if m.t_lib <= hasta}
     used = {name for f in fijado for name, _ in f.supuestos}
     kept = tuple(s for s in mercado.sin_mark if s.t_k not in came or id_cobro(s.t_k) in used)
-    return replace(mercado, sin_mark=kept)
+    rated = {f.t_k for f in mercado.funding if (f.t_lib or f.t_k) <= hasta}
+    settled = {name for f in fijado for name, _ in f.declaradas}
+    said = tuple(f for f in mercado.declaradas if f.t_k not in rated or id_cobro(f.t_k) in settled)
+    return replace(mercado, sin_mark=kept, declaradas=said)
 
 
 def _asentada(

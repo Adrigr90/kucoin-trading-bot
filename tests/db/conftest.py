@@ -18,6 +18,7 @@ import pytest
 from psycopg import sql
 
 from kbot.db.roles import DATABASE, SOCKET_DIR
+from tests.db.huerfanas import borra_huerfanas
 from tools.grant_policy import PARTITIONED_TABLES
 
 # Below every date a fixed test writes (2026-11-07 and later), and below them goes on.
@@ -139,6 +140,15 @@ FIXED_DAYS = {date(2026, 11, 6) + timedelta(days=n) for n in range(4)}
 def fixed_test_days(connect: Callable[..., psycopg.Connection]) -> None:
     with connect("postgres") as conn:
         create_partitions(conn, min(FIXED_DAYS), max(FIXED_DAYS))
+
+
+@pytest.fixture(autouse=True, scope="module")
+def no_orphans(connect: Callable[..., psycopg.Connection]) -> Iterator[None]:
+    """What a module makes up with the foreign keys off does not stay in the base: the tests
+    of the copies restore all of it, and a restore refuses a row that points at nothing."""
+    yield
+    with connect("postgres") as conn:
+        borra_huerfanas(conn)
 
 
 @pytest.fixture

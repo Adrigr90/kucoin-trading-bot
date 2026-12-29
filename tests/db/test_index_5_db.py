@@ -16,6 +16,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from tests.db.conftest import create_partitions
+from tests.db.objeciones import contradicha
 from tests.db.test_alimento import after
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import (
@@ -270,7 +271,7 @@ def lives(connect: Connect, conectados: None) -> Iterator[dict[str, SinMark]]:
     """Lives of an account each, that all have their T_k at once: the next minute comes for all."""
     with connect("postgres") as admin, connect("kbot_broker") as broker:
         first = SinMark(Mesa(admin, broker), early=True)
-        names = ("tasa", "index", "canal", "dos", "pronto", "100", "120")
+        names = ("tasa", "index", "canal", "dos", "pronto", "100", "120", "vela")
         made = {"fin": first} | {name: SinMark(Mesa(admin, broker)) for name in names}
         made["margen"] = SinMark(Mesa(admin, broker), c=2 * SECOND)
         at = next_minute(first.desk, 2)
@@ -364,6 +365,12 @@ def test_the_true_mark_comes_after_the_funding(lives: dict[str, SinMark]) -> Non
         open_ = life.step()
         check("R18", open_.grupos == 0 and life.booked() == SUPPOSED, f"{open_}, {life.booked()}")
         check("R18", life.evidence("{bloqueada}") is True, "it is not blocked with another margin")
+        # what came goes with what was used, and only one out of the interval is told (§7.6.6)
+        said = {"supuesto": "index_5", "instante": life.due.isoformat(), "usado": "106.05"}
+        said |= {"valor": value, "confirma": not corrected}
+        check("R20", life.evidence("{llegados}") == [said], f"{life.evidence('{llegados}')}")
+        told = [x.dicho() for x in open_.desmentidos]
+        check("R20", len(told) == corrected and open_.par == ("FUTURES", life.symbol), f"{told}")
         life.until("the target", price="111", mark="110")
         check("R18", life.evidence("{bloqueada}") is False, "blocked after its closing")
         check("R18", life.booked() == SUPPOSED, f"{life.booked()}")
@@ -377,7 +384,29 @@ def test_the_true_mark_comes_after_the_funding(lives: dict[str, SinMark]) -> Non
         check("R18", fixes == corrected, f"with {value}: {fixes} corrections")
 
 
-def test_a_life_is_settled_with_the_index_until_its_end(lives: dict[str, SinMark]) -> None:
+def test_a_mark_out_of_the_index_of_its_minute(lives: dict[str, SinMark]) -> None:
+    """The minute has no candle of the mark, and one of the mark comes 25 % away from its index
+    (``index_25``): the step that sees it says so."""
+    life = lives["vela"]
+    life.candles()
+    life.desk.conn.execute(
+        "INSERT INTO market.data_quality_minute (market, symbol, channel, minute_start,"
+        " flow_state, messages, anomalies, sequence_breaks, reconnections)"
+        " VALUES ('FUTURES', %s, 'mark-price', %s, 'S2', 0, 0, 0, 0)",
+        (life.symbol, life.due),
+    )
+    out = ("index_25", life.due, D("125.626"))
+    cases: list[tuple[str, list[Any]]] = [("125.625", []), ("125.626", [out])]
+    for value, told in cases:
+        life.feed(mark=value, tau=life.due + SECOND)
+        life.feed(**life.quiet)
+        said = [(x.supuesto, x.instante, x.valor) for x in life.step().desmentidos]
+        check("R20", said == told, f"with {value}, it is told {said}")
+
+
+def test_a_life_is_settled_with_the_index_until_its_end(
+    lives: dict[str, SinMark], connect: Connect
+) -> None:
     life = lives["fin"]
     life.settled.write_rate()
     life.candles()
@@ -412,3 +441,9 @@ def test_a_life_is_settled_with_the_index_until_its_end(lives: dict[str, SinMark
     }
     check("R18", rests == [want_], f"its evidence says {rests}, and it is {want_}")
     check("R18", life.released(), "it goes on after its end")
+    for near in ("93.1", "106.05"):  # one where it was supposed confirms it
+        life.feed(mark=near, tau=life.due)
+    what = ("index_5", life.due, "feed_marks")
+    contradicha(
+        connect, life.desk.conn, life.position, what, lambda: life.feed(mark="93", tau=life.due)
+    )

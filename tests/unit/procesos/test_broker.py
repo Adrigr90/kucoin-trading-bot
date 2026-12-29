@@ -48,6 +48,9 @@ class Mundo:
     consumidas: dict[str, float] = field(default_factory=dict)
     alertas: list[str] = field(default_factory=list)
     rondas: list[tuple[float, Plan]] = field(default_factory=list)
+    pedidas: dict[str, float] = field(default_factory=dict)  # since when the owner asks for each
+    sin_fin: dict[str, float] = field(default_factory=dict)  # until when its step fails
+    resueltas: dict[str, float] = field(default_factory=dict)
 
     def hacer(self, que: str, dato: Any = None) -> float:
         began = self.reloj.t
@@ -100,6 +103,17 @@ class Mundo:
         v.lote, v.paso, v.al_dia = lote.lote, now, True
         if booked:
             self.medias = True  # in the transaction of the step, that is of this batch
+
+    def peticiones(self) -> Sequence[str]:
+        now = self.hacer("peticiones")
+        return [p for p, t in self.pedidas.items() if t <= now and p not in self.resueltas]
+
+    def resolver(self, peticion: str) -> None:
+        now = self.hacer("resolver", peticion)
+        assert peticion not in self.resueltas, "R19 | resolved twice"
+        if now < self.sin_fin.get(peticion, 0.0):
+            raise RuntimeError(f"{peticion} is broken at {now}")
+        self.resueltas[peticion] = now
 
     def confirmar(self) -> None:
         self.hacer("confirmar")
@@ -169,7 +183,9 @@ def revisar(mundo: Mundo) -> None:
             assert len(beats) == 1 and beats[0] >= marks[0][0], f"PR11 | {start}: {beats}"
     # its cadence: a round begins with what the one before left without confirming
     looks = {b: a for a, b, _ in mundo.de("confirmar")}
-    for a, b in itertools.pairwise([looks.get(a, a) for a, _, _ in plans]):
+    asks = [a for a, _, _ in mundo.de("peticiones")]
+    begins = [max((p for p in asks if p <= a), default=a) for a, _, _ in plans]
+    for a, b in itertools.pairwise([looks.get(p, p) for p in begins]):
         last = next(y for x, y, q, _ in mundo.hechos if q == "latir" and a <= x < b)
         until = max(a + 1, last + min(last - a, 3))
         assert b >= until - 1e-6, f"PR4 | a round at {a}, and the next at {b}, before {until}"
@@ -179,6 +195,7 @@ def revisar(mundo: Mundo) -> None:
         assert wait <= 0.25, f"PR10 | a wait of {wait} at {t}"
     _consumo(mundo)
     _confirmaciones(mundo)
+    _peticiones(mundo)
     sweeps = [a for a, _, _ in mundo.de("barrer")]
     assert all(b - a >= 60 for a, b in itertools.pairwise(sweeps)), f"PR10 | {sweeps}"
 
@@ -187,20 +204,43 @@ def _confirmaciones(mundo: Mundo) -> None:
     """At the beginning of a round and after each step, at once; and if it fails, after a second."""
     again, before, since = 0.0, "", 0.0
     for a, b, que, _ in mundo.hechos:
+        if que == "peticiones":
+            continue
         if que == "confirmar":
             assert a >= again, f"PR12 | a confirmation at {a}, before its time"
             again = b + 1.0 if mundo.falla(que, a) else 0.0
         else:
-            left = before == "paso" or (que == "plan" and before != "confirmar")
+            left = before in ("paso", "resolver") or (que == "plan" and before != "confirmar")
             assert not left or since < again, f"PR12 | {que} at {a}, and nobody confirms {before}"
         before, since = que, b
+
+
+def _peticiones(mundo: Mundo) -> None:
+    """What the owner asks goes before the steps of the round that finds it, and one that fails is
+    tried again after a second, until it has its end."""
+    looks = [a for a, _, _ in mundo.de("peticiones")]
+    plans = [a for a, _, _ in mundo.de("plan")]
+    assert len(looks) >= len(plans), f"R19 | {len(plans)} rounds, and it asks {len(looks)} times"
+    for peticion, asked in mundo.pedidas.items():
+        tries = [(a, b) for a, b, p in mundo.de("resolver") if p == peticion]
+        again = 0.0
+        for look in looks[:-1]:  # in the last round it may have been told to stop
+            done = mundo.resueltas.get(peticion, float("inf"))
+            after = next(p for p in plans if p > look)
+            if look < asked or look > done:
+                continue
+            inside = [(a, b) for a, b in tries if look <= a < after]
+            due = [a for a, _ in inside if a >= again]
+            assert len(inside) <= 1 and due == [a for a, _ in inside], f"R19 | {inside}, {again}"
+            assert inside or look < again, f"R19 | {peticion} waits at {look}"
+            again = inside[0][1] + 1.0 if inside else again
 
 
 def _consumo(mundo: Mundo) -> None:
     """Nobody takes a step, nor waits, with something that could be consumed when it looked."""
     looks = mundo.de("pendientes")
     tried: dict[str, float] = {}
-    moments = [(a, "paso") for a, _, _ in mundo.de("paso")]
+    moments = [(a, q) for q in ("paso", "resolver") for a, _, _ in mundo.de(q)]
     moments += [(t, "espera") for t, _ in mundo.reloj.esperas]
     for a, b, intent in mundo.de("consumir"):
         last = max(x for x, _, _ in looks if x <= a)
@@ -262,6 +302,10 @@ def azar(seed: int) -> tuple[Mundo, float]:
         dura,
         rnd.choice([0.0, 0.0, 5.0]),
     )
+    for n in range(rnd.choice([0, 0, 1, 3])):
+        mundo.pedidas[f"p{n}"] = asked = rnd.uniform(-1, hasta)
+        if rnd.random() < 0.4:
+            mundo.sin_fin[f"p{n}"] = asked + rnd.uniform(0, 5)
     if rnd.random() < 0.3:
         broken = rnd.uniform(0, hasta)
         mundo.falla = lambda que, t: que == "confirmar" and broken <= t < broken + 5
@@ -280,7 +324,7 @@ def test_in_any_world(block: int) -> None:
             raise AssertionError(f"{error} (seed {seed})") from error
         reached.update(d for _, _, d in mundo.de("latir"))
         reached.update(a.split(":")[0] for a in mundo.alertas)
-    want = {"completa", "a_medias", "sin_lote", "vida", "consumo", "confirmar"}
+    want = {"completa", "a_medias", "sin_lote", "vida", "consumo", "confirmar", "peticion"}
     assert set(reached) == want, f"PR4 | what the worlds reach: {reached}"
 
 

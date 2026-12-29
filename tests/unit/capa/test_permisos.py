@@ -20,6 +20,7 @@ CAPA = Path(kbot.capa.__file__).parent
 # What only svc-broker runs; both services follow the ledger.
 BROKER = ("arranque", "broker", "caso", "cierre", "consumo", "repeticion")
 BOTH = ("acreditados", "cuenta", "eventos", "libro")
+NOBODY = ("recuento",)  # the statistics have no reader yet (§7.6.6)
 
 
 def named(files: Iterable[Path]) -> set[str]:
@@ -35,7 +36,7 @@ def readable(role: str) -> set[str]:
 
 
 def test_every_table_the_layer_names_is_readable() -> None:
-    risk = named(f for f in CAPA.glob("*.py") if f.stem not in BROKER)
+    risk = named(f for f in CAPA.glob("*.py") if f.stem not in (*BROKER, *NOBODY))
     assert {"trading.risk_reservations", "ledger.postings", "market.candles"} <= risk
     assert risk <= readable("kbot_risk"), f"svc-risk: {risk - readable('kbot_risk')}"
     files = [CAPA / f"{name}.py" for name in (*BROKER, *BOTH)]

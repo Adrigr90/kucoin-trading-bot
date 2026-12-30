@@ -541,6 +541,8 @@ class Desk(Layer):
 
 @pytest.fixture
 def desk(admin: psycopg.Connection) -> Desk:
+    # the candles are of these very minutes, and the base can have no other test's partitions
+    admin.execute("SELECT market.prepare_partitions()")
     return Desk(admin)
 
 

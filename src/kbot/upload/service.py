@@ -373,6 +373,15 @@ class Uploader:
         self.state["ocupado"] = bucket.used
         return not saving
 
+    def _asked(self) -> str | None:
+        """The hot copy that the installation has just made and waits for, at whatever hour it
+        is (02 §7.11.6, step 9). It only adds a candidate: the newest one is still the one that
+        goes, so once it is in the bucket, or a later one is, the file says nothing."""
+        try:
+            return (self.directory / upload_state.ASKED).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
+
     def _wanted(
         self, copies: dict[str, LocalCopy], verified: dict[str, Any], saving: bool
     ) -> list[LocalCopy]:
@@ -407,10 +416,12 @@ class Uploader:
         if saving:
             return wanted
         uploaded_hot = [n for n in verified if n.startswith(local.HOT_PREFIX)]
+        asked = self._asked()
         cadence = [
             c
             for c in after_refused(missing(local.HOT_PREFIX))
-            if retention.copy_time(c.name, local.HOT_PREFIX).hour % self.hot_every_hours == 0
+            if c.name == asked
+            or retention.copy_time(c.name, local.HOT_PREFIX).hour % self.hot_every_hours == 0
         ]
         if cadence and (not uploaded_hot or cadence[-1].name > max(uploaded_hot)):
             wanted.append(cadence[-1])

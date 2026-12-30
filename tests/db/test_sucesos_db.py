@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from kbot.core.instancia import INSTANCE, KUCOIN
 from kbot.ledger.events import Event, Liquidacion
 from tests.db.conftest import Partitions
 from tests.db.test_alimento import after, second
@@ -348,14 +349,16 @@ def test_a_crossing_is_of_a_recorded_candle(desk: Desk, partitions: Partitions) 
         latest = max(trace.latest, released)
         return desk.component(trace.position, latest, zero, step, one)[0]
 
+    # in Kraken's base the candle that is not there proves no trade, and that is looked at before
+    unseen = "suceso" if INSTANCE.name == KUCOIN else "KS3"
     for what, symbol, series in (
         ("the marks", trace.symbol, "mark"),
         ("another contract", future_symbol(), "last"),
     ):
         came = desk.candle(symbol, start, series)
-        bad(desk, build(came), f"a candle of {what}", "suceso")
+        bad(desk, build(came), f"a candle of {what}", unseen)
     came = desk.candle(trace.symbol, start)
-    bad(desk, build(came - TINY), "a candle released before it came", "suceso")
+    bad(desk, build(came - TINY), "a candle released before it came", unseen)
     bad(desk, build(came, start + 31 * SECOND), "a candle at another instant of it", "suceso")
     with rehearsed(desk, build(came), "the recorded one"):
         pass

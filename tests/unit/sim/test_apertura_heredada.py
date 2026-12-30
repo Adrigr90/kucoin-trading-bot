@@ -36,11 +36,11 @@ def kraken(before: D, trades: list[D]) -> VelaLast:
 @given(PRICES, st.lists(PRICES, max_size=4), PRICES, st.sampled_from([1, -1]))
 def test_a_candle_never_makes_up_a_trade_past_the_target(before, trades, target, d) -> None:
     """Against the trades themselves: what it proves is true, and what it does not prove is only
-    what cannot be told apart, with the open already past the target."""
+    what cannot be told apart, with the open past the target and no trade further than it."""
     proved = vela_atraviesa(d, target, kraken(before, trades))
     true = any((price - target) * d > 0 for price in trades)
     assert not proved or true, "KS3 | a trade that no one made executes the target"
-    if true and (before - target) * d <= 0:
+    if any((price - target) * d > 0 and (price - before) * d > 0 for price in trades):
         assert proved, "KS3 | a candle that proves the crossing is not taken"
 
 
@@ -65,6 +65,13 @@ def test_the_close_of_the_minute_before_is_not_a_trade(d, stop, target, candle) 
     assert cruce_objetivo_velas([candle], at(0), d, D(target)) is None, "KS3 | nobody traded there"
     own = replace(candle, apertura=None)
     assert cruce_objetivo_velas([own], at(0), d, D(target)) is own, "KS3 | in KuCoin, someone did"
+
+
+def test_a_trade_further_than_an_open_past_the_target_counts() -> None:
+    for d, before, trade in ((1, D(115), D(120)), (-1, D(105), D(100))):
+        candle = kraken(before, [trade])
+        found = cruce_objetivo_velas([candle], at(0), d, D(110))
+        assert found is candle, f"KS3 | somebody traded past the target, {d}"
 
 
 @pytest.mark.parametrize(("d", "stop"), [(1, "100"), (-1, "120")], ids=["largo", "corto"])

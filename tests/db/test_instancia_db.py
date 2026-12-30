@@ -27,7 +27,7 @@ SILENT = "does not say of which exchange it is"
 def _alembic(pghost: str, database: str, revision: str) -> None:
     url = f"postgresql+psycopg://postgres@/{database}?host={pghost}"
     done = subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", revision],
+        [sys.executable, "tests/db/migra.py", "upgrade", revision],
         cwd=ROOT,
         env=os.environ | {"KBOT_DB_ADMIN_URL": url},
         capture_output=True,
@@ -130,3 +130,40 @@ def test_in_its_own_base_each_tool_goes_on(
     assert [k for k, v in found.items() if "ForeignDatabase" in v] == []
     for name in ("archive prepare", "archive seal", "backup eligible", "upload pending"):
         assert found[name] == "", (name, found[name])
+
+
+def test_the_cluster_of_the_tests_is_of_no_installation(connect: Connect, pghost: str) -> None:
+    """KI1 (F5K1C-09): with the destination given by hand, neither the roles nor the migrations
+    do anything in a cluster that is not that of their installation."""
+    base = "ki_ajena"
+    port = os.environ.get("PGPORT", "5432")
+    given = {
+        "KBOT_ADMIN_DSN": f"host={pghost} port={port} dbname=postgres user=postgres",
+        "KBOT_DB_ADMIN_URL": f"postgresql+psycopg://postgres@/{base}?host={pghost}&port={port}",
+    }
+    roles = "SELECT string_agg(r::text, ',' ORDER BY rolname) FROM pg_authid AS r"
+    with connect("postgres") as admin:
+        admin.execute(f"DROP DATABASE IF EXISTS {base} WITH (FORCE)")
+        admin.execute(f"CREATE DATABASE {base} OWNER kbot_owner")
+        try:
+            before = admin.execute(roles).fetchone()
+            for tool in (("kbot.ops.bootstrap", "sql/roles.sql"), ("alembic", "upgrade", "head")):
+                done = subprocess.run(
+                    [sys.executable, "-m", *tool],
+                    cwd=ROOT,
+                    env=os.environ | given,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
+                )
+                assert done.returncode != 0 and "not that of kucoin" in done.stderr, tool
+            assert admin.execute(roles).fetchone() == before
+            with connect("postgres", dbname=base) as conn:
+                made = conn.execute(
+                    "SELECT count(*) FROM pg_class WHERE relnamespace IN"
+                    " (SELECT oid FROM pg_namespace WHERE nspname !~ '^(pg_|information_schema)')"
+                ).fetchone()
+            assert made == (0,)
+        finally:
+            admin.execute(f"DROP DATABASE IF EXISTS {base} WITH (FORCE)")

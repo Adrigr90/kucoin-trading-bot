@@ -251,8 +251,12 @@ the_copy_and_its_restore() {
     copied=0
     systemctl start kbot-upload-kraken.service
     systemctl start kbot-backup-kraken.service
+    # The upload takes one hot copy in every six hours: this one is asked for by its name.
+    newest="$(find "$own/backups" -maxdepth 1 -name 'caliente-*' -printf '%f\n' | sort | tail -n 1)"
+    [[ -n "$newest" ]] || stop "there is no hot copy of Kraken"
+    install -o kbot_upload -g kbot_upload -m 0640 /dev/stdin "$own/subidas/pedida" <<<"$newest"
     systemctl start kbot-upload-kraken.service
-    "$python" - "$own/subidas/estado.json" "$own/backups" <<'PY' || copied=$?
+    "$python" - "$own/subidas/estado.json" "$newest" <<'PY' || copied=$?
 import json
 import sys
 from pathlib import Path
@@ -261,7 +265,7 @@ state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 if state.get("aplazada"):
     print("deferred:", state["aplazada"])
     sys.exit(3)
-newest = max(p.name for p in Path(sys.argv[2]).glob("caliente-*"))
+newest = sys.argv[2]
 if state["errores"] or not state["listado"]["ok"]:
     sys.exit(f"the upload did not end well: {state['errores']}")
 if newest not in state["verificadas"] or not state["ultima_subida_completa"]:

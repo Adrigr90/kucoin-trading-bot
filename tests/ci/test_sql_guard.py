@@ -11,6 +11,7 @@ from pathlib import Path
 import pglast
 import pytest
 
+from tools import grant_policy
 from tools.sql_guard import (
     check_migration_module,
     check_migration_sql,
@@ -529,6 +530,75 @@ def test_the_rebuild_statements_are_accepted_in_the_rebuild_migration() -> None:
         " DROP TABLE market.candles;"
     )
     assert check_migration_sql(sql, REBUILD) == []
+
+
+TURN = "ALTER TABLE trading.intents ADD COLUMN turn int8 DEFAULT trading.this_turn();"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        TURN.replace("trading.intents", "trading.signals"),  # of no account
+        TURN.replace("trading.intents", "market.feed_trades"),
+        TURN.replace("turn int8", "turno int8"),
+        TURN.replace("int8", "text"),
+        TURN.replace("trading.this_turn()", "trading.lock_account(1, 'riesgo')"),
+        TURN.replace("trading.this_turn()", "pg_current_xact_id()"),
+        TURN.replace(";", ", DROP COLUMN request;"),
+        "ALTER TABLE trading.intents DROP COLUMN turn;",
+        "ALTER TABLE trading.intents ALTER COLUMN turn SET DEFAULT 1;",
+        "ALTER TABLE market.feed_holds DROP CONSTRAINT feed_holds_pkey;",
+        "ALTER TABLE market.feed_batches DROP CONSTRAINT feed_batches_check;",
+    ],
+)
+def test_the_migration_of_the_simulated_account_only_adds_its_turns(sql: str) -> None:
+    given = _without_what_is_missing(sql)
+    assert given, sql
+
+
+def _without_what_is_missing(sql: str) -> list[str]:
+    """What the guard says of a piece of 0012, without what only the rest of it would give."""
+    said = [str(p) for p in check_migration_sql(sql, grant_policy.SIMULADO)]
+    return [p for p in said if "is not given to" not in p and "is not created" not in p]
+
+
+def test_the_columns_of_the_turns() -> None:
+    assert _without_what_is_missing(TURN) == []
+    assert check_migration_sql(TURN, "test.sql"), "another migration adds it"
+
+
+def _view(repo_root: Path) -> str:
+    text = (repo_root / grant_policy.SIMULADO).read_text(encoding="utf-8")
+    begin = text.index("CREATE VIEW trading.trade_journal")
+    return text[begin : text.index(";", begin) + 1]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("trading.trade_journal", "trading.trades"),
+        ("trading.trade_journal", "trading.trade_journal WITH (security_invoker = true)"),
+        ("CREATE VIEW", "CREATE OR REPLACE VIEW"),
+        ("-booked.total AS total", "booked.total AS total"),
+        ("i.kind = 'entrada'", "true"),
+        ("i.deadline,", "trading.next_turn() AS deadline,"),
+    ],
+)
+def test_a_view_is_the_approved_one_to_the_letter(repo_root: Path, old: str, new: str) -> None:
+    view = _view(repo_root)
+    assert _without_what_is_missing(view) == []
+    assert view.count(old) >= 1
+    assert _without_what_is_missing(view.replace(old, new, 1)), f"{old} -> {new}"
+
+
+def test_a_view_is_created_once_and_in_its_migration(repo_root: Path) -> None:
+    view = _view(repo_root)
+    assert _without_what_is_missing(view + "\n" + view), "created twice"
+    assert check_migration_sql(view, "test.sql"), "another migration creates it"
+    said = [str(p) for p in check_migration_sql(TURN, grant_policy.SIMULADO)]
+    assert any("trading.trade_journal is not created" in p for p in said), said
+    materialized = view.replace("CREATE VIEW", "CREATE MATERIALIZED VIEW")
+    assert _without_what_is_missing(materialized), "a materialized one"
 
 
 @pytest.mark.parametrize(

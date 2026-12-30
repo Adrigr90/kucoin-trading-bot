@@ -16,7 +16,7 @@ def lines(name: str) -> list[str]:
     return [line for line in text.splitlines() if line and not line.startswith("#")]
 
 
-@pytest.mark.parametrize("name", [*SERVICES, "kbot-alerta@", "kbot-resumen"])
+@pytest.mark.parametrize("name", [*SERVICES, "svc-strategy", "kbot-alerta@", "kbot-resumen"])
 def test_they_have_no_network_and_nothing_to_write_but_their_state(name: str) -> None:
     found = lines(name)
     for line in ("PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "IPAddressDeny=any",
@@ -39,6 +39,22 @@ def test_a_service_is_one_role_and_its_failure_is_told(name: str) -> None:
     assert "OnFailure=kbot-alerta@%N.service" in found
     # longer than the longest transaction of any of them, which is of 90 s
     assert "Type=notify" in found and "WatchdogSec=180s" in found
+
+
+def test_svc_strategy_goes_behind_the_others_and_its_cycle_is_watched() -> None:
+    """02 §7.8.4: a cycle each quarter of an hour, and the first one takes some nine minutes."""
+    found = lines("svc-strategy")
+    order = "/opt/kbot/.venv/bin/python -m kbot.strategies --repositorio /opt/kbot"
+    for line in (
+        "User=kbot_strategy", "Group=kbot_strategy", f"ExecStart={order}", "Type=notify",
+        "WatchdogSec=45min", "Nice=10", "CPUWeight=20", "OnFailure=kbot-alerta@%N.service",
+        "Restart=on-failure", "RestartPreventExitStatus=2",
+    ):  # fmt: skip
+        assert line in found, line
+    others = {name: lines(name) for name in SERVICES}
+    assert not any(line.startswith(("Nice=", "CPUWeight=")) for x in others.values() for line in x)
+    isolation = [x[x.index("NoNewPrivileges=yes") :] for x in (found, *others.values())]
+    assert all(x == isolation[0] for x in isolation), "it is less isolated than the others"
 
 
 def test_the_alert_is_of_the_watchdog_and_calls_nobody() -> None:

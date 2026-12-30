@@ -34,7 +34,7 @@ log = structlog.get_logger("kbot.procesos")
 
 # A beat of before the session proves nothing (§7.7.3). By its number, not by its hour.
 VIGILADO: Final = """
-SELECT h.beat_at FROM ops.sessions s
+SELECT h.number, h.beat_at FROM ops.sessions s
 JOIN ops.heartbeats h ON h.paper_account_id = s.paper_account_id AND h.service = 'svc-watchdog'
 WHERE s.run_id = %s AND h.number > s.after_beat
 """
@@ -104,20 +104,20 @@ class TareasRiesgo:
         row = self.conn.execute(sql, args).fetchone()
         return None if row is None else row[0]
 
-    def _latido(self) -> datetime | None:
-        """The last beat of the watchdog, if it is of this session. How old it may be is said by
-        who reads it: the F4 and the start."""
-        found: datetime | None = self._uno(VIGILADO, self.sesion.run_id)
-        return found
+    def _latido(self) -> tuple[int, datetime] | None:
+        """The last beat of the watchdog, its number and its hour, if it is of this session. How
+        old it may be is said by who reads it: the F4 and the start."""
+        return self.conn.execute(VIGILADO, (self.sesion.run_id,)).fetchone()
 
     def _servicio(self) -> capa.Servicio:
         if self.auditoria is None:
             self.auditoria = auditar(self.conn, self.cuenta, self.base.limites, tope=0)
+        beat = self._latido()
         return replace(
             self.base,
             auditoria=self.auditoria,
             arranque=self.completo,
-            latido_watchdog=self._latido(),
+            latido_watchdog=None if beat is None else beat[1],
         )
 
     # -- the bridge -------------------------------------------------------------------------------
@@ -212,9 +212,12 @@ class TareasRiesgo:
 
         def work(conn: psycopg.Connection, at: datetime) -> tuple[bool, capa.Memoria]:
             after = replace(self.memoria, seguidor=self.memoria.seguidor.al_dia(conn))
-            found = self._comprobar(conn, at, after, beat)
+            found = self._comprobar(conn, at, after, None if beat is None else beat[1])
             ready = not any(found.values())
-            conn.execute(ARRANQUE, (self.cuenta, ready, capa.canonico(found)))
+            said: dict[str, Any] = dict(found)
+            if ready and beat is not None:  # the base keeps only the last one (§7.8.6)
+                said["latido"] = {"numero": beat[0], "at": beat[1]}
+            conn.execute(ARRANQUE, (self.cuenta, ready, capa.canonico(said)))
             if not ready:
                 log.warning("arranque_incompleto", **{k: v for k, v in found.items() if v})
             return ready, after

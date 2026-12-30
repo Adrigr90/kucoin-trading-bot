@@ -11,6 +11,28 @@
     "retirada_por": "migrations/versions/0010_procesos.sql"
   },
   {
+    "signature": "market.feed_prepare_partitions()",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "9ccfcdb14defff7caec314022cbff638d8a72690ae093712005b31a9667e7833",
+    "retirada_por": "migrations/versions/0013_simulado.sql"
+  },
+  {
+    "signature": "market.feed_prune_day(date)",
+    "owner": "kbot_owner",
+    "config": [
+      "search_path=market, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "ff5e8fe18adb41ff809efc07d6380c602dafa1204ba55c0f21902e33f4bef796",
+    "retirada_por": "migrations/versions/0013_simulado.sql"
+  },
+  {
     "signature": "market.retire_day(date)",
     "owner": "kbot_owner",
     "config": [
@@ -42,6 +64,17 @@
     ],
     "body_sha256": "99e3876ceac215ebd792b68d47851c175f20f2765dd3c8bcd9832847973ea4e9",
     "sustituida_por": "migrations/versions/0012_kraken_simulado.sql"
+  },
+  {
+    "signature": "trading.supervise(bigint,bigint,timestamp with time zone)",
+    "owner": "kbot_fn_owner",
+    "config": [
+      "search_path=trading, ledger, pg_temp",
+      "TimeZone=UTC",
+      "lock_timeout=5s"
+    ],
+    "body_sha256": "fc0ff3bfdc5a2272578b34712eac0e9670f3e91032d476884224c520877303e9",
+    "retirada_por": "migrations/versions/0013_simulado.sql"
   },
   {
     "signature": "trading.write_funding(bigint,timestamp with time zone,uuid,jsonb,bigint)",

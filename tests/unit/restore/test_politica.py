@@ -33,6 +33,7 @@ BASES = {
     "0008": "f06c8fa",
     "0010": "c9214ab",
     "0011": "13a524d",
+    "0012": "5203ff4",
 }
 
 
@@ -155,7 +156,7 @@ def test_a_copy_of_0005_has_its_own_without_the_ledger() -> None:
         {"versiones": {"alembic": ["0004", "0005"]}},
         {"versiones": {"alembic": ["0003"]}},
         {"versiones": {"alembic": ["0009"]}},  # installed together with 0010
-        {"versiones": {"alembic": ["0013"]}},
+        {"versiones": {"alembic": ["0014"]}},
         {"versiones": {"alembic": "0005"}},
     ],
 )
@@ -183,8 +184,8 @@ def test_a_copy_of_0010_has_its_own_without_the_exchange() -> None:
 
 def test_a_copy_of_0011_has_its_own_without_the_simulated_of_kraken() -> None:
     """One taken before F5-K2a: the services did not look at the exchange, and KR14 was there."""
-    then, installed = _policy_of("0011"), set(pgcheck.policy_grants(REPO))
-    assert installed - then == {
+    then, after = _policy_of("0011"), _policy_of("0012")
+    assert after - then == {
         *(
             (role, "select", "table", "market.exchange")
             for role in ("kbot_strategy", "kbot_risk", "kbot_broker", "kbot_watchdog")
@@ -198,7 +199,24 @@ def test_a_copy_of_0011_has_its_own_without_the_simulated_of_kraken() -> None:
             )
         ),
     }
-    assert then - installed == {KR14}
+    assert then - after == {KR14}
+
+
+def test_a_copy_of_0012_has_its_own_without_the_turns() -> None:
+    """One taken before F5-K2d: nobody opened an account, and nothing had its turn."""
+    then, installed = _policy_of("0012"), set(pgcheck.policy_grants(REPO))
+    assert then <= installed
+    owner = {
+        f"{schema}.{name}"
+        for schema, name in (
+            ("trading", "open_account(text,numeric)"),
+            ("market", "feed_keep(uuid,timestamp with time zone)"),
+            ("market", "feed_keep_end(uuid)"),
+        )
+    }
+    new = installed - then
+    assert {t for r, p, _, t in new if (r, p) == ("kbot_owner", "execute")} == owner
+    assert {r for r, *_ in new} == {"kbot_owner", "kbot_fn_owner"}
 
 
 def test_a_snapshot_that_says_another_head_is_refused(tmp_path: Path) -> None:

@@ -19,6 +19,7 @@ CARPETA = Path("tests/db")
 # recorder makes and drops the partitions of its days in each of its tests.
 SEGUNDOS: Final = {
     "test_ingest.py": 1726,
+    "test_reproduccion_db.py": 900,
     "test_broker_db.py": 828,
     "test_kraken_db.py": 600,
     "test_declaraciones_db.py": 330,

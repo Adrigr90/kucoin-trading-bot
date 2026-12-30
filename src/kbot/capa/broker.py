@@ -613,14 +613,14 @@ def _paso(
             send.asentar(asentado)
         if _cambia(vida, paso) or (not booked and send.agotados != vida.agotados):
             send.corregir()
+    # after what it books, and before the release: of a life that is no more there is no step
+    _llega(conn, servicio, vida.reserva, until, reached, False, cierre.finales(paso))
     released = False
     if not booked and before is not None and not paso.vivo.bloqueada:
         juicio = cierre.juzgar(conn, vida, feed, states, paso)
         released = juicio is not None and send.terminar(juicio)
     elif vida.renunciada is not None and send.revision == vida.revision:
         released = at >= vida.renunciada and send.soltar()
-    if not released:
-        _llega(conn, servicio, vida.reserva, until, reached, False, cierre.finales(paso))
     return Hecho(
         vida.reserva,
         until.hasta,

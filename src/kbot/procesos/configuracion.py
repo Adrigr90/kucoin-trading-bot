@@ -7,7 +7,9 @@ review. The account is not here: it is the argument of each service."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import argparse
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -24,7 +26,7 @@ from kbot.strategies.breakout import Breakout
 from kbot.strategies.ficha import Ficha
 from kbot.strategies.mean_reversion import MeanReversion
 from kbot.strategies.trend import Trend
-from kbot.strategies.version import NoVersion, risk_version_of
+from kbot.strategies.version import NoVersion, repository_commit, risk_version_of
 
 MS: Final = timedelta(milliseconds=1)
 LIMITES: Final = "docs/especificacion/01_Documento_Maestro.md"  # the limits of the installed code
@@ -172,4 +174,49 @@ def leer(archivo: Path, repositorio: Path) -> Configuracion:
     )
 
 
-__all__ = ["Configuracion", "ConfiguracionInvalida", "leer", "versiones"]
+def reparos(said: Configuracion, commit: str) -> list[str]:
+    """Why no account can begin with the code of ``commit`` (§7.8.8, the first phase). Without a
+    set there is no evaluation; without the capture of the fees, or with the ``T_max`` of another
+    code, every entry is refused. A family that has none in the set had too few operations to
+    measure it (§6.11.6), and is told by ``main``."""
+    if said.propuesta is None:
+        return [f"el conjunto no vale: {said.propuesta_invalida}"]
+    found = []
+    if said.propuesta.identidades is None:
+        found.append("no está la captura con la que se calibró: ningún par tiene su comisión")
+    params = said.propuesta.parametros
+    for family, digest in said.fichas:
+        version = said.version_riesgo(commit, digest)
+        if family in params.t_max_seconds and params.t_max_for(family, version) is None:
+            found.append(f"{family}: el T_max del conjunto es de otro código, y no de {version}")
+    return found
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """0 if an account can begin with the code of the repository, and 2 if it cannot."""
+    parser = argparse.ArgumentParser(
+        prog="python -m kbot.procesos.configuracion",
+        description="si el código y el conjunto de parámetros valen para abrir una cuenta",
+    )
+    parser.add_argument("--repositorio", type=Path, default=Path())
+    root = parser.parse_args(argv).repositorio
+    try:
+        said = leer(root / "config" / "procesos.json", root)
+        found = reparos(said, repository_commit(root))
+    except (ConfiguracionInvalida, NoVersion) as error:
+        found = [str(error)]
+    for line in found:
+        print(line)
+    if not found and said.propuesta is not None:
+        params = said.propuesta.parametros
+        print(f"el conjunto {params.version} vale para este código")
+        for family in sorted({f for f, _ in said.fichas} - params.t_max_seconds.keys()):
+            print(f"  {family}: sin T_max; sus entradas en Futures se rechazan")
+    return 2 if found else 0
+
+
+__all__ = ["Configuracion", "ConfiguracionInvalida", "leer", "main", "reparos", "versiones"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

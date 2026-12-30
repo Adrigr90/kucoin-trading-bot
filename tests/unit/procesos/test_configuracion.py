@@ -6,14 +6,17 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from kbot.procesos import configuracion
 from kbot.procesos.__main__ import CONFIGURACION, main
-from kbot.procesos.configuracion import ConfiguracionInvalida, leer, versiones
+from kbot.procesos.configuracion import ConfiguracionInvalida, leer, reparos, versiones
 from kbot.puente.calendario import Calendario
 from kbot.risk.params import RiskParameters
 from kbot.sim.trabajo import B_TRABAJO
@@ -173,3 +176,53 @@ def test_the_real_process_does_not_fail_with_a_number_out_of_range(
     said = done.stdout + done.stderr
     assert done.returncode == 2 and "Traceback" not in said, said
     assert "configuracion_invalida" in said, said
+
+
+def test_a_set_of_another_code_opens_no_account(tmp_path: Path) -> None:
+    """§7.8.8, the first phase: it says all that is missing, and nothing when it is whole."""
+    found = leer(REPO / CONFIGURACION, REPO)
+    assert reparos(found, "c") == [f"el conjunto no vale: {found.propuesta_invalida}"]
+    files = Carpeta(tmp_path)
+    # one of them without its horizon: it had too few operations to measure it
+    cards = [(f, digest) for f, digest in found.fichas if f != "tendencia"]
+    horizons = {family: {f"este+{digest}": 60} for family, digest in cards}
+    params = files.params.model_copy(update={"t_max_seconds": horizons})
+    asked: list[tuple[str, str]] = []
+
+    def version(commit: str, digest: str) -> str | None:
+        asked.append((commit, digest))
+        return f"{commit}+{digest}" if commit != "nadie" else None
+
+    whole = replace(
+        found,
+        propuesta=replace(files.propose(), parametros=params),
+        propuesta_invalida=None,
+        version_riesgo=version,
+    )
+    assert reparos(whole, "este") == []
+    assert asked == [("este", digest) for _, digest in found.fichas]
+    for commit in ("otro", "nadie"):
+        missing = reparos(whole, commit)
+        assert [x.partition(":")[0] for x in missing] == [f for f, _ in cards]
+        assert all("T_max" in x for x in missing)
+    bare = replace(whole, propuesta=replace(files.propose(), parametros=params, identidades=None))
+    assert len(reparos(bare, "este")) == 1 and len(reparos(bare, "otro")) == 3
+
+
+def test_the_check_of_the_installer_ends_with_2_if_anything_is_missing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(configuracion, "repository_commit", lambda _: "c")
+    for said, code, told in (([], 0, "vale para este código"), (["a", "b"], 2, "a\nb\n")):
+        monkeypatch.setattr(configuracion, "reparos", lambda *_, said=said: said)
+        params = SimpleNamespace(version="v", t_max_seconds={"a": {}})
+        valid = SimpleNamespace(
+            propuesta=SimpleNamespace(parametros=params), fichas={("a", "1"): 0, ("b", "2"): 0}
+        )
+        monkeypatch.setattr(configuracion, "leer", lambda *_, valid=valid: valid)
+        assert configuracion.main(["--repositorio", str(tmp_path)]) == code
+        out = capsys.readouterr().out
+        assert told in out and ("b: sin T_max" in out) is (code == 0) and "a: sin" not in out
+    monkeypatch.undo()
+    assert configuracion.main(["--repositorio", str(tmp_path)]) == 2  # without anything there
+    assert "procesos.json" in capsys.readouterr().out

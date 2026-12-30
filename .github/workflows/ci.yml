@@ -442,6 +442,15 @@ jobs:
               && uv run python -m tools.mutantes_capa --grupo peticiones
               && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
               --grupo renuncia
+          # 02 §7.8: what the installation of the simulated account adds to the base
+          - nombre: la cuenta, los turnos y el diario
+            orden: >-
+              uv run python -m tools.mutantes_simulado --destino /var/run/postgresql
+              --grupo simulado
+              && uv run python -m tools.mutantes_simulado --destino /var/run/postgresql
+              --grupo turnos
+              && uv run python -m tools.mutantes_simulado --destino /var/run/postgresql
+              --grupo diario
           # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
           - nombre: la biblioteca del puente 1/2
             orden: uv run python -m tools.mutantes_puente --parte 1/2

@@ -26,6 +26,7 @@ from kbot.procesos import tareas_riesgo
 from kbot.procesos.comun import Sesion, abrir
 from kbot.procesos.tareas_riesgo import TareasRiesgo
 from kbot.puente.calendario import Calendario
+from kbot.risk.quantize import to_record
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_ciclo_db import Mesa, broken
 from tests.db.test_intenciones_db import Connect
@@ -75,12 +76,22 @@ class Sala:
         self.tareas = TareasRiesgo(sesion, base, bridge)
         return self.tareas
 
-    def starts(self) -> list[tuple[bool, dict[str, list[str]]]]:
+    def starts(self) -> list[tuple[bool, dict[str, Any]]]:
         rows = self.mesa.conn.execute(
             "SELECT ready, checks FROM ops.startups WHERE run_id = %s ORDER BY seq",
             (self.tareas.sesion.run_id,),
         ).fetchall()
         return [(ready, {k: v for k, v in json.loads(text).items() if v}) for ready, text in rows]
+
+    def beat(self) -> tuple[int, str]:
+        """The last one of the watchdog: its number and its hour, as a record says it."""
+        row = self.mesa.conn.execute(
+            "SELECT number, beat_at FROM ops.heartbeats WHERE paper_account_id = %s"
+            " AND service = 'svc-watchdog'",
+            (self.paper,),
+        ).fetchone()
+        assert row is not None
+        return int(row[0]), str(to_record(row[1]))
 
     def alerts(self, prefix: str) -> list[dict[str, Any]]:
         rows = self.mesa.conn.execute(
@@ -123,7 +134,13 @@ def test_the_start_waits_for_a_beat_of_its_own_session(sala: Sala) -> None:
     sala.vigia.latir("sana")
     check("PR2", old.watchdog(), "its beat is not seen")
     check("PR2", old.arrancar(), f"the start is not complete: {sala.starts()}")
-    expected = [(False, {"watchdog": ["sin latido de esta sesión"]}), (True, {})]
+    number, at = sala.beat()
+    expected = [
+        (False, {"watchdog": ["sin latido de esta sesión"]}),
+        (True, {"latido": {"numero": number, "at": at}}),
+    ]
+    sala.vigia.latir("sana")  # the base keeps only this one: the start says the one that it saw
+    check("PR2", sala.beat()[0] == number + 1, "another beat")
     check("PR2", sala.starts() == expected, f"what is recorded: {sala.starts()}")
     accepted("PR2", "an evaluation after it", old.evaluar)
     said = sala.health()

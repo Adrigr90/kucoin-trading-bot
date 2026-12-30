@@ -458,6 +458,62 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
     listener.close()
 
 
+def test_each_group_is_seen_when_it_is_confirmed_and_all_come_from_one_view(
+    pghost: str,
+    admin: psycopg.Connection,
+    versions: Callable[[str, str], None],
+    recorded: tuple[str, Recorder],
+) -> None:
+    """02 §7.8.4: the one that reads has a single transaction for the whole cycle, and the one
+    that writes confirms each group in its own."""
+    symbol, memory = recorded
+    fichas = short_fichas()
+    for ficha in fichas:
+        versions(ficha.family, ficha.params_hash())
+    memory.approved = {(f.family, f.params_hash()) for f in fichas}
+    opened: list[psycopg.Connection] = []
+
+    def connect() -> psycopg.Connection:
+        opened.append(psycopg.connect(host=pghost, dbname=BASE, user="kbot_strategy"))
+        assert sum(not conn.closed for conn in opened) <= 2, "SE2 | more than two connections"
+        return opened[-1]
+
+    open_view, write = postgres(connect)
+    seen: list[int] = []
+    added = START - 10 * DAY  # a lone minute of the warm-up of every day: it changes the counts
+
+    def written(rows: list[dict[str, Any]]) -> None:
+        before = len(stored(admin, symbol))
+        write(rows)
+        now = len(stored(admin, symbol))
+        assert now == before + len(rows), "SE2 | a group is not seen once it is written"
+        seen.append(len(rows))
+        if len(seen) == 1:  # what is confirmed meanwhile, with an hour of before the cut
+            admin.execute(
+                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
+                " close, volume, turnover, state, recorded_at)"
+                " SELECT series, market, symbol, %s, open, high, low, close, volume, turnover,"
+                " state, recorded_at FROM market.candles WHERE symbol = %s"
+                " ORDER BY open_time LIMIT 1",
+                (added, symbol),
+            )
+
+    service = Service(fichas, COMMIT)
+    now = START + timedelta(days=3, minutes=31, seconds=30)
+    done = service.cycle(open_view, written, now)
+    wanted = set().union(
+        *(
+            engine_rows(memory, f, "FUTURES", symbol, START + n * DAY, done.corte)
+            for f in fichas
+            for n in (1, 2, 3)
+        )
+    )
+    assert stored(admin, symbol) == wanted and sum(seen) == len(wanted), "SE2 | other signals"
+    assert sum(n > 0 for n in seen) > 2, "the case needs several groups"
+    until_the_cut = {k[0]: held.counts[0] for k, held in service.done.items() if k[3] == now.date()}
+    assert len(set(until_the_cut.values())) == 1, f"SE2 | other candles: {until_the_cut}"
+
+
 def without_network() -> list[str]:
     """The prefix that runs a command in a new network namespace, as the user of the tests:
     ``unshare --net`` needs root, and ``setpriv`` gives the process back its user, so that

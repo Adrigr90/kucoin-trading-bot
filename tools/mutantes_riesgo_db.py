@@ -66,7 +66,7 @@ from tools.sql_guard import DEFERRED_KEYS
 REPO = Path(__file__).resolve().parents[1]
 MIGRATIONS = tuple(
     REPO / "migrations" / "versions" / f"{name}.sql"
-    for name in ("0009_riesgo", "0010_procesos", "0012_kraken_simulado")
+    for name in ("0009_riesgo", "0010_procesos", "0012_kraken_simulado", "0013_simulado")
 )
 TESTS = {
     "estado": "tests/db/test_riesgo_db.py",

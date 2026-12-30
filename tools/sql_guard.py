@@ -56,7 +56,9 @@ SCHEMA_PRIVILEGES = grant_policy.SCHEMA_PRIVILEGES
 # Services never get UPDATE or DELETE directly (02 §8); changes go through functions.
 TABLE_PRIVILEGES = grant_policy.TABLE_PRIVILEGES
 # F5-E1b: the rules of the templates, loaded by migration 0006 (02 §5.8.6).
-INSERT_TARGETS = frozenset({("config", "risk_limits"), ("ledger", "template_rules")})
+INSERT_TARGETS = frozenset(
+    {("config", "risk_limits"), ("ledger", "template_rules"), ("config", "strategy_versions")}
+)
 
 # Table definitions: what a CREATE TABLE may contain. Anything else is rejected until a
 # reviewed change adds it.
@@ -75,7 +77,8 @@ EXPRESSION_KINDS = frozenset(
 )
 # The only function a DEFAULT may call. It is volatile but has no side effects; CHECK
 # constraints may call no function at all.
-DEFAULT_FUNCTIONS = frozenset({"clock_timestamp"})
+# and, since F5-E7a (02 §7.8.6), the turn of the account
+DEFAULT_FUNCTIONS = frozenset({"clock_timestamp", "trading.this_turn", "trading.next_turn"})
 # Foreign key actions: NO ACTION and RESTRICT. Cascades would change rows behind the
 # insert-only rules of the ledger and the audit trail (02 §0, rule 2).
 FOREIGN_KEY_ACTIONS = frozenset({"a", "r"})
@@ -95,7 +98,11 @@ INDEX_OPTIONS = ("options", "indexspace", "indexname", "including", "without_ove
 # migration that rebuilds them from 0002 and the three SECURITY DEFINER functions.
 PARTITIONED_TABLES = frozenset(
     name.split(".", 1)[1]
-    for name in (*grant_policy.PARTITIONED_TABLES, *grant_policy.FEED_PARTITIONED)
+    for name in (
+        *grant_policy.PARTITIONED_TABLES,
+        *grant_policy.FEED_PARTITIONED,
+        grant_policy.FEED_TURNS,  # 02 §7.8.6
+    )
 )
 REBUILD_MIGRATION = "migrations/versions/0003_particiones.sql"
 # F5-E2b (02 §7.2.9): the one migration that widens the closed lists of the ledger, the kinds
@@ -117,6 +124,8 @@ WIDENED_CHECKS: Mapping[str, CheckNames] = {
     grant_policy.KRAKEN_SIM_MIGRATION: frozenset(
         {("ledger", "accounts", "accounts_asset_check"), ("ledger", "accounts", "accounts_check")}
     ),
+    # F5-E7a (02 §7.8.6): the holds of the feed, which may be of no interest
+    grant_policy.SIMULADO: frozenset({("market", "feed_holds", "feed_holds_check")}),
 }
 # The only columns that a migration adds to a table that already is, always empty in the rows
 # that it has (no NOT NULL and no DEFAULT), each with the CHECK that closes it.
@@ -134,6 +143,20 @@ ONLY_ROW: Mapping[str, str] = {
         " SELECT CASE WHEN current_database() = 'kbot_kraken' THEN 'kraken' ELSE 'kucoin' END,"
         " CASE WHEN current_database() = 'kbot_kraken' THEN 10 ELSE 50 END"
     )
+}
+# And the turn of each row of an account (F5-E7a, 02 §7.8.6), whose default is a function: the
+# column that its migration adds to each of these tables, and to no other.
+TURN_COLUMNS: Mapping[str, frozenset[tuple[str, str, str]]] = {
+    grant_policy.SIMULADO: frozenset(
+        (*name.split(".", 1), "turn") for name in grant_policy.WITH_TURN
+    ),
+}
+# The views that a migration creates, whole: the SHA-256 of the text of each statement. A view reads
+# with the rights of its owner, so nothing of it is validated by parts.
+VIEWS: Mapping[str, Mapping[str, str]] = {
+    "migrations/versions/0013_simulado.sql": {
+        "trading.trade_journal": "f4c74370721180fd1729607c106a31403dd36952c8382d67fb7ffae37f04866a"
+    },
 }
 ACCESS_EXCLUSIVE = 8  # LockStmt.mode of IN ACCESS EXCLUSIVE MODE
 # F5-E3b (02 §7.3): the one migration that creates indexes, those of the feed: the batch of
@@ -286,6 +309,11 @@ DEFINER_INSERTS = frozenset(
 # F5-E6a (02 §7.7): what the processes keep; and the only two tables with an UPDATE.
 DEFINER_INSERTS |= frozenset(_schema_table(name) for name in grant_policy.PROCESS_TABLES)
 DEFINER_UPDATES = frozenset(_schema_table(name) for name in grant_policy.PROCESS_UPDATED)
+# F5-E7a (02 §7.8): the turns of an account, and the account.
+DEFINER_INSERTS |= frozenset(
+    _schema_table(name) for name in (*grant_policy.TURN_TABLES, "trading.paper_accounts")
+)
+DEFINER_UPDATES |= frozenset(_schema_table(name) for name in grant_policy.TURN_UPDATED)
 # The advisory locks a SECURITY DEFINER function may take, always of transaction: exclusive,
 # and shared since E4c-4b (the lock of the external copy and the one of the day copies).
 ADVISORY_LOCKS = frozenset({"pg_advisory_xact_lock", "pg_advisory_xact_lock_shared"})
@@ -401,6 +429,16 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
     ("trading", "component_events", "component_events_con_su_vela"): TriggerSpec(
         grant_policy.CHECK_TARGET_CANDLE, BEFORE, INSERT, row=True
     ),
+    # F5-E7a (02 §7.8.6): so is what was done in each turn, and each step of a life is noted
+    ("market", "feed_turns", "feed_turns_solo_insercion"): TriggerSpec(
+        grant_policy.FORBID_CHANGE, BEFORE, UPDATE | DELETE, row=True
+    ),
+    ("market", "feed_turns", "feed_turns_sin_vaciado"): TriggerSpec(
+        grant_policy.FORBID_CHANGE, BEFORE, TRUNCATE, row=False
+    ),
+    ("trading", "life_steps", "life_steps_turno"): TriggerSpec(
+        grant_policy.NOTE_STEP, AFTER, INSERT | UPDATE, row=True
+    ),
     ("ledger", "events", "events_a_medias"): TriggerSpec(
         grant_policy.AFTER_BOOKING, AFTER, INSERT, row=True
     ),
@@ -475,9 +513,10 @@ SIGNATURE_TYPES = {
 # with one of the bodies approved in this file, which the CI also compares with the live
 # catalog (tests/db/test_security_definer.py). A new body is a reviewed change of it.
 APPROVED_BODIES = REPO / "sql" / "security_definer_catalog.json"
-# The approved bodies of the functions a later migration dropped (grant_policy
-# .DROPPED_FUNCTIONS) or wrote with another body (REPLACED_FUNCTIONS): that body is not in the live
-# catalog, and its migration still runs.
+# The approved bodies of the functions that a later migration dropped, made again or wrote with
+# another body (grant_policy.DROPPED_FUNCTIONS, .REMADE_FUNCTIONS and .REPLACED_FUNCTIONS): they
+# are not in the live catalog, and their migration still runs. Each says until which one it was
+# the approved body.
 RETIRED_BODIES = REPO / "sql" / "security_definer_retiradas.json"
 # PL/pgSQL statements no SECURITY DEFINER function may contain: dynamic loops, cursors and
 # queries, procedure calls and transaction control.
@@ -546,7 +585,10 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
         "CreateFunctionStmt": lambda _stmt: [],  # checked with its text, below
         "CreateTrigStmt": _create_trigger,
     }
-    dropped = {name for name, where in grant_policy.DROPPED_FUNCTIONS.items() if where == source}
+    if source in VIEWS:
+        allowed["ViewStmt"] = lambda _stmt: []  # checked with its text, below
+    remade = {n for n, where in grant_policy.REMADE_FUNCTIONS.items() if where == source}
+    dropped = remade | {n for n, where in grant_policy.DROPPED_FUNCTIONS.items() if where == source}
     if dropped:
         allowed["DropStmt"] = lambda stmt: _drop_replaced(stmt, dropped, source)
     if source in WIDENED_CHECKS:
@@ -563,6 +605,7 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
             "DropStmt": _drop_partitioned,
         }
     owned = {name for name, where in grant_policy.FUNCTION_OWNED.items() if where == source}
+    owned |= remade & set(grant_policy.FUNCTION_OWNED)
     if owned:
         allowed |= {
             "VariableSetStmt": _role_switch,
@@ -576,6 +619,7 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
     return (
         problems
         + _check_definer_functions(text, statements, source)
+        + _check_views(text, statements, source)
         + _ownership_sequence(statements, source, owned)
     )
 
@@ -1180,7 +1224,11 @@ def _check_empty(stmt: pg.AlterTableStmt) -> list[str]:
 def _alter_table(stmt: pg.AlterTableStmt, source: str) -> list[str]:
     """ALTER TABLE only to drop one of the WIDENED_CHECKS of its migration, or to add it again as
     a CHECK that passes the rules of every CHECK: a closed list replaced by a wider one (02
-    §7.2.9); or to add one of its ADDED_COLUMNS, and its CHECK (02 §7.10.8)."""
+    §7.2.9); or to add one of its ADDED_COLUMNS, and its CHECK (02 §7.10.8); or
+    one of its TURN_COLUMNS (02 §7.8.6)."""
+    first = (stmt.cmds or (None,))[0]
+    if source in TURN_COLUMNS and getattr(first, "subtype", None) == AlterTableType.AT_AddColumn:
+        return _add_turn(stmt, TURN_COLUMNS[source])
     widened, added = WIDENED_CHECKS[source], ADDED_COLUMNS.get(source, {})
     commands = stmt.cmds or ()
     command = commands[0] if len(commands) == 1 else None
@@ -1212,6 +1260,28 @@ def _alter_table(stmt: pg.AlterTableStmt, source: str) -> list[str]:
         return ["ALTER TABLE may only drop and add one of the widened CHECKs, or add a column"]
     if (*relation, name) not in widened:
         problems.append(f"not a widened CHECK: {'.'.join(str(x) for x in (*relation, name))}")
+    return problems
+
+
+def _add_turn(stmt: pg.AlterTableStmt, added: frozenset[tuple[str, str, str]]) -> list[str]:
+    """ALTER TABLE only to add one of TURN_COLUMNS, with the rules of every column."""
+    commands = stmt.cmds or ()
+    command = commands[0] if len(commands) == 1 else None
+    column = getattr(command, "def_", None)
+    if (
+        command is None
+        or stmt.objtype != ObjectType.OBJECT_TABLE
+        or command.subtype != AlterTableType.AT_AddColumn
+        or command.missing_ok
+        or not isinstance(column, pg.ColumnDef)
+    ):
+        return ["ALTER TABLE may only add one column to a table"]
+    table = (stmt.relation.schemaname, stmt.relation.relname)
+    problems = _column(column, table)
+    if (*table, column.colname) not in added:
+        problems.append(f"not a column to add: {'.'.join(map(str, (*table, column.colname)))}")
+    if [_string_value(name) for name in column.typeName.names or ()][-1:] != ["int8"]:
+        problems.append("a turn is int8")
     return problems
 
 
@@ -1428,6 +1498,27 @@ def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[V
     return problems
 
 
+def _statement_text(text: str, raw: Any) -> str:
+    """The text of a statement. pglast gives its place in characters of the text, not in bytes."""
+    start = raw.stmt_location or 0
+    return text[start : start + raw.stmt_len if raw.stmt_len else len(text)]
+
+
+def _check_views(text: str, statements: Any, source: str) -> list[Violation]:
+    """Each view of ``VIEWS`` is created once, and it is the approved one to the letter."""
+    problems: list[Violation] = []
+    approved = dict(VIEWS.get(source, {}))
+    for number, raw in enumerate(statements, start=1):
+        if not isinstance(raw.stmt, pg.ViewStmt):
+            continue
+        name = f"{raw.stmt.view.schemaname}.{raw.stmt.view.relname}"
+        digest = hashlib.sha256(_statement_text(text, raw).strip().encode("utf-8")).hexdigest()
+        if approved.pop(name, None) != digest:
+            problems.append(Violation(source, number, f"the view {name} is not the approved one"))
+    problems += [Violation(source, 0, f"the view {name} is not created") for name in approved]
+    return problems
+
+
 # --- SECURITY DEFINER functions (02 §9 and §3.9) ------------------------------------------
 
 
@@ -1440,12 +1531,9 @@ def _check_definer_functions(text: str, statements: Any, source: str) -> list[Vi
     for number, raw in enumerate(statements, start=1):
         stmt = raw.stmt
         if isinstance(stmt, pg.CreateFunctionStmt):
-            # pglast gives the statement's place in characters of the text, not in bytes.
-            start = raw.stmt_location or 0
-            end = start + raw.stmt_len if raw.stmt_len else len(text)
             signature = _function_signature(stmt.funcname, stmt.parameters)
             created.setdefault(signature, number)
-            statement = text[start:end]
+            statement = _statement_text(text, raw)
             problems += [
                 Violation(source, number, message)
                 for message in _create_function(stmt, signature, statement, source)
@@ -1507,20 +1595,24 @@ def _create_function(
     return problems + [f"{signature}: {message}" for message in _definer_body(statement, signature)]
 
 
-@functools.cache
-def _bodies(path: Path) -> dict[str, str]:
-    entries = json.loads(path.read_text(encoding="utf-8"))
-    return {entry["signature"]: entry["body_sha256"] for entry in entries}
-
-
 def _approved_body(signature: str, migration: str) -> str | None:
-    """That of the live catalog; or that of RETIRED_BODIES, for the migration that created a
-    function that a later one dropped or wrote again."""
-    replaced = signature in grant_policy.REPLACED_FUNCTIONS
-    retired = _bodies(RETIRED_BODIES).get(signature)
-    if retired is not None and not _replaced_here(signature, migration):
-        return retired
-    return None if replaced and retired is None else _bodies(APPROVED_BODIES).get(signature)
+    """The one that the function had to have in that migration: the live one, or the one that a
+    later migration dropped, made again or wrote with another body."""
+    live, retired = _approved_bodies()
+    if signature in grant_policy.REPLACED_FUNCTIONS and signature not in retired:
+        return None
+    until = [(where, body) for where, body in retired.get(signature, ()) if migration < where]
+    return min(until)[1] if until else live.get(signature)
+
+
+@functools.cache
+def _approved_bodies() -> tuple[dict[str, str], dict[str, list[tuple[str, str]]]]:
+    entries = json.loads(APPROVED_BODIES.read_text(encoding="utf-8"))
+    retired: dict[str, list[tuple[str, str]]] = {}
+    for entry in json.loads(RETIRED_BODIES.read_text(encoding="utf-8")):
+        given = (entry.get("retirada_por") or entry["sustituida_por"], entry["body_sha256"])
+        retired.setdefault(entry["signature"], []).append(given)
+    return {entry["signature"]: entry["body_sha256"] for entry in entries}, retired
 
 
 def _definer_body(statement: str, signature: str = "") -> list[str]:

@@ -20,7 +20,8 @@ from typing import Final
 
 import psycopg
 
-from kbot.db.roles import DATABASE, SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db.conexion import connect
 from kbot.watchdog.registro import Registro, RegistroError, Ronda, falta, foto, leer
 
 REGISTRO: Final = Path("/var/lib/kbot-watchdog/registro")
@@ -66,8 +67,7 @@ def verificar(carpeta: Path, base: tuple[psycopg.Connection, int] | None = None)
 
 
 def _conectar() -> psycopg.Connection:
-    role = f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_watchdog"
-    return psycopg.connect(os.environ.get("KBOT_PROCESO_DSN", role))
+    return connect(os.environ.get("KBOT_PROCESO_DSN", INSTANCE.dsn("kbot_watchdog")))
 
 
 def _resumen(cuenta: int, dia: date | None, registro: Path, carpeta: Path | None) -> int:

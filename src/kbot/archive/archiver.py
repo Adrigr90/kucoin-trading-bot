@@ -108,9 +108,10 @@ def prepare(conn: psycopg.Connection) -> int:
     return int(row[0]) if row else 0
 
 
-# The four volume tables of the feed of the simulator (02 §7.3.7, F5-E3b): partitioned by UTC
+# The four volume tables of the feed of the simulator (02 §7.3.7, F5-E3b), and what was done with
+# it in each turn of an account (§7.8.6): partitioned by UTC
 # day, never archived nor copied, and pruned after 14 days unless an open hold keeps them.
-FEED_VOLUME = ("feed_trades", "feed_marks", "feed_books", "feed_proofs")
+FEED_VOLUME = ("feed_trades", "feed_marks", "feed_books", "feed_proofs", "feed_turns")
 FEED_DAYS = 14
 
 

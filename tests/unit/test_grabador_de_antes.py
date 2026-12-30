@@ -1,5 +1,6 @@
-"""The check of the recorder of before (02 §7.8.8, Q10): which heads it goes through, and that a tag
-of before gives a whole tree. That it writes in each base, only the CI and its PostgreSQL say."""
+"""The check of the recorder of before (02 §7.8.8 and §7.12.8, Q10): which heads it goes through,
+and that a tag of before gives a whole tree. That it writes in each base, only the CI and its
+PostgreSQL say."""
 
 from __future__ import annotations
 

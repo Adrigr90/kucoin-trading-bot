@@ -1,14 +1,16 @@
-"""The recorder that is installed today, writing in the base of the next version (02 §7.8.8, Q10).
+"""The recorder of Kraken that is installed today, writing in the base of the next version (02
+§7.8.8 and §7.12.8, Q10).
 
 Phase 2 of the installation migrates the base while the recorder of before goes on writing in it,
 and can stop at any head in between; and phase 3 can take the recorder back. So its own tests of
 the base, with its own code, have to pass at each head after the one it was made for.
 
-    python -m tools.grabador_de_antes                 # every head: a new cluster, only with roles
-    python -m tools.grabador_de_antes --parte 1/4     # the first of four parts, each in its cluster
+    python -m tools.grabador_de_antes                 # every head, in a cluster with the roles
+    python -m tools.grabador_de_antes --parte 1/4     # the first of four parts
 
-The base goes up one head at a time and never down, as it will on the server. The code of before
-is taken from its tag into a folder apart, and what runs is checked to be that one.
+Its tests make the base of Kraken themselves, and here it goes up with the migrations of now, to
+each head. The code of before is taken from its tag into a folder apart, and what runs is checked
+to be that one.
 """
 
 from __future__ import annotations
@@ -27,9 +29,10 @@ from typing import Final
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
-INSTALADO: Final = "v0.2.19-estadisticas"
-PRUEBAS: Final = ("tests/db/test_ingest.py",)
+INSTALADO: Final = "v0.3.0-kraken"
+PRUEBAS: Final = ("tests/db/test_kraken_db.py",)
 RAIZ: Final = Path(__file__).resolve().parents[1]
+MIGRA: Final = "tests/db/migra.py"  # what its tests make their base with
 
 
 def cabezas(raiz: Path) -> list[str]:
@@ -77,7 +80,7 @@ def corre(arbol: Path, *orden: str) -> int:
 def es_el_suyo(arbol: Path) -> bool:
     """What a process of that tree imports is of that tree."""
     said = subprocess.run(
-        [sys.executable, "-c", "import kbot.ingest.service as s; print(s.__file__)"],
+        [sys.executable, "-c", "import kbot.kraken.grabador as s; print(s.__file__)"],
         cwd=arbol,
         env=entorno(arbol),
         check=True,
@@ -85,6 +88,18 @@ def es_el_suyo(arbol: Path) -> bool:
         text=True,
     ).stdout.strip()
     return Path(said).resolve().is_relative_to(arbol.resolve())
+
+
+def sube_hasta(arbol: Path, head: str) -> None:
+    """The base of the tests of that tree is the one of now, up to ``head``."""
+    (arbol / MIGRA).write_text(
+        f"""import os, subprocess, sys
+ENV = os.environ | {{"PYTHONPATH": os.pathsep.join(({str(RAIZ / "src")!r}, {str(RAIZ)!r}))}}
+ORDER = [sys.executable, {MIGRA!r}, "upgrade", {head!r}]
+raise SystemExit(subprocess.run(ORDER, cwd={str(RAIZ)!r}, env=ENV).returncode)
+""",
+        encoding="utf-8",
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -101,8 +116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         heads = parte(nuevas(cabezas(antes), cabezas(RAIZ)), k, n)
         bad = []
         for head in heads:
-            if corre(RAIZ, "alembic", "upgrade", head):
-                raise SystemExit(f"the base does not go up to {head}")
+            sube_hasta(antes, head)
             code = corre(antes, "pytest", "-q", "-p", "no:cacheprovider", *PRUEBAS)
             print(f"{'BIEN' if code == 0 else 'MAL'}  {given.etiqueta} en la {head}", flush=True)
             bad += [head] if code else []

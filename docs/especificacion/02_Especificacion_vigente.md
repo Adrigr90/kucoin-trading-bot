@@ -6725,6 +6725,8 @@ Son dos comprobaciones distintas, y ninguna sustituye a la otra.
 
 #### 7.8.8 La instalación (F5-E7a el guion, F5-E7d la ejecución)
 
+**[30 dic 2026] El simulado de KuCoin no se instala** (decisión del propietario del 29 dic): estas fases son las del de Kraken, `deploy/install/12_simulado_kraken.sh`, con lo que cambia en §7.12.8. Lo que sigue es el diseño aprobado, con los números de migración que tenía.
+
 El servidor está en la `0005` y pasa a la `0012`. **`deploy/install/10_simulado.sh`** se ejecuta por fases. Cada una se puede repetir, comprueba que la anterior acabó y deja escrito su final:
 
 | Fase | Qué hace | Si falla |
@@ -7469,6 +7471,14 @@ Una migración, detrás de `0011_kraken`. En la de KuCoin no cambia ningún resu
 #### 7.12.8 Los procesos
 
 Las unidades de §7.8.8 con `-kraken`, en el árbol `/opt/kbot-kraken`, con sus cerrojos y su registro local, y la prueba que las compara línea a línea con las de KuCoin (KI8). Los dos simulados pueden correr a la vez: no comparten base, cerrojos ni carpetas. Antes de instalar se mide la memoria de los cuatro procesos, que en el servidor es lo que puede faltar.
+
+**La instalación** [precisado al escribir K2d]. El de KuCoin no se instala, así que la parte común de §7.8 (la apertura de la cuenta, los turnos, el diario, la herramienta del propietario y `svc-strategy` como servicio) viene aquí, en la migración `0013_simulado`, detrás de la `0012` de Kraken. Las velas releídas de §7.9 no entran: son de KuCoin. **`deploy/install/12_simulado_kraken.sh`** hace las fases de §7.8.8 con estas diferencias:
+
+- **Todo es de Kraken:** su árbol, su clúster (5434), su base, sus carpetas y sus temporizadores. El guion no nombra ninguna unidad sin `-kraken`, y una prueba lo comprueba (KI6).
+- **El conjunto** es el `k1` de §7.12.6, con su registro y su captura en `/etc/kbot/captura_k1`; `config/procesos-kraken.json` lo nombra, y los tiempos son los de KuCoin.
+- **La copia de fuera** es la del bucket, y no la del disco externo: la última copia caliente tiene que estar verificada en él y tener menos de 13 horas, el doble de su cadencia y una más.
+- **Las alertas** tienen aquí su unidad, `kbot-alerta-kraken@`. Las unidades de Kraken la nombran en su `OnFailure`, en lugar de la de KuCoin, que no existe en el servidor.
+- **Q10** se hace con el grabador de Kraken instalado, su etiqueta y sus pruebas, en cada base desde la `0012`.
 
 #### 7.12.9 Reglas
 

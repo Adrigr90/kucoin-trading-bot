@@ -94,30 +94,30 @@ Las copias solo se descifran con las claves privadas del propietario, que nunca 
 | `sudo systemd-run --wait --pipe --quiet -p DynamicUser=yes -p WorkingDirectory=/opt/kbot -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes -p "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10" /opt/kbot/.venv/bin/python -m tools.kucoin_latency` | La latencia de red a KuCoin desde el servidor: 100 conexiones TCP y saludos TLS a cada host, sin peticiones a la API. Tarda unos dos minutos |
 | `uv run python -m tools.kucoin_latency` | La misma medida, en el PC, desde la carpeta del repositorio |
 
-## F5-E7. La cuenta simulada
+## F5-K2d. La cuenta simulada de Kraken
 
-La instalación va por fases (02 §7.8.8), cada una detrás de la anterior. Cada fase se puede repetir: mira lo que hay y hace lo que falta. Todas exigen el código del mismo commit y paran en el primer fallo, diciendo cuál es.
+La instalación va por fases (02 §7.8.8 y §7.12.8), cada una detrás de la anterior. Cada fase se puede repetir: mira lo que hay y hace lo que falta. Todas exigen el código del mismo commit y paran en el primer fallo, diciendo cuál es.
 
 | Comando (en el servidor) | Qué hace |
 |---|---|
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh comprobar <tag> <tag anterior>` | No cambia nada. Comprueba que el código es el del tag aprobado y que existe el anterior (el del grabador en uso), la configuración, que hay una copia caliente en un disco externo visitado en los dos últimos días, el espacio, que no hay ninguna copia ni archivo en marcha y la hora |
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh base` | Para los temporizadores de kbot (el grabador sigue), hace la copia previa, crea los roles nuevos, aplica las migraciones que faltan y pasa `pgcheck` |
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh grabador` | Reinicia el grabador con el código nuevo, espera a ver lo que graba y vuelve a arrancar los temporizadores. Si no graba, lo devuelve solo al tag anterior. No se ejecuta entre las 23:00 y la 01:00 UTC |
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh copias` | Hace una copia caliente de la base nueva y ensaya su restauración, con claves de prueba. Si el ensayo no termina bien, no hay cuenta |
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh servicios` | Crea los usuarios `kbot_risk`, `kbot_broker`, `kbot_watchdog` y `kbot_strategy`, instala sus unidades sin arrancarlas y comprueba lo que cada uno puede y no puede hacer |
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh cuenta` | Abre la cuenta `simulada-1` con 10 000 USDT, **pausada**, y arranca los cuatro servicios. Si alguno no trabaja, para los cuatro; la cuenta sigue pausada y sin operaciones |
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh entradas ['<explicación>']` | Dos horas después como pronto: quita la pausa de apertura. Con alguna alerta desde que se abrió la cuenta, la enseña y exige una explicación |
-| `sudo bash /opt/kbot/deploy/install/10_simulado.sh identidades` | Vuelve a comprobar lo que cada usuario puede y no puede hacer (al final de la ventana de 72 h) |
-| `systemctl status svc-risk svc-broker svc-watchdog svc-strategy` | El estado de los cuatro servicios |
-| `sudo journalctl -u svc-risk -u svc-broker -u svc-watchdog -u svc-strategy --since "1 hour ago"` | Su registro de la última hora |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh comprobar <tag> <tag anterior>` | No cambia nada. Comprueba que el código es el del tag aprobado y que existe el anterior (el del grabador en uso), la configuración, que la última copia caliente está verificada en el bucket y tiene menos de 13 horas, el espacio, que no hay ninguna copia ni archivo en marcha y la hora |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh base` | Para los temporizadores de Kraken (su grabador sigue, y lo de KuCoin no se toca), hace la copia previa, crea los roles nuevos, aplica las migraciones que faltan y pasa `pgcheck` |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh grabador` | Reinicia el grabador con el código nuevo, espera a ver lo que graba y vuelve a arrancar los temporizadores. Si no graba, lo devuelve solo al tag anterior. No se ejecuta entre las 23:00 y la 01:00 UTC |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh copias` | Hace una copia caliente de la base nueva y ensaya su restauración, con claves de prueba. Si el ensayo no termina bien, no hay cuenta |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh servicios` | Crea los usuarios `kbot_risk`, `kbot_broker`, `kbot_watchdog` y `kbot_strategy`, instala sus unidades sin arrancarlas y comprueba lo que cada uno puede y no puede hacer |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh cuenta` | Abre la cuenta `simulada-1` con 10 000 USD, **pausada**, y arranca los cuatro servicios. Si alguno no trabaja, para los cuatro; la cuenta sigue pausada y sin operaciones |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh entradas ['<explicación>']` | Dos horas después como pronto: quita la pausa de apertura. Con alguna alerta desde que se abrió la cuenta, la enseña y exige una explicación |
+| `sudo bash /opt/kbot-kraken/deploy/install/12_simulado_kraken.sh identidades` | Vuelve a comprobar lo que cada usuario puede y no puede hacer (al final de la ventana de 72 h) |
+| `systemctl status svc-risk-kraken svc-broker-kraken svc-watchdog-kraken svc-strategy-kraken` | El estado de los cuatro servicios |
+| `sudo journalctl -u svc-risk-kraken -u svc-broker-kraken -u svc-watchdog-kraken -u svc-strategy-kraken --since "1 hour ago"` | Su registro de la última hora |
 
 Lo que solo puede hacer el propietario va con una herramienta aparte. Antes de hacer nada enseña la cuenta y lo que va a pedir, y espera a que se escriba el nombre que indica:
 
-| Comando (en el servidor, desde `/opt/kbot`) | Qué hace |
+| Comando (en el servidor, desde `/opt/kbot-kraken`) | Qué hace |
 |---|---|
-| `sudo -u postgres .venv/bin/python -m kbot.propietario estado simulada-1` | Solo lee: el estado de la cuenta |
-| `sudo -u postgres .venv/bin/python -m kbot.propietario pausar simulada-1 --causa '<por qué>'` | Deja la cuenta sin entradas nuevas. Las posiciones abiertas se siguen vigilando y cerrando |
-| `sudo -u postgres .venv/bin/python -m kbot.propietario quitar-pausa simulada-1 --causa '<por qué>'` | Vuelve a permitir las entradas |
+| `sudo -u postgres env KBOT_INSTANCIA=kraken .venv/bin/python -m kbot.propietario estado simulada-1` | Solo lee: el estado de la cuenta |
+| `sudo -u postgres env KBOT_INSTANCIA=kraken .venv/bin/python -m kbot.propietario pausar simulada-1 --causa '<por qué>'` | Deja la cuenta sin entradas nuevas. Las posiciones abiertas se siguen vigilando y cerrando |
+| `sudo -u postgres env KBOT_INSTANCIA=kraken .venv/bin/python -m kbot.propietario quitar-pausa simulada-1 --causa '<por qué>'` | Vuelve a permitir las entradas |
 
 ## Lo que nunca se ejecuta
 

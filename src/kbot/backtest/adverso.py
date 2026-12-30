@@ -1,9 +1,10 @@
 """What the candles of Kraken do not show, and how its evaluation is read (``02`` §12.7).
 
-* **The adverse bound** (§12.7.4): a candle of Kraken opens at the close of the one before, so the
-  jump of the first trade of a minute is not seen. Each trade of the engine is valued again at the
-  worst price of its minutes, of ``last`` and of ``mark``. The trades are the engine's, with the
-  same ``r``: nothing here changes which ones there are.
+* **The adverse scenario** (§12.7.4): a candle of Kraken opens at the close of the one before, so
+  the jump of the first trade of a minute is not seen. Each trade of the engine is valued again at
+  the worst price published in its minutes, of ``last`` and of ``mark``. The trades are the
+  engine's, with the same ``r``. **It does not bound the execution** (F5K3-01): the spread, the
+  depth and the impact of the order are not in any candle.
 * **The supposed funding** (§12.7.3), always against.
 * **The reading** (§12.7.5), fixed before any result was seen.
 
@@ -30,8 +31,7 @@ MIN_FOLDS: Final = 3
 Z90: Final = 1.645
 HOUR: Final = timedelta(hours=1)
 WEEK: Final = timedelta(days=7)
-# At a level or at a close: the bound leaves them as they are.
-KEPT: Final = frozenset({ExitReason.TARGET, ExitReason.LIQUIDATION})
+BLOCKS: Final = (1, 4, 13)  # weeks: one, four and a quarter (F5K3-02)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +62,7 @@ def _worst(side: int, price: float, seen: Sequence[Extremes]) -> float:
 
 def adverse(trade: Trade, base_net: float, last: Series, mark: Series, costs: Costs) -> Adverse:
     """``trade`` with its entry and its exit at the worst price seen in their minutes. ``base_net``
-    is its net result with the same costs: the bound is never better."""
+    is its net result with the same costs: the scenario is never better."""
     d, missing = trade.direction, 0
 
     def at(minute: datetime, side: int, price: float) -> float:
@@ -76,7 +76,7 @@ def adverse(trade: Trade, base_net: float, last: Series, mark: Series, costs: Co
 
     entry = at(trade.entry_minute, d, trade.entry_price)
     exit_ = trade.exit_price
-    if trade.exit_reason not in KEPT:
+    if trade.exit_reason is not ExitReason.TARGET:  # a limit order: at its price
         exit_ = at(trade.exit_minute, -d, exit_)
     net = net_r(d, costs.entry(d, entry), costs.exit(d, exit_), trade.r, costs.fee)
     return Adverse(min(base_net, net), entry, exit_, missing)
@@ -102,18 +102,11 @@ def _week(moment: datetime) -> datetime:
     return day - timedelta(days=day.weekday())
 
 
-@dataclass(frozen=True, slots=True)
-class Weekly:
-    """The sums of net R by UTC week, those without trades in zero."""
-
-    weeks: int
-    mean: float
-    lower: float
-
-
-def weekly(results: Iterable[tuple[datetime, float]], start: datetime, end: datetime) -> Weekly:
-    """Over the weeks that ``[start, end)`` touches: the mean and the lower end of its interval of
-    90 %, with the normal approximation."""
+def weekly(
+    results: Iterable[tuple[datetime, float]], start: datetime, end: datetime
+) -> list[float]:
+    """The sum of net R of each UTC week that ``[start, end)`` touches, in order; those without
+    trades, in zero."""
     first, sums = _week(start), dict[datetime, list[float]]()
     while first < end:
         sums[first] = []
@@ -122,35 +115,47 @@ def weekly(results: Iterable[tuple[datetime, float]], start: datetime, end: date
         if not start <= moment < end:
             raise ValueError(f"{moment} is outside of the window")
         sums[_week(moment)].append(value)
-    n = len(sums)
+    return [math.fsum(v) for v in sums.values()]
+
+
+def stability(weeks: Sequence[float], size: int) -> float:
+    """``I_g`` of §12.7.5, by week, with blocks of ``size`` weeks from the first; the last may be
+    short. A heuristic: no confidence is attributed to it (F5K3-02)."""
+    blocks = [math.fsum(weeks[i : i + size]) for i in range(0, len(weeks), size)]
+    n = len(blocks)
     if n < 2:
-        raise ValueError("an interval needs two weeks")
-    values = [math.fsum(v) for v in sums.values()]
-    mean = math.fsum(values) / n
-    deviation = math.sqrt(math.fsum((v - mean) ** 2 for v in values) / (n - 1))
-    return Weekly(n, mean, mean - Z90 * deviation / math.sqrt(n))
+        raise ValueError("the indicator needs two blocks")
+    mean = math.fsum(blocks) / n
+    deviation = math.sqrt(math.fsum((b - mean) ** 2 for b in blocks) / (n - 1))
+    return (mean - Z90 * deviation / math.sqrt(n)) / size
 
 
 class Reading(StrEnum):
     NOT_ENOUGH = "sin_datos_suficientes"
-    NO = "no_merece_seguir"
-    EXECUTION = "depende_de_la_ejecucion"
-    UNSTABLE = "gana_sin_estabilidad"
-    YES = "merece_seguir"
+    NO = "descartada"
+    FRAGILE = "fragil"
+    UNSTABLE = "positiva_sin_estabilidad"
+    CANDIDATE = "candidata_en_el_modelo"
 
 
 def reading(
-    base: Sequence[float], bound: Sequence[float], folds: Sequence[Sequence[float]], lower: float
+    base: Sequence[float],
+    scenario: Sequence[float],
+    folds: Sequence[Sequence[float]],
+    indicators: Sequence[float],
 ) -> Reading:
-    """The table of §12.7.5. ``base`` and ``bound`` are the net R of the same trades; ``folds``,
-    those of ``base`` in each fold; ``lower``, the lower end of the weekly interval."""
-    if len(base) != len(bound) or sum(len(f) for f in folds) != len(base):
-        raise ValueError("the base, the bound and the folds are of the same trades")
+    """The table of §12.7.5. ``base`` and ``scenario`` are the net R of the same trades; ``folds``,
+    those of ``base`` in each fold; ``indicators``, ``I_g`` for each size of ``BLOCKS``."""
+    if len(base) != len(scenario) or sum(len(f) for f in folds) != len(base):
+        raise ValueError("the base, the scenario and the folds are of the same trades")
+    if len(indicators) != len(BLOCKS):
+        raise ValueError("one indicator for each size of block")
     if len(base) < MIN_TRADES:
         return Reading.NOT_ENOUGH
     if math.fsum(base) <= 0:
         return Reading.NO
-    if math.fsum(bound) <= 0:
-        return Reading.EXECUTION
+    if math.fsum(scenario) <= 0:
+        return Reading.FRAGILE
     positive = sum(1 for f in folds if math.fsum(f) > 0)
-    return Reading.YES if positive >= MIN_FOLDS and lower > 0 else Reading.UNSTABLE
+    stable = positive >= MIN_FOLDS and all(i > 0 for i in indicators)
+    return Reading.CANDIDATE if stable else Reading.UNSTABLE

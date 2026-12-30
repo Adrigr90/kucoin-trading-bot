@@ -35,6 +35,7 @@ import psycopg
 
 from kbot.capa.captura import Par
 from kbot.capa.mercado import activo
+from kbot.capa.reducida import apoyos
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.events import Apertura, Correccion, Event, Reserva, from_request
 from kbot.market.reference import contrato
@@ -208,6 +209,11 @@ class Vida:
         if said is None:
             return None
         return Agotados(said["veces"], datetime.fromisoformat(said["hasta"]))
+
+    @property
+    def libros(self) -> frozenset[str]:
+        """The books that a step has to read for what is booked already."""
+        return apoyos(self.fijado, self.evidencia.get("corregidos", ()))
 
     def cruzada(self, seq: int, orden: str, q: timedelta) -> Vida:
         """The same life with the crossing of its stop, just written: the name of its order and

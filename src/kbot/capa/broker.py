@@ -566,7 +566,8 @@ def _paso(
     held = vida.caso.posicion.id
     lectura = Lectura(conn, until, vida.par)
     states = series(lectura, vida.caso.plan.t_d, times.L, held)
-    asked = Pedido(vida.caso, dudosos(states, until.hasta), frozenset(por_index(states)))
+    supposed = frozenset(por_index(states))
+    asked = Pedido(vida.caso, dudosos(states, until.hasta), supposed, vida.libros)
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)

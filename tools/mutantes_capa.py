@@ -3735,6 +3735,33 @@ REDUCIDA = (
         "",
         "true_rate",
     ),
+    M(
+        "U23",
+        "los libros de lo asentado, como si no hicieran falta",
+        "R17",
+        REDUCIDA_PY,
+        "    out += [apoyo] if apoyo is not None else []\n",
+        "",
+        "what_is_booked",
+    ),
+    M(
+        "U24",
+        "los libros de lo asentado, sin los de sus correcciones",
+        "R17",
+        REDUCIDA_PY,
+        "    return frozenset((*corregidos, *(",
+        "    return frozenset((*(",
+        "what_is_booked",
+    ),
+    M(
+        "U25",
+        "los libros de lo asentado, sin los de sus salidas",
+        "R17",
+        REDUCIDA_PY,
+        "map(DE_UN_LIBRO.search, names) if x)",
+        "map(DE_UN_LIBRO.search, names[:0]) if x)",
+        "what_is_booked",
+    ),
 )
 # R17: and over the base
 LECTURA = (
@@ -3988,6 +4015,14 @@ LECTURA = (
         "        found = self.primeras(self.lectura.rows(TRAMO, fin=fin, **self._suelo(tau)))\n"
         "        self._variantes = known\n"
         "        return found\n",
+    ),
+    M(
+        "W32",
+        "los libros de lo asentado se piden, y no se buscan",
+        "R17",
+        REPETICION_PY,
+        "        if pedido.libros:\n",
+        "        if len(pedido.libros) > 1000:\n",
     ),
 )
 # The states of the minutes of a life (F5E5B-05 and F5E5B-06): T01 to T10, without a base.

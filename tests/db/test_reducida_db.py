@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 from kbot.capa.alimento import Corte
 from kbot.capa.cierre import ranuras
 from kbot.capa.mercado import EPOCA
+from kbot.capa.reducida import apoyos
 from kbot.capa.repeticion import Alimento, Pedido, leer
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
@@ -222,9 +223,15 @@ class Escrito:
         for t_k, (rate, came) in rates.items():
             self.conn.execute(sql, (self.symbol, "liquidado", t_k, t_k, rate, None, came))
 
-    def leer(self, caso: live.Caso, hasta: datetime, dudas: Any = None) -> Alimento:
+    def leer(
+        self,
+        caso: live.Caso,
+        hasta: datetime,
+        dudas: Any = None,
+        libros: frozenset[str] = frozenset(),
+    ) -> Alimento:
         """With ``dudas``, what a step asks for; without them, all of it."""
-        asked = None if dudas is None else Pedido(caso, tuple(sorted(dudas)))
+        asked = None if dudas is None else Pedido(caso, tuple(sorted(dudas)), libros=libros)
         par, t = (self.market, self.symbol), caso.tiempos
         return leer(self.conn, Corte(1, hasta), par, self.interes, t.L, t.V, asked)
 
@@ -294,7 +301,11 @@ def test_a_step_reads_what_gives_the_same(
             seed = 113_000 + 1000 * parte + n
             with conn.transaction(force_rollback=True):
                 one(conn, random.Random(seed), seed, parte % 2, seen)
-    enough = seen["fuera"] > 10 * worlds and seen["salidas"] >= worlds and seen["libros"] > 0
+    enough = (
+        seen["fuera"] > 10 * worlds
+        and seen["salidas"] >= worlds
+        and seen["libros"] > 0 < seen["corregidos"]
+    )
     assert enough and (seen["mundos"] or not parte % 2), f"the worlds say little: {seen}"
     print(f"{seen}")
 
@@ -400,13 +411,15 @@ def compared(
     """The steps at those instants with each of the two readings, and the last of them."""
     p, plan, tiempos = caso.posicion, caso.plan, caso.tiempos
     escrito.conn.execute("SET LOCAL ROLE kbot_broker")
-    states: tuple[Any, Any] = (None, None)
+    states: tuple[Any, ...] = (None, None)
     for at in ats:
         known = {t: s for t, s in doubts.items() if t + 2 * MIN <= at}
         series = Series(known, {}) if known else None
         whole = escrito.leer(caso, at)
         try:
-            less = escrito.leer(caso, at, known)
+            state = states[1]
+            named = apoyos(state.fijado, state.corregidos) if state is not None else frozenset()
+            less = escrito.leer(caso, at, known, named)
         except (LibrosError, psycopg.DataError) as error:
             raise AssertionError(f"R17 | {seed} at {at}: {error}") from error
         feeds = whole, less
@@ -432,9 +445,20 @@ def compared(
             for x, state in zip(feeds, states, strict=True)
         ]
         same(*steps, f"{seed} at {at}, the step")
-        slots = [ranuras(caso, x, paso) for x, paso in zip(feeds, steps, strict=True)]
+        try:
+            slots = [ranuras(caso, x, paso) for x, paso in zip(feeds, steps, strict=True)]
+        except StopIteration:
+            lost = steps[0].libros - {b.libro.book_id for b in less.mercado.libros}
+            raise AssertionError(f"R17 | {seed} at {at}: the books {lost} were not read") from None
         same(*(sorted((k, sorted(v)) for k, v in x.items()) for x in slots), f"{seed}, its books")
         states = steps[0].vivo, steps[1].vivo
+        valid = [b.libro.book_id for b in whole.mercado.libros if b.comprobado]
+        chosen = random.Random(f"{seed} {at}")  # apart, so that the worlds are the same
+        if valid and chosen.random() < 0.6:
+            # A correction moved it to a line that went out by that book, and that nobody says now
+            moved = states[0].corregidos | {chosen.choice(valid)}
+            states = tuple(replace(x, corregidos=moved) for x in states)
+            seen["corregidos"] += 1
         seen["salidas"] += steps[0].linea.posicion.cerrada
         seen["versiones"] += "two versions" in (steps[0].mundos.falta or "")
         seen["testigos"] += "what a decision knew" in (steps[0].mundos.falta or "")

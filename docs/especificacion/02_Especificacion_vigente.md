@@ -5559,6 +5559,8 @@ Un paso ya no lee el alimento entero de la vida. Lee lo que pide la tabla de §7
 
 **La clasificación** (§7.5.18) usa la misma lectura. El único libro que puede quedarse sin su sucesor es el de la entrada, y ese ya responde solo por el instante en que se tomó.
 
+**También se leen los libros en los que se apoya lo asentado** (30 dic 2026, F5-K2d): los de sus salidas y los de las líneas a las que la movieron sus correcciones, desde el primero de ellos. La línea libre puede haber dejado de usarlos y salir más tarde. Sin ellos, una vida corregida cuya línea libre cambiaba después no se podía clasificar y se quedaba parada. Lo encontró la reproducción de §7.8.6, y no depende de la plaza.
+
 **Lo que tarda** (25 dic 2026, PC de desarrollo, PostgreSQL 18 local, una medida de cada caso). El alimento es sintético: 3 operaciones, un mark, una prueba de vida y un libro de 50 niveles por segundo.
 
 | Vida | Minutos dudosos | Leer | Repetir lo asentado | Mundos |
@@ -11529,3 +11531,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 30 dic 2026 | **Primera revisión del código de F5-K2b (`0dc7ef6`): APROBABLE CON CORRECCIONES.** Un hallazgo MEDIO, corregido. **F5K2-07:** una vida que no se podía medir no dejaba rastro, y el informe concluía como si no existiera. Ahora cada pasada deja un censo de todas las vidas de la cuenta (§7.12.4), y el informe sale de él | Revisor |
 | 30 dic 2026 | **Primera revisión del código de F5-K2c (`0dc7ef6`): APROBABLE CON CORRECCIONES.** Un hallazgo MEDIO y uno BAJO, corregidos. **F5K2-08:** con uno o dos instrumentos el programa avisaba y salía con 3, pero ya había escrito un conjunto que se podía adoptar; ahora el mínimo se mira antes de construirlo. **F5K2-09:** los nombres de la captura se comprobaban después de escribir; ahora, al leerla | Revisor |
 | 30 dic 2026 | **Las herramientas de mutantes del grabador y del archivador** podían ejecutar un mutante ya restaurado, desde su `.pyc`, si medía lo mismo y se restauraba en el mismo segundo. Lo encontró la CI de `0dc7ef6`, que se paró en su control final. Ahora no guardan ningún `.pyc`, y una prueba lo exige en todas | Claude |
+| 30 dic 2026 | **Un paso no leía todos los libros en los que se apoya lo asentado** (§7.5.19). Si la línea libre salía después que la línea a la que la había movido una corrección, el cierre buscaba un libro que no se había leído, y la vida se quedaba parada con una avería. Lo encontró la reproducción de F5-K2d. Ahora se leen desde el primero de ellos | Claude |

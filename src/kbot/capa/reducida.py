@@ -13,6 +13,7 @@ everything else comes from."""
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -21,7 +22,7 @@ from decimal import Decimal
 from typing import Final, Protocol
 
 from kbot.sim.libros import LibroRecibido
-from kbot.sim.motor import Mercado, Plan, ValorMark, Variante, minutos_vela, simular
+from kbot.sim.motor import Fijado, Mercado, Plan, ValorMark, Variante, minutos_vela, simular
 from kbot.sim.ordenes import (
     Operacion,
     VelaLast,
@@ -34,6 +35,7 @@ from kbot.sim.resultado import Series
 from kbot.sim.tiempos import Tiempos
 
 MINUTO: Final = timedelta(minutes=1)
+DE_UN_LIBRO: Final = re.compile(r"(?:^|:)libro:([^:]+)")  # as ``kbot.sim.lote`` names its fills
 SIEMPRE: Final = datetime.min.replace(tzinfo=UTC)
 
 
@@ -91,6 +93,14 @@ def dudosos(series: Series, hasta: datetime) -> tuple[datetime, ...]:
             and (said.estado == "discrepante" or said.terminal == "sin_operaciones_probable")
         )
     )
+
+
+def apoyos(fijado: Iterable[Fijado], corregidos: Collection[str]) -> frozenset[str]:
+    """The books that what is booked rests on, and those of the lines that its corrections moved
+    to. The free line may not use them any more, and go out later: they are still answered for,
+    each up to the next one (``cierre.ranuras``)."""
+    names = [name for done in fijado for name, *_ in done.sucesos]
+    return frozenset((*corregidos, *(x[1] for x in map(DE_UN_LIBRO.search, names) if x)))
 
 
 def cruces(plan: Plan, direccion: int, hasta: datetime) -> Cruces:
@@ -210,10 +220,11 @@ def reducir(
     b_ramas: int,
     hasta: datetime,
     dudas: Sequence[datetime] = (),
+    apoyo: datetime | None = None,
 ) -> Mercado:
     """The market of a life at ``hasta``. ``base`` brings whole all that is not an operation, a
     mark or a book; ``marks``, the ones released, in their order; ``posicion`` is the one before
-    its entry."""
+    its entry, and ``apoyo``, when the first book of those of ``apoyos`` was received."""
     t_x = plan.t_d + tiempos.lam
     t_con = t_x + tiempos.c
     niveles = tuple((n.desde, n.nivel) for n in plan.stops if n.desde <= hasta)
@@ -234,6 +245,7 @@ def reducir(
     out = [x.instante for x in found if x is not None]
     out += [s.t_d for s in plan.salidas] + list(dudas)
     out += [t_con] if entrada.disparo is not None else []
+    out += [apoyo] if apoyo is not None else []
     return replace(
         base,
         operaciones=ops,
@@ -243,4 +255,4 @@ def reducir(
     )
 
 
-__all__ = ["Cruces", "Fuente", "cruces", "dudosos", "reducir"]
+__all__ = ["Cruces", "Fuente", "apoyos", "cruces", "dudosos", "reducir"]

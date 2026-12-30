@@ -6,7 +6,7 @@ from __future__ import annotations
 import getpass
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -326,16 +326,27 @@ Case = Callable[[date], tuple[steps.Inputs, list[date]]]
 
 
 @pytest.fixture
-def restore_case(connect: Connect, partitions: Partitions, pghost: str, tmp_path: Path) -> Case:
+def restore_case(
+    connect: Connect, partitions: Partitions, pghost: str, tmp_path: Path
+) -> Iterator[Case]:
     """A hot copy that leaves out four sealed days from ``first``: two with a generation (one
     to load from its Parquet, one from its day copy) and two sealed after the archive ran,
     without a generation, that only their day copies can bring back (E4C4-01). Each test
-    takes days of its own, because a day is sealed once."""
+    takes days of its own, because a day is sealed once. The base has a margin tier without
+    ceiling, as Kraken's (F5K1-13)."""
+    with connect("postgres") as admin:
+        admin.execute(
+            "INSERT INTO market.risk_tiers (market, symbol, observed_at, level, min_risk_limit,"
+            " max_risk_limit, max_leverage, initial_margin, maintain_margin) VALUES"
+            " ('FUTURES', 'PFSINTECHOUSD', '2015-01-01T00:00Z', 1, 0, 'Infinity', 10, 0.1, 0.05)"
+        )
 
     def make(first: date) -> tuple[steps.Inputs, list[date]]:
         return _case(connect, partitions, pghost, tmp_path, first)
 
-    return make
+    yield make
+    with connect("postgres") as admin:
+        admin.execute("DELETE FROM market.risk_tiers WHERE symbol = 'PFSINTECHOUSD'")
 
 
 def _archive(connect: Connect, root: Path, wanted: list[date]) -> None:
@@ -489,6 +500,7 @@ def test_a_hot_copy_restores_complete_from_parquet_and_from_its_day_copies(
         cluster.destroy()
     assert result.get("error") is None, result.get("error")
     assert result["estado"] == "completa"
+    assert inputs.manifest["tablas"]["market.risk_tiers"]["filas"] > 0, "F5K1-13"
     # The retired days of the copy (this case's and any other test's) are retirado, with
     # their generations, and nothing of them was restored (E4C4-21).
     retired = {e["dia"]: e["generacion"] for e in inputs.manifest["dias_retirados"]}

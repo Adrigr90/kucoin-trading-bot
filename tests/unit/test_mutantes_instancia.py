@@ -25,4 +25,4 @@ def test_each_mutant_names_tests_that_exist() -> None:
 
 
 def test_every_rule_has_a_mutant() -> None:
-    assert {m.regla for m in MUTANTES} == {f"KI{n}" for n in range(1, 9)}
+    assert {m.regla for m in MUTANTES} == {"F5K1-13", *(f"KI{n}" for n in range(1, 9))}

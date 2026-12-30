@@ -68,6 +68,23 @@ def test_the_fingerprint_sees_the_order_the_columns_and_the_content() -> None:
     assert fingerprint(["x"], rows) != fingerprint(["x"], [(Decimal(1),), (Decimal(3),)])
 
 
+def test_only_the_copies_take_a_tier_without_ceiling() -> None:
+    """F5K1-13: Kraken's last margin tier is ``Infinity``. It is no other value, and the archive
+    goes on refusing it; ``NaN`` and the negative one are refused by both."""
+
+    def of(value: object, endless: bool = True) -> str:
+        found = Fingerprint(["techo"], endless=endless)
+        found.add((value,))
+        return found.hexdigest()
+
+    whole = of(Decimal("Infinity"))
+    assert whole not in {of(v) for v in (None, Decimal(10) ** 12, Decimal(0))}
+    assert of(Decimal("1.50")) == of(Decimal("1.5"), endless=False), "the finite ones do not change"
+    for value, endless in (("Infinity", False), ("-Infinity", True), ("NaN", True)):
+        with pytest.raises(ValueError, match="not a finite number"):
+            of(Decimal(value), endless)
+
+
 def test_jsonb_is_stored_as_its_jcs_text() -> None:
     assert json_text([["100.5", "2"], ["100.4", "1"]]) == '[["100.5","2"],["100.4","1"]]'
     assert json_text({"b": 1, "a": "x"}) == '{"a":"x","b":1}'

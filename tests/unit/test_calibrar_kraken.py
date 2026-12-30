@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from kbot.capa import parametros
-from kbot.capa.captura import KRAKEN_CONTRACTS, KRAKEN_FEES, CapturaNoValida
+from kbot.capa.captura import INDEX, KRAKEN_CONTRACTS, KRAKEN_FEES, CapturaNoValida
 from kbot.core.instancia import INSTANCES
 from kbot.ingest.comisiones import Recibida, observacion
 from kbot.market.last_candles import Ohlcv
@@ -113,6 +113,7 @@ def _fees(
 ) -> None:
     """The daily capture as the recorder keeps it."""
     every = [f"PF_{n}USD" for n in range(9000)]  # as long as the real one
+    every += [f"PF_{s.removeprefix('PF')}" for s in (*CONTRACTS, *GEMELOS)]
     files = {KRAKEN_FEES: tablas(), KRAKEN_CONTRACTS: contratos(*every)} | (more or {})
     given = json.loads(observacion([Recibida(n, f"https://k/{n}", at, c) for n, c in files.items()],
                                    ["FUTURES"]))  # fmt: skip
@@ -459,6 +460,22 @@ def test_a_capture_that_names_a_path_is_refused(tmp_path: Path, name: str) -> No
         calibrar_kraken.comision(tmp_path, CUT)
 
 
+def _ordered(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, measured: Callable[..., Any], version: str = "k1"
+) -> tuple[int, list[str]]:
+    """The order over the extraction of the folder: how it ended, and all that it left."""
+    monkeypatch.setattr(calibrar_kraken, "repository_commit", lambda _: "a" * 40)
+    monkeypatch.setattr(calibrar_kraken, "code_identity", lambda *_: "c" * 64)
+    monkeypatch.setattr(calibrar_kraken, "measure", measured)
+    root = folder / "repo"
+    ended = calibrar_kraken.main(
+        [f"--version={version}", f"--desde={G}", f"--extraccion={folder / 'extraccion'}",
+         "--historico=x", "--commit-extraccion=" + "b" * 40, f"--captura={root / 'captura'}",
+         f"--repositorio={root}"]
+    )  # fmt: skip
+    return ended, sorted(p.name for p in root.rglob("*"))
+
+
 @pytest.mark.parametrize(
     "extra",
     [{"../nota": "x"}, {"a/b": "x"}, {"a\\b": "x"}, {"C:x": "x"}, {".": "x"}, {"": "x"},
@@ -477,13 +494,88 @@ def test_a_capture_with_something_else_writes_nothing(
     def measured(e: calibrar_kraken.Entradas, _inner: object) -> calibrar_kraken.Medido:
         return replace(hecho.medido, comision=calibrar_kraken.comision(e.extraccion, e.ventana.fin))
 
-    monkeypatch.setattr(calibrar_kraken, "repository_commit", lambda _: "a" * 40)
-    monkeypatch.setattr(calibrar_kraken, "code_identity", lambda *_: "c" * 64)
-    monkeypatch.setattr(calibrar_kraken, "measure", measured)
-    root = tmp_path / "repo"
-    ended = calibrar_kraken.main(
-        ["--version=k1", f"--desde={G}", f"--extraccion={tmp_path / 'extraccion'}",
-         "--historico=x", "--commit-extraccion=" + "b" * 40, f"--captura={root / 'captura'}",
-         f"--repositorio={root}"]
-    )  # fmt: skip
-    assert ended == 4 and not root.exists()
+    assert _ordered(tmp_path, monkeypatch, measured) == (4, [])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [None, b"", b"{", b"[]", b'{"result": "error", "instruments": []}',
+     b'{"result": "success"}', b'{"result": "success", "instruments": 7}',
+     b'{"result": "success", "instruments": [{"name": "PF_XBTUSD"}]}',
+     contratos(), contratos("PF_1USD"),
+     contratos("PF_WHOLEUSD", "PF_WHOLEUSD", "PF_AUSD", "PF_BUSD")],
+    ids=["absent", "empty", "cut", "a list", "an error", "without them", "a number",
+         "without its name", "none", "another", "one twice"],
+)  # fmt: skip
+def test_a_capture_without_its_contracts_writes_nothing(
+    hecho: Hecho, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: bytes | None
+) -> None:
+    """Its index and its sums are good, and the fee is read: but the set could not be adopted with
+    it, or one of its instruments would have no fee (F5K2-11)."""
+    twins = [r for r in hecho.medido.resultados if r.symbol == WHOLE]
+    twins += [replace(twins[0], symbol=name) for name in GEMELOS[:2]]
+
+    def measured(e: calibrar_kraken.Entradas, _inner: object) -> calibrar_kraken.Medido:
+        fee = calibrar_kraken.comision(e.extraccion, e.ventana.fin)
+        return replace(hecho.medido, comision=fee, resultados=twins)
+
+    _fees(tmp_path / "extraccion")
+    (row,) = grabador.rows(tmp_path / "extraccion" / "comisiones.csv.gz")
+    said = json.loads(row["body"])
+    answers = json.loads(said[INDEX])["respuestas"]
+    (known,) = (answer for answer in answers if answer["archivo"] == KRAKEN_CONTRACTS)
+    if bad is None:
+        answers.remove(known)
+        del said[KRAKEN_CONTRACTS]
+    else:
+        known["sha256"] = hashlib.sha256(bad).hexdigest()
+        said[KRAKEN_CONTRACTS] = bad.decode()
+    body = json.dumps(said | {INDEX: json.dumps({"respuestas": answers})})
+    _fees(tmp_path / "extraccion", body=body, body_sha256=hashlib.sha256(body.encode()).hexdigest())
+    ended = _ordered(tmp_path, monkeypatch, measured)
+    assert ended == (4, []), f"with its contracts {bad!r}: {ended}"
+    _fees(tmp_path / "extraccion")
+    ended, left = _ordered(tmp_path, monkeypatch, measured)
+    assert ended == 0 and {"parametros_k1.json", KRAKEN_CONTRACTS} <= set(left), left
+
+
+@pytest.mark.parametrize("version", ["k1", "k2"])
+@pytest.mark.parametrize(
+    "rows",
+    [[(WHOLE, "t")] * 3, [(WHOLE, "t"), (GEMELOS[0], "t")] * 2,
+     [(WHOLE, "t"), (GEMELOS[0], "t"), (GEMELOS[1], "t"), (WHOLE, "f")]],
+    ids=["one three times", "two twice", "in and out"],
+)  # fmt: skip
+def test_an_instrument_twice_in_the_universe_writes_nothing(
+    hecho: Hecho,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+    version: str,
+) -> None:
+    """Its rows are of one evaluation of before the cut: three rows are not three instruments
+    (F5K2-10). Neither are three measures, however they came."""
+    whole = next(r for r in hecho.medido.resultados if r.symbol == WHOLE)
+
+    def measured(e: calibrar_kraken.Entradas, _inner: object) -> calibrar_kraken.Medido:
+        members = calibrar_kraken.universo(e.extraccion, e.ventana.fin)
+        found = [replace(whole, symbol=symbol) for _, symbol in members]
+        return replace(hecho.medido, resultados=found)
+
+    def written(rows: Sequence[tuple[str, str]]) -> None:
+        header = "evaluated_at,market,symbol,rank,in_universe,l50_candidate"
+        at = _pg(CUT - timedelta(seconds=30))
+        given = [[at, "FUTURES", s, str(n + 1), t, "f"] for n, (s, t) in enumerate(rows)]
+        _gz(tmp_path / "extraccion" / "universo.csv.gz", header, given)
+
+    written(rows)
+    ended = _ordered(tmp_path, monkeypatch, measured, version)
+    assert ended == (4, []), f"with {rows}: {ended}"
+    with pytest.raises(EntradaNoValida, match="las medidas: instrumentos repetidos"):
+        calibrar_kraken.decide(
+            replace(ENTRADAS, version=version),
+            replace(hecho.medido, resultados=[replace(whole, symbol=s) for s, _ in rows]),
+        )
+    written([(s, "t") for s in (WHOLE, *GEMELOS[:2])])
+    ended, left = _ordered(tmp_path, monkeypatch, measured, version)
+    assert ended == 0 and f"parametros_{version}.json" in left, left

@@ -139,12 +139,22 @@ class LevelExit(StrEnum):
 
 
 def level_exit(
-    d: int, low: float, high: float, stop: float, target: float | None = None
+    d: int,
+    low: float,
+    high: float,
+    stop: float,
+    target: float | None = None,
+    inherited: float | None = None,
 ) -> LevelExit | None:
-    """Which level a minute candle touches, the stop first."""
+    """Which level a minute candle touches, the stop first. ``inherited`` is its open where that is
+    the close of the minute before (Kraken, KS3): then its extreme proves a trade at the target only
+    if it is past the open too. The stop does not change (§7.12.5)."""
     if (low <= stop) if d == LONG else (high >= stop):
         return LevelExit.STOP
-    if target is not None and ((high >= target) if d == LONG else (low <= target)):
+    extreme = high if d == LONG else low
+    if inherited is not None and d * (extreme - inherited) <= 0.0:
+        return None
+    if target is not None and d * (extreme - target) >= 0.0:
         return LevelExit.TARGET
     return None
 

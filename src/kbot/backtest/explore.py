@@ -97,11 +97,13 @@ def evaluate(
     reader: Reader = read_minutes,
     now: Callable[[], datetime] = CLOCK.now,
     copy: Path | None = None,
+    hereda_apertura: bool = False,
 ) -> list[Evaluation]:
     """Run each family alone over every instrument and window of ``partition``.
     ``evidence`` is the evidence of eligibility of each instrument, for the coverage
     (F3E5-05); without it every minute is of unknown eligibility. ``windows`` replaces
-    the fixed ones of the partition, for the tests."""
+    the fixed ones of the partition, for the tests. ``hereda_apertura`` is of the exchange of the
+    history (KS3): KuCoin's candles open with their first trade."""
     if partition not in (DEVELOPMENT, VALIDATION):
         segments(partition)  # the test is sealed: it raises
         raise ValueError(f"unknown partition {partition!r}")
@@ -126,6 +128,7 @@ def evaluate(
             reader,
             universe,
             decisions,
+            hereda_apertura,
         )
 
     if partition == DEVELOPMENT:
@@ -157,6 +160,7 @@ def _evaluate(
     reader: Reader,
     universe: str,
     decisions: str,
+    hereda_apertura: bool,
 ) -> list[Evaluation]:
     pieces: dict[str, list[Piece]] = {f.family: [] for f in fichas}
     for market, symbol in sorted(instruments):
@@ -175,7 +179,12 @@ def _evaluate(
                 done = None
                 if read.minutes:
                     done = run(
-                        [ficha], read.minutes, window, fee.costs(), {family: versions[family]}
+                        [ficha],
+                        read.minutes,
+                        window,
+                        fee.costs(),
+                        {family: versions[family]},
+                        hereda_apertura=hereda_apertura,
                     )
                 pieces[family].append(
                     Piece(

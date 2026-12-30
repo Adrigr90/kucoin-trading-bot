@@ -86,6 +86,8 @@ def run(
     window: Window,
     costs: Costs,
     versions: Mapping[str, str] | None = None,
+    *,
+    hereda_apertura: bool = False,
 ) -> Run:
     if not fichas:
         raise ValueError("a run needs at least one ficha")
@@ -124,7 +126,12 @@ def run(
     def execute(decision: Decision) -> datetime:
         family = decision.signal.family
         executions[decision] = simulate(
-            by_family[family], frames[family], decision, window.end, costs
+            by_family[family],
+            frames[family],
+            decision,
+            window.end,
+            costs,
+            hereda_apertura=hereda_apertura,
         )
         return executions[decision].liberation
 

@@ -220,7 +220,8 @@ WHERE c.series = 'index' AND c.market = 'FUTURES' AND c.symbol = %(symbol)s
 """
 VENCIMIENTOS: Final = "SELECT trading.funding_instants(%(symbol)s, %(desde)s, %(hasta)s)"
 # A closed candle of the last, and what the WebSocket said of its minute: the last of its candles by
-# the time of its publication, late or not (§3.5).
+# the time of its publication, late or not (§3.5). Here and in the others, a bound that the join
+# already implies is said too: with it the plan only opens the partitions of those days.
 ULTIMOS: Final = """
 SELECT c.open_time, c.state, c.low, c.high, w.low, w.high
 FROM market.candles c
@@ -229,10 +230,12 @@ LEFT JOIN LATERAL (
     FROM (
         SELECT o.published_at, o.low, o.high FROM market.ws_candles o
         WHERE o.market = c.market AND o.symbol = c.symbol AND o.open_time = c.open_time
+          AND o.open_time BETWEEN %(primero)s AND %(ultimo)s
           AND o.recorded_at <= %(hasta)s
         UNION ALL
         SELECT l.published_at, l.low, l.high FROM market.late_ws_candles l
         WHERE l.market = c.market AND l.symbol = c.symbol AND l.open_time = c.open_time
+          AND l.open_time BETWEEN %(primero)s AND %(ultimo)s
           AND l.latest AND l.recorded_at <= %(hasta)s
     ) v
     ORDER BY v.published_at DESC
@@ -256,9 +259,11 @@ SELECT q.minute_start, c.open_time IS NOT NULL, coalesce(c.flow_state, q.flow_st
        x.low, x.high, x.recorded_at
 FROM market.data_quality_minute q
 LEFT JOIN market.candles c ON c.series = 'mark' AND c.market = q.market
-  AND c.symbol = q.symbol AND c.open_time = q.minute_start AND c.recorded_at <= %(hasta)s
+  AND c.symbol = q.symbol AND c.open_time = q.minute_start
+  AND c.open_time BETWEEN %(primero)s AND %(ultimo)s AND c.recorded_at <= %(hasta)s
 LEFT JOIN market.candles x ON x.series = 'index' AND x.market = q.market
-  AND x.symbol = q.symbol AND x.open_time = q.minute_start AND x.recorded_at <= %(hasta)s
+  AND x.symbol = q.symbol AND x.open_time = q.minute_start
+  AND x.open_time BETWEEN %(primero)s AND %(ultimo)s AND x.recorded_at <= %(hasta)s
   AND c.flow_state IS DISTINCT FROM 'S1'
 WHERE q.market = 'FUTURES' AND q.symbol = %(symbol)s AND q.channel = 'mark-price'
   AND q.minute_start BETWEEN %(primero)s AND %(ultimo)s AND q.recorded_at <= %(hasta)s

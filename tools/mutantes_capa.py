@@ -5764,6 +5764,42 @@ RECORRIDO_DB = (
         "ended = _pedir(conn, AHORA) if booked else None",
         "two_paths and stop",
     ),
+    M(
+        "RR-20",
+        "las velas de un minuto acreditado, en los 45 días",
+        "PR12",
+        ACREDITADOS_PY,
+        "c.open_time = q.minute AND c.open_time BETWEEN %(primero)s AND %(ultimo)s\n",
+        "c.open_time = q.minute\n",
+        "opens_only",
+    ),
+    M(
+        "RR-21",
+        "la calidad de un minuto acreditado, en los 45 días",
+        "PR12",
+        ACREDITADOS_PY,
+        "AND d.minute_start BETWEEN %(primero)s AND %(ultimo)s\n",
+        "\n",
+        "opens_only",
+    ),
+    M(
+        "RR-22",
+        "las velas del WebSocket, en los 45 días",
+        "PR12",
+        REPETICION_PY,
+        "          AND o.open_time BETWEEN %(primero)s AND %(ultimo)s\n",
+        "",
+        "opens_only",
+    ),
+    M(
+        "RR-23",
+        "el index de un minuto sin mark, en los 45 días",
+        "PR12",
+        REPETICION_PY,
+        "  AND x.open_time BETWEEN %(primero)s AND %(ultimo)s AND",
+        "  AND",
+        "opens_only",
+    ),
 )
 
 # G5, the minutes without trades that a list shows (02 §7.6.4)
@@ -6796,8 +6832,8 @@ ACREDITADOS_DB = (
         "el index se conoce antes de registrarse",
         "S49",
         REPETICION_PY,
-        "x.open_time = q.minute_start AND x.recorded_at <= %(hasta)s",
-        "x.open_time = q.minute_start",
+        "x.open_time BETWEEN %(primero)s AND %(ultimo)s AND x.recorded_at <= %(hasta)s",
+        "x.open_time BETWEEN %(primero)s AND %(ultimo)s",
         "index_of",
     ),
     M(

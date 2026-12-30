@@ -6966,7 +6966,7 @@ La equivalencia con el motor en cada corte (F3E5B-02) sigue igual: son los mismo
 
 **Partes del código:** la 1, la base y la tarea del grabador; la 2, `svc-strategy`; la 3, el puente y la comprobación con datos reales. Van antes de F5-E7a, porque F5-E7 congela el código y mide con señales.
 
-### 7.10 F5-K1: el grabador de Kraken [diseño del 27 dic 2026, APROBADO en `6c3e2af` (4.ª revisión; F5K1-01 a F5K1-08, cerrados); las precisiones de K1b, pendientes de revisión]
+### 7.10 F5-K1: el grabador de Kraken [diseño del 27 dic 2026, APROBADO en `6c3e2af` (4.ª revisión; F5K1-01 a F5K1-08, cerrados); código APROBADO: K1a en `a7ed402`, K1b en `3123fbf`]
 
 #### 7.10.1 Por qué, y qué entra
 
@@ -7145,11 +7145,11 @@ La UE prohíbe desde el 18 dic 2026 las transacciones con KuCoin Global, y el pr
 #### 7.10.11 Partes y pruebas
 
 - **K1a, sin base de datos:** el traductor, el cliente del WebSocket y el de REST. Con las capturas reales recortadas como casos; un modelo de fallos con Hypothesis (mensajes perdidos, repetidos, desordenados y cortes en cualquier punto) que comprueba KR2 a KR5, KR12 y KR13 contra un libro de referencia escrito aparte. Entre los casos fijos: A a las 10,950, B a las 10,990 y C a las 11,010; los 100 ms justos; horas repetidas en el borde; ningún mensaje después; y el cambio perdido del nivel 20 que luego vuelve, que **no** se detecta. La prueba de contrato contra Kraken real, a mano, y `tools/comprueba_libros.py`, con la traza de F5K1-07 en los dos órdenes de llegada, una captura que acaba entre los dos mensajes y, como control, un cambio perdido del nivel 20; con la de F5K1-08 en los dos lados, una igualdad que se retira, el margen justo y un nanosegundo menos. La prueba de contrato es `tools/contrato_kraken.py`: todas las rutas de REST con su forma, la conexión y el traductor sin anomalías, las velas propias iguales a las de REST y la tasa del canal igual a la de la historia.
-- **K1b, el servicio:** la interfaz, la migración y las pruebas con PostgreSQL: un día entero simulado, los reinicios en cada punto, KR6 a KR14 y las pruebas de KuCoin sin tocar. El camino entero de una vela correcta y de cada discrepancia, hasta su fila y su contraste; el mismo instante, con fracciones por debajo del ms, por operación, libro y ticker, escrito y leído; y las tasas tras varias horas de parada, con rechazos, duplicados, un reinicio entre dos filas y un contrato que sale del universo.
+- **K1b, el servicio (APROBADA en `3123fbf`):** la interfaz, la migración y las pruebas con PostgreSQL: un día entero simulado, los reinicios en cada punto, KR6 a KR14 y las pruebas de KuCoin sin tocar. El camino entero de una vela correcta y de cada discrepancia, hasta su fila y su contraste; el mismo instante, con fracciones por debajo del ms, por operación, libro y ticker, escrito y leído; y las tasas tras varias horas de parada, con rechazos, duplicados, un reinicio entre dos filas y un contrato que sale del universo.
 - **K1c, la instalación:** la base, la unidad, la copia, las alertas y la medida de la carga y del espacio. Necesita el sí del propietario.
 - **Mutantes** de cada condición, en `tools/`.
 
-### 7.11 F5-K1c: la instalación del grabador de Kraken [diseño del 27 dic 2026, rama `fase-5-k1c`; pendiente de revisión]
+### 7.11 F5-K1c: la instalación del grabador de Kraken [diseño del 27 dic 2026, APROBADO en `2a160ff`; código APROBADO en `ede645a`]
 
 #### 7.11.1 Qué se instala y qué no
 
@@ -11502,3 +11502,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 30 dic 2026 | **Código de F5-K2a: la base y las reglas del simulado con Kraken** (§7.12.4 a §7.12.7). Al escribirlo salieron cinco huecos, corregidos aquí. Kraken negocia fracciones de una moneda y el simulador cuenta contratos enteros: con 1 BTC por contrato no se habría abierto nunca una posición, así que un contrato es un paso. El último tramo de margen no tiene techo, y la foto lo rechazaba entero. El cobro de la financiación tomaba el multiplicador del instrumento y no el de la posición. La comisión se guardaba con el nombre de Kraken (`PF_XBTUSD`) y no con el del grabador (`PFXBTUSD`), y no se habría abierto nada. La alimentación prometía el libro de 50 niveles en los contratos principales, y habría ejecutado con niveles que la suma de control no acredita (KS4). La moneda sale del nombre de la plaza, sin columna nueva | Implementación |
 | 30 dic 2026 | **Código de F5-K2b: el contraste con lo que Kraken cobraría y liquidaría** (§7.12.4 y §7.12.5; KS2 y KS8). `kbot.kraken.cuentas` hace las cuentas con fracciones exactas; `kbot.capa.contraste_plaza` rehace cada vida desde la base, solo leyendo; `tools/contraste_kraken.py` guarda las tasas, mide y escribe el informe. Contra una segunda cuenta que mira milisegundo a milisegundo, dan lo mismo | Implementación |
 | 30 dic 2026 | **Primera revisión del código de F5-K1c (`06b567b`): APROBABLE CON CORRECCIONES.** Dos hallazgos MEDIOS, corregidos. **F5K1C-09:** con un destino dado a mano, ni los roles ni las migraciones miraban de quién era el clúster; ahora lo miran siempre. **F5K1C-10:** según la hora, la copia de la instalación no era de las que se suben, y el guion fallaba; ahora la pide por su nombre. El paso 9 se prueba con un reloj y un bucket simulados | Revisor |
+| 30 dic 2026 | **Segunda revisión del código de F5-K1c (`ede645a`): APROBADO,** sin hallazgos nuevos. F5K1C-09 y F5K1C-10, cerrados | Revisor |

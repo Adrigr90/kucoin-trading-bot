@@ -9,6 +9,11 @@
 file for each life: it has to be run within the days that the feed of a life lasts, and it ends
 with 1 if a life became arguable or could not be read. The file of a life is final once nothing can
 change it and its rates are published, or 48 hours after its close; until then it is ``pendiente``.
+
+``medir`` also leaves the census, ``censo.json``: all the lives of the account at an instant, with
+the reason of each one that it could not measure. The report is of the census and not of the files
+that there are (F5K2-07): it concludes nothing of a census that did not end, nor of a window that
+had not ended when it was taken.
 """
 
 from __future__ import annotations
@@ -19,8 +24,8 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -232,32 +237,127 @@ def de_json(text: str) -> Ficha:
     )
 
 
-def lee_fichas(folder: Path) -> list[Ficha]:
-    return [
-        de_json(p.read_text(encoding="utf-8")) for p in sorted((folder / "vidas").glob("*.json"))
-    ]
+def lee_ficha(path: Path) -> Ficha:
+    return de_json(path.read_text(encoding="utf-8"))
+
+
+def fallida(one: Situacion, why: str, now: datetime) -> Ficha:
+    """A life that could not be measured: it is of the account, and nothing is known of it. It may
+    be measured yet until 48 hours after its close; from then on, it is one of those lost."""
+    ended = one.cerrada is not None and one.soltada and now - one.cerrada >= PLAZO
+    zero = Fraction(0)
+    return Ficha(
+        vida=one.vida,
+        simbolo=one.simbolo,
+        familia=one.familia,
+        abierta=one.consumida,
+        cerrada=one.cerrada,
+        definitiva=ended,
+        juicio=Juicio.SIN_MEDIR,
+        motivos=(why,),
+        res=None,
+        comisiones=Decimal(0),
+        falta=why,
+        asentado=zero,
+        exacto=zero,
+        partes=(zero, zero, zero),
+        absoluta=zero,
+        lejos=(),
+        sin_libro=0,
+    )
+
+
+# --- the census -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Censo:
+    """All the lives that an account had at an instant. One that is not ``completo`` was begun and
+    did not end: what it has is not all that there is."""
+
+    cuenta: int
+    abierta: datetime
+    hecho: datetime
+    completo: bool
+    fichas: tuple[Ficha, ...]
+
+
+def _archivo(folder: Path, name: str) -> Path:
+    return folder / "vidas" / f"{name}.json"
+
+
+def escribe_censo(folder: Path, censo: Censo, vidas: Mapping[str, Ficha | None]) -> None:
+    """``vidas``: each life by its reservation, with its card if it could not be measured. Of the
+    others, the card is in its file."""
+    said = {
+        "cuenta": censo.cuenta,
+        "abierta": censo.abierta.isoformat(),
+        "hecho": censo.hecho.isoformat(),
+        "completo": censo.completo,
+        "vidas": {name: card and json.loads(a_json(card)) for name, card in vidas.items()},
+    }
+    _escribe(folder / "censo.json", json.dumps(said, ensure_ascii=False, indent=1) + "\n")
+
+
+def lee_censo(folder: Path) -> Censo:
+    said = json.loads((folder / "censo.json").read_text(encoding="utf-8"))
+    files = {p.stem: p for p in sorted((folder / "vidas").glob("*.json"))}
+    if said["completo"]:
+        lives: Mapping[str, Any] = said["vidas"]
+        if unknown := files.keys() - lives.keys():
+            raise ContrasteError(f"not in the census: {', '.join(sorted(unknown))}")
+        if missing := {name for name, card in lives.items() if card is None} - files.keys():
+            raise ContrasteError(f"without their file: {', '.join(sorted(missing))}")
+        cards = [
+            lee_ficha(files[name]) if card is None else de_json(json.dumps(card))
+            for name, card in lives.items()
+        ]
+    else:
+        cards = [lee_ficha(path) for path in files.values()]
+    return Censo(
+        cuenta=said["cuenta"],
+        abierta=datetime.fromisoformat(said["abierta"]),
+        hecho=datetime.fromisoformat(said["hecho"]),
+        completo=said["completo"],
+        fichas=tuple(cards),
+    )
 
 
 # --- the measure ------------------------------------------------------------------------------
 
 
 def mide(folder: Path, conn: psycopg.Connection, account: int, modelo: Any, now: datetime) -> int:
-    """All the lives that have no final file yet. 1 if one of them became arguable, or failed."""
+    """All the lives that have no final file yet. 1 if one of them became arguable, or failed.
+
+    Whatever interrupts it leaves a census that did not end, for it is written so before any life
+    is looked for. ``now`` is from before that: what is opened later is not of the census."""
     row = conn.execute(CUENTA, (account,)).fetchone()
     if row is None:
         raise ContrasteError(f"there is no account {account}")
-    _escribe(folder / "cuenta.json", json.dumps({"cuenta": account, "abierta": row[0].isoformat()}))
+    if (folder / "censo.json").exists():
+        said = json.loads((folder / "censo.json").read_text(encoding="utf-8"))
+        if said["cuenta"] != account:
+            raise ContrasteError(f"the folder is of the account {said['cuenta']}")
+    censo = Censo(account, row[0], now, False, ())
+    escribe_censo(folder, censo, {})
     ended = 0
+    seen: dict[str, Ficha | None] = {}
     for one in vidas(conn, account):
-        path = folder / "vidas" / f"{one.reserva}.json"
-        before = de_json(path.read_text(encoding="utf-8")) if path.exists() else None
+        path = _archivo(folder, one.reserva)
+        before = lee_ficha(path) if path.exists() else None
+        seen[one.reserva] = None
         if before is not None and before.definitiva:
+            continue
+        if one.corte is None:  # nothing failed: there is nothing to replay yet
+            seen[one.reserva] = fallida(one, "todavía no se puede rehacer", now)
             continue
         try:
             found = medir(conn, account, one, modelo, lee_tasas(folder, one.simbolo))
         except Exception as error:  # the others are measured all the same
             conn.rollback()
-            print(f"FALLO {one.reserva}: {type(error).__name__}: {error}", file=sys.stderr)
+            why = f"{type(error).__name__}: {error}"
+            print(f"FALLO {one.reserva}: {why}", file=sys.stderr)
+            seen[one.reserva] = fallida(one, f"no se pudo medir: {_linea(why)}", now)
             ended = 1
             continue
         card = ficha(found, definitiva(one, found, now))
@@ -265,7 +365,13 @@ def mide(folder: Path, conn: psycopg.Connection, account: int, modelo: Any, now:
         if card.juicio is Juicio.DISCUTIBLE and (before is None or before.juicio != card.juicio):
             print(f"DISCUTIBLE {card.vida} ({card.simbolo}): {'; '.join(card.motivos)}")
             ended = 1
+    escribe_censo(folder, replace(censo, completo=True), seen)
     return ended
+
+
+def _linea(why: str) -> str:
+    """A reason as a cell of a table takes it."""
+    return " ".join(why.replace("|", "/").split())[:200]
 
 
 # --- the report -------------------------------------------------------------------------------
@@ -294,11 +400,13 @@ class Ventana:
         return sum((v.absoluta for v in self.medidas), Fraction(0)) > DIFERENCIA_MAXIMA * fees
 
 
-def ventana(cards: Sequence[Ficha], opened: datetime, now: datetime) -> Ventana:
-    end, why = opened + VENTANA, "no han pasado sus 30 días"
-    inside = tuple(c for c in cards if c.abierta < end)
-    while end <= now:
-        inside = tuple(c for c in cards if c.abierta < end)
+def ventana(censo: Censo) -> Ventana:
+    end, why = censo.abierta + VENTANA, "no habían pasado sus 30 días en la última medida"
+    inside = tuple(c for c in censo.fichas if c.abierta < end)
+    if not censo.completo:
+        return Ventana(end, inside, False, "la última medida no acabó, y faltan vidas por mirar")
+    while end <= censo.hecho:
+        inside = tuple(c for c in censo.fichas if c.abierta < end)
         waiting = sum(not c.definitiva for c in inside)
         lost = sum(not c.medida for c in inside)
         if waiting:
@@ -322,11 +430,15 @@ def _grupo(name: str, cards: Sequence[Ficha]) -> str:
     return f"| {name} | {len(cards)} | {wins} | {_n(total)} | {mean} |"
 
 
-def informe(cards: Sequence[Ficha], opened: datetime, now: datetime) -> Iterator[str]:
+def informe(censo: Censo, now: datetime) -> Iterator[str]:
+    cards = censo.fichas
     ended = [c for c in cards if c.cerrada is not None and c.definitiva]
-    window = ventana(cards, opened, now)
+    window = ventana(censo)
     yield "# Lo simulado frente a la regla de Kraken\n"
-    yield f"Cuenta abierta el {opened.isoformat()}; informe del {now.isoformat()}. En USD.\n"
+    yield (
+        f"Cuenta abierta el {censo.abierta.isoformat()}; informe del {now.isoformat()}, con lo "
+        f"medido el {censo.hecho.isoformat()}{'' if censo.completo else ', sin acabar'}. En USD.\n"
+    )
     yield "## La financiación (KS2)\n"
     if not window.concluida:
         yield (
@@ -415,9 +527,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             asyncio.run(baja(given.carpeta, given.contratos))
             return 0
         if given.orden == "informe":
-            said = json.loads((given.carpeta / "cuenta.json").read_text(encoding="utf-8"))
-            opened = datetime.fromisoformat(said["abierta"])
-            text = "\n".join(informe(lee_fichas(given.carpeta), opened, now)) + "\n"
+            text = "\n".join(informe(lee_censo(given.carpeta), now)) + "\n"
             _escribe(given.carpeta / "informe.md", text)
             return 0
         config = given.configuracion or given.repositorio / "config" / "procesos.json"

@@ -99,6 +99,47 @@ def test_a_life_until_its_target_is_measured(desk: Mesa, connect: Connect) -> No
     check("KS4", done == [entry], f"the target is a limit, and it is not one of them: {done}")
 
 
+def test_every_life_of_the_account_is_in_the_census(desk: Mesa, connect: Connect) -> None:
+    """Also the one that has no batch to be replayed with, or no position yet (F5K2-07)."""
+    life = Operativa(desk)
+
+    def seen() -> tuple[bool, bool, bool]:
+        with connect("kbot_broker") as conn:
+            found = {one.reserva: one for one in vidas(conn, desk.paper)}
+        check("KS2", list(found) == [life.reservation], f"the lives of the account: {found}")
+        one = found[life.reservation]
+        check("KS2", (one.vida, one.simbolo) == (life.position, life.symbol), f"another: {one}")
+        check("KS2", life.born <= one.consumida <= desk.now(), f"its entry: {one.consumida}")
+        return one.corte is not None, one.cerrada is not None, one.soltada
+
+    check("KS2", seen() == (False, False, False), "consumed, and with no step yet")
+    life.enter()
+    check("KS2", seen() == (False, False, False), "open, and without a batch after its step")
+    life.feed(**life.quiet)
+    check("KS2", seen() == (True, False, False), "open")
+    life.feed("111", "110")
+    life.until("the target", price="111", mark="110")
+    life.feed(**life.quiet)
+    check("KS2", seen() == (True, True, False), "closed")
+
+
+def test_an_entry_that_opened_nothing_is_no_life(desk: Mesa, connect: Connect) -> None:
+    """While it is not released, it might be one; then it is known that it was not."""
+    nothing = {"price": "100", "mark": "100"}
+    life = Operativa(desk, first=nothing)
+    life.feed(**nothing)
+    life.until("the entry that takes nothing", **nothing)
+    life.feed(**nothing)
+    life.minutes()
+    life.slots()
+    for want in ([life.reservation], []):
+        with connect("kbot_broker") as conn:
+            found = [one.reserva for one in vidas(conn, desk.paper)]
+        check("KS2", found == want, f"the lives of the account: {found}, and not {want}")
+        life.step()
+    check("KS2", life.released, "it was not released")
+
+
 def test_an_open_life_is_looked_at_as_far_as_its_rates_go(desk: Mesa, connect: Connect) -> None:
     life = Operativa(desk)
     life.enter()
@@ -165,7 +206,7 @@ def test_the_tool_leaves_a_file_for_each_life(
         card = herramienta.de_json(path.read_text(encoding="utf-8"))
         check("KS8", card.juicio is Juicio.DISCUTIBLE, f"{card}")
         check("KS8", not card.definitiva, "nobody released it yet")
-    text = "\n".join(herramienta.informe(herramienta.lee_fichas(tmp_path), life.born, desk.now()))
+    text = "\n".join(herramienta.informe(herramienta.lee_censo(tmp_path), desk.now()))
     check("KS8", f"| {life.position} | {life.symbol} |" in text, text)
 
 

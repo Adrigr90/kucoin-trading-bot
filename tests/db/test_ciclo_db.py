@@ -37,6 +37,7 @@ from kbot.capa.riesgo import (
 from kbot.core.clock import to_rfc3339
 from kbot.core.decimal import accounting
 from kbot.core.jcs import canonicalize
+from kbot.ledger.accounts import MONEDA
 from kbot.ledger.events import Event, Fee, Liberacion, MargenFutures
 from kbot.risk.gate import Decision
 from kbot.risk.params import RiskParameters, SideValues
@@ -254,7 +255,7 @@ class Mesa(Desk):
         left = D(held["cash_reserved"]) - notional - paid
 
         def events(known: datetime, key: str) -> list[Event]:
-            fee = Fee(paid, "USDT", D("0.0006"), "prueba", known)
+            fee = Fee(paid, MONEDA, D("0.0006"), "prueba", known)
             return [
                 MargenFutures(known, f"{key}:1", held["reservation_id"], position, self.symbol, 1,
                               D("0.001"), quantity, p, notional, False, fee),

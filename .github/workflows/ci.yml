@@ -132,6 +132,54 @@ jobs:
           files=$(uv run python -m tools.partes_db ${{ matrix.parte }}) || exit 1
           bash ci/step.sh "pytest de PostgreSQL" uv run pytest -p no:cacheprovider $files
 
+  # The simulator in Kraken's base: the same rules, in its currency and with its candles (§7.12).
+  postgresql-kraken:
+    name: El simulador en la base de Kraken ${{ matrix.mitad }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mitad: ["1/2", "2/2"]
+    env:
+      KBOT_CI: "1"
+    steps:
+      - name: Descargar el repositorio con todo su historial
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instalar uv 0.13.7
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+
+      - name: Instalar exactamente uv.lock
+        run: bash ci/step.sh "uv sync" uv sync --frozen
+
+      - name: Instalar PostgreSQL 18 en el runner (no en contenedor)
+        run: bash ci/step.sh "postgresql" bash ci/install_postgres.sh
+
+      - name: Crear roles y base de datos (sql/roles.sql)
+        run: >-
+          bash ci/step.sh "roles.sql"
+          psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -f sql/roles.sql
+
+      - name: Crear la base de Kraken, con sus migraciones
+        run: bash ci/step.sh "base de Kraken" bash ci/base_kraken.sh
+
+      - name: Pruebas del simulador
+        env:
+          KBOT_TEST_DB: "1"
+          KBOT_PGHOST: /var/run/postgresql
+          KBOT_INSTANCIA: kraken
+          KBOT_TEST_BASE: kbot_kraken
+          MITAD: ${{ matrix.mitad }}
+        run: |
+          files=$(uv run python -m tools.partes_db "$MITAD" --kraken) || exit 1
+          bash ci/step.sh "pytest en la base de Kraken" uv run pytest -p no:cacheprovider $files
+
   # The campaigns of mutants in PostgreSQL run the tests of their file once per mutant. They
   # run beside the tests, each group with a cluster of its own, and measure the same as in one
   # job: 31 of its 50 minutes were the feed's (22 Dec 2026).
@@ -411,6 +459,13 @@ jobs:
             orden: uv run python -m tools.mutantes_instancia --parte 1/2
           - nombre: las dos instalaciones 2/2
             orden: uv run python -m tools.mutantes_instancia --parte 2/2
+          # 02 §7.12.9: the simulated with Kraken, its code and its base
+          - nombre: el simulado con Kraken
+            orden: >-
+              uv run python -m tools.mutantes_kraken_sim
+              && bash ci/base_kraken.sh
+              && KBOT_INSTANCIA=kraken KBOT_TEST_BASE=kbot_kraken
+              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql --grupo kraken
     env:
       KBOT_CI: "1"
     steps:

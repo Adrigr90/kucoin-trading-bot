@@ -10,9 +10,12 @@ from typing import Any
 
 import pytest
 
+from kbot.capa import parametros
 from kbot.capa.captura import INDEX
 from kbot.capa.parametros import Conjunto, Irrecuperable, PropuestaInvalida, propuesta, recuperado
+from kbot.core.instancia import INSTANCE, INSTANCES
 from kbot.core.jcs import canonicalize
+from kbot.risk.params import RiskParameters
 from tests.unit.capa.test_captura import BTC, XBT, capture, indexed
 from tests.unit.risk.support import params
 
@@ -208,3 +211,27 @@ def test_a_proposal_needs_what_the_base_can_keep(carpeta: Carpeta) -> None:
         with pytest.raises(PropuestaInvalida):
             carpeta.propose()
         path.write_bytes(body)
+
+
+@pytest.mark.regla("KS6")
+def test_a_set_of_another_exchange_is_not_one_of_here(
+    carpeta: Carpeta, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Approved, whole and with its captures: it is of the other one, and that is enough."""
+    other = next(i for i in INSTANCES.values() if i.name != INSTANCE.name)
+    monkeypatch.setattr(parametros, "INSTANCE", other)
+    with pytest.raises(PropuestaInvalida):
+        carpeta.propose()
+    with pytest.raises(Irrecuperable):
+        carpeta.recover()
+
+
+@pytest.mark.regla("KS6")
+def test_a_set_says_whose_it_is_unless_it_is_kucoins() -> None:
+    """KuCoin's keep the text and the fingerprint with which they were approved."""
+    kucoin, kraken = params(exchange="kucoin"), params(exchange="kraken")
+    assert "exchange" not in kucoin.model_dump()
+    assert kraken.model_dump().get("exchange") == "kraken"
+    assert kucoin.fingerprint() != kraken.fingerprint()
+    for found in (kucoin, kraken):
+        assert RiskParameters.model_validate(found.model_dump()) == found

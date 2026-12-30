@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
+from kbot.ledger.accounts import MONEDA
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.entries import EventRecord, Template
 from kbot.ledger.events import (
@@ -40,7 +41,7 @@ def day(n: int, minute: int = 0) -> datetime:
     return T0 + timedelta(days=n, minutes=minute)
 
 
-def fee(amount: str, currency: str = "USDT", rate: str = "0.0006") -> Fee:
+def fee(amount: str, currency: str = MONEDA, rate: str = "0.0006") -> Fee:
     return Fee(D(amount), currency, D(rate), "modelo", T0)
 
 

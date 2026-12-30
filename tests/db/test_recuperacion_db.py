@@ -37,6 +37,7 @@ from kbot.procesos.tareas_broker import TareasBroker
 from kbot.procesos.tareas_riesgo import TareasRiesgo
 from kbot.puente.calendario import Calendario
 from kbot.risk.params import SideValues
+from tests.db.conftest import BASE
 from tests.db.test_alimento import after, second
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_broker_db import MODELO
@@ -158,7 +159,7 @@ class Mundo:
     def sesion(self, role: str, vida: int | None = None) -> Sesion:
         """Another session of a service, once the one of before is over."""
         for _ in range(100):
-            conn = Fragil.connect(host=self.host, dbname="kbot", user=role)
+            conn = Fragil.connect(host=self.host, dbname=BASE, user=role)
             try:
                 found = self.stack.enter_context(abrir(lambda c=conn: c, self.mesa.paper))
             except psycopg.errors.RaiseException:

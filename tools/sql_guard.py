@@ -114,6 +114,9 @@ WIDENED_CHECKS: Mapping[str, CheckNames] = {
             ("market", "candles", "candles_check1"),
         }
     ),
+    grant_policy.KRAKEN_SIM_MIGRATION: frozenset(
+        {("ledger", "accounts", "accounts_asset_check"), ("ledger", "accounts", "accounts_check")}
+    ),
 }
 # The only columns that a migration adds to a table that already is, always empty in the rows
 # that it has (no NOT NULL and no DEFAULT), each with the CHECK that closes it.
@@ -294,6 +297,14 @@ BEFORE, AFTER = 1 << 1, 0
 INSERT, DELETE, UPDATE, TRUNCATE = 1 << 2, 1 << 3, 1 << 4, 1 << 5
 
 
+# The triggers that a migration drops, with the function that they ran.
+DROPPED_TRIGGERS: Mapping[tuple[str, str, str], str] = {
+    ("trading", "paper_accounts", "paper_accounts_de_su_exchange"): (
+        grant_policy.KRAKEN_SIM_MIGRATION
+    ),
+}
+
+
 @dataclass(frozen=True)
 class TriggerSpec:
     function: str
@@ -378,6 +389,18 @@ TRIGGERS: dict[tuple[str, str, str], TriggerSpec] = {
     ("trading", "paper_accounts", "paper_accounts_de_su_exchange"): TriggerSpec(
         grant_policy.REJECT_FOREIGN_ACCOUNT, BEFORE, INSERT, row=True
     ),
+    ("ledger", "accounts", "accounts_de_su_moneda"): TriggerSpec(
+        grant_policy.CHECK_CURRENCY, BEFORE, INSERT, row=True
+    ),
+    ("trading", "parameter_sets", "parameter_sets_de_su_exchange"): TriggerSpec(
+        grant_policy.REJECT_FOREIGN_PARAMETERS, BEFORE, INSERT, row=True
+    ),
+    ("trading", "lots", "lots_con_su_vela"): TriggerSpec(
+        grant_policy.CHECK_TARGET_CANDLE, BEFORE, INSERT, row=True
+    ),
+    ("trading", "component_events", "component_events_con_su_vela"): TriggerSpec(
+        grant_policy.CHECK_TARGET_CANDLE, BEFORE, INSERT, row=True
+    ),
     ("ledger", "events", "events_a_medias"): TriggerSpec(
         grant_policy.AFTER_BOOKING, AFTER, INSERT, row=True
     ),
@@ -453,7 +476,8 @@ SIGNATURE_TYPES = {
 # catalog (tests/db/test_security_definer.py). A new body is a reviewed change of it.
 APPROVED_BODIES = REPO / "sql" / "security_definer_catalog.json"
 # The approved bodies of the functions a later migration dropped (grant_policy
-# .DROPPED_FUNCTIONS): they are not in the live catalog, and their migration still runs.
+# .DROPPED_FUNCTIONS) or wrote with another body (REPLACED_FUNCTIONS): that body is not in the live
+# catalog, and its migration still runs.
 RETIRED_BODIES = REPO / "sql" / "security_definer_retiradas.json"
 # PL/pgSQL statements no SECURITY DEFINER function may contain: dynamic loops, cursors and
 # queries, procedure calls and transaction control.
@@ -524,7 +548,7 @@ def check_migration_sql(text: str, source: str) -> list[Violation]:
     }
     dropped = {name for name, where in grant_policy.DROPPED_FUNCTIONS.items() if where == source}
     if dropped:
-        allowed["DropStmt"] = lambda stmt: _drop_functions(stmt, dropped)
+        allowed["DropStmt"] = lambda stmt: _drop_replaced(stmt, dropped, source)
     if source in WIDENED_CHECKS:
         allowed["AlterTableStmt"] = lambda stmt: _alter_table(stmt, source)
     if source in ONLY_ROW:
@@ -1217,8 +1241,16 @@ def _drop_partitioned(stmt: pg.DropStmt) -> list[str]:
     return problems
 
 
-def _drop_functions(stmt: pg.DropStmt, dropped: set[str]) -> list[str]:
-    """DROP FUNCTION only of a function this migration replaces (grant_policy)."""
+def _drop_replaced(stmt: pg.DropStmt, dropped: set[str], source: str) -> list[str]:
+    """DROP FUNCTION only of a function this migration replaces (grant_policy), and DROP TRIGGER
+    only of those of DROPPED_TRIGGERS, that ran one of them."""
+    if stmt.removeType == ObjectType.OBJECT_TRIGGER:
+        names = [tuple(_string_value(part) for part in obj) for obj in stmt.objects or ()]
+        ours = {key for key, where in DROPPED_TRIGGERS.items() if where == source}
+        problems = [f"DROP TRIGGER not allowed here: {name}" for name in names if name not in ours]
+        if stmt.behavior != DropBehavior.DROP_RESTRICT or stmt.missing_ok:
+            problems.append("DROP TRIGGER without CASCADE and without IF EXISTS")
+        return problems
     if stmt.removeType != ObjectType.OBJECT_FUNCTION:
         return ["DROP only the functions this migration replaces"]
     problems = []
@@ -1306,6 +1338,25 @@ def _give_to_function_owner(stmt: pg.AlterOwnerStmt, owned: set[str]) -> list[st
     return problems
 
 
+def _of_function_owner(stmt: object, source: str) -> bool:
+    """The other two statements that kbot_owner cannot run, over a function of kbot_fn_owner that
+    already is: its DROP and its new body (grant_policy.REPLACED_FUNCTIONS)."""
+    if isinstance(stmt, pg.DropStmt) and stmt.removeType == ObjectType.OBJECT_FUNCTION:
+        return any(
+            _function_signature(o.objname, o.objargs) in grant_policy.FUNCTION_OWNED
+            for o in stmt.objects or ()
+        )
+    return (
+        isinstance(stmt, pg.CreateFunctionStmt)
+        and bool(stmt.replace)
+        and _replaced_here(_function_signature(stmt.funcname, stmt.parameters), source)
+    )
+
+
+def _replaced_here(signature: str, source: str) -> bool:
+    return grant_policy.REPLACED_FUNCTIONS.get(signature) == source
+
+
 def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[Violation]:
     """Each function of FUNCTION_OWNED of this migration is created, revoked from PUBLIC and
     then given to kbot_fn_owner exactly once, between RESET ROLE and SET ROLE kbot_owner; the
@@ -1352,9 +1403,21 @@ def _ownership_sequence(statements: Any, source: str, owned: set[str]) -> list[V
             neighbours = items[max(0, number - 2) : number + 1]
             if number - 1 in owner_grants:
                 continue
-            if not any(isinstance(item, pg.AlterOwnerStmt) for item in neighbours):
+            if not any(
+                isinstance(item, pg.AlterOwnerStmt) or _of_function_owner(item, source)
+                for item in neighbours
+            ):
                 problems.append(
                     Violation(source, number, "a change of role only around ALTER ... OWNER")
+                )
+        elif _of_function_owner(stmt, source):
+            before = items[number - 2] if number >= 2 else None
+            after = items[number] if number < len(items) else None
+            if not (_is_role_switch(before, reset=True) and _is_role_switch(after, reset=False)):
+                problems.append(
+                    Violation(
+                        source, number, "what is of kbot_fn_owner, between RESET ROLE and SET ROLE"
+                    )
                 )
         elif _grants_to_owner(stmt) and number not in owner_grants:
             problems.append(
@@ -1385,7 +1448,7 @@ def _check_definer_functions(text: str, statements: Any, source: str) -> list[Vi
             statement = text[start:end]
             problems += [
                 Violation(source, number, message)
-                for message in _create_function(stmt, signature, statement)
+                for message in _create_function(stmt, signature, statement, source)
             ]
         elif (
             isinstance(stmt, pg.GrantStmt)
@@ -1397,18 +1460,20 @@ def _check_definer_functions(text: str, statements: Any, source: str) -> list[Vi
         ):
             revoked |= {_function_signature(o.objname, o.objargs) for o in stmt.objects or ()}
     for signature, number in created.items():
-        if signature not in revoked:
+        if signature not in revoked and not _replaced_here(signature, source):
             problems.append(
                 Violation(source, number, f"{signature}: REVOKE ALL FROM PUBLIC missing")
             )
     return problems
 
 
-def _create_function(stmt: pg.CreateFunctionStmt, signature: str, statement: str) -> list[str]:
+def _create_function(
+    stmt: pg.CreateFunctionStmt, signature: str, statement: str, migration: str
+) -> list[str]:
     if signature not in DEFINER_FUNCTIONS:
         return [f"function not allowed: {signature} (only those of 02 §3.9)"]
     problems = []
-    if stmt.replace or stmt.is_procedure:
+    if bool(stmt.replace) != _replaced_here(signature, migration) or stmt.is_procedure:
         problems.append(f"{signature}: CREATE OR REPLACE and procedures are not allowed")
     language = security = None
     settings: dict[str, tuple[str, ...]] = {}
@@ -1437,18 +1502,25 @@ def _create_function(stmt: pg.CreateFunctionStmt, signature: str, statement: str
     body = next((option.arg for option in stmt.options or () if option.defname == "as"), None)
     source = _string_value(body[0]) if isinstance(body, tuple) and body else None
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest() if source is not None else None
-    if digest is None or digest != _approved_bodies().get(signature):
+    if digest is None or digest != _approved_body(signature, migration):
         problems.append(f"{signature}: its body is not the approved one ({APPROVED_BODIES.name})")
     return problems + [f"{signature}: {message}" for message in _definer_body(statement, signature)]
 
 
 @functools.cache
-def _approved_bodies() -> dict[str, str]:
-    """The live catalog, and the functions a later migration dropped (RETIRED_BODIES), which
-    the migration that created them still needs."""
-    entries = json.loads(APPROVED_BODIES.read_text(encoding="utf-8"))
-    retired = json.loads(RETIRED_BODIES.read_text(encoding="utf-8"))
-    return {entry["signature"]: entry["body_sha256"] for entry in (*entries, *retired)}
+def _bodies(path: Path) -> dict[str, str]:
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    return {entry["signature"]: entry["body_sha256"] for entry in entries}
+
+
+def _approved_body(signature: str, migration: str) -> str | None:
+    """That of the live catalog; or that of RETIRED_BODIES, for the migration that created a
+    function that a later one dropped or wrote again."""
+    replaced = signature in grant_policy.REPLACED_FUNCTIONS
+    retired = _bodies(RETIRED_BODIES).get(signature)
+    if retired is not None and not _replaced_here(signature, migration):
+        return retired
+    return None if replaced and retired is None else _bodies(APPROVED_BODIES).get(signature)
 
 
 def _definer_body(statement: str, signature: str = "") -> list[str]:

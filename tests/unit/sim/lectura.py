@@ -91,7 +91,8 @@ def _operaciones(m, plan, d, t_con0: datetime, tiempos, hasta, dudas, sin: str) 
         for o in list(keep):
             keep |= testigo([x for x in ops if _orden(x) >= _orden(o)], o)
         for v in m.velas:
-            if objetivo(v.alto if d == 1 else v.bajo):
+            extreme = v.alto if d == 1 else v.bajo
+            if objetivo(extreme) and (v.apertura is None or v.apertura != extreme):
                 keep |= testigo([x for x in ops if x.tau >= v.minuto + MIN])
     if sin != DUDOSOS:
         for t in dudas:

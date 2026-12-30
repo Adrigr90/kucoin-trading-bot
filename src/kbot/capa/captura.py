@@ -7,7 +7,11 @@ the calibration (``tools/calibracion/comisiones.py``) and the F5 use the same re
 **The fee identity of a pair** is everything that decides its fee, exact from its text: in Spot,
 its class, its ``takerFeeCoefficient``, its ``takerCoefficient``, its basic ``takerFeeRate`` and
 the VIP 0 rate of its class; in Futures, its ``takerFeeRate``. Two equal numbers written with
-other zeros are the same identity."""
+other zeros are the same identity.
+
+**Kraken's fee** (§7.12.6) is not of a contract but of a table, and nobody says which one an
+account has: every linear table but those of the simple app («Consumer») must begin with the same
+fees, and the taker's is the identity of every perpetual. If they differ, there is no capture."""
 
 from __future__ import annotations
 
@@ -21,6 +25,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final
 
+from kbot.core.decimal import accounting
+from kbot.kraken.traductor import simbolo
 from kbot.risk.costs import FEE_CLASSES
 
 INDEX: Final = "captura.json"
@@ -28,10 +34,14 @@ VIP_TABLE: Final = "tabla_vip.html"
 TICKERS: Final = "todos_los_tickers.json"
 CONTRACTS: Final = "contratos_futures.json"
 SPOT_PREFIX: Final = "instrumento_spot_"
+KRAKEN_FEES: Final = "tablas_kraken.json"
+KRAKEN_CONTRACTS: Final = "contratos_kraken.json"
 FEE_PAGE: Final = "https://www.kucoin.com/support/48142946141635"  # the VIP table
 HEADER: Final = "Level Spot Class A Maker/Taker Spot Class B Maker/Taker Spot Class C Maker/Taker"
 _PCT = r"(\d+(?:\.\d+)?)%"
 _ROW = re.compile(rf"VIP 0 {_PCT}/{_PCT} {_PCT}/{_PCT} {_PCT}/{_PCT} ")
+
+_SIDES: Final = ("makerFee", "takerFee")
 
 Archivos = Mapping[str, bytes]
 Par = tuple[str, str]  # (market, symbol)
@@ -135,6 +145,8 @@ def identidades(files: Archivos) -> dict[Par, str]:
     field stays out alone: it has no fee, and the rest go on."""
     try:
         answers = index(files)
+        if KRAKEN_FEES in answers:
+            return _de_kraken(files, answers)
         if missing := {VIP_TABLE, TICKERS, CONTRACTS} - set(answers):
             raise CapturaNoValida(f"faltan en la captura: {', '.join(sorted(missing))}")
         rates = vip0_taker_rates(files[VIP_TABLE])
@@ -168,6 +180,46 @@ def identidades(files: Archivos) -> dict[Par, str]:
             continue
         out[("FUTURES", symbol)] = _plain(rate)
     return out
+
+
+def _de_kraken(files: Archivos, answers: Mapping[str, Respuesta]) -> dict[Par, str]:
+    if KRAKEN_CONTRACTS not in answers:
+        raise CapturaNoValida(f"falta en la captura: {KRAKEN_CONTRACTS}")
+    rate = _plain(kraken_taker_rate(files[KRAKEN_FEES]))
+    contracts = _by_symbol(_answer(files[KRAKEN_CONTRACTS], "instruments"))
+    # by our symbol, which is the one of the contracts that the recorder keeps
+    return {
+        ("FUTURES", symbol): rate
+        for name, contract in contracts.items()
+        if contract is not None and (symbol := simbolo(name)) is not None
+    }
+
+
+def kraken_taker_rate(page: bytes) -> Decimal:
+    """What a taker pays in Kraken Pro with no volume, exact: 0.05 is 0.0005."""
+    found = set()
+    for table in _answer(page, "feeSchedules"):
+        name = table["name"]
+        if "Linear" not in name or "Consumer" in name:
+            continue
+        first, *rest = table["tiers"]
+        volumes = [decimal(str(tier["usdVolume"]), f"{name}: usdVolume") for tier in (first, *rest)]
+        if volumes[0] != 0 or 0 in volumes[1:]:
+            raise CapturaNoValida(f"{name}: su primera fila no es la única sin volumen")
+        found.add(tuple(decimal(str(first[side]), f"{name}: {side}") for side in _SIDES))
+    if len(found) != 1:
+        raise CapturaNoValida(f"las tablas lineales de Kraken dan {len(found)} comisiones, no una")
+    _, taker = found.pop()
+    with accounting():  # whatever the context of the caller (F5K2-06)
+        return taker.scaleb(-2)
+
+
+def _answer(page: bytes, name: str) -> list[Mapping[str, Any]]:
+    body = json.loads(page.decode("utf-8"), parse_float=Decimal)
+    if not isinstance(body, dict) or body.get("result") != "success":
+        raise CapturaNoValida(f"{name}: no es una respuesta correcta de Kraken")
+    found: list[Mapping[str, Any]] = body[name]
+    return found
 
 
 def _by_symbol(items: list[Mapping[str, Any]]) -> dict[str, Mapping[str, Any] | None]:

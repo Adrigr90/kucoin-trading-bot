@@ -20,7 +20,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -29,10 +29,12 @@ import httpx
 import structlog
 
 from kbot.core.clock import Clock, SystemClock
+from kbot.ingest.comisiones import Registro
 from kbot.ingest.core import RECOVERY_HORIZON, CandleRequest, InstrumentSpec
 from kbot.ingest.service import INDEX_ATTEMPTS, INDEX_DELAY, Recorder, Stream, _IndexTask
 from kbot.ingest.silencios import Silencios
 from kbot.kraken.almacen import HORA, Almacen, Distinta
+from kbot.kraken.comisiones import ComisionesKraken
 from kbot.kraken.referencia import (
     HORA_MS,
     DatoError,
@@ -186,6 +188,7 @@ class _Historia:
     """What is still to be asked of the history of the rates of a contract."""
 
     horas: set[datetime]  # without their rate
+    previas: set[datetime] = field(default_factory=set)  # from before it was in the universe
     dia: datetime | None = None  # whose rates are to be compared with it
     desde: datetime | None = None  # not asked before
 
@@ -200,8 +203,12 @@ class GrabadorKraken(Recorder):
         *,
         rest: Rest | None = None,
         reloj: Callable[[], float] = time.monotonic,
+        comisiones: Registro | None = None,
+        dias_previos: int = 0,
     ) -> None:
-        super().__init__(sink)
+        super().__init__(sink, comisiones=comisiones)
+        self._dias_previos = dias_previos  # of rates, of each contract that comes in (§7.12.6)
+        self._con_previas: set[str] = set()  # the contracts of now, already looked at
         self._reloj = reloj  # that of the pauses of ``RestRateLimiter``
         self._almacen = sink
         self._kraken = rest
@@ -479,11 +486,25 @@ class GrabadorKraken(Recorder):
         self._mirar_historia = False
         for symbol, hours in missing.items():
             self._historia.setdefault(symbol, _Historia(set())).horas |= set(hours)
+        if self._dias_previos:
+            await self._que_falta_de_antes(hour)
         day = floor_to(hour, DAY) - DAY
         if self._comparado != day:
             self._comparado = day
             for _, symbol in await self._db(self.sink.universe_members, day):
                 self._historia.setdefault(symbol, _Historia(set())).dia = day
+
+    async def _que_falta_de_antes(self, hour: datetime) -> None:
+        """The hours without a rate of the days before, of the contracts that are new in the
+        universe, or since the start: the risk looks at the last 30 days (02 §7.12.6)."""
+        members = set() if self.core is None else {s.symbol for s in self.core.specs}
+        since = hour - self._dias_previos * DAY
+        for symbol in sorted(members - self._con_previas):
+            stored = await self._db(self._almacen.tasas_guardadas, symbol, since, hour)
+            hours = {since + k * HORA for k in range(24 * self._dias_previos)} - set(stored)
+            if hours:
+                self._historia.setdefault(symbol, _Historia(set())).previas |= hours
+        self._con_previas = members
 
     async def _pide_historia(self, now: datetime) -> None:
         due = [s for s, h in self._historia.items() if h.desde is None or h.desde <= now]
@@ -497,9 +518,10 @@ class GrabadorKraken(Recorder):
             asked.desde = now + HISTORIA_CADA
             if given is None:
                 continue
-            found = sorted(h for h in asked.horas if h in given)
+            found = sorted(h for h in asked.horas | asked.previas if h in given)
             await self._escribe([_liquidada(symbol, h, str(given[h]), "historia") for h in found])
             asked.horas -= set(found)
+            asked.previas = set()  # the ones it lacks are from before the contract
             if asked.dia is not None:
                 await self._compara(symbol, asked.dia, given)
                 asked.dia = None
@@ -617,6 +639,13 @@ class GrabadorKraken(Recorder):
 
     def _salto(self, salto: Salto, at: datetime) -> None:
         self._require_core().on_jump(MARKET, salto.symbol, salto.desde, salto.hasta, at)
+
+    def _start_fees(self, stop: asyncio.Event, clock: Clock) -> asyncio.Task[None] | None:
+        if self._comisiones is None or self._kraken is None:
+            return None
+        return asyncio.create_task(
+            ComisionesKraken(self._kraken, self._comisiones, clock).run(stop)
+        )
 
     def _start_quiet(self, clock: Clock) -> Silencios | None:
         return None  # a minute without trades has its candle of volume 0 (02 §7.10.8)

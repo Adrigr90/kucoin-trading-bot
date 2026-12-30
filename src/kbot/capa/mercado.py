@@ -29,9 +29,11 @@ import psycopg
 from pydantic import ValidationError
 
 from kbot.capa.captura import Par
+from kbot.core.decimal import accounting
 from kbot.history.timeframes import Quality
 from kbot.indicators.price import ATR
 from kbot.indicators.series import Point
+from kbot.market.reference import contrato
 from kbot.risk.quantize import exact
 from kbot.risk.snapshot import (
     Atr,
@@ -67,17 +69,22 @@ VENTANA_CIERRES: Final = timedelta(days=30)
 VIGENCIA_COMISION: Final = timedelta(hours=36)  # [R] (F5E5-11)
 EPOCA: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
+# Kraken's contract has other names (§7.12.6): it says its largest position, not an order, and the
+# cap of its funding, that in KuCoin comes with each rate
 INSTRUMENT: Final = """
 SELECT observed_at, base_currency, tick_size, quantity_step, multiplier, min_quantity, min_funds,
-       raw ->> 'maxBaseOrderSize', raw ->> 'maxMarketOrderSize'
+       coalesce(raw ->> 'maxBaseOrderSize', raw ->> 'maxPositionSize'),
+       coalesce(raw ->> 'maxMarketOrderSize', raw ->> 'maxPositionSize'),
+       raw ->> 'maxRelativeFundingRate'
 FROM market.instruments
 WHERE market = %(market)s AND symbol = %(symbol)s
   AND observed_at <= %(at)s AND recorded_at <= %(at)s
 ORDER BY observed_at DESC
 LIMIT 1
 """
+# the last tier of Kraken has no ceiling: a million millions, where no position gets
 TIERS: Final = """
-SELECT observed_at, level, min_risk_limit, max_risk_limit, maintain_margin
+SELECT observed_at, level, min_risk_limit, least(max_risk_limit, 1000000000000), maintain_margin
 FROM market.risk_tiers
 WHERE market = 'FUTURES' AND symbol = %(symbol)s AND recorded_at <= %(at)s
   AND observed_at = (
@@ -167,6 +174,15 @@ FROM market.funding_rates
 WHERE market = 'FUTURES' AND symbol = %(symbol)s AND kind = 'liquidado'
   AND funding_time >= %(desde)s AND funding_time <= %(at)s AND recorded_at <= %(at)s
 ORDER BY funding_time
+"""
+# the first hour of the history that Kraken gives of a contract (§7.12.6): its rates begin before
+# there is any announcement. KuCoin's have no ``origen``
+HISTORIA: Final = """
+SELECT min(funding_time)
+FROM market.funding_rates
+WHERE market = 'FUTURES' AND symbol = %(symbol)s AND kind = 'liquidado' AND origen = 'historia'
+  AND funding_time > %(desde)s - interval '1 hour' AND funding_time <= %(at)s
+  AND recorded_at <= %(at)s
 """
 # the announcements that hold somewhere after ``desde``: from the last one read a minute before it.
 # Of several equal in a row, the first and those read within the minute before a settlement of
@@ -327,7 +343,7 @@ def _primera(following: datetime, step: timedelta, moment: datetime) -> datetime
 
 
 def calendario(
-    rows: Iterable[tuple[datetime, datetime, int | None]],
+    rows: Iterable[tuple[datetime, datetime, int | None]], historia: datetime | None = None
 ) -> FundingCalendar | None:
     """The calendar of the announcements (observed, next settlement, granularity in ms), in the
     order in which they were read, or None if one of them does not say its granularity.
@@ -338,7 +354,10 @@ def calendario(
     before a settlement, KuCoin already announces the next. So one that another announcement
     takes back in time is not expected, and one that had already passed still is.
 
-    The first settlement of the calendar, before its history, is only where it starts."""
+    The first settlement of the calendar, before its history, is only where it starts.
+
+    ``historia`` is the first hour that Kraken's own history gives: up to the first announcement,
+    its settlements are one each hour, and the history of the calendar starts there."""
     said: list[tuple[datetime, datetime, timedelta]] = []
     for observed, following, milliseconds in rows:
         if milliseconds is None or milliseconds < 60_000 or milliseconds % 1000:
@@ -358,6 +377,11 @@ def calendario(
             moment += step
     _, following, step = said[0]
     moments = [_primera(following, step, history) - step, *sorted(named)]
+    if historia is not None and historia < history:
+        hours = (min(moments[1:], default=history) - historia) // HORA
+        before = [historia + k * HORA for k in range(hours + 1)]
+        moments = [t for t in before if t < min(moments[1:], default=history)] + moments[1:]
+        history = historia
     # and the last one holds from now on
     observed, following, step = said[-1]
     since = max(observed, moments[-1]) + _TICK
@@ -423,12 +447,12 @@ def _tramos(rows: Sequence[tuple[Any, ...]], symbol: str) -> RiskTierTable | Non
 
 def _metadatos(
     par: Par, read: _Lectura, identidad: str | None, topes: tuple[Decimal | None, Decimal | None]
-) -> tuple[str, SpotMetadata | FuturesMetadata]:
-    """The base asset and the metadata in force."""
+) -> tuple[str, SpotMetadata | FuturesMetadata, Decimal]:
+    """The base asset, the metadata in force and the base units of what the books count."""
     row = read.row(INSTRUMENT)
     if row is None:
         raise _SinForma("sin metadatos")
-    observed, base, tick, step, multiplier, min_quantity, min_funds, most, most_market = row
+    observed, base, tick, step, multiplier, min_quantity, min_funds, most, most_market, cap = row
     version = f"{par[1]}@{observed.astimezone(UTC).isoformat()}"
     sizes = [_positivo(most)] if par[0] == "SPOT" else [_positivo(most), _positivo(most_market)]
     if None in sizes:
@@ -440,33 +464,50 @@ def _metadatos(
             if identidad is not None:
                 category, text = identidad.split("|")[:2]
                 coefficient = Decimal(text)
-            return activo(base), SpotMetadata(
-                market="SPOT",
-                version=version,
-                base_order_step=step,
-                min_base_order_size=min_quantity,
-                min_funds=min_funds,
-                max_base_order_size=largest,
-                tick_size=tick,
-                fee_category=category,
-                taker_fee_coefficient=coefficient,
+            return (
+                activo(base),
+                SpotMetadata(
+                    market="SPOT",
+                    version=version,
+                    base_order_step=step,
+                    min_base_order_size=min_quantity,
+                    min_funds=min_funds,
+                    max_base_order_size=largest,
+                    tick_size=tick,
+                    fee_category=category,
+                    taker_fee_coefficient=coefficient,
+                ),
+                Decimal(1),
             )
-        if step != step.to_integral_value() or largest != largest.to_integral_value():
+        unit, coins = contrato(step, multiplier)
+        with accounting():  # whatever the context of the caller (F5K2-06)
+            lot, left = divmod(step, unit)
+            orders, rest = divmod(largest, unit)
+        # of what the exchange counts in coins, an order takes the whole contracts that fit
+        if left != 0 or (unit == 1 and rest != 0):
             raise _SinForma("contratos que no son enteros")
-        return activo(base), FuturesMetadata(
-            market="FUTURES",
-            version=version,
-            lot_size=int(step),
-            multiplier=multiplier,
-            max_order_qty=int(largest),
-            tick_size=tick,
-            risk_tiers=_tramos(read.rows(TIERS), par[1]),
-            taker_fee_rate=None if identidad is None else Decimal(identidad),
-            funding_rate_cap=topes[0],
-            funding_rate_floor=topes[1],
+        if (limit := _positivo(cap)) is not None:
+            topes = limit, limit.copy_negate()
+        return (
+            activo(base),
+            FuturesMetadata(
+                market="FUTURES",
+                version=version,
+                lot_size=int(lot),
+                multiplier=coins,
+                max_order_qty=int(orders),
+                tick_size=tick,
+                risk_tiers=_tramos(read.rows(TIERS), par[1]),
+                taker_fee_rate=None if identidad is None else Decimal(identidad),
+                funding_rate_cap=topes[0],
+                funding_rate_floor=topes[1],
+            ),
+            multiplier,
         )
     except ValidationError as error:
         raise _SinForma(f"metadatos sin su forma: {error.errors()[0]['msg']}") from error
+    except ArithmeticError as error:
+        raise _SinForma(f"metadatos sin una cuenta exacta: {error!r}") from error
 
 
 def _cierres(read: _Lectura, at: datetime) -> tuple[HourlyClose, ...]:
@@ -486,8 +527,7 @@ def _instrumento(
     futures = par[0] == "FUTURES"
     following = read.row(NEXT_RATE) if futures else None
     topes = (following[3], following[4]) if following is not None else (None, None)
-    base, metadata = _metadatos(par, read, identidad, topes)
-    multiplier = metadata.multiplier if isinstance(metadata, FuturesMetadata) else Decimal(1)
+    base, metadata, multiplier = _metadatos(par, read, identidad, topes)
     covered = read.row(COVERAGE)
     deep = covered[0] if covered is not None else None
     row = None if deep is None else read.row(BOOK, depth=50 if deep else 5)
@@ -496,7 +536,8 @@ def _instrumento(
     candles = read.rows(CANDLES, desde=minute - VENTANA_ATR, hasta=minute - MINUTO)
     funding = None
     if futures:
-        calendar = calendario(read.rows(ANNOUNCED, desde=desde))  # type: ignore[arg-type]
+        since = read.rows(HISTORIA, desde=desde)[0][0]
+        calendar = calendario(read.rows(ANNOUNCED, desde=desde), since)  # type: ignore[arg-type]
         if calendar is not None:
             funding = Funding(
                 next_rate=None

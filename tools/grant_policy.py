@@ -566,6 +566,23 @@ EXCHANGE = "market.exchange"
 REJECT_FOREIGN_ACCOUNT = "trading.reject_foreign_account()"
 DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, REJECT_FOREIGN_ACCOUNT)
 FUNCTION_OWNED |= {REJECT_FOREIGN_ACCOUNT: "migrations/versions/0011_kraken.sql"}
+# F5-K2a (02 §7.12): the currency of the entries (KS5), the exchange of the parameters (KS6, in the
+# place of the one above) and the candle that executes a target (KS3).
+KRAKEN_SIM_MIGRATION = "migrations/versions/0012_kraken_simulado.sql"
+CHECK_CURRENCY = "ledger.check_currency()"
+REJECT_FOREIGN_PARAMETERS = "trading.reject_foreign_parameters()"
+CHECK_TARGET_CANDLE = "trading.check_target_candle()"
+SIM_OWNED = (CHECK_CURRENCY, REJECT_FOREIGN_PARAMETERS, CHECK_TARGET_CANDLE)
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *SIM_OWNED)
+FUNCTION_OWNED |= {name: KRAKEN_SIM_MIGRATION for name in SIM_OWNED}
+# With another body from a later migration on, that writes it with CREATE OR REPLACE: the owner and
+# the rights stay as they were.
+REPLACED_FUNCTIONS = {
+    "trading.release_reservation(bigint,uuid,text,text)": KRAKEN_SIM_MIGRATION,
+    "trading.write_funding(bigint,timestamp with time zone,uuid,jsonb,bigint)": (
+        KRAKEN_SIM_MIGRATION
+    ),
+}
 FUNCTION_OWNER_GRANTS |= frozenset(
     {
         *(
@@ -583,7 +600,7 @@ FUNCTION_OWNER_GRANTS |= frozenset(
             for name in (*PROCESS_OWNED, THIS_CONNECTION)
         ),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, EXCHANGE),
-        Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, REJECT_FOREIGN_ACCOUNT),
+        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in SIM_OWNED),
         # what decides a life, besides what its other functions already read (§7.6.6)
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.minute_status"),
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_rest_checks"),
@@ -668,6 +685,8 @@ SERVICE_READS = (
     "market.risk_tiers",
     "market.candles",
     "market.funding_rates",
+    # whose base it is, that a process looks at before it acts (KI1), and how its candles open
+    EXCHANGE,
 )
 # F5-E2d (§7.6.4): the credited minutes without trades and what denies one. The broker reads
 # them for its crossings and the bridge for the progress of its last price.
@@ -698,6 +717,7 @@ WATCHDOG_READS = (
     "ledger.journal",
     "ledger.postings",
     "market.candles",
+    EXCHANGE,
     "market.feed_batches",
     "market.feed_books",
     "market.feed_coverage",
@@ -774,6 +794,7 @@ OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWN
 DROPPED_FUNCTIONS = {
     "market.retire_day(date)": "migrations/versions/0005_elegibilidad.sql",
     FEED_DROP_DAY: "migrations/versions/0010_procesos.sql",
+    REJECT_FOREIGN_ACCOUNT: KRAKEN_SIM_MIGRATION,
 }
 # Who executes what: kbot_archive never retires (E4C4-19); kbot_retire only retires;
 # kbot_upload only the four functions of the deletions of the bucket; kbot_backup those and
@@ -809,6 +830,7 @@ STRATEGY_READS = (
     "market.instruments",
     "market.universe_snapshots",
     "config.strategy_versions",
+    EXCHANGE,
 )
 # §9: kbot_strategy inserts signals. The intents are written by the functions of 02 §7.5.6.
 STRATEGY_WRITABLE = frozenset({"trading.signals"})

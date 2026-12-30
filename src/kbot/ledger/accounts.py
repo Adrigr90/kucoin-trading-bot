@@ -10,7 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-USDT = "USDT"
+from kbot.core.instancia import INSTANCE, INSTANCES
+
+# That of every entry of this installation, the same as its base takes (KS5).
+MONEDA = INSTANCE.currency
+CURRENCIES = frozenset(one.currency for one in INSTANCES.values())
 
 
 class Kind(StrEnum):
@@ -92,12 +96,12 @@ class Account:
                 )
             if value is not None and (not value or ":" in value):
                 raise AccountError(f"{self.kind}: bad {name} {value!r}")
-        if self.asset == USDT:
-            raise AccountError("USDT is the unit of the ledger, not an asset A")
+        if self.asset in CURRENCIES:
+            raise AccountError(f"{self.asset} is the unit of a ledger, not an asset A")
 
     @property
     def unit(self) -> str:
-        return self.asset if self.kind in ASSET_UNIT and self.asset else USDT
+        return self.asset if self.kind in ASSET_UNIT and self.asset else MONEDA
 
     @property
     def key(self) -> str:

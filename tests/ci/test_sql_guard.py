@@ -275,7 +275,7 @@ EVIDENCE = "ALTER TABLE market.candles DROP CONSTRAINT candles_evidence_check;"
             "GRANT SELECT, INSERT ON TABLE market.exchange\n",
             "grant not allowed",
         ),
-        ("kbot_retire, kbot_upload, kbot_fn_owner;", "kbot_strategy;", "grant not allowed"),
+        ("kbot_retire, kbot_upload, kbot_fn_owner;", "kbot_news;", "grant not allowed"),
     ],
 )
 def test_the_migration_of_kraken_does_only_what_it_says(
@@ -286,6 +286,64 @@ def test_the_migration_of_kraken_does_only_what_it_says(
     assert text.count(old) == 1, old
     problems = check_migration_sql(text.replace(old, new), KRAKEN_MIGRATION)
     assert any(message in str(problem) for problem in problems), problems
+
+
+SIM_MIGRATION = "migrations/versions/0012_kraken_simulado.sql"
+RELEASE = "CREATE OR REPLACE FUNCTION trading.release_reservation("
+DROP_KR14 = "DROP FUNCTION trading.reject_foreign_account();"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (RELEASE, RELEASE.replace(" OR REPLACE", ""), "CREATE OR REPLACE and procedures"),
+        (RELEASE, RELEASE.replace("release_reservation", "consume"), "function not allowed"),
+        (
+            "CREATE FUNCTION ledger.check_currency()",
+            "CREATE OR REPLACE FUNCTION ledger.check_currency()",
+            "CREATE OR REPLACE and procedures",
+        ),
+        ("'unit', v_unit, 'amount', v_amount", "'unit', 'USD', 'amount', v_amount", "its body"),
+        (f"RESET ROLE;\n{DROP_KR14}\nSET ROLE kbot_owner;", DROP_KR14, "between RESET ROLE"),
+        (DROP_KR14, f"{DROP_KR14}\nSELECT 1;", "statement not in the whitelist"),
+        (DROP_KR14, "DROP FUNCTION trading.write_step();", "DROP FUNCTION not allowed here"),
+        (
+            "DROP TRIGGER paper_accounts_de_su_exchange ON trading.paper_accounts;",
+            "DROP TRIGGER paper_accounts_solo_insercion ON trading.paper_accounts;",
+            "DROP TRIGGER not allowed here",
+        ),
+        (
+            "DROP TRIGGER paper_accounts_de_su_exchange ON trading.paper_accounts;",
+            "DROP TRIGGER IF EXISTS paper_accounts_de_su_exchange ON trading.paper_accounts;",
+            "without IF EXISTS",
+        ),
+        ("DROP CONSTRAINT accounts_check;", "DROP CONSTRAINT accounts_key;", "not a widened CHECK"),
+        (
+            "REVOKE ALL ON FUNCTION trading.check_target_candle() FROM PUBLIC;",
+            "",
+            "REVOKE ALL FROM PUBLIC missing",
+        ),
+    ],
+)
+def test_the_simulated_of_kraken_replaces_only_what_it_says(
+    repo_root: Path, old: str, new: str, message: str
+) -> None:
+    text = (repo_root / SIM_MIGRATION).read_text(encoding="utf-8")
+    assert check_migration_sql(text, SIM_MIGRATION) == []
+    assert text.count(old) == 1, old
+    problems = check_migration_sql(text.replace(old, new), SIM_MIGRATION)
+    assert any(message in str(problem) for problem in problems), problems
+
+
+def test_a_replaced_function_keeps_its_first_body_in_its_first_migration(repo_root: Path) -> None:
+    """The approved body of each migration is its own: neither takes that of the other."""
+    first = (repo_root / "migrations/versions/0009_riesgo.sql").read_text(encoding="utf-8")
+    later = (repo_root / SIM_MIGRATION).read_text(encoding="utf-8")
+    assert check_migration_sql(first, "migrations/versions/0009_riesgo.sql") == []
+    swapped = first.replace("'unit', 'USDT'", "'unit', v_unit")
+    assert any("its body" in str(p) for p in check_migration_sql(swapped, SIM_MIGRATION))
+    rejected = [str(p) for p in check_migration_sql(later, "migrations/versions/0013_otra.sql")]
+    assert any("release_reservation" in p and "CREATE OR REPLACE" in p for p in rejected)
 
 
 def test_no_other_migration_adds_a_column_or_writes_that_row(repo_root: Path) -> None:

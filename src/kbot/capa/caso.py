@@ -37,6 +37,7 @@ from kbot.capa.captura import Par
 from kbot.capa.mercado import activo
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.events import Apertura, Correccion, Event, Reserva, from_request
+from kbot.market.reference import contrato
 from kbot.sim.lote import Comision, Futuros, Spot
 from kbot.sim.motor import CAUSAS_SALIDA, Asentado, Fijado, Mercado, NivelStop, Plan, SalidaPlan
 from kbot.sim.posicion import Posicion
@@ -281,7 +282,8 @@ def _instrumento(conn: psycopg.Connection, par: Par, at: datetime) -> Spot | Fut
         raise CasoInvalido(f"{par[1]}: no metadata at {at}")
     base, step, min_base, min_funds, multiplier = row
     if par[0] == "FUTURES":
-        return Futuros(par[1], multiplier)
+        unit, coins = contrato(step, multiplier)
+        return Futuros(par[1], coins, unit)
     if min_base is None or min_funds is None:
         raise CasoInvalido(f"{par[1]}: no minimum of an order")
     return Spot(activo(base), step, min_base, min_funds)

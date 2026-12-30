@@ -108,6 +108,7 @@ def test_only_what_asks_the_exchange_is_replaced() -> None:
         "_funding",
         "_subscriptions",
         "_connect",
+        "_start_fees",
         "_start_quiet",
     }
 
@@ -678,6 +679,33 @@ def test_the_hours_of_a_stop_come_from_the_history() -> None:
         late = _liquidadas(sink).get(T0 + 3 * HORA)
         assert late is not None and late.origen == "historia"
         assert not again.recorder._historia
+
+    corre(scenario())
+
+
+def test_a_contract_comes_in_with_the_rates_of_the_days_before() -> None:
+    """02 §7.12.6: each hour of the two days before, once, known when it was written. The ones that
+    the history lacks are not asked for again, and neither is a contract that was already in."""
+
+    async def scenario() -> None:
+        _, plaza, sink = _nueva([BTC, ETH])
+        plaza.volumen = {BTC: 100, ETH: 0}
+        days = [T0 + HORA * k for k in range(-48, 0)]
+        plaza.sin_tasa |= {(BTC, days[0]), (BTC, days[1])}  # it did not exist yet
+        run = Grabacion(plaza, sink, previos=2)
+        await run.arranca()
+        await run.avanza(T0 + 3 * MINUTO)
+        kept = _liquidadas(sink)
+        assert {h: r.origen for h, r in kept.items()} == {
+            T0: "vigente",
+            **dict.fromkeys(days[2:], "historia"),
+        }
+        assert all(r.rate == plaza.tasa(BTC, h) for h, r in kept.items())
+        assert not _liquidadas(sink, "PFETHUSD"), "it is not in the universe"
+        plaza.peticiones.clear()
+        await run.avanza(T0 + HORA + 3 * MINUTO)
+        assert "funding" not in {ruta for ruta, _, _ in plaza.peticiones}
+        assert not run.recorder._historia
 
     corre(scenario())
 

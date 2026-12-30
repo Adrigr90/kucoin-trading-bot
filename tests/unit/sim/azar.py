@@ -263,6 +263,18 @@ def con_hueco(rng: random.Random, plan: Plan, m: Mercado, d: int) -> Mercado:
     return replace(m, canales=(CanalSucesos("last", proofs, (gap,)),), velas=tuple(velas))
 
 
+def heredan(rng: random.Random, m: Mercado) -> Mercado:
+    """The same market in an exchange whose candles open at the close of the one before: some of
+    their extremes are that price, and prove no trade (KS3, 02 §7.12.5)."""
+    return replace(
+        m,
+        velas=tuple(
+            replace(v, apertura=rng.choice((v.alto, v.bajo, (v.alto + v.bajo) / 2)))
+            for v in m.velas
+        ),
+    )
+
+
 def estados_de(
     rng: random.Random, plan: Plan, m: Mercado, d: int
 ) -> tuple[dict[datetime, MinutoLast], dict[tuple[datetime, Dimension], D]]:

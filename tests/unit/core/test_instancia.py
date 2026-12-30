@@ -74,7 +74,7 @@ def test_they_share_nothing_that_has_to_be_apart() -> None:
     assert kucoin.requests + kraken.requests <= 49_000  # KI4, of the 50,000 of Oracle
 
 
-def test_kbot_kraken_lets_in_the_five_roles_that_need_it() -> None:
+def test_kbot_kraken_lets_in_the_roles_that_need_it() -> None:
     """KI5, and KuCoin's the ones of always."""
     text = (SRC.parents[1] / "sql" / "roles.sql").read_text(encoding="utf-8")
     kraken = roles.database_of(text, INSTANCES["kraken"])
@@ -87,6 +87,10 @@ def test_kbot_kraken_lets_in_the_five_roles_that_need_it() -> None:
         "kbot_retire",
         "kbot_backup",
         "kbot_upload",
+        "kbot_strategy",
+        "kbot_risk",
+        "kbot_broker",
+        "kbot_watchdog",
     }
     assert "CREATE DATABASE kbot_kraken OWNER kbot_owner;" in kraken
     assert "REVOKE ALL ON DATABASE kbot_kraken FROM PUBLIC;" in kraken

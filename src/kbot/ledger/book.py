@@ -26,7 +26,15 @@ from kbot.core.decimal import (
     to_canonical,
 )
 from kbot.ledger import accounts as acc
-from kbot.ledger.accounts import NON_NEGATIVE, NON_POSITIVE, RESULT, USDT, Account, Kind
+from kbot.ledger.accounts import (
+    CURRENCIES,
+    MONEDA,
+    NON_NEGATIVE,
+    NON_POSITIVE,
+    RESULT,
+    Account,
+    Kind,
+)
 from kbot.ledger.entries import (
     CUENTA,
     RESIDUAL,
@@ -289,7 +297,7 @@ class _Draft:
 
 
 def _fee(fee: Fee | None, allowed: tuple[str, ...]) -> tuple[Decimal, Decimal]:
-    """The fee of an execution as (in the base asset, in USDT); ``allowed[0]`` is base."""
+    """The fee of an execution as (in the base asset, in the currency); ``allowed[0]`` is base."""
     if fee is None:
         return ZERO, ZERO
     if fee.currency not in allowed:
@@ -298,7 +306,7 @@ def _fee(fee: Fee | None, allowed: tuple[str, ...]) -> tuple[Decimal, Decimal]:
     if fee.amount < 0:
         raise LedgerError("a fee is never negative")
     _input(fee.rate, "fee rate", positive=False)
-    if fee.currency == USDT:
+    if fee.currency == MONEDA:
         return ZERO, fee.amount
     return fee.amount, ZERO
 
@@ -342,9 +350,9 @@ class _Apply:
     def compra(self, ev: CompraSpot) -> None:
         d = _Draft(Template.COMPRA_SPOT)
         q, price = _input(ev.q, "q"), _input(ev.price, "price")
-        if ev.asset == USDT:
-            raise LedgerError("a Spot position of USDT")
-        f_b, f_usdt = _fee(ev.fee, (ev.asset, USDT))
+        if ev.asset in CURRENCIES:
+            raise LedgerError(f"a Spot position of {ev.asset}")
+        f_b, f_usdt = _fee(ev.fee, (ev.asset, MONEDA))
         if f_b >= q:
             raise LedgerError("the fee in base takes the whole quantity")
         paid = d.trace.product(q * price, "importe_ejecucion")
@@ -369,7 +377,7 @@ class _Apply:
     ) -> tuple[Decimal, Decimal]:
         """The sale entry; returns the residue and the fee in USDT."""
         q, price = _input(ev.q, "q"), _input(ev.price, "price")
-        f_b, f_usdt = _fee(ev.fee, (ev.asset, USDT))
+        f_b, f_usdt = _fee(ev.fee, (ev.asset, MONEDA))
         q_ab, held_cost = self.bal(qty), self.bal(cost)
         q_s = q + f_b
         if q_s > q_ab:
@@ -428,8 +436,8 @@ class _Apply:
     def cierre_polvo(self, ev: CierrePolvo) -> None:
         """All the open quantity of a Spot position with nothing tradeable, to dust (F5E2-04):
         the simulator decides that nothing is tradeable; the ledger only takes all of it."""
-        if ev.asset == USDT:
-            raise LedgerError("a Spot position of USDT")
+        if ev.asset in CURRENCIES:
+            raise LedgerError(f"a Spot position of {ev.asset}")
         bid = _input(ev.bid, "bid")
         qty = acc.spot_qty(ev.asset, ev.position)
         if qty in self.book.closed:
@@ -510,7 +518,7 @@ class _Apply:
             raise LedgerError("a Futures entry needs a direction and contracts")
         m, price = _input(ev.multiplier, "multiplier"), _input(ev.price, "price")
         amount = _input(ev.margin, "margin")
-        _, f_usdt = _fee(ev.fee, (USDT,))
+        _, f_usdt = _fee(ev.fee, (MONEDA,))
         added = d.trace.product(ev.contracts * m * price, "nocional_ejecucion")
         if added == 0:
             raise LedgerError("a Futures execution without a notional (F5E1-13)")
@@ -553,7 +561,7 @@ class _Apply:
         if not 0 < ev.contracts <= memory.contracts:
             raise LedgerError(f"closing {ev.contracts} of {memory.contracts}")
         price = _input(ev.price, "price")
-        _, f_usdt = _fee(ev.fee, (USDT,))
+        _, f_usdt = _fee(ev.fee, (MONEDA,))
         total = ev.contracts == memory.contracts
         margin_account = acc.margin(ev.position)
         held = self.bal(margin_account)
@@ -597,7 +605,7 @@ class _Apply:
 
     def liquidacion(self, ev: Liquidacion) -> None:
         self._open(ev.position)
-        _, f_usdt = _fee(ev.fee, (USDT,))
+        _, f_usdt = _fee(ev.fee, (MONEDA,))
         d = _Draft(Template.LIQUIDACION)
         margin_account = acc.margin(ev.position)
         rest = self.bal(margin_account)

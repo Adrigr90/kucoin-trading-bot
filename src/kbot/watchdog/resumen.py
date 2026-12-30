@@ -25,6 +25,7 @@ from typing import Any, Final
 import psycopg
 
 from kbot.capa.foto import UNBOUNDED
+from kbot.ledger.accounts import MONEDA
 from kbot.watchdog.registro import leer
 
 RESUMENES: Final = Path("/var/lib/kbot-watchdog/resumen")
@@ -209,7 +210,7 @@ class Resumen:
             raise NoDisponible(f"la evaluación de {_hora(at)} no tiene valoración")
         fall = None if said["drawdown"] is None else Decimal(said["drawdown"]) * 100
         return [
-            f"{_cifra(value['e_market'])} USDT; pérdida del día {_cifra(said['loss'])};"
+            f"{_cifra(value['e_market'])} {MONEDA}; pérdida del día {_cifra(said['loss'])};"
             f" caída desde el pico {_cifra(fall)} %"
         ]
 

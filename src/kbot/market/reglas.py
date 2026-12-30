@@ -22,6 +22,9 @@ class Reglas:
     mark_del_canal: bool
     # Whether a mark comes with its time in ns too (KR12), for ``feed_marks.hora_ns``.
     mark_con_ns: bool
+    # Whether every level of the 50-level book is good to execute. Kraken's checksum vouches for 10
+    # of them, so its feed has only the book of 5 (KS4, §7.12.5); the recorder keeps both.
+    libro_50: bool
 
 
 KUCOIN = Reglas(
@@ -32,6 +35,7 @@ KUCOIN = Reglas(
     abre_en_el_cierre=False,
     mark_del_canal=True,
     mark_con_ns=False,
+    libro_50=True,
 )
 KRAKEN = Reglas(
     exchange="kraken",
@@ -41,4 +45,5 @@ KRAKEN = Reglas(
     abre_en_el_cierre=True,
     mark_del_canal=False,
     mark_con_ns=True,
+    libro_50=False,
 )

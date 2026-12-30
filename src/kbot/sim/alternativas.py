@@ -114,6 +114,7 @@ from kbot.sim.ordenes import (
     primer_intento,
     siguiente_intento,
     stop_atravesado,
+    vela_atraviesa,
 )
 from kbot.sim.posicion import (
     FundingTk,
@@ -1085,10 +1086,16 @@ def _de_ventana(
             # gap not before the gap is known (02 §7.3.6).
             late = end if de_vela is None else max(end, de_vela[minute])
             released = (vela.disponible_en, vela.t_lib) if vela is not None else (end, late)
-            nueva = VelaLast(minute, alto, bajo, *released)
+            # One that is not there supposes the trade itself, so it opens nowhere (KS3).
+            inherited = vela.apertura if vela is not None else None
+            nueva = VelaLast(minute, alto, bajo, *released, inherited)
             if nueva != vela:
                 quitada = frozenset({vela}) if vela else frozenset()
-                cruza = bool(alcanzados(value))
+                cruza = (
+                    bool(alcanzados(value))
+                    if motivo == "stop"
+                    else any(vela_atraviesa(direccion, n, nueva) for n in niveles)
+                )
                 out.append(Version(minute, motivo, cruza, frozenset({nueva}), quitada))
         return out
     lejos = None if pair is None else max(pair) if maximo else min(pair)

@@ -12,7 +12,18 @@ from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
 from kbot.sim.motor import simular
 from kbot.sim.resultado import Series
-from tests.unit.sim.azar import MIN, T0, TRABAJO, Q, S, casos, con_salida, con_todo, estados_de
+from tests.unit.sim.azar import (
+    MIN,
+    T0,
+    TRABAJO,
+    Q,
+    S,
+    casos,
+    con_salida,
+    con_todo,
+    estados_de,
+    heredan,
+)
 from tests.unit.sim.lectura import DUDOSOS, PIEZAS, reducir
 
 
@@ -39,7 +50,8 @@ def _con_mas(rng, m, red):
 def _mundo(rng, dudas=0.6):
     p, plan, m, tiempos = con_todo(rng, rng.random() < 0.2)
     doubts = estados_de(rng, plan, m, p.direccion)[0] if rng.random() < dudas else {}
-    return p, plan, m, tiempos, doubts
+    own = random.Random(repr(m.velas))  # apart, so that the rest of the world is the same
+    return p, plan, heredan(own, m) if own.random() < 0.5 else m, tiempos, doubts
 
 
 @pytest.mark.parametrize("parte", range(3))

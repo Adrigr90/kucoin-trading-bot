@@ -46,6 +46,7 @@ from kbot.capa.puente import (
 )
 from kbot.capa.vidas import VidaRota
 from kbot.core.clock import to_rfc3339
+from kbot.ledger.accounts import MONEDA
 from kbot.puente.calendario import Calendario
 from kbot.puente.gestion import Gestion, Vida
 from kbot.puente.senales import (
@@ -451,9 +452,9 @@ class Puente:
                     ("ledger.accounts",
                      {"paper_account_id": self.cuenta, "kind": kind, "asset": asset,
                       "position_id": position, "unit": unit, "key": k})
-                    for kind, unit, k in (("spot_qty", asset, key), ("spot_cost", "USDT", cost))
+                    for kind, unit, k in (("spot_qty", asset, key), ("spot_cost", MONEDA, cost))
                 ]  # fmt: skip
-                rows.append(("ledger.postings", {"_key": cost, "unit": "USDT", "amount": D(700)}))
+                rows.append(("ledger.postings", {"_key": cost, "unit": MONEDA, "amount": D(700)}))
             amount = quantity - (D(0) if held is None else held.cantidad)
             rows.append(("ledger.postings", {"_key": key, "unit": asset, "amount": amount}))
         return rows

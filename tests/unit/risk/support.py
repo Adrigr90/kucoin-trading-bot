@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from kbot.core.instancia import INSTANCE
 from kbot.limits import RiskLimits
 from kbot.risk.params import GTauPoint, PairFee, RiskParameters, SideValues, SpotFeeTable
 from kbot.risk.snapshot import (
@@ -51,6 +52,7 @@ def params(**changes: object) -> RiskParameters:
     """The synthetic parameters of §6.9.14 (not D22): s_min 0,0005, κ 2 and k_ATR 0,48."""
     values: dict[str, object] = {
         "version": "prueba",
+        "exchange": INSTANCE.name,
         "s_min": D("0.0005"),
         "kappa": D("2"),
         "k_atr": D("0.48"),

@@ -156,6 +156,9 @@ class DayCopyDeletion(RuleBasedStateMachine):
 
     @rule()
     def other_bytes_under_the_dump(self) -> None:
+        """From the console, each at its own instant: of two versions of the same instant nothing
+        says which one is current, and the intention waits, without an end, touching neither."""
+        self.s.clock.advance(seconds=1)
         self.s.storage.tamper(DUMP, b"other bytes %d" % len(self.s.storage.log))
 
     @rule(current=st.booleans())

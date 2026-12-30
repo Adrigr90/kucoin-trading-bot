@@ -22,6 +22,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.ledger import accounts
+from kbot.ledger.accounts import MONEDA
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.db import payload
 from kbot.ledger.events import (
@@ -88,6 +89,9 @@ Events = Callable[[datetime, str], list[Event]]
 # an event of a component: its name, its outcome and what gives its request, from when the
 # last of them is released; or, without effect, its instant and its release
 Step = tuple[str, str, Any]
+
+
+OHLC = ("100", "111", "99", "100.5")
 
 
 def future_symbol() -> str:
@@ -161,7 +165,9 @@ class Desk(Layer):
         write(self.conn, b)
         return t
 
-    def candle(self, symbol: str, start: datetime, series: str = "last") -> datetime:
+    def candle(
+        self, symbol: str, start: datetime, series: str = "last", ohlc: tuple[str, ...] = OHLC
+    ) -> datetime:
         """The candle of a minute, with the state of its flow: when it was recorded."""
         market = "SPOT" if "-" in symbol else "FUTURES"
         channel = "trade" if series == "last" else "mark-price"
@@ -179,13 +185,14 @@ class Desk(Layer):
                 "INSERT INTO market.candles (series, market, symbol, open_time, flow_channel,"
                 " volume, turnover, ws_volume, ws_turnover, samples, state, evidence, flow_state,"
                 " open, high, low, close) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-                " 'S1', 100, 111, 99, 100.5) RETURNING recorded_at",
+                " 'S1', %s, %s, %s, %s) RETURNING recorded_at",
                 series,
                 market,
                 symbol,
                 start,
                 channel,
                 *(flow if series == "last" else built),
+                *ohlc,
             )
         return at
 
@@ -364,19 +371,19 @@ class Desk(Layer):
         """The lot of an entry of 3, ready to be sent; its reservation and its position."""
         entry, reservation, position = self.consumed(symbol, direction)
         order, acts = self.order(entry["intent_id"], "entrada")
-        spot, p = "-" in symbol, D(price)
+        spot, p, m = "-" in symbol, D(price), D(parts.pop("multiplier", 1))
         book = self.quote(symbol)
 
         def events(known: datetime, key: str) -> list[Event]:
-            fee = Fee(D("0.18"), "USDT", D("0.0006"), "prueba", known)
+            fee = Fee(D("0.18") * m, MONEDA, D("0.0006"), "prueba", known)
             bought: Event = (
                 CompraSpot(known, f"{key}:1", reservation, position, symbol[:-5], D(3), p, fee,
                            False)
                 if spot
                 else MargenFutures(known, f"{key}:1", reservation, position, symbol, direction,
-                                   D(1), 3, p, 3 * p, False, fee)
+                                   m, 3, p, 3 * p * m, False, fee)
             )  # fmt: skip
-            left = D("300.3") - 3 * p - fee.amount
+            left = D("300.3") - 3 * p * m - fee.amount
             return [bought, Liberacion(known, f"{key}:2", reservation, position, left, True)]
 
         start = parts.pop("start", self.target(position, "110" if direction == 1 else "90"))
@@ -534,6 +541,8 @@ class Desk(Layer):
 
 @pytest.fixture
 def desk(admin: psycopg.Connection) -> Desk:
+    # the candles are of these very minutes, and the base can have no other test's partitions
+    admin.execute("SELECT market.prepare_partitions()")
     return Desk(admin)
 
 

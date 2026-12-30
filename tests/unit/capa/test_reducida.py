@@ -46,6 +46,7 @@ from tests.unit.sim.azar import (
     con_salida,
     con_todo,
     estados_de,
+    heredan,
     libro,
 )
 from tests.unit.sim.test_declarados import con_tasa, con_tasas
@@ -173,7 +174,8 @@ def apretado(rng: random.Random, world: Mundo) -> Mundo:
     m = replace(m, operaciones=tuple(ops), marks=tuple(marks), libros=tuple(books))
     if not m.velas and rng.random() < 0.2:
         m = con_hueco(rng, plan, m, d)
-    return p, plan, m, tiempos
+    own = random.Random(repr(m.velas))  # apart, so that the rest of the world is the same
+    return p, plan, heredan(own, m) if own.random() < 0.5 else m, tiempos
 
 
 def con_variantes(rng: random.Random, plan: Plan, m: Mercado, d: int) -> Mercado:

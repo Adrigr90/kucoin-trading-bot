@@ -29,6 +29,7 @@ from kbot.capa.mercado import (
     calendario,
     leer,
 )
+from kbot.ledger.accounts import MONEDA
 from kbot.market.store import write_instruments
 from kbot.risk.funding import instants as expected
 from kbot.risk.snapshot import Book, FuturesMetadata, Instrument, SnapshotError, SpotMetadata
@@ -105,8 +106,8 @@ class Plaza:
         raw = {"maxBaseOrderSize": "900"} | ({"maxMarketOrderSize": 700} if futures else {})
         given = {
             "base_currency": "XBT" if futures else self.symbol[:-5],
-            "quote_currency": "USDT",
-            "settle_currency": "USDT" if futures else None,
+            "quote_currency": MONEDA,
+            "settle_currency": MONEDA if futures else None,
             "tick_size": D("0.1"),
             "quantity_step": D(1) if futures else D("0.001"),
             "multiplier": D("0.001") if futures else D(1),

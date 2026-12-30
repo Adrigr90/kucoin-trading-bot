@@ -187,8 +187,10 @@ FROM market.feed_batches b
 WHERE b.batch_id <= %(lote)s AND b.lost_from >= %(desde)s
 ORDER BY 2, 1
 """
+# With the open of a candle, only where it is the close of the one before (KS3, 02 §7.12.5).
 VELAS_HUECO: Final = """
-SELECT c.open_time, c.high, c.low, c.recorded_at
+SELECT c.open_time, c.high, c.low, c.recorded_at,
+       CASE WHEN (SELECT e.name = 'kraken' FROM market.exchange e) THEN c.open END
 FROM market.candles c
 WHERE c.series = 'last' AND c.market = %(market)s AND c.symbol = %(symbol)s
   AND c.open_time = ANY(%(minutos)s) AND c.recorded_at <= %(hasta)s
@@ -218,7 +220,8 @@ WHERE c.series = 'index' AND c.market = 'FUTURES' AND c.symbol = %(symbol)s
 """
 VENCIMIENTOS: Final = "SELECT trading.funding_instants(%(symbol)s, %(desde)s, %(hasta)s)"
 # A closed candle of the last, and what the WebSocket said of its minute: the last of its candles by
-# the time of its publication, late or not (§3.5).
+# the time of its publication, late or not (§3.5). Here and in the others, a bound that the join
+# already implies is said too: with it the plan only opens the partitions of those days.
 ULTIMOS: Final = """
 SELECT c.open_time, c.state, c.low, c.high, w.low, w.high
 FROM market.candles c
@@ -227,10 +230,12 @@ LEFT JOIN LATERAL (
     FROM (
         SELECT o.published_at, o.low, o.high FROM market.ws_candles o
         WHERE o.market = c.market AND o.symbol = c.symbol AND o.open_time = c.open_time
+          AND o.open_time BETWEEN %(primero)s AND %(ultimo)s
           AND o.recorded_at <= %(hasta)s
         UNION ALL
         SELECT l.published_at, l.low, l.high FROM market.late_ws_candles l
         WHERE l.market = c.market AND l.symbol = c.symbol AND l.open_time = c.open_time
+          AND l.open_time BETWEEN %(primero)s AND %(ultimo)s
           AND l.latest AND l.recorded_at <= %(hasta)s
     ) v
     ORDER BY v.published_at DESC
@@ -254,9 +259,11 @@ SELECT q.minute_start, c.open_time IS NOT NULL, coalesce(c.flow_state, q.flow_st
        x.low, x.high, x.recorded_at
 FROM market.data_quality_minute q
 LEFT JOIN market.candles c ON c.series = 'mark' AND c.market = q.market
-  AND c.symbol = q.symbol AND c.open_time = q.minute_start AND c.recorded_at <= %(hasta)s
+  AND c.symbol = q.symbol AND c.open_time = q.minute_start
+  AND c.open_time BETWEEN %(primero)s AND %(ultimo)s AND c.recorded_at <= %(hasta)s
 LEFT JOIN market.candles x ON x.series = 'index' AND x.market = q.market
-  AND x.symbol = q.symbol AND x.open_time = q.minute_start AND x.recorded_at <= %(hasta)s
+  AND x.symbol = q.symbol AND x.open_time = q.minute_start
+  AND x.open_time BETWEEN %(primero)s AND %(ultimo)s AND x.recorded_at <= %(hasta)s
   AND c.flow_state IS DISTINCT FROM 'S1'
 WHERE q.market = 'FUTURES' AND q.symbol = %(symbol)s AND q.channel = 'mark-price'
   AND q.minute_start BETWEEN %(primero)s AND %(ultimo)s AND q.recorded_at <= %(hasta)s
@@ -632,8 +639,8 @@ def _velas(lectura: Lectura, gaps: Sequence[Hueco]) -> tuple[VelaLast, ...]:
     hasta = lectura.given["hasta"]
     credited = {x.minuto: x.desde for gap in gaps for x in gap.acreditados if x.vale(hasta)}
     return tuple(
-        VelaLast(m, high, low, recorded, max(recorded, known[m]))
-        for m, high, low, recorded in lectura.rows(VELAS_HUECO, minutos=sorted(known))
+        VelaLast(m, high, low, recorded, max(recorded, known[m]), inherited)
+        for m, high, low, recorded, inherited in lectura.rows(VELAS_HUECO, minutos=sorted(known))
         if m not in credited or recorded < credited[m]
     )
 

@@ -193,6 +193,47 @@ def test_the_expected_settlements_are_not_new_periods() -> None:
     assert calendar is not None and len(calendar.periods) == 1
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "minute", "late"),
+    [
+        (before, after, minute, late)
+        for before in (0, 1, 2, 30)
+        for after in (0, 1, 5)
+        for minute, late in (
+            (0, True),
+            (0.5, True),
+            (0, False),
+            (0.5, False),
+            (20, False),
+            (59.9, False),
+        )
+    ],
+)
+def test_the_history_of_kraken_goes_before_its_announcements(
+    before: int, after: int, minute: float, late: bool
+) -> None:
+    """One settlement each hour, from the first one that Kraken gives, whatever the minute in which
+    the recorder started; and without that history, only from the first announcement."""
+    first = at(9) + timedelta(minutes=minute)
+    # in the first seconds of an hour, the ticker may still announce the one that has just begun
+    named = at(9) if late else at(10)
+    rows = [(first, named, H1)]
+    rows += [(at(10 + k) + timedelta(minutes=2), at(11 + k), H1) for k in range(after)]
+    since, until = at(9 - before), at(10 + after)
+    try:
+        calendar = calendario(rows, since)
+    except ValidationError as error:
+        pytest.fail(f"its periods are not in order: {error}")
+    assert calendar is not None
+    found = instants(calendar, since, until)
+    assert found == [since + k * timedelta(hours=1) for k in range(before + after + 1)]
+    assert calendar.history_from == min(since, first)
+    # one that is not before the first announcement changes nothing
+    assert (
+        calendario(rows, first) == calendario(rows, first + timedelta(hours=1)) == calendario(rows)
+    )
+
+
 def test_a_shorter_period_starts_at_the_last_settlement() -> None:
     rows = [(at(9), at(16), H8), (at(16.1), at(20), H4)]
     assert expected(rows, at(29)) == [at(16), at(20), at(24), at(28)]

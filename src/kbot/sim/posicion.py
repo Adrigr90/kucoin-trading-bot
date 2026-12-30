@@ -31,7 +31,7 @@ from types import MappingProxyType
 
 from kbot.core.decimal import MAX_SCALE, RoundingEvent, accounting, quantize_scale
 from kbot.ledger import accounts as acc
-from kbot.ledger.accounts import USDT
+from kbot.ledger.accounts import MONEDA
 from kbot.ledger.book import Book, aplicar
 from kbot.ledger.entries import EventRecord
 from kbot.ledger.events import CierreFutures, Event, Fee, Funding, Liquidacion, VentaSpot
@@ -357,7 +357,7 @@ def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
                 spot.asset,
                 q,
                 suceso.precio,
-                Fee(fee, USDT, rate, source, at),
+                Fee(fee, MONEDA, rate, source, at),
                 umbral(spot, suceso.precio),
                 suceso.precio,
             )
@@ -366,7 +366,7 @@ def _limitada(posicion: Posicion, suceso: Limitada) -> Aplicado:
             m = posicion.instrumento.multiplier
             fee = _q18_up(n * m * suceso.precio * rate)
             event = CierreFutures(
-                at, key, posicion.id, n, suceso.precio, Fee(fee, USDT, rate, source, at)
+                at, key, posicion.id, n, suceso.precio, Fee(fee, MONEDA, rate, source, at)
             )
     book, records, events = _book(posicion, (event,), suceso.contable)
     moved = replace(posicion, book=book)

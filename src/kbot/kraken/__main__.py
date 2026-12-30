@@ -18,8 +18,12 @@ import structlog
 
 from kbot.core.instancia import INSTANCES, KRAKEN
 from kbot.db import conexion
+from kbot.ingest.comisiones import RegistroDB
 from kbot.kraken.almacen import AlmacenDB
 from kbot.kraken.grabador import GrabadorKraken
+
+# one more than those that the risk looks at (02 §7.12.6): its window does not start on the hour
+DIAS_PREVIOS = 31
 
 
 def _configure_logging() -> None:
@@ -42,8 +46,9 @@ async def _main(minutes: float) -> None:
     if minutes:
         loop.call_later(minutes * 60, stop.set)
     dsn = os.environ.get("KBOT_KRAKEN_DSN", INSTANCES[KRAKEN].dsn("kbot_ingest"))
+    fees = RegistroDB(dsn, INSTANCES[KRAKEN])
     with conexion.connect(dsn, autocommit=True, instance=INSTANCES[KRAKEN]) as conn:
-        await GrabadorKraken(AlmacenDB(conn)).run(stop)
+        await GrabadorKraken(AlmacenDB(conn), comisiones=fees, dias_previos=DIAS_PREVIOS).run(stop)
 
 
 def main() -> int:

@@ -34,11 +34,14 @@ class CorrienteMuda(Corriente):
 
 
 class Grabacion:
-    def __init__(self, plaza: Plaza, sink: Almacen, *, cada: int = 5) -> None:
+    def __init__(self, plaza: Plaza, sink: Almacen, *, cada: int = 5, previos: int = 0) -> None:
         self.plaza, self.sink, self.cada = plaza, sink, cada
         rest: Any = plaza
         self.recorder = GrabadorKraken(
-            sink, rest=rest, reloj=lambda: (plaza.ahora - T0).total_seconds() + plaza.gastado
+            sink,
+            rest=rest,
+            reloj=lambda: (plaza.ahora - T0).total_seconds() + plaza.gastado,
+            dias_previos=previos,
         )
         self.libros: dict[str, Kraken] = {}
         self.perdidas: set[int] = set()  # the numbers of the trades that never arrive

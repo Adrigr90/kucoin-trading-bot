@@ -44,7 +44,7 @@ from kbot.procesos.comun import CADUCAR, SESION, Sesion
 from kbot.procesos.configuracion import Configuracion
 from kbot.procesos.tareas_broker import TareasBroker, Visto
 from kbot.procesos.tareas_riesgo import TareasRiesgo
-from tools.reproduccion.reloj import EPOCA, ESQUEMA, MICRO, RelojBase
+from tools.reproduccion.reloj import EPOCA, ESQUEMA, MICRO, RelojBase, solo_desechable
 
 ROLES: Final = {
     "svc-risk": "kbot_risk",
@@ -155,6 +155,8 @@ OTRA_HORA: Final[Mapping[str, str]] = {
 }
 # The clock of one of them alone, before that of the base: the hours that it read, one after
 # another, and the last one from then on. Without any, that of the turn.
+# The rows are compared by what is read of them, and an hour is read with the zone of its session.
+EN_UTC: Final = "SET TimeZone TO 'UTC'"
 SU_RELOJ: Final = """
 CREATE FUNCTION {0}.clock_timestamp() RETURNS timestamptz LANGUAGE plpgsql VOLATILE
     SET search_path = pg_catalog
@@ -287,6 +289,7 @@ class Captura:
 
     def __init__(self, conn: psycopg.Connection) -> None:
         self.conn = conn
+        conn.execute(EN_UTC)
         self.tablas = tablas(conn)
         accounts = conn.execute("SELECT paper_account_id FROM trading.paper_accounts").fetchall()
         if len(accounts) != 1:
@@ -448,6 +451,9 @@ class Taller:
     escritas: sql.Composed = field(init=False)  # the tables where a turn wrote
 
     def __post_init__(self) -> None:
+        self._una_sola_base()
+        for conn in (self.conn, self.mano):
+            conn.execute(EN_UTC)
         # The same few statements go in every turn, over tables of forty days of partitions, and
         # planning them costs far more than running them. Which plan is used changes no result.
         # psycopg forgets what it prepared at each rollback, in case what the transaction created
@@ -470,6 +476,26 @@ class Taller:
             for t in self.tablas.values()
             if t.con_turno
         )
+
+    def _una_sola_base(self) -> None:
+        """Before anything is changed: what is written by any of the three connections goes to one
+        base, and it is a disposable one. A copy of the base has its same schema, and another
+        server can have the same names: each session is looked for among those that the first one
+        sees in its own base."""
+        for conn in (self.conn, self.mano, self.reloj.conn):
+            solo_desechable(conn)
+            [(pid, began)] = conn.execute(
+                "SELECT pid, backend_start::text FROM pg_catalog.pg_stat_activity"
+                " WHERE pid = pg_catalog.pg_backend_pid()"
+            ).fetchall()
+            here = self.conn.execute(
+                "SELECT 1 FROM pg_catalog.pg_stat_activity a JOIN pg_catalog.pg_database d"
+                " ON d.oid = a.datid WHERE d.datname = pg_catalog.current_database()"
+                " AND a.pid = %s AND a.backend_start::text = %s",
+                (pid, began),
+            ).fetchall()
+            if not here:
+                raise NoReconocida("las conexiones del taller no son de la misma base")
 
     def _su_reloj(self, schema: str, setting: str, signature: str) -> None:
         name = sql.Identifier(schema)
@@ -999,16 +1025,19 @@ class Taller:
         return call
 
     def _puente(self, turno: Turno, row: Fila) -> Callable[[Any], object]:
-        e, pending = row["evaluated_at"], json.loads(row["body"])["sin_cargar"]
-        if pending:
-            raise NoReconocida(f"una evaluación del puente con {pending} sin cargar")
+        # what was loaded then is not kept, but it said which signals it left for later. With all
+        # their candles here, those are left again: one that was not to be seen yet, or is not of
+        # this version, does not come out in the record as it was there.
+        e, pending = row["evaluated_at"], frozenset(json.loads(row["body"])["sin_cargar"])
 
         def call(conn: Any) -> None:
             service = self.configuracion.puente(self.captura.cuenta, turno.sesion)
             memory, missing = self.procesos.get("puente", puentes.Memoria()), 1
             while missing:
                 memory, missing = puentes.preparar(conn, service, memory, e)
-            self.procesos["puente"], done = puentes.evaluar_puente(conn, service, memory, e)
+            self.procesos["puente"], done = puentes.evaluar_puente(
+                conn, service, memory, e, pending
+            )
             if not isinstance(done, puentes.Evaluacion):
                 raise NoReconocida(f"no se evalúa: {done.motivo}")
 

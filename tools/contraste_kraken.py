@@ -550,6 +550,27 @@ def recientes() -> list[str]:
         return [symbol for (symbol,) in conn.execute(RECIENTES).fetchall()]
 
 
+def empieza(folder: Path, account: int, now: datetime) -> None:
+    """That there is a new attempt, before anything that may fail (F5K2-15): from here on, neither
+    the census nor the report say what the measure of before said."""
+    path, said = folder / "censo.json", None
+    try:
+        if path.exists():
+            said = json.loads(path.read_text(encoding="utf-8"))
+            if said["cuenta"] != account:
+                raise ContrasteError(f"the folder is of the account {said['cuenta']}")
+    finally:
+        if said is None or said["cuenta"] == account:
+            _escribe(
+                folder / "informe.md",
+                "# Lo simulado frente a la regla de Kraken\n\n**Sin concluir:** la medida que "
+                f"empezó el {now.isoformat()} no ha acabado, o no se ha hecho su informe.\n",
+            )
+    if said is not None:
+        said |= {"hecho": now.isoformat(), "completo": False, "vidas": {}}
+        _escribe(path, json.dumps(said, ensure_ascii=False, indent=1) + "\n")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lo simulado frente a la regla de Kraken")
     orders = parser.add_subparsers(dest="orden", required=True)
@@ -574,6 +595,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if given.orden == "informe":
             escribe_informe(given.carpeta, now)
             return 0
+        empieza(given.carpeta, given.cuenta, now)
+    except (ContrasteError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 2
+    try:
         config = given.configuracion or given.repositorio / "config" / "procesos-kraken.json"
         modelo = leer(config, given.repositorio).modelo
     except (ConfiguracionInvalida, ContrasteError, OSError) as error:

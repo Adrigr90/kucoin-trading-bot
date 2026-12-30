@@ -2728,8 +2728,8 @@ PUENTE = (
         "una señal nueva, sin sus minutos",
         "R12",
         PUENTE_PY,
-        "in sorted(nuevas.items()) if lista(s.senal, s.senal.open_time)]",
-        "in sorted(nuevas.items()) if lista(s.senal, None)]",
+        "        if i not in esperan and lista(s.senal, s.senal.open_time)\n",
+        "        if i not in esperan and lista(s.senal, None)\n",
         "lets_go",
     ),
     M(
@@ -4542,7 +4542,7 @@ VIGILANTE = (
         "PR6",
         PROCESO,
         "except ACABADA as error:\n            bucle.perdida(error)",
-        "except psycopg.OperationalError as error:\n            bucle.perdida(error)",
+        'except __import__("psycopg").OperationalError as error:\n            bucle.perdida(error)',
     ),
 )
 REGISTRO_LOCAL = (

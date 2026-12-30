@@ -5,7 +5,8 @@
 * ``ensayo``: the monthly rehearsal (``kbot-ensayo.service``); it fails unless it ends
   ``parcial``, which is what a restore by sample ends when everything goes well;
 * ``limpieza``: the sanitizing at every boot and every hour;
-* ``comprobar``: for ``04_verificar.sh``, the newest rehearsal;
+* ``comprobar``: for ``04_verificar.sh``, the newest rehearsal; with ``--desde`` and ``--cabeza``,
+  that it is the one that an installation has just asked for;
 * ``ejecutar <id>``: one run in its own unit; ``ejecutar sonda`` probes the isolation of that
   unit, from inside it."""
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import UTC, datetime
 
 from kbot.restore import executor, orchestrator
 
@@ -24,6 +26,8 @@ def main(argv: list[str] | None = None) -> int:
         "command", choices=("pedidos", "ensayo", "limpieza", "comprobar", "ejecutar")
     )
     parser.add_argument("id", nargs="?", help="ejecutar: the request, the rehearsal or sonda")
+    parser.add_argument("--desde", type=int, help="comprobar: not of before, in Unix seconds")
+    parser.add_argument("--cabeza", help="comprobar: the head of the base that was restored")
     arguments = parser.parse_args(argv)
     if arguments.command == "ejecutar":
         if not arguments.id or not executor.valid_id(arguments.id):
@@ -59,7 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         for line in orchestrator.clean_up(server, runner):
             print(line)
         return 0
-    problems = orchestrator.last_rehearsal(server)
+    since = None if arguments.desde is None else datetime.fromtimestamp(arguments.desde, UTC)
+    problems = orchestrator.last_rehearsal(server, since=since, head=arguments.cabeza)
     for problem in problems:
         print(f"FAIL {problem}")
     if not problems:

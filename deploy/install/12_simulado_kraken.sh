@@ -14,6 +14,8 @@
 # before (phase 3), and the four services, which are stopped (phase 6).
 #
 # The whole file is read before anything is done, because phase 3 may change the clone it is in.
+# Each phase is called by its name, in main, and it is not seen from here.
+# shellcheck disable=SC2317
 set -euo pipefail
 
 # The rehearsal gives other places (§7.8.8, «El ensayo»); the installation, none.
@@ -258,21 +260,23 @@ SQL
 }
 
 phase_copias() {
-  local since
+  local since ended=0
   begin copias grabador
   step "the global objects with the new roles, and a hot copy of the new base"
   systemctl start kbot-backup-globals-kraken.service
   systemctl start kbot-backup-kraken.service
   step "it is restored, by sample and with test keys"
   since="$(date +%s)"
-  systemctl start kbot-ensayo-kraken.service || true
+  systemctl start kbot-ensayo-kraken.service || ended=1
   journalctl --no-pager -o cat _SYSTEMD_UNIT=kbot-ensayo-kraken.service --since "@$since" | tail -n 5
-  "$python" -m kbot.restore comprobar || stop "the restore did not end well: no account yet"
+  # The one of now, of a copy that it made itself, of this head: one of before does not count.
+  "$python" -m kbot.restore comprobar --desde "$since" --cabeza "$head" || ended=1
+  ((ended == 0)) || stop "the restore did not end well: no account yet"
   finish copias
 }
 
 phase_servicios() {
-  local user unit new=()
+  local user unit capture new=()
   begin servicios copias
   step "a system user for each service, by peer, only with the group that reads the code"
   for user in "${users[@]}"; do
@@ -284,10 +288,21 @@ phase_servicios() {
     fi
   done
   step "the capture of the fees, that they read"
-  for folder in "$etc"/captura_*; do
-    chown -R root:kbot "$folder"
-    chmod -R u=rwX,g=rX,o= "$folder"
-  done
+  # Only that of its configuration: there may be others beside it, of the other installation.
+  capture="$("$python" - "$repo/config/procesos-kraken.json" <<'PY'
+import json, sys
+from pathlib import PurePosixPath
+
+with open(sys.argv[1], encoding="utf-8") as file:
+    folder = PurePosixPath(json.load(file)["riesgo"]["captura"])
+if folder.parent != PurePosixPath("/etc/kbot"):
+    sys.exit(f"the capture is not in /etc/kbot: {folder}")
+print(folder.name)
+PY
+)"
+  [[ -d "$etc/$capture" ]] || stop "there is no $etc/$capture"
+  chown -R root:kbot "$etc/$capture"
+  chmod -R u=rwX,g=rX,o= "$etc/$capture"
   step "their units, without starting them"
   for unit in "${services[@]/%/.service}" kbot-alerta-kraken@.service \
     kbot-resumen-kraken.service kbot-resumen-kraken.timer kbot-netcheck-kraken@.service \

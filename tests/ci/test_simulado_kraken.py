@@ -202,6 +202,8 @@ def servidor(tmp_path: Path) -> Iterator[Servidor]:
     )
     for part in ("deploy/install", "deploy/systemd"):
         shutil.copytree(REPO / part, repo / part)
+    (repo / "config").mkdir()
+    shutil.copy(REPO / "config" / "procesos-kraken.json", repo / "config")
     text = SCRIPT.read_text(encoding="utf-8")
     assert text.count("$EUID -ne 0") == 1
     (repo / "deploy" / "install" / SCRIPT.name).write_text(
@@ -256,8 +258,10 @@ def test_the_whole_installation(servidor: Servidor) -> None:
     servidor.in_order(
         "systemctl start kbot-backup-globals-kraken.service",
         "systemctl start kbot-backup-kraken.service",
-        "systemctl start kbot-ensayo-kraken.service", "python -m kbot.restore comprobar",
+        "systemctl start kbot-ensayo-kraken.service",
+        "python -m kbot.restore comprobar --desde ",
     )  # fmt: skip
+    check("GI2", servidor.last()[-1].endswith(" --cabeza 0013"), f"{servidor.last()[-1]}")
     check("GI2", servidor.run("servicios") == 0, servidor.said)
     started = [x for x in servidor.last() if "enable" in x or x.startswith("systemctl start svc")]
     check("GI2", not started, f"a service was started without an account: {started}")
@@ -316,11 +320,46 @@ def test_a_copy_that_is_not_in_the_bucket_or_is_old_stops_it(servidor: Servidor)
         check("GI1", servidor.run("comprobar", "v2", "v1") != 0, f"accepted: {there} {verified}")
 
 
+@pytest.mark.parametrize("what", ["the unit", "the check"])
+def test_only_the_restore_of_now_opens_the_way(servidor: Servidor, what: str) -> None:
+    """F5K2-14: whatever the check says of a rehearsal of before, the one of now has to end well;
+    and that check asks for it and for its head."""
+    servidor.until("grabador")
+    if what == "the unit":
+        servidor.fails("systemctl start kbot-ensayo-kraken.service")
+    else:
+        python = servidor.repo / ".venv" / "bin" / "python"
+        text = python.read_text(encoding="utf-8")
+        refuses = '[[ "$*" != *"restore comprobar --desde "[0-9]*" --cabeza 0013" ]] || exit 1\n'
+        python.write_text(text + refuses, encoding="utf-8", newline="\n")
+    check("GI2", servidor.run("copias") != 0, "it went on without a restore of its base")
+    check("GI2", "no account yet" in servidor.said, servidor.said)
+    check("GI1", servidor.run("servicios") != 0, "and the next one began")
+
+
+def test_a_capture_that_is_not_there_stops_it(servidor: Servidor) -> None:
+    servidor.until("copias")
+    (servidor.here / "etc" / "captura_k1").rename(servidor.here / "etc" / "captura_k0")
+    check("GI2", servidor.run("servicios") != 0, "without the capture of its configuration")
+    check("GI2", not any(x.startswith("chown") for x in servidor.last()), "it owned another")
+
+
 def test_nothing_of_the_other_installation_is_touched(servidor: Servidor) -> None:
     """KI6: neither its units nor its base; and the units that change are only Kraken's."""
     theirs = servidor.here / "units" / "svc-ingest.service"
     theirs.write_text("the one that is installed", encoding="utf-8")
+    captures = [servidor.here / "etc" / name for name in ("captura_v1", "captura_k0")]
+    for folder in captures:
+        folder.mkdir()
+        (folder / "a.json").touch()
+        (folder / "a.json").chmod(0o604)
+        folder.chmod(0o711)
+    modes = [p.stat().st_mode for folder in captures for p in (folder, folder / "a.json")]
     servidor.until("cuenta")
+    now = [p.stat().st_mode for folder in captures for p in (folder, folder / "a.json")]
+    check("GI2", now == modes, f"the modes of other captures (F5K2-16): {modes}, {now}")
+    owned = [x.split("/")[-1] for x in servidor.lines() if x.startswith("chown") and "capt" in x]
+    check("GI2", owned == ["captura_k1"], f"the owner of the captures {owned} was changed")
     said = [x for x in servidor.lines() if x.startswith("systemctl ") and "daemon-reload" not in x]
     others = [x for x in said if any("kraken" not in u for u in re.findall(r"(?:svc|kbot)-\S+", x))]
     check("GI2", not others, f"it touched {others}")

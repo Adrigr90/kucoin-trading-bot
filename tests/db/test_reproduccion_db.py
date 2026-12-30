@@ -11,6 +11,7 @@ Rules, as "RPn | what failed":
   RP4 the history goes through every class of turn, and through what two in a row may be: one that
       did not would prove nothing;
   RP5 an evaluation without its photo is told apart, and what can be said of it is checked.
+  RP6 a workshop is of one disposable base, and it is known before anything of it changes.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from psycopg import sql
 
 from kbot.capa.parametros import propuesta
 from kbot.procesos.configuracion import Configuracion, leer
@@ -35,9 +37,11 @@ from tests.db import mundo
 from tests.db.mundo import Historia
 from tests.db.simulada import REPO, base
 from tests.db.test_resultados import check
+from tools.reproduccion.reloj import RelojError
 from tools.reproduccion.transiciones import (
     MEDIDAS,
     Captura,
+    NoReconocida,
     Resultado,
     Tabla,
     Taller,
@@ -54,6 +58,11 @@ CLASES = {
 }  # fmt: skip
 # What must be in the history between its turns, for the repetition to be proved with it.
 PASO = "SELECT * FROM market.feed_turns WHERE kind = 'paso'"
+SIN_CARGAR = f"""
+    SELECT count(*) > 0 FROM trading.bridge_evaluations e
+    JOIN trading.signals s ON e.body::jsonb -> 'sin_cargar' ? s.signal_id::text
+    JOIN trading.bridge_signal_states b USING (signal_id)
+    WHERE s.code_commit {{}} '{mundo.OTRO_COMMIT}'"""
 VISTOS = {
     "a step without work enough, given again with the same batch": f"""
         SELECT count(*) > 0 FROM (
@@ -66,6 +75,8 @@ VISTOS = {
         SELECT count(DISTINCT s.run_id) > 1 FROM trading.consumptions c
         JOIN LATERAL (SELECT run_id FROM ops.sessions
             WHERE service = 'svc-broker' AND turn < c.turn ORDER BY turn DESC LIMIT 1) s ON true""",
+    "a signal without its candles, that a later evaluation read": SIN_CARGAR.format("<>"),
+    "one of a version that svc-risk did not know, and then did": SIN_CARGAR.format("="),
     "a turn of svc-risk between two steps of a life": f"""
         SELECT count(*) > 0 FROM (
             SELECT turn, lead(turn) OVER (PARTITION BY reservation_id ORDER BY turn) AS later
@@ -212,6 +223,7 @@ def grabada(
                 history.mundo.acaba()
         with connect("postgres", dbname=name) as conn:
             conn.execute("SET default_transaction_read_only = on")
+            conn.execute("SET TimeZone TO 'Etc/UTC'")  # as in the server and in the CI
             yield Grabada(Captura(conn), configuracion(root / "conjunto"))
 
 
@@ -223,6 +235,50 @@ def repetida(connect: Connect, pghost: str, grabada: Grabada) -> Iterator[Repeti
         connect("postgres", dbname=clock.conn.info.dbname) as mano,
     ):
         yield repite(Taller(clock.conn, mano, clock, *given), SEMILLA)
+
+
+def _huella(conn: psycopg.Connection) -> list[tuple[Any, ...]]:
+    """What a workshop changes first of a base: its schemas, its functions and its rows."""
+    return conn.execute(
+        "SELECT (SELECT array_agg(nspname::text ORDER BY nspname) FROM pg_namespace"
+        "  WHERE nspname !~ '^pg_'),"
+        " (SELECT md5(string_agg(oid::regprocedure || coalesce(proconfig::text, ''), '|'"
+        "  ORDER BY oid)) FROM pg_proc),"
+        " (SELECT array_agg(v::text) FROM config.strategy_versions v),"
+        " (SELECT count(*) FROM pg_class)"
+    ).fetchall()
+
+
+def test_a_workshop_is_of_one_disposable_base(
+    connect: Connect, pghost: str, grabada: Grabada
+) -> None:
+    """F5K2-12: the connection that is not of the base of the others is refused before anything is
+    written, also when its base has the same schema, and is a disposable one too."""
+    with (
+        base(connect, pghost, "taller", Historia.INICIO) as clock,
+        base(connect, pghost, "ajena", Historia.INICIO) as other,
+        connect("postgres", dbname=clock.conn.info.dbname) as mano,
+    ):
+        other.conn.execute(
+            "INSERT INTO config.strategy_versions (family, params_hash, params, ficha,"
+            " approved_on, approval) VALUES (%s, %s, '{}', '§12.3.4', '2025-01-01', 'x')",
+            (Historia.ficha().family, "0" * 64),
+        )
+        captured = grabada.captura, grabada.configuracion
+        right: dict[str, Any] = {"conn": clock.conn, "mano": mano, "reloj": clock}
+        wrong: dict[str, Any] = {"conn": other.conn, "mano": other.conn, "reloj": other}
+        before = _huella(clock.conn), _huella(other.conn)
+        for marked, error in ((True, NoReconocida), (False, RelojError)):
+            if not marked:
+                name = sql.Identifier(other.conn.info.dbname)
+                other.conn.execute(sql.SQL("COMMENT ON DATABASE {} IS NULL").format(name))
+            for which in right:
+                given = right | {which: wrong[which]}
+                with pytest.raises(error):
+                    Taller(given["conn"], given["mano"], given["reloj"], *captured)
+                now = _huella(clock.conn), _huella(other.conn)
+                check("RP6", now == before, f"something changed with another {which}")
+        Taller(clock.conn, mano, clock, *captured)
 
 
 def test_the_history_goes_through_everything(grabada: Grabada, repetida: Repetida) -> None:

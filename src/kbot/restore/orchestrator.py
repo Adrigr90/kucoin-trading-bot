@@ -882,9 +882,21 @@ def clean_up(server: Server, runner: Runner) -> list[str]:
         return recover(server, runner)
 
 
-def last_rehearsal(server: Server, now: datetime | None = None) -> list[str]:
+def _stamp(name: str) -> datetime:
+    said = datetime.strptime(name.removeprefix(local.REHEARSAL_PREFIX), "%Y%m%dT%H%M%SZ")
+    return said.replace(tzinfo=UTC)
+
+
+def last_rehearsal(
+    server: Server,
+    now: datetime | None = None,
+    since: datetime | None = None,
+    head: str | None = None,
+) -> list[str]:
     """For ``04_verificar.sh``: the newest rehearsal ended ``parcial`` (what is expected of
-    a restore by sample) less than 35 days ago."""
+    a restore by sample) less than 35 days ago. For an installation, also that it is the one that
+    it has just asked for: it and the copy that it restored are of after ``since``, and that copy
+    is of a base at ``head`` (F5K2-14)."""
     now = now or datetime.now(UTC)
     found = sorted(server.paths.results.glob(f"{local.REHEARSAL_PREFIX}*.json"))
     if not found:
@@ -894,7 +906,13 @@ def last_rehearsal(server: Server, now: datetime | None = None) -> list[str]:
     problems = []
     if result.get("estado") != "parcial":
         problems.append(f"{newest.stem} ended {result.get('estado')}: {result.get('error')}")
-    stamp = datetime.strptime(newest.stem.removeprefix(local.REHEARSAL_PREFIX), "%Y%m%dT%H%M%SZ")
-    if now - stamp.replace(tzinfo=UTC) > REHEARSAL_EVERY:
+    if now - _stamp(newest.stem) > REHEARSAL_EVERY:
         problems.append(f"{newest.stem} is older than {REHEARSAL_EVERY.days} days")
+    copy = result.get("copia") or {}
+    if since is not None:
+        for name in (newest.stem, copy.get("nombre")):
+            if name is None or _stamp(name) < since:
+                problems.append(f"{newest.stem}: {name} is not of after {since.isoformat()}")
+    if head is not None and copy.get("cabeza") != [head]:
+        problems.append(f"{newest.stem} restored a base at {copy.get('cabeza')}, not at {head}")
     return problems

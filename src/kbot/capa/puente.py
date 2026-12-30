@@ -24,7 +24,7 @@ from __future__ import annotations
 import functools
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -870,9 +870,10 @@ def _leido(
     nuevas: Mapping[str, SenalLeida],
     sin_version: Sequence[str],
     abiertas: tuple[Abierta, ...],
+    esperan: Collection[str] = (),
 ) -> Leido | None:
     """What an evaluation takes of what it sees; None if a life, or a signal that waits, does not
-    have its candles."""
+    have its candles. The new ones of ``esperan`` are left for later, whatever there is of them."""
     if memoria.estado is None:
         return None
 
@@ -885,16 +886,26 @@ def _leido(
         return None
     if not all(lista(s.senal, s.senal.open_time) for s in pendientes):
         return None
-    leidas = [i for i, s in sorted(nuevas.items()) if lista(s.senal, s.senal.open_time)]
-    esperan = sorted({*sin_version, *nuevas} - set(leidas))
-    return Leido(e, rho, tuple(nuevas[i] for i in leidas), tuple(esperan), abiertas, VACIO)
+    leidas = [
+        i for i, s in sorted(nuevas.items())
+        if i not in esperan and lista(s.senal, s.senal.open_time)
+    ]  # fmt: skip
+    sin_cargar = sorted({*sin_version, *nuevas} - set(leidas))
+    return Leido(e, rho, tuple(nuevas[i] for i in leidas), tuple(sin_cargar), abiertas, VACIO)
 
 
 def evaluar_puente(
-    conn: psycopg.Connection, servicio: Servicio, memoria: Memoria, e: datetime
+    conn: psycopg.Connection,
+    servicio: Servicio,
+    memoria: Memoria,
+    e: datetime,
+    esperan: Collection[str] = (),
 ) -> tuple[Memoria, Evaluacion | Perdida]:
     """The evaluation ``e``, recorded, or why it is lost. The memory that comes back is the one to
-    keep, once this returns: with any exception, the one of before."""
+    keep, once this returns: with any exception, the one of before.
+
+    ``esperan`` is only for who gives a recorded evaluation again (§7.8.6): the signals that it
+    said that it had not loaded, which are left unread although now there is everything."""
     corte = servicio.calendario.corte(e)
 
     def trabajo(conn: psycopg.Connection, rho: datetime) -> tuple[Memoria, Evaluacion | Perdida]:
@@ -910,7 +921,7 @@ def evaluar_puente(
         nuevas, sin_version = _nuevas(conn, servicio, corte)
         actual = replace(memoria, vidas=vidas)
         velas.observar(conn, _velas(actual, nuevas.values()), corte)
-        leido = _leido(actual, e, rho, corte, nuevas, sin_version, abiertas)
+        leido = _leido(actual, e, rho, corte, nuevas, sin_version, abiertas, esperan)
         if leido is None:
             return memoria, Perdida(e, rho, "sin_cargar")
         velas.leer(conn, _velas(actual, leido.senales), corte)

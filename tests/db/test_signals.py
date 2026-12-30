@@ -464,6 +464,7 @@ def test_each_group_is_seen_when_it_is_confirmed_and_all_come_from_one_view(
     pghost: str,
     admin: psycopg.Connection,
     versions: Callable[[str, str], None],
+    partitions: Callable[[date, date], None],
     recorded: tuple[str, Recorder],
 ) -> None:
     """02 §7.8.4: the one that reads has a single transaction for the whole cycle, and the one
@@ -473,6 +474,7 @@ def test_each_group_is_seen_when_it_is_confirmed_and_all_come_from_one_view(
     for ficha in fichas:
         versions(ficha.family, ficha.params_hash())
     memory.approved = {(f.family, f.params_hash()) for f in fichas}
+    partitions((START - 10 * DAY).date(), (START - 10 * DAY).date())
     opened: list[psycopg.Connection] = []
 
     def connect() -> psycopg.Connection:
@@ -491,14 +493,14 @@ def test_each_group_is_seen_when_it_is_confirmed_and_all_come_from_one_view(
         assert now == before + len(rows), "SE2 | a group is not seen once it is written"
         seen.append(len(rows))
         if len(seen) == 1:  # what is confirmed meanwhile, with an hour of before the cut
-            admin.execute(
-                "INSERT INTO market.candles (series, market, symbol, open_time, open, high, low,"
-                " close, volume, turnover, state, recorded_at)"
-                " SELECT series, market, symbol, %s, open, high, low, close, volume, turnover,"
-                " state, recorded_at FROM market.candles WHERE symbol = %s"
-                " ORDER BY open_time LIMIT 1",
-                (added, symbol),
-            )
+            for table in ("data_quality_minute", "candles"):
+                moment = "minute_start" if table == "data_quality_minute" else "open_time"
+                admin.execute(
+                    f"INSERT INTO market.{table} SELECT (jsonb_populate_record(t,"
+                    f" jsonb_build_object('{moment}', %s::timestamptz))).* FROM market.{table} t"
+                    f" WHERE symbol = %s ORDER BY {moment} LIMIT 1",
+                    (added, symbol),
+                )
 
     service = Service(fichas, COMMIT)
     now = START + timedelta(days=3, minutes=31, seconds=30)

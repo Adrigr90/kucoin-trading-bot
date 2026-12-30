@@ -329,14 +329,19 @@ def test_the_hold_of_a_life_is_not_of_the_owner(
 
 
 def test_only_in_read_committed(owner: psycopg.Connection) -> None:
-    """The three read after their lock what the others have written before it."""
+    """The three read after their lock what the others have written before it. Each one says it
+    itself: what it calls later may say it too, and not on every way."""
     now = datetime.now(UTC)
-    for sql, args in ((OPEN, (name(), 10000)), (KEEP, (uuid.uuid4(), now)), (END, (uuid.uuid4(),))):
+    for sql, args, said in (
+        (OPEN, (name(), 10000), "trading.open_account: only in READ COMMITTED"),
+        (KEEP, (uuid.uuid4(), now), "market: feed_keep runs only in READ COMMITTED"),
+        (END, (uuid.uuid4(),), "market: feed_keep_end runs only in READ COMMITTED"),
+    ):
         for level in ("REPEATABLE READ", "SERIALIZABLE"):
             with owner.transaction(force_rollback=True):
                 owner.execute(f"SET TRANSACTION ISOLATION LEVEL {level}")
                 refused("SI3", f"{sql} in {level}", lambda s=sql, a=args: call(owner, s, *a),
-                        because="READ COMMITTED")  # fmt: skip
+                        because=said)  # fmt: skip
 
 
 def test_the_approved_versions_are_the_ones_of_the_code(admin: psycopg.Connection) -> None:

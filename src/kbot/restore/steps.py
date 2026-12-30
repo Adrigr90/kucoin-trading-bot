@@ -570,6 +570,7 @@ def run(
             "nombre": manifest.get("nombre"),
             "sha256_claro": manifest.get("volcado", {}).get("sha256_claro"),
             "instantanea": manifest.get("instantanea"),
+            "cabeza": manifest.get("versiones", {}).get("alembic"),
             "destinatarios": manifest.get("destinatarios"),
         },
         "pasos": [],

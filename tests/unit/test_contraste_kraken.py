@@ -3,6 +3,7 @@ KS8): what is kept, when a life is final, and when its window concludes and what
 
 from __future__ import annotations
 
+import gzip
 import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -101,7 +102,7 @@ def test_the_rates_are_read_as_they_came(tmp_path: Path) -> None:
 def test_a_rate_that_changed_is_not_used(tmp_path: Path, which: str) -> None:
     path = c.guarda_tasas(tmp_path, "PFXBTUSD", answer(("07", "0.1", "2")), OPENED)
     if which == "touched":
-        path.write_text(answer(("07", "0.1", "3")), encoding="utf-8")
+        path.write_bytes(gzip.compress(answer(("07", "0.1", "3")).encode()))
     else:
         c.guarda_tasas(tmp_path, "PFXBTUSD", answer(("07", "0.1", "3")), OPENED + DAY)
     with pytest.raises(c.ContrasteError):
@@ -276,7 +277,7 @@ def test_each_day_it_reads_the_base_of_kraken_and_writes_the_report(
 
     def mide(folder: Path, conn: Base, account: int, _model: Any, _now: Any, rates: Path) -> int:
         says("KS2", "what it only reads", done[-2:], [READ_ONLY, "commit"])
-        says("KS2", "its folders", (folder, account, rates), (tmp_path / "own", 7, tmp_path / "r"))
+        says("KS2", "its folders", (folder, account, rates), (tmp_path / "own", 1, tmp_path / "r"))
         c.escribe_censo(folder, census([], OPENED), {})
         return 1
 
@@ -284,7 +285,7 @@ def test_each_day_it_reads_the_base_of_kraken_and_writes_the_report(
     monkeypatch.setattr(c, "connect", connect)
     monkeypatch.setattr(c, "mide", mide)
     monkeypatch.setattr(c, "leer", lambda *_: SimpleNamespace(modelo=None))
-    order = ["medir", str(tmp_path / "own"), "--cuenta", "7", "--tasas", str(tmp_path / "r")]
+    order = ["medir", str(tmp_path / "own"), "--cuenta", "1", "--tasas", str(tmp_path / "r")]
     says("KS8", "the warning is not lost", c.main([*order, "--informe"]), 1)
     says("KS2", "whose base", asked, [(INSTANCES[KRAKEN].dsn("kbot_broker"), KRAKEN)])
     report = tmp_path / "own" / "informe.md"
@@ -299,6 +300,70 @@ def test_each_day_it_reads_the_base_of_kraken_and_writes_the_report(
         c.main([*order, "--informe"])
     said = report.read_text(encoding="utf-8")
     says("KS2", "one that did not end", "la última medida no acabó" in said, True)
+
+
+@pytest.mark.parametrize("where", ["configuration", "connection", "account"])
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("report", [True, False])
+def test_a_measure_that_does_not_begin_leaves_no_conclusion_of_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, before: bool, report: bool
+) -> None:
+    """F5K2-15: whatever fails, the census and the report are of an attempt that did not end."""
+
+    class Base:
+        def execute(self, order: str, *_: object) -> Any:
+            if "paper_accounts" in order:
+                raise RuntimeError("the base went away")
+
+        def commit(self) -> None:
+            pass
+
+    @contextmanager
+    def connect(_dsn: str, _instance: Instance) -> Iterator[Base]:
+        if where == "connection":
+            raise RuntimeError("no base")
+        yield Base()
+
+    def leer(*_: object) -> Any:
+        if where == "configuration":
+            raise c.ConfiguracionInvalida("not that one")
+        return SimpleNamespace(modelo=None)
+
+    monkeypatch.delenv("KBOT_CONTRASTE_DSN", raising=False)
+    monkeypatch.setattr(c, "connect", connect)
+    monkeypatch.setattr(c, "leer", leer)
+    said = tmp_path / "informe.md"
+    if before:
+        c.escribe_censo(tmp_path, census([], OPENED + 31 * DAY), {})
+        c.escribe_informe(tmp_path, OPENED + 31 * DAY)
+        says("KS2", "that of before", "Sin concluir" in said.read_text(encoding="utf-8"), False)
+    order = ["medir", str(tmp_path), "--cuenta", "1", *(["--informe"] if report else [])]
+    if where == "configuration":
+        says("KS2", "it fails", c.main(order), 2)
+    else:
+        with pytest.raises(RuntimeError):
+            c.main(order)
+    text = said.read_text(encoding="utf-8") if said.exists() else "none"
+    says("KS2", "the report", "**Sin concluir:**" in text, True)
+    if before:
+        says("KS2", "the census", c.lee_censo(tmp_path).completo, False)
+        says("KS2", "the report, made again", c.main(["informe", str(tmp_path)]), 0)
+        text = said.read_text(encoding="utf-8")
+        says("KS2", "what it says", "la última medida no acabó" in text, True)
+
+
+def test_the_measure_of_another_account_or_over_a_broken_census(tmp_path: Path) -> None:
+    """The first touches nothing, for the folder is not its own; the second concludes nothing."""
+    c.escribe_censo(tmp_path, census([], OPENED + 31 * DAY), {})
+    c.escribe_informe(tmp_path, OPENED + 31 * DAY)
+    files = [tmp_path / name for name in ("censo.json", "informe.md")]
+    before = [p.read_bytes() for p in files]
+    says("KS2", "another account", c.main(["medir", str(tmp_path), "--cuenta", "8"]), 2)
+    says("KS2", "what is there", [p.read_bytes() for p in files], before)
+    files[0].write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError):
+        c.main(["medir", str(tmp_path), "--cuenta", "1"])
+    says("KS2", "the report", "**Sin concluir:**" in files[1].read_text(encoding="utf-8"), True)
 
 
 # The census (F5K2-07): what could not be measured is in the report too.

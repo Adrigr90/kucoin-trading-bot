@@ -370,6 +370,34 @@ def test_the_rehearsal_restores_by_sample_with_test_keys_and_leaves_nothing(worl
     assert "older than 35 days" in orchestrator.last_rehearsal(world.server, late)[0]
 
 
+def test_an_installation_only_takes_the_rehearsal_that_it_asked_for(world: World) -> None:
+    """F5K2-14: one of before the migration, or of a copy of another base, ended well too."""
+    now = datetime(2027, 1, 15, 12, tzinfo=UTC)
+    results = world.server.paths.results
+    results.mkdir(parents=True, exist_ok=True)
+
+    def said(at: str, copy: str, head: object) -> list[str]:
+        for path in results.glob("ensayo-*.json"):
+            path.unlink()
+        copied = {"nombre": f"ensayo-20270115T{copy}Z", "cabeza": head}
+        (results / f"ensayo-20270115T{at}Z.json").write_text(
+            json.dumps({"estado": "parcial", "copia": copied}), encoding="utf-8"
+        )
+        assert orchestrator.last_rehearsal(world.server, now) == []
+        since = datetime(2027, 1, 15, 11, tzinfo=UTC)
+        return orchestrator.last_rehearsal(world.server, now, since=since, head="0013")
+
+    assert said("110000", "110001", ["0013"]) == []
+    for name, *given in (
+        ("the rehearsal of before", "105959", "110001", ["0013"]),
+        ("the copy of before", "110000", "105959", ["0013"]),
+        ("another head", "110000", "110001", ["0011"]),
+        ("two heads", "110000", "110001", ["0013", "0011"]),
+        ("without its head", "110000", "110001", None),
+    ):
+        assert len(said(*given)) == 1, name
+
+
 @needs_flock
 def test_a_failed_rehearsal_is_reported(world: World) -> None:
     assert orchestrator.last_rehearsal(world.server) == ["no rehearsal has run yet"]

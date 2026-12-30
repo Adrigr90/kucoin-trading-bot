@@ -62,6 +62,7 @@ S, MIN, HORA = timedelta(seconds=1), timedelta(minutes=1), timedelta(hours=1)
 FUENTE: Final = "captura_diaria"
 VERSION: Final = "v"  # of the risk, of whatever commit
 NOMBRE: Final = "mundo-1"
+OTRO_COMMIT: Final = "b" * 40  # of a strategy whose version svc-risk does not know yet
 SIN_RESPUESTA: Final = """
 SELECT a.interest_id, a.market, a.symbol, b.interest_id IS NOT NULL,
        EXISTS (SELECT 1 FROM market.feed_coverage o
@@ -287,6 +288,8 @@ class Aviso:
     minuto: float  # when its candle opens
     direccion: int = 1
     disparo: float = 100.0
+    commit: str = "a" * 40
+    confirma: float | None = None  # minutes that its transaction takes to be seen
 
 
 def senal(card: Ficha, symbol: str, aviso: Aviso) -> dict[str, Any]:
@@ -297,7 +300,7 @@ def senal(card: Ficha, symbol: str, aviso: Aviso) -> dict[str, Any]:
     return {
         "signal_id": str(uuid.uuid4()),
         "family": card.family,
-        "code_commit": "a" * 40,
+        "code_commit": aviso.commit,
         "params_hash": card.params_hash(),
         "market": found.market,
         "symbol": symbol,
@@ -417,7 +420,7 @@ class Mundo:
             propuesta=files.propose(),
             propuesta_invalida=None,
             fichas={(self.card.family, self.card.params_hash()): self.card},
-            version_riesgo=lambda commit, digest: VERSION,
+            version_riesgo=lambda commit, digest: None if commit == OTRO_COMMIT else VERSION,
         )
 
     # -- who does something --------------------------------------------------------------------
@@ -447,12 +450,16 @@ class Mundo:
 
     def avisa(self, avisos: Iterable[Aviso]) -> None:
         """svc-strategy: each signal when it is given."""
-        rows = [senal(self.card, self.contratos[a.contrato].symbol, a) for a in avisos]
+        rows = []
+        for aviso in avisos:
+            row = senal(self.card, self.contratos[aviso.contrato].symbol, aviso)
+            seen = row["recorded_at"] + (aviso.confirma or 0) * MIN
+            rows.append((seen, row))
         conn = self.connect("postgres", self.cursor)
 
         def cuerpo(programa: Programa) -> None:
-            for row in sorted(rows, key=lambda r: r["recorded_at"]):
-                programa.hasta(row["recorded_at"])
+            for seen, row in sorted(rows, key=lambda r: r[0]):
+                programa.hasta(seen)
                 conn.execute(SENAL, row)
 
         self.plan.programa("svc-strategy", cuerpo)
@@ -541,6 +548,9 @@ class Historia:
     | 10, 11 | still not consumed when that limit comes, for the base refuses it to
       ``svc-broker``: a turn of ``svc-risk`` cancels both |
     | 12 | it falls with ``svc-risk`` dead: the drawdown, and ``svc-watchdog`` acts |
+    | 13 | its signal is seen a second before the evaluation, which does not have its candles yet:
+      the next one reads it |
+    | 14 | its signal is of a version that ``svc-risk`` does not know until it starts again |
     """
 
     INICIO: Final = T0 - 2 * MIN
@@ -559,9 +569,12 @@ class Historia:
         {0: "99", 10.2: "101"},
         {0: "99", 10.2: "101"},
         {0: "99", 7.2: "101", 13.2: "40"},
+        {0: "99"},
+        {0: "99"},
     )
     # when the candle of each signal opens: it waits for its price as long as one of them lasts
     VELAS: Final = (-5, -5, -5, -5, 0, 0, -5, 0, 0, -5, 5, 5, 0)
+    TARDIAS: Final = (Aviso(13, -5, confirma=23 / 60), Aviso(14, -5, commit=OTRO_COMMIT))
     CALLADO: Final = 3
     PARON: Final = (3.0, 3.2)  # of the recorder: the batch of before it is the last for a while
     RARAS: Final = (Rara(1, 4.6, "99.5", atraso=10), Rara(5, 12.2, "98", repetida=True))
@@ -606,7 +619,7 @@ class Historia:
         m.abre()
         for service in ("riesgo", "broker", "watchdog"):
             m.arranca(service)
-        m.avisa([Aviso(n, opens) for n, opens in enumerate(self.VELAS)])
+        m.avisa([*(Aviso(n, opens) for n, opens in enumerate(self.VELAS)), *self.TARDIAS])
         self._propietario()
         self._despues()
 
@@ -631,6 +644,10 @@ class Historia:
 
             broker.ante = ante
 
+        def ya_la_conoce() -> None:
+            m.configuracion = replace(m.configuracion, version_riesgo=lambda *_: VERSION)
+            m.arranca("riesgo")
+
         now = 0.1 / 60  # what comes in the same second
         for minute, act in (
             (3.05, lambda: m.mata("broker")),
@@ -644,7 +661,7 @@ class Historia:
             (9.9, lambda: m.arranca("broker")),
             (11.4, no_consume),
             (13.0, lambda: m.mata("riesgo")),
-            (14.3, lambda: m.arranca("riesgo")),
+            (14.3, ya_la_conoce),
         ):
             m.corre(min(minute, hasta))
             if minute < hasta:

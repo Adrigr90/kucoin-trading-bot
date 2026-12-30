@@ -16,7 +16,13 @@ import pytest
 
 from kbot.db.roles import BACKUP, DATABASE, FUNCTION_OWNER, LOGIN_ROLES, OWNER, SCHEMAS
 from kbot.ops import privileges
-from tools.grant_policy import ALLOWED_GRANTS, EVENT_LOCK_COLUMN, LOCK_COLUMN, PROCESS_UPDATED
+from tools.grant_policy import (
+    ALLOWED_GRANTS,
+    EVENT_LOCK_COLUMN,
+    LOCK_COLUMN,
+    PROCESS_UPDATED,
+    TURN_UPDATED,
+)
 from tools.grant_policy import SCHEMA as SCHEMA_KIND
 from tools.grant_policy import TABLE as TABLE_KIND
 
@@ -115,10 +121,11 @@ def test_effective_column_privileges(admin: psycopg.Connection) -> None:
     assert set(granted) == {
         (FUNCTION_OWNER, LOCK_COLUMN, "UPDATE"),
         (FUNCTION_OWNER, EVENT_LOCK_COLUMN, "UPDATE"),
-        # F5-E6a (02 §7.7): the last beat of a service and the last step of a life
+        # F5-E6a (02 §7.7): the last beat of a service and the last step of a life; and F5-E7a
+        # (§7.8.6), the last turn of an account
         *(
             (FUNCTION_OWNER, f"{table}.{column}", "UPDATE")
-            for table, columns in PROCESS_UPDATED.items()
+            for table, columns in (PROCESS_UPDATED | TURN_UPDATED).items()
             for column in columns
         ),
     }

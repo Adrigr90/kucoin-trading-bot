@@ -15,11 +15,12 @@ from typing import Any
 
 import pytest
 
-from kbot.capa.reducida import Cruces, Tramos, reducir
+from kbot.capa.reducida import Cruces, Tramos, apoyos, reducir
 from kbot.sim import vivo as live
 from kbot.sim.alternativas import mundos
 from kbot.sim.libros import LibroRecibido, ultimo_libro
 from kbot.sim.motor import (
+    Fijado,
     Mercado,
     MotorError,
     Plan,
@@ -427,3 +428,33 @@ def test_a_true_rate_does_not_narrow_what_is_read() -> None:
     said = c.linea.liquidada, c.libre is not None and c.libre.liquidada
     assert said == (True, False), f"it is liquidated with {said}"
     igual(c, d, "with the true one")
+
+
+def test_the_books_of_what_is_booked_are_read_with_the_next_ones() -> None:
+    """Those of its exits and those of its corrections, however the event is named; and from the
+    first of them on, all the books, whatever the free line does now."""
+    done = [
+        Fijado((("stop:1:libro:4000", T0, True), ("funding:8", T0, True)), T0, ()),
+        Fijado((("libro:4010:0", T0, True), ("objetivo:op:3740", T0, True)), T0, ()),
+    ]
+    named = apoyos(done, {"3030"})
+    assert named == {"3030", "4000", "4010"}, f"the books of what is booked: {named}"
+    later = 0
+    for n in range(casos(60)):
+        rng = random.Random(64_000 + n)
+        p, plan, m, tiempos, _ = _mundo(rng)
+        hasta = T0 + round(rng.uniform(100, 340), 2) * S
+        known = m.conocido(hasta)
+        if not known.libros:
+            continue
+        first = rng.choice(known.libros).disponible_en
+        args = known, known.marks, p, plan, tiempos, Q, 24, hasta, ()
+        read = {_clave(b) for b in reducir(Memoria(known), *args, first).libros}
+        # of two received at once, this market in memory gives the last; the base, both
+        last = ultimo_libro(known.libros, first)
+        due = [_clave(b) for b in known.libros if b.disponible_en > first or b is last]
+        lost = [b for b in due if b not in read]
+        assert not lost, f"{n}: {len(lost)} books were not read since {first}"
+        without = {_clave(b) for b in reducir(Memoria(known), *args).libros}
+        later += any(b not in without for b in due)
+    assert later, "no world needed them"

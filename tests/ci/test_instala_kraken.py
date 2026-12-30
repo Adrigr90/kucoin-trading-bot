@@ -16,6 +16,9 @@ TEXT = SCRIPT.read_text(encoding="utf-8")
 COMMANDS = re.sub(r"\\\n\s*", "", TEXT)  # one line each
 LINES = [x.strip() for x in COMMANDS.splitlines() if x.strip() and not x.strip().startswith("#")]
 KRAKEN = INSTANCES["kraken"]
+# what the script of the simulated installs, whose steps are looked at in its own test
+SIMULATED = {"kbot-resumen-kraken.timer", "kbot-contraste-kraken.timer"}
+SIMULATED_TEXT = (DEPLOY / "install" / "12_simulado_kraken.sh").read_text(encoding="utf-8")
 STEPS = (
     "the_server",
     "the_copy_before",
@@ -109,7 +112,12 @@ def test_its_configuration_is_kucoins_but_for_the_memory() -> None:
 def test_every_unit_of_kraken_is_installed_and_every_timer_enabled() -> None:
     units = {p.name for p in (DEPLOY / "systemd").glob("*-kraken*")}
     assert 'for unit in "$repo"/deploy/systemd/*-kraken*; do' in LINES
-    assert set(_array("timers")) == {u for u in units if u.endswith(".timer")}
+    timers = {u for u in units if u.endswith(".timer")}
+    assert set(_array("timers")) == timers - SIMULATED
+    # those of the simulated wait for its account: its own script enables them, and only it
+    enabled = re.findall(r"^ *systemctl enable --now (.*\.timer)$", SIMULATED_TEXT, re.MULTILINE)
+    assert [set(line.split()) for line in enabled] == [SIMULATED]
+    assert timers >= SIMULATED
     started = set(re.findall(r"systemctl start (\S+-kraken\.service)", COMMANDS))
     assert started <= units
     # the ones with no timer and nobody that starts them but this script

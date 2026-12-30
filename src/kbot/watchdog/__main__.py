@@ -20,12 +20,12 @@ from typing import Final
 
 import psycopg
 
-from kbot.db.roles import DATABASE, SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db.conexion import connect
 from kbot.watchdog.registro import Registro, RegistroError, Ronda, falta, foto, leer
 
-REGISTRO: Final = Path("/var/lib/kbot-watchdog/registro")
+REGISTRO: Final = Path(f"/var/lib/kbot-watchdog{INSTANCE.suffix}/registro")
 REPOSITORIO: Final = Path(__file__).resolve().parents[3]
-CONFIGURACION: Final = Path("config/procesos.json")
 ACCIONES: Final = "SELECT action_id FROM ops.watchdog_actions WHERE paper_account_id = %s"
 
 
@@ -66,17 +66,17 @@ def verificar(carpeta: Path, base: tuple[psycopg.Connection, int] | None = None)
 
 
 def _conectar() -> psycopg.Connection:
-    role = f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_watchdog"
-    return psycopg.connect(os.environ.get("KBOT_PROCESO_DSN", role))
+    return connect(os.environ.get("KBOT_PROCESO_DSN", INSTANCE.dsn("kbot_watchdog")))
 
 
 def _resumen(cuenta: int, dia: date | None, registro: Path, carpeta: Path | None) -> int:
     """Its modules are only of the summary: the line of a failed service needs none of them."""
+    from kbot.procesos.configuracion import ARCHIVO
     from kbot.procesos.configuracion import leer as configuracion
     from kbot.watchdog.resumen import RESUMENES, DiaPorLlegar, resumir
 
     def cadencia() -> timedelta:
-        return configuracion(REPOSITORIO / CONFIGURACION, REPOSITORIO).calendario.cadencia
+        return configuracion(REPOSITORIO / ARCHIVO, REPOSITORIO).calendario.cadencia
 
     now = datetime.now(UTC)
     day = dia or now.date() - timedelta(days=1)

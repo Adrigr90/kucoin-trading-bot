@@ -20,7 +20,6 @@ from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Final
 
-import psycopg
 import structlog
 
 from kbot.capa import broker as capa_broker
@@ -28,7 +27,8 @@ from kbot.capa.actuaciones import Vigia
 from kbot.capa.arranque import arranque
 from kbot.capa.riesgo import Auditoria
 from kbot.capa.riesgo import Servicio as ServicioRiesgo
-from kbot.db.roles import DATABASE, SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db.conexion import connect
 from kbot.kucoin.ratelimit import RestBudgetInUse, acquire_machine_lock
 from kbot.procesos import broker, riesgo, watchdog
 from kbot.procesos.comun import (
@@ -41,7 +41,7 @@ from kbot.procesos.comun import (
     abrir,
     mantener,
 )
-from kbot.procesos.configuracion import Configuracion, ConfiguracionInvalida, leer
+from kbot.procesos.configuracion import ARCHIVO, Configuracion, ConfiguracionInvalida, leer
 from kbot.procesos.tareas_broker import TareasBroker
 from kbot.procesos.tareas_riesgo import TareasRiesgo
 from kbot.procesos.tareas_watchdog import TareasWatchdog
@@ -50,8 +50,7 @@ from kbot.watchdog.registro import Registro, RegistroError
 
 log = structlog.get_logger("kbot.procesos")
 ROLES: Final = {"riesgo": "kbot_risk", "broker": "kbot_broker", "watchdog": "kbot_watchdog"}
-CONFIGURACION: Final = Path("config/procesos.json")
-REGISTRO: Final = Path("/var/lib/kbot-watchdog/registro")
+REGISTRO: Final = Path(f"/var/lib/kbot-watchdog{INSTANCE.suffix}/registro")
 type Sesiones = Callable[[], AbstractContextManager[Sesion]]
 
 
@@ -133,23 +132,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
     )
     try:
-        configuracion = leer(
-            given.configuracion or given.repositorio / CONFIGURACION, given.repositorio
-        )
+        configuracion = leer(given.configuracion or given.repositorio / ARCHIVO, given.repositorio)
     except ConfiguracionInvalida as error:
         log.error("configuracion_invalida", error=str(error))
         return 2
     if configuracion.propuesta_invalida is not None:
         log.warning("propuesta_invalida", motivo=configuracion.propuesta_invalida)
     role = ROLES[given.servicio]
-    dsn = os.environ.get("KBOT_PROCESO_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user={role}")
+    dsn = os.environ.get("KBOT_PROCESO_DSN", INSTANCE.dsn(role))
     reloj = RelojReal()
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: reloj.parada.set())
     avisar = Systemd(reloj)
 
     def sesiones() -> AbstractContextManager[Sesion]:
-        return abrir(lambda: psycopg.connect(dsn), given.cuenta)
+        return abrir(lambda: connect(dsn), given.cuenta)
 
     serve: tuple[Sesiones, Callable[[Sesion], None]]
     if given.servicio == "watchdog":

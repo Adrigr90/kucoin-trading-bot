@@ -408,6 +408,7 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
     # of its own, a barrier of the operating system that also stops the native connections of
     # libpq. A TCP connection of psycopg to a listener of the test is refused there, while
     # the same listener answers outside; the cycle works through the Unix socket.
+    alone = without_network()  # or the test ends here, with nothing opened
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -443,7 +444,7 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
         """
     )
     finished = subprocess.run(
-        [*without_network(), sys.executable, "-c", code],
+        [*alone, sys.executable, "-c", code],
         capture_output=True,
         text=True,
         timeout=600,
@@ -457,6 +458,64 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
     with pytest.raises(TimeoutError):
         listener.accept()  # nothing from inside the namespace ever reached it
     listener.close()
+
+
+def test_each_group_is_seen_when_it_is_confirmed_and_all_come_from_one_view(
+    pghost: str,
+    admin: psycopg.Connection,
+    versions: Callable[[str, str], None],
+    partitions: Callable[[date, date], None],
+    recorded: tuple[str, Recorder],
+) -> None:
+    """02 §7.8.4: the one that reads has a single transaction for the whole cycle, and the one
+    that writes confirms each group in its own."""
+    symbol, memory = recorded
+    fichas = short_fichas()
+    for ficha in fichas:
+        versions(ficha.family, ficha.params_hash())
+    memory.approved = {(f.family, f.params_hash()) for f in fichas}
+    partitions((START - 10 * DAY).date(), (START - 10 * DAY).date())
+    opened: list[psycopg.Connection] = []
+
+    def connect() -> psycopg.Connection:
+        opened.append(psycopg.connect(host=pghost, dbname=BASE, user="kbot_strategy"))
+        assert sum(not conn.closed for conn in opened) <= 2, "SE2 | more than two connections"
+        return opened[-1]
+
+    open_view, write = postgres(connect)
+    seen: list[int] = []
+    added = START - 10 * DAY  # a lone minute of the warm-up of every day: it changes the counts
+
+    def written(rows: list[dict[str, Any]]) -> None:
+        before = len(stored(admin, symbol))
+        write(rows)
+        now = len(stored(admin, symbol))
+        assert now == before + len(rows), "SE2 | a group is not seen once it is written"
+        seen.append(len(rows))
+        if len(seen) == 1:  # what is confirmed meanwhile, with an hour of before the cut
+            for table in ("data_quality_minute", "candles"):
+                moment = "minute_start" if table == "data_quality_minute" else "open_time"
+                admin.execute(
+                    f"INSERT INTO market.{table} SELECT (jsonb_populate_record(t,"
+                    f" jsonb_build_object('{moment}', %s::timestamptz))).* FROM market.{table} t"
+                    f" WHERE symbol = %s ORDER BY {moment} LIMIT 1",
+                    (added, symbol),
+                )
+
+    service = Service(fichas, COMMIT)
+    now = START + timedelta(days=3, minutes=31, seconds=30)
+    done = service.cycle(open_view, written, now)
+    wanted = set().union(
+        *(
+            engine_rows(memory, f, "FUTURES", symbol, START + n * DAY, done.corte)
+            for f in fichas
+            for n in (1, 2, 3)
+        )
+    )
+    assert stored(admin, symbol) == wanted and sum(seen) == len(wanted), "SE2 | other signals"
+    assert sum(n > 0 for n in seen) > 2, "the case needs several groups"
+    until_the_cut = {k[0]: held.counts[0] for k, held in service.done.items() if k[3] == now.date()}
+    assert len(set(until_the_cut.values())) == 1, f"SE2 | other candles: {until_the_cut}"
 
 
 def without_network() -> list[str]:

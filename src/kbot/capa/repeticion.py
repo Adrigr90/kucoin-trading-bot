@@ -168,6 +168,14 @@ WHERE b.market = %(market)s AND b.symbol = %(symbol)s AND b.depth = %(nivel)s
   AND b.batch_id <= %(lote)s AND b.segundo = %(segundo)s AND b.recibido = %(recibido)s
 ORDER BY b.orden
 """
+# Of the books of what is booked (``reducida.apoyos``), when the first one came.
+PRIMER_LIBRO: Final = """
+SELECT min(b.recibido)
+FROM market.feed_books b
+WHERE b.market = %(market)s AND b.symbol = %(symbol)s AND b.depth = %(nivel)s
+  AND b.batch_id <= %(lote)s AND b.recibido BETWEEN %(desde)s AND %(hasta)s
+  AND b.valid AND b.sequence = ANY(%(secuencias)s)
+"""
 # The levels of the valid ones, one a second (the unique index of ``0008``).
 NIVELES: Final = """
 SELECT b.recibido, b.bids, b.asks
@@ -509,6 +517,7 @@ class Pedido:
     caso: Caso
     dudas: tuple[datetime, ...] = ()  # the minutes that may give more than one world
     sin_vela: frozenset[datetime] = frozenset()  # those whose marks the index supposes
+    libros: frozenset[str] = frozenset()  # those of what is booked (``reducida.apoyos``)
 
 
 def leer(
@@ -592,10 +601,14 @@ def leer(
     marks.sort(key=lambda m: m.tau)
     base = Base(lectura, desde, nivel, liberar)
     if pedido is not None:
-        caso = pedido.caso
+        caso, apoyo = pedido.caso, None
+        if pedido.libros:
+            asked = {"nivel": nivel, "secuencias": sorted(map(int, pedido.libros))}
+            first = lectura.row(PRIMER_LIBRO, desde=desde, **asked)
+            apoyo = first[0] if first is not None else None
         mercado = reducir(
             *(base, mercado, marks, caso.posicion, caso.plan, caso.tiempos, caso.q),
-            *(caso.b_ramas, hasta, pedido.dudas),
+            *(caso.b_ramas, hasta, pedido.dudas, apoyo),
         )
     else:
         mercado = replace(

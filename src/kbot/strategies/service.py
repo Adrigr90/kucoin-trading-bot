@@ -14,9 +14,15 @@
   with a cut after its end, or when what it uses changed: the number of its visible rows of
   candles, observations of the instrument and evaluations of the universe. Rows are only
   inserted, so another number is a new row, also one confirmed late (F3E5B-03).
-* **Writing:** one transaction per cycle, ``ON CONFLICT DO NOTHING``. A signal written is
-  never removed or changed. A cycle that fails writes nothing and changes no state: the next
-  one retries every pending day of the window, without a restart.
+* **What expires first goes first** (§7.8.4). A cycle goes by groups, one day and one ficha:
+  the day in progress before the others, and in each day the ficha with the shortest execution
+  candle first. All of them come from the same view, so what a whole cycle writes does not
+  depend on it. Those with the same execution candle are computed together, to read once.
+* **Writing:** one transaction per group, when it is finished, ``ON CONFLICT DO NOTHING``. A
+  signal written is never removed or changed. The state of a group changes after its
+  confirmation, never before: a cycle that is cut leaves the groups that it finished, and the
+  next one computes the others, without a restart. One written whose state was not kept is
+  computed again, and its rows are already there.
 * **Without network:** the process only opens the Unix socket of PostgreSQL, as
   ``kbot_strategy``, and never imports the KuCoin client (§1.1).
 """
@@ -25,8 +31,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from itertools import groupby
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
@@ -36,7 +43,7 @@ from psycopg.types.json import Jsonb
 
 from kbot.market.timeutil import MINUTE, as_utc, floor_to
 from kbot.strategies.ficha import Ficha, Frames
-from kbot.strategies.frames import ONE_MINUTE, rest_only
+from kbot.strategies.frames import ONE_MINUTE, rest_only, step_of
 from kbot.strategies.recorded import (
     CandleRow,
     Evaluation,
@@ -84,6 +91,10 @@ def next_cycle(now: datetime) -> datetime:
     """The first cycle instant after ``now``."""
     at = floor_to(now, QUARTER) + CYCLE_AT
     return at if at > as_utc(now, "now") else at + QUARTER
+
+
+def execution_step(ficha: Ficha) -> timedelta:
+    return step_of(ficha.params.execution)
 
 
 def day_start(day: date) -> datetime:
@@ -134,6 +145,16 @@ class Done:
     counts: tuple[int, int, int]
 
 
+@dataclass
+class Group:
+    """What a cycle computes of a day with a ficha: it is written whole, and by itself."""
+
+    day: date
+    family: str
+    rows: list[dict[str, Any]] = field(default_factory=list)
+    states: dict[Key, Done] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class Cycle:
     corte: datetime
@@ -150,51 +171,61 @@ class Service:
         self.run_id = run_id or uuid4()
         self.done: dict[Key, Done] = {}
 
-    def compute(self, view: View) -> tuple[list[dict[str, Any]], dict[Key, Done]]:
-        """The rows to write and the new states, with nothing written yet."""
+    def groups(self, view: View) -> Iterator[Group]:
+        """What there is to write, in its order, with nothing written yet."""
         corte = as_utc(view.corte, "corte")
         approved = view.approved()
         active = [f for f in self.fichas if (f.family, f.params_hash()) in approved]
         if not active:
-            return [], {}  # without an approved version there are no signals (§0, rule 1)
+            return  # without an approved version there are no signals (§0, rule 1)
+        together = [
+            list(same) for _, same in groupby(sorted(active, key=execution_step), execution_step)
+        ]
         days = recovery_days(corte)
         universe = Universe(view.evaluations(day_start(days[-1]) + DAY))
         universe_rows = view.universe_rows()
-        visible_until = floor_to(corte, MINUTE)
-        rows: list[dict[str, Any]] = []
-        states: dict[Key, Done] = {}
-        for day in days:
-            start = day_start(day)
-            end = min(start + DAY, visible_until)
-            if end <= start:
-                continue  # nothing of this day is visible yet
-            for market, symbol in sorted(universe.during(day)):
-                observations = view.observations(market, symbol)
-                read_from = start - WARMUP
-                counts = (
-                    view.candle_count(market, symbol, read_from, end),
-                    len(observations),
-                    universe_rows,
-                )
-                pending = [
-                    f for f in active if self._needs((f.family, market, symbol, day), counts, day)
-                ]
-                if not pending:
-                    continue
-                rows_read = view.candles(market, symbol, read_from, end)
-                minutes = minutes_from_rows(market, symbol, rows_read, observations)
-                for ficha in pending:
-                    if minutes:
-                        frames = ficha.frames(minutes, downloaded_until=end)
-                        rows += [
-                            signal_row(s, frames, ficha.params_hash(), self.commit, self.run_id)
-                            for s in ficha.signals(frames)
-                            if start <= s.at < start + DAY
-                            and s.at <= corte
-                            and (market, symbol) in universe.at(s.at)
-                        ]
-                    states[(ficha.family, market, symbol, day)] = Done(corte, counts)
-        return rows, states
+        for day in reversed(days):
+            for fichas in together:
+                yield from self._day(view, day, fichas, universe, universe_rows)
+
+    def _day(
+        self, view: View, day: date, fichas: list[Ficha], universe: Universe, universe_rows: int
+    ) -> list[Group]:
+        """The groups of a day with these fichas, those with something computed."""
+        corte = as_utc(view.corte, "corte")
+        start = day_start(day)
+        end = min(start + DAY, floor_to(corte, MINUTE))
+        if end <= start:
+            return []  # nothing of this day is visible yet
+        found = {f.family: Group(day, f.family) for f in fichas}
+        for market, symbol in sorted(universe.during(day)):
+            observations = view.observations(market, symbol)
+            read_from = start - WARMUP
+            counts = (
+                view.candle_count(market, symbol, read_from, end),
+                len(observations),
+                universe_rows,
+            )
+            pending = [
+                f for f in fichas if self._needs((f.family, market, symbol, day), counts, day)
+            ]
+            if not pending:
+                continue
+            rows_read = view.candles(market, symbol, read_from, end)
+            minutes = minutes_from_rows(market, symbol, rows_read, observations)
+            for ficha in pending:
+                group = found[ficha.family]
+                if minutes:
+                    frames = ficha.frames(minutes, downloaded_until=end)
+                    group.rows += [
+                        signal_row(s, frames, ficha.params_hash(), self.commit, self.run_id)
+                        for s in ficha.signals(frames)
+                        if start <= s.at < start + DAY
+                        and s.at <= corte
+                        and (market, symbol) in universe.at(s.at)
+                    ]
+                group.states[(ficha.family, market, symbol, day)] = Done(corte, counts)
+        return [group for group in found.values() if group.states]
 
     def _needs(self, key: Key, counts: tuple[int, int, int], day: date) -> bool:
         held = self.done.get(key)
@@ -206,15 +237,18 @@ class Service:
         write: Callable[[list[dict[str, Any]]], None],
         now: datetime,
     ) -> Cycle:
-        """One cycle. If reading or writing fails, it raises and no state changes."""
+        """One cycle. If reading or writing fails, it raises: what was finished stays."""
         corte = cut_of(now)
-        with open_view(corte) as view:
-            rows, states = self.compute(view)
-        write(rows)
-        self.done.update(states)
         oldest = recovery_days(corte)[0]
         self.done = {key: held for key, held in self.done.items() if key[3] >= oldest}
-        return Cycle(corte, len(states), len(rows))
+        computed = signals = 0
+        with open_view(corte) as view:
+            for group in self.groups(view):
+                write(group.rows)
+                self.done.update(group.states)
+                computed += len(group.states)
+                signals += len(group.rows)
+        return Cycle(corte, computed, signals)
 
 
 # --- PostgreSQL --------------------------------------------------------------------------

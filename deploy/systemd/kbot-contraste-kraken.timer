@@ -1,0 +1,11 @@
+# kbot: the comparison with Kraken, at 03:30 UTC (02 §7.12.8): away from the archive and the copies.
+[Unit]
+Description=kbot: the comparison with Kraken, every day
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

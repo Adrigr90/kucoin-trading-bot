@@ -566,7 +566,8 @@ def _paso(
     held = vida.caso.posicion.id
     lectura = Lectura(conn, until, vida.par)
     states = series(lectura, vida.caso.plan.t_d, times.L, held)
-    asked = Pedido(vida.caso, dudosos(states, until.hasta), frozenset(por_index(states)))
+    supposed = frozenset(por_index(states))
+    asked = Pedido(vida.caso, dudosos(states, until.hasta), supposed, vida.libros)
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     span = (feed.mercado, until.hasta, states)
     before = vida.vivo(feed.mercado)
@@ -613,14 +614,14 @@ def _paso(
             send.asentar(asentado)
         if _cambia(vida, paso) or (not booked and send.agotados != vida.agotados):
             send.corregir()
+    # after what it books, and before the release: of a life that is no more there is no step
+    _llega(conn, servicio, vida.reserva, until, reached, False, cierre.finales(paso))
     released = False
     if not booked and before is not None and not paso.vivo.bloqueada:
         juicio = cierre.juzgar(conn, vida, feed, states, paso)
         released = juicio is not None and send.terminar(juicio)
     elif vida.renunciada is not None and send.revision == vida.revision:
         released = at >= vida.renunciada and send.soltar()
-    if not released:
-        _llega(conn, servicio, vida.reserva, until, reached, False, cierre.finales(paso))
     return Hecho(
         vida.reserva,
         until.hasta,

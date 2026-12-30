@@ -7,7 +7,7 @@ Description=kbot: upload of the encrypted copies to Object Storage (Kraken)
 Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
 After=network-online.target kbot-metadata-guard.service postgresql.service
 Wants=network-online.target
-OnFailure=kbot-alerta@%N.service
+OnFailure=kbot-alerta-kraken@%N.service
 
 [Service]
 Type=oneshot

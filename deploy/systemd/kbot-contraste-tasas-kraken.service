@@ -1,0 +1,50 @@
+# kbot: the absolute rates of the funding, that Kraken only says in its public history (02 §7.12.4 and
+# §7.12.8; stage F5-K2d). Each answer as it came, in /var/lib/kbot-contraste-tasas-kraken. It is of the
+# identity of the recorder, which knows nothing of the account, and its budget is its own: one
+# request at a time, some 25 a day. What it leaves can be read by the group.
+[Unit]
+Description=kbot daily rates of the comparison with Kraken
+Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
+Wants=network-online.target
+After=network-online.target postgresql.service
+OnFailure=kbot-alerta-kraken@%N.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=15min
+User=kbot_ingest
+Group=kbot
+WorkingDirectory=/opt/kbot-kraken
+StateDirectory=kbot-contraste-tasas-kraken
+StateDirectoryMode=0750
+Environment=PYTHONUNBUFFERED=1
+Environment=KBOT_INSTANCIA=kraken
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m tools.contraste_kraken tasas /var/lib/kbot-contraste-tasas-kraken
+MemoryMax=512M
+TasksMax=64
+
+# Isolation (02 §2: ProtectSystem=strict, MemoryMax=).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 multicast
+IPAddressAllow=localhost

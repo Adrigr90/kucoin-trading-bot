@@ -4,7 +4,7 @@ Description=kbot: weekly copy of the global objects of PostgreSQL (Kraken)
 Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
 After=postgresql.service
 Wants=postgresql.service
-OnFailure=kbot-alerta@%N.service
+OnFailure=kbot-alerta-kraken@%N.service
 
 [Service]
 Type=oneshot

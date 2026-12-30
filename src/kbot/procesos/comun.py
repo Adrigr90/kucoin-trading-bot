@@ -11,17 +11,13 @@
 
 from __future__ import annotations
 
-import os
 import re
-import socket
-import threading
-import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any, Final, Protocol
+from datetime import datetime
+from typing import Any, Final
 
 import psycopg
 import structlog
@@ -30,6 +26,12 @@ from psycopg.pq import TransactionStatus
 from kbot.capa.captura import Par
 from kbot.capa.cuenta import CuentaOcupada, SinAcuerdo, en_cuenta
 from kbot.capa.riesgo import canonico
+from kbot.core.systemd import AVISO_S as AVISO_S
+from kbot.core.systemd import LISTO as LISTO
+from kbot.core.systemd import VIVO as VIVO
+from kbot.core.systemd import Reloj as Reloj
+from kbot.core.systemd import RelojReal as RelojReal
+from kbot.core.systemd import Systemd as Systemd
 
 log = structlog.get_logger("kbot.procesos")
 
@@ -52,10 +54,6 @@ ESPERA_S: Final = 1.0
 ESPERA_TOPE_S: Final = 30.0
 ESTABLE_S: Final = 60.0  # one that lasted this long begins to count again
 
-AVISO_S: Final = 5.0  # between two messages of being alive
-VIVO: Final = "WATCHDOG=1"
-LISTO: Final = "READY=1"
-
 
 class ConexionPerdida(Exception):
     """The session is over: nothing of it goes on."""
@@ -69,57 +67,6 @@ ACABADA: Final = (
     psycopg.errors.TransactionTimeout,
     psycopg.errors.IdleInTransactionSessionTimeout,
 )
-
-
-class Reloj(Protocol):
-    def ahora(self) -> datetime:
-        """The instant of the machine, in UTC."""
-
-    def tic(self) -> float:
-        """Seconds that never go back."""
-
-    def dormir(self, segundos: float) -> None:
-        """Less, if the service is told to stop."""
-
-    def parado(self) -> bool:
-        """Whether it was told to stop."""
-
-
-@dataclass(frozen=True)
-class RelojReal:
-    parada: threading.Event = field(default_factory=threading.Event)
-
-    def ahora(self) -> datetime:
-        return datetime.now(UTC)
-
-    def tic(self) -> float:
-        return time.monotonic()
-
-    def dormir(self, segundos: float) -> None:
-        if segundos > 0:
-            self.parada.wait(segundos)
-
-    def parado(self) -> bool:
-        return self.parada.is_set()
-
-
-@dataclass
-class Systemd:
-    """The messages to systemd (``sd_notify``), if it started the process. That it is alive is
-    said at each thing done, and sent once in a while."""
-
-    reloj: Reloj
-    a: str | None = field(default_factory=lambda: os.environ.get("NOTIFY_SOCKET"))
-    ultimo: float = float("-inf")
-
-    def __call__(self, texto: str) -> None:
-        now = self.reloj.tic()
-        if not self.a or (texto == VIVO and now - self.ultimo < AVISO_S):
-            return
-        address = "\0" + self.a[1:] if self.a.startswith("@") else self.a
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
-            channel.sendto(texto.encode(), address)
-        self.ultimo = now
 
 
 @dataclass(frozen=True)

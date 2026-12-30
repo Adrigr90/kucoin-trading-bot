@@ -116,10 +116,6 @@ ALLOWED = {
     ("ingest/comisiones.py", "kbot"): 1,  # the User-Agent
     ("kraken/rest.py", "kbot-kraken-rest.lock"): 1,  # without the variable of its unit
     ("ops/consumo.py", "/srv/kbot"): 1,  # the volume, of the whole server
-    # the processes of the simulated, that only KuCoin's installation has
-    ("procesos/__main__.py", " dbname="): 1,
-    ("strategies/__main__.py", " dbname="): 1,
-    ("watchdog/__main__.py", " dbname="): 1,
 }
 CONNECT = {
     "db/conexion.py": 1,
@@ -127,9 +123,6 @@ CONNECT = {
     "ops/netcheck.py": 1,  # it proves that a role gets in, and reads nothing
     "restore/executor.py": 1,  # it proves that it cannot get into production
     "restore/steps.py": 1,  # the isolated cluster
-    "procesos/__main__.py": 1,
-    "strategies/__main__.py": 1,
-    "watchdog/__main__.py": 1,
 }
 
 

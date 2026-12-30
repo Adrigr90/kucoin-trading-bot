@@ -8,9 +8,15 @@ import re
 
 import pytest
 
+from tools import mutantes_alimento_db, mutantes_simulado
 from tools import mutantes_riesgo_db as tool
 
 SQL = "".join(path.read_text(encoding="utf-8") for path in tool.MIGRATIONS)
+
+# What the 0013 brings has its mutants in another tool; its three triggers, those of the turns.
+ELSEWHERE = {m.what.split("(", 1)[0] for group in mutantes_simulado.GROUPS.values() for m in group}
+ELSEWHERE |= {mutantes_alimento_db.FEED_PREPARE.split("(", 1)[0]}
+OF_THE_TURNS = {"feed_turns_solo_insercion", "feed_turns_sin_vaciado", "life_steps_turno"}
 
 
 def _function(signature: str) -> str:
@@ -40,8 +46,10 @@ def test_each_mutant_changes_the_migration(mutant: tool.Mutant) -> None:
 
 def test_every_function_and_trigger_is_known() -> None:
     created = set(re.findall(r"CREATE FUNCTION ((?:trading|ops|market|ledger)\.\w+)\(", SQL))
-    assert created == {f.split("(", 1)[0] for f in tool.FUNCTIONS}
-    assert set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL)) == set(tool.TRIGGERS)
+    known = {f.split("(", 1)[0] for f in tool.FUNCTIONS}
+    assert created - known == (ELSEWHERE & created) - known and known <= created
+    triggers = set(re.findall(r"CREATE (?:CONSTRAINT )?TRIGGER (\w+)", SQL))
+    assert triggers == {*tool.TRIGGERS, *OF_THE_TURNS}
     deferred = r"REFERENCES ([\w.]+) \([\w, ]+\)\s+DEFERRABLE INITIALLY DEFERRED"
     assert re.findall(deferred, SQL) == ["trading.lots", "trading.funding_bookings"]
     assert set(tool.KEYS) == {"trading.lots", "trading.funding_bookings", *tool.ROW_RULES}

@@ -100,7 +100,24 @@ PAIRS: dict[str, tuple[str, dict[str, str]]] = {
         },
     ),
 }
-OWN = ("kbot-vigila-kraken.service", "kbot-vigila-kraken.timer")  # it has no pair (F5K1C-08)
+# The simulated account (02 §7.12.8): what changes is in the rules of every unit.
+SIMULATED = {
+    **{
+        f"{name}-kraken.service": (f"{name}.service", {})
+        for name in ("svc-risk", "svc-broker", "svc-watchdog", "svc-strategy", "kbot-resumen")
+    },
+    "kbot-resumen-kraken.timer": ("kbot-resumen.timer", {}),
+    "kbot-alerta-kraken@.service": ("kbot-alerta@.service", {}),
+    "kbot-netcheck-kraken@.service": ("kbot-netcheck@.service", {}),
+}
+PAIRS |= SIMULATED
+OWN = (  # what KuCoin's has not: the hourly check (F5K1C-08) and the comparison (02 §7.12.8)
+    "kbot-vigila-kraken.service",
+    "kbot-vigila-kraken.timer",
+    "kbot-contraste-tasas-kraken.service",
+    "kbot-contraste-kraken.service",
+    "kbot-contraste-kraken.timer",
+)
 
 
 def directives(name: str) -> list[str]:
@@ -118,6 +135,8 @@ def expected(name: str) -> list[str]:
     lines = lines.replace("kbot-ensayo\n", "kbot-ensayo-kraken\n")
     lines = lines.replace("/run/kbot-ensayo/", "/run/kbot-ensayo-kraken/")
     lines = lines.replace("kbot-archive-prepare.service", "kbot-archive-prepare-kraken.service")
+    lines = lines.replace("/etc/kbot/procesos.env", "/etc/kbot/procesos-kraken.env")
+    lines = lines.replace("kbot-watchdog", "kbot-watchdog-kraken")  # its register and summaries
     if name.endswith(".timer"):
         lines = lines.replace(f"Unit={pair[:-6]}.service", f"Unit={name[:-6]}.service")
     for before, after in changes.items():
@@ -127,7 +146,12 @@ def expected(name: str) -> list[str]:
     if name.endswith(".service"):
         assert lines.count(INSTANCE + "\n") == 1
         lines = lines.replace(INSTANCE, INSTANCE + "\nEnvironment=KBOT_INSTANCIA=kraken")
-        lines = lines.replace("[Service]", "OnFailure=kbot-alerta@%N.service\n[Service]")
+        # the alert is of this tree: that of KuCoin's has none (02 §7.12.8)
+        failure = "OnFailure=kbot-alerta-kraken@%N.service"
+        if "OnFailure=" in lines:
+            lines = lines.replace("OnFailure=kbot-alerta@%N.service", failure)
+        elif not name.startswith(("kbot-alerta", "kbot-netcheck")):
+            lines = lines.replace("[Service]", f"{failure}\n[Service]")
     return [
         line + " (Kraken)" if line.startswith("Description=") and "Kraken" not in line else line
         for line in lines.splitlines()
@@ -199,6 +223,26 @@ def test_the_hourly_check() -> None:
     assert "OnCalendar=*-*-* *:15:00" in timer
 
 
+def test_the_one_with_network_knows_nothing_of_the_account() -> None:
+    """02 §7.12.8 and F5-A11: none of the identities of the account opens a connection."""
+    rates = directives("kbot-contraste-tasas-kraken.service")
+    lives = directives("kbot-contraste-kraken.service")
+    folder = next(x for x in rates if x.startswith("StateDirectory=")).split("=")[1]
+    assert "User=kbot_ingest" in rates and "Group=kbot" in rates and "UMask=0027" in rates
+    assert not any("PrivateNetwork" in x or "CUENTA" in x or "procesos" in x for x in rates)
+    assert rates[-2:] == directives("svc-ingest-kraken.service")[-4:-2]  # the same way out
+    assert "User=kbot_broker" in lives and "SupplementaryGroups=kbot" in lives
+    assert "PrivateNetwork=yes" in lives and "IPAddressDeny=any" in lives
+    (order,) = (x for x in lives if x.startswith("ExecStart="))
+    assert f"--tasas /var/lib/{folder} " in order
+    assert "Wants=kbot-contraste-tasas-kraken.service" in lives  # a day without rates, it goes on
+    assert not any("Requires" in x or "BindsTo" in x for x in lives)
+    said = {x for x in directives("kbot-resumen-kraken.service") if "=" in x}
+    kept = {x for x in said if x.startswith(("No", "Protect", "Private", "Restrict", "System"))}
+    for lines in (rates, lives):
+        assert kept - {"PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX"} <= set(lines)
+
+
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="there is no systemd")
 @pytest.mark.parametrize("name", [n for n in (*PAIRS, *OWN) if n.endswith(".timer")])
 def test_the_moments_of_each_timer(name: str) -> None:
@@ -219,6 +263,7 @@ def test_the_moments_of_each_timer(name: str) -> None:
         "kbot-archive-daily-kraken.timer": {"01:20"},
         "kbot-estadisticas-kraken.timer": {f"{h:02}:35" for h in range(24)},
         "kbot-backup-globals-kraken.timer": {"04:10"},
+        "kbot-contraste-kraken.timer": {"03:30"},
     }
     if name in wanted:
         assert hours == wanted[name], done.stdout

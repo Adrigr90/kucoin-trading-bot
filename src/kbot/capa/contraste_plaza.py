@@ -215,7 +215,8 @@ def rehacer(conn: psycopg.Connection, vida: Vida, until: Corte) -> Paso:
     lectura = Lectura(conn, until, vida.par)
     held = vida.caso.posicion.id
     states = series(lectura, vida.caso.plan.t_d, times.L, held)
-    asked = Pedido(vida.caso, dudosos(states, until.hasta), frozenset(por_index(states)))
+    supposed = frozenset(por_index(states))
+    asked = Pedido(vida.caso, dudosos(states, until.hasta), supposed, vida.libros)
     feed = leer(conn, until, vida.par, vida.interes, times.L, times.V, asked)
     before = vida.vivo(feed.mercado)
     if before is None:

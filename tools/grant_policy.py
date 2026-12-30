@@ -606,6 +606,60 @@ FUNCTION_OWNER_GRANTS |= frozenset(
         Grant(roles.FUNCTION_OWNER, "select", TABLE, "market.feed_rest_checks"),
     }
 )
+# Stage F5-E7a (02 §7.8): what the simulated account needs. The turns of an account, that give
+# its rows their order; the hold of the owner on the feed; and the opening of the account.
+NEXT_TURN = "trading.next_turn()"
+THIS_TURN = "trading.this_turn()"
+NOTE_STEP = "trading.note_step()"  # a trigger of trading.life_steps
+FEED_KEEP = "market.feed_keep(uuid,timestamp with time zone)"
+FEED_KEEP_END = "market.feed_keep_end(uuid)"
+OPEN_ACCOUNT = "trading.open_account(text,numeric)"
+TURN_FUNCTIONS = (NEXT_TURN, THIS_TURN, NOTE_STEP, FEED_KEEP, FEED_KEEP_END, OPEN_ACCOUNT)
+ACCOUNT_TURNS = "trading.account_turns"
+TURN_UPDATED = {ACCOUNT_TURNS: ("last", "transaction", "told")}
+FEED_TURNS = "market.feed_turns"  # by days, prepared and pruned with the volume of the feed
+TURN_TABLES = (ACCOUNT_TURNS, FEED_TURNS)
+# The tables whose rows are of an account and are written by who does not take it, or of none.
+WITHOUT_TURN = frozenset(
+    {
+        "ops.event_claims",
+        "ops.event_results",
+        "ops.event_resolutions",
+        "ops.telegram_outbox",
+        "trading.fee_observations",
+        "trading.fee_observation_pairs",
+        "trading.step_confirmations",
+    }
+)
+WITH_TURN = tuple(
+    name
+    for name in (
+        "ledger.accounts",
+        *LEDGER_GROUP_PARTS,
+        *SIM_TABLES,
+        *RISK_TABLES,
+        *PROCESS_INSERT_ONLY,
+    )
+    if not name.startswith("market.") and name not in WITHOUT_TURN
+)
+SIMULADO = "migrations/versions/0013_simulado.sql"
+DEFINER_FUNCTIONS = (*DEFINER_FUNCTIONS, *TURN_FUNCTIONS)
+FUNCTION_OWNED |= dict.fromkeys(TURN_FUNCTIONS, SIMULADO)
+FUNCTION_OWNER_GRANTS |= frozenset(
+    {
+        *(
+            Grant(roles.FUNCTION_OWNER, privilege, TABLE, table)
+            for privilege in ("select", "insert")
+            for table in TURN_TABLES
+        ),
+        *(
+            Grant(roles.FUNCTION_OWNER, "update", COLUMN, f"{ACCOUNT_TURNS}.{column}")
+            for column in TURN_UPDATED[ACCOUNT_TURNS]
+        ),
+        Grant(roles.FUNCTION_OWNER, "insert", TABLE, "trading.paper_accounts"),
+        *(Grant(roles.FUNCTION_OWNER, "execute", FUNCTION, name) for name in TURN_FUNCTIONS),
+    }
+)
 RISK_EXECUTABLE = frozenset(
     {
         BEGIN_SESSION,
@@ -786,6 +840,9 @@ OWNER_EXECUTABLE = frozenset(
         ASK_RESOLUTION,
         DECLARE_INPUT,
         OBJECT_RESULTS,  # from the pruning, that it owns
+        FEED_KEEP,
+        FEED_KEEP_END,
+        OPEN_ACCOUNT,
     }
 )
 OWNER_GRANTS = frozenset(Grant(roles.OWNER, "execute", FUNCTION, n) for n in OWNER_EXECUTABLE)
@@ -796,6 +853,9 @@ DROPPED_FUNCTIONS = {
     FEED_DROP_DAY: "migrations/versions/0010_procesos.sql",
     REJECT_FOREIGN_ACCOUNT: KRAKEN_SIM_MIGRATION,
 }
+# Dropped by a later migration that creates them again, with another body. The one of before is
+# in RETIRED_BODIES of the guard, for the migrations until then.
+REMADE_FUNCTIONS = {FEED_PREPARE: SIMULADO, FEED_PRUNE_DAY: SIMULADO, SUPERVISE: SIMULADO}
 # Who executes what: kbot_archive never retires (E4C4-19); kbot_retire only retires;
 # kbot_upload only the four functions of the deletions of the bucket; kbot_backup those and
 # its two of the copies. Nobody executes the trigger function.

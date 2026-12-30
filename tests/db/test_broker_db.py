@@ -36,6 +36,7 @@ from kbot.sim.trabajo import SinTrabajo
 from kbot.strategies.ficha import Ficha
 from kbot.strategies.rules import Signal
 from tests.db.conftest import create_partitions
+from tests.db.diario import cuadra
 from tests.db.test_alimento import after, batch_after, just_before, proof, second, write
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import SECOND, Desk, future_metadata, future_symbol
@@ -103,14 +104,18 @@ def conectados(connect: Callable[..., psycopg.Connection], feed_partitions: None
 @pytest.fixture
 def desk(admin: psycopg.Connection, connect: Callable[..., psycopg.Connection]) -> Iterator[Mesa]:
     with connect("kbot_broker") as broker:
-        yield Mesa(admin, broker)
+        made = Mesa(admin, broker)
+        yield made
+        cuadra(admin, made.paper)  # whatever the test did, the journal says all of it
 
 
 @pytest.fixture
 def brief(admin: psycopg.Connection, connect: Callable[..., psycopg.Connection]) -> Iterator[Mesa]:
     """With reservations of one second."""
     with connect("kbot_broker") as broker:
-        yield Mesa(admin, broker, ttl=1)
+        made = Mesa(admin, broker, ttl=1)
+        yield made
+        cuadra(admin, made.paper)
 
 
 class Operativa:

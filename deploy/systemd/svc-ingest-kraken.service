@@ -7,7 +7,7 @@ Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vige
 Wants=network-online.target
 After=network-online.target postgresql.service kbot-archive-prepare-kraken.service
 Requires=kbot-archive-prepare-kraken.service
-OnFailure=kbot-alerta@%N.service
+OnFailure=kbot-alerta-kraken@%N.service
 
 [Service]
 Type=exec

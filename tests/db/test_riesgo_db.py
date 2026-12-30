@@ -47,6 +47,12 @@ RECORD = "SELECT trading.record_evaluation(%s, %s)"
 LOCK = "SELECT trading.lock_account(%s, %s)"
 
 
+@pytest.fixture(scope="module", autouse=True)
+def feed_partitions(connect: Connect) -> None:
+    with connect("kbot_archive") as conn:
+        conn.execute("SELECT market.feed_prepare_partitions()")
+
+
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

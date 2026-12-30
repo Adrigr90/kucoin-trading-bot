@@ -176,9 +176,11 @@ def test_the_model_is_changed_beyond_five_per_cent_of_the_fees() -> None:
         cards = lives(3, absoluta=absolute, comisiones=D(fees))
         found = c.ventana(cards, OPENED, now).cambia
         says("KS2", f"{absolute} with {fees}", found, want)
-    many = lives(100, absoluta=F(1, 100), comisiones=D(1))
-    lost = lives(1, absoluta=F(9), comisiones=D(900), falta="x")
-    says("KS2", "the lost ones do not count", c.ventana([*many, *lost], OPENED, now).cambia, False)
+    lost = lives(1, absoluta=F(9), comisiones=D(900), falta="x")  # neither what they lack nor pay
+    for part, want in ((F(1, 100), False), (F(6, 100), True)):
+        many = lives(100, absoluta=part, comisiones=D(1))
+        found = c.ventana([*many, *lost], OPENED, now).cambia
+        says("KS2", f"the lost ones do not count, with {part}", found, want)
 
 
 def test_the_report_separates_the_groups() -> None:

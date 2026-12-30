@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -19,8 +20,10 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.capa import broker as capa_broker
+from kbot.capa.acreditados import ACREDITADOS, DECLARADOS
 from kbot.capa.alimento import corte
 from kbot.capa.cuenta import en_cuenta
+from kbot.capa.repeticion import PROPIAS, ULTIMOS
 from kbot.procesos import tareas_broker
 from kbot.procesos.comun import abrir
 from kbot.procesos.tareas_broker import TareasBroker
@@ -61,6 +64,33 @@ def confirmed(conn: psycopg.Connection, life: str, batch: int) -> tuple[Any, ...
         " WHERE reservation_id = %s AND batch_id = %s",
         (life, batch),
     ).fetchone()
+
+
+# what a step asks for each second ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("query", [ACREDITADOS, DECLARADOS, ULTIMOS, PROPIAS])
+def test_what_a_step_reads_of_a_day_opens_only_that_day(
+    admin: psycopg.Connection, query: str
+) -> None:
+    """With the 45 days that the server keeps, a plan that opens them all takes longer than what a
+    step has. Of the feed, whose days are few, some are looked at whole."""
+    admin.execute("SELECT market.prepare_partitions()")
+    first = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    given = {
+        "lote": 1,
+        "hasta": first,
+        "market": "FUTURES",
+        "symbol": "X",
+        "posicion": "X",
+    }
+    given |= {"primero": first, "ultimo": first + 5 * timedelta(minutes=1)}
+    plan = admin.execute(f"EXPLAIN {query}", given).fetchall()  # type: ignore[arg-type]
+    opened = set(re.findall(r" on (\w+_p\d{8}) ", "\n".join(line for (line,) in plan)))
+    dated = {name for name in opened if not name.startswith("feed_")}
+    check("PR12", bool(dated), f"the plan names no day: {plan}")
+    others = {name for name in dated if not name.endswith(f"_p{first:%Y%m%d}")}
+    check("PR12", not others, f"it opens {len(others)} of other days: {sorted(others)[:3]}")
 
 
 # what the hours prove ---------------------------------------------------------------------

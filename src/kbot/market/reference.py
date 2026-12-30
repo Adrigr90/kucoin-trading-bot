@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from kbot.core.decimal import accounting
 from kbot.kucoin.models import (
     FundingHistory,
     FundingRate,
@@ -50,6 +51,14 @@ def por_contrato(step: Decimal) -> Decimal:
     the exchange counts whole contracts (KuCoin), 1. Where it counts coins and takes fractions of
     one (Kraken), its step: with 0.0001, a contract is 0.0001 BTC (02 §7.12.4)."""
     return min(step, Decimal(1))
+
+
+def contrato(step: Decimal, multiplier: Decimal) -> tuple[Decimal, Decimal]:
+    """What the books count for one contract of the model, and its base units. The product is
+    exact whatever the decimal context of the caller (F5K2-06)."""
+    unit = por_contrato(step)
+    with accounting():
+        return unit, multiplier * unit
 
 
 @dataclass(frozen=True)

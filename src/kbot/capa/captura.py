@@ -25,6 +25,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Final
 
+from kbot.core.decimal import accounting
 from kbot.kraken.traductor import simbolo
 from kbot.risk.costs import FEE_CLASSES
 
@@ -209,7 +210,8 @@ def kraken_taker_rate(page: bytes) -> Decimal:
     if len(found) != 1:
         raise CapturaNoValida(f"las tablas lineales de Kraken dan {len(found)} comisiones, no una")
     _, taker = found.pop()
-    return taker.scaleb(-2)
+    with accounting():  # whatever the context of the caller (F5K2-06)
+        return taker.scaleb(-2)
 
 
 def _answer(page: bytes, name: str) -> list[Mapping[str, Any]]:

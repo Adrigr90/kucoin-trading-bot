@@ -7,6 +7,7 @@ kept between two steps: each one starts from the evidence of the last.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -22,6 +23,7 @@ from kbot.capa.alimento import Corte, Lectura, corte
 from kbot.capa.arranque import arranque
 from kbot.capa.broker import Hecho, Servicio, dar, soltar
 from kbot.capa.caso import CasoInvalido, Modelo, Vida, muertas, vivas
+from kbot.capa.caso import leer as leer_vida
 from kbot.capa.cuenta import en_cuenta
 from kbot.capa.libro import Seguidor
 from kbot.capa.repeticion import DatoInvalido, SinCobertura, series
@@ -44,6 +46,7 @@ from tests.db.test_intenciones_db import LONG, spot_metadata, spot_symbol
 from tests.db.test_puente_db import Puente
 from tests.db.test_resultados import call, check
 from tests.unit.puente.test_velas import BREAK, MEAN, TREND
+from tests.unit.sim.test_contexto import CALLERS, caller
 
 pytestmark = pytest.mark.db
 
@@ -1389,3 +1392,53 @@ def test_the_start_of_a_life_is_the_one_of_its_card(
     ).fetchall()
     closes = [] if cause is None else [(f"cierre:{life.position}:{cause}", "estrategia")]
     check("R16", asked == closes, f"its close: {asked}")
+
+
+# Contracts of a fraction of a coin (KS1, §7.12.4): who reads the life does not change it (F5K2-06).
+
+
+class Centesimas(Operativa):
+    """Its contracts are of 0.01 coins, which is the step of its exchange."""
+
+    def contract(self, past: datetime) -> None:
+        super().contract(past)
+        self.desk.conn.execute(
+            "INSERT INTO market.instruments (market, symbol, observed_at, base_currency,"
+            " quote_currency, settle_currency, tick_size, quantity_step, multiplier,"
+            " trading_status, is_trading, raw) SELECT market, symbol, observed_at + interval"
+            " '1 minute', base_currency, quote_currency, settle_currency, tick_size, 0.01, 1,"
+            " trading_status, is_trading, raw FROM market.instruments WHERE symbol = %s",
+            (self.symbol,),
+        )
+
+
+def test_a_life_of_fractions_of_a_coin_is_the_same_for_every_caller(desk: Mesa) -> None:
+    """It is read, and its target is booked, as with the usual context: with one digit, a contract
+    could be of nothing."""
+    life = Centesimas(desk)
+    life.enter()
+    check("KS1", life.lots() == [("entrada", "entrada", 3)], f"{life.lots()}")
+
+    def read() -> str:
+        return repr(leer_vida(desk.conn, desk.paper, life.reservation, MODELO))
+
+    whole = read()
+    check("KS1", "multiplier=Decimal('0.01')" in whole, f"another contract: {whole}")
+    for prec, who in itertools.product((1, 3, 28, 80), CALLERS):
+        with caller(prec, *who):
+            found = read()
+        check("KS1", found == whole, f"{prec}, {who}: another life is read: {found}")
+    for _ in range(12):  # the target settles some batches after its crossing
+        life.feed("111", "110")
+        booked = rehearsed(life)
+        if booked[0]:
+            break
+        life.step()
+    else:
+        raise AssertionError(f"KS1 | nothing is booked: {booked}")
+    for prec, who in ((1, CALLERS[0]), (3, CALLERS[-1]), (1, CALLERS[-1])):
+        with caller(prec, *who):
+            found = rehearsed(life)
+        check("KS1", found == booked, f"{prec}, {who}: another step: {found}, and not {booked}")
+    end = life.step()
+    check("KS1", end.paso is not None and end.paso.linea.posicion.cerrada, f"{end}")

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 
@@ -116,6 +117,19 @@ def test_without_the_development_only_the_recorder_counts() -> None:
     )
     result = measure(alone)
     assert result.inside and {m.source for m in result.medidas} == {"grabador"}
+
+
+def test_with_two_sources_the_basis_needs_both() -> None:
+    entrada = _entry("NEWUSDTM", "FUTURES")
+    assert entrada.desarrollo is not None
+    known = [Fraction(998)] * N
+    both = measure(replace(entrada, marks_desarrollo=known))
+    assert both.b_d is not None and both.b_d == (
+        max(_row(both, "b_d largo", s).value for s in ("grabador", "desarrollo")),
+        max(_row(both, "b_d corto", s).value for s in ("grabador", "desarrollo")),
+    )
+    blind = measure(replace(entrada, marks_desarrollo=[None] * N))
+    assert blind.b_d is None and not blind.inside
 
 
 def _row(result, name: str, source: str, horizon: int | None = None) -> Medida:  # type: ignore[no-untyped-def]

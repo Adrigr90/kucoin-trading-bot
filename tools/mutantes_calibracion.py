@@ -831,7 +831,8 @@ INSIDE = "test_the_contract_with_everything_is_in_and_the_others_say_why_not"
 BOOKS = "test_the_books_are_those_of_5_levels_and_each_day_is_of_the_given_window"
 CAPTURE = "test_only_a_whole_capture_of_before_the_cut_gives_the_fee"
 OPENING = "test_two_openings_or_one_without_its_zone_stop_it"
-#: What Kraken's calibration adds (§7.12.6), wherever it is: its tests are the ones of its tool.
+#: What Kraken's calibration adds (§7.12.6), wherever it is: its tests are the ones of its tool,
+#: and of the core if it is there.
 KRAKEN = (
     _one(
         DE_KRAKEN,
@@ -858,7 +859,7 @@ KRAKEN = (
     _one(
         NUCLEO,
         "K05 basta con el b_d de una fuente",
-        INSIDE,
+        "test_with_two_sources_the_basis_needs_both",
         "all(len(known[d]) == len(sources) for d in sides)",
         "all(known[d] for d in sides)",
     ),
@@ -943,9 +944,10 @@ NOT_RAISED = f"{pytest.fail.Exception.__module__}.{pytest.fail.Exception.__qualn
 
 
 def _tests(mutant: Mutant) -> list[str]:
-    if mutant in KRAKEN:
-        return ["tests/unit/test_calibrar_kraken.py"]
     path = mutant.edits[0].path
+    if mutant in KRAKEN:
+        core = ["tests/unit/test_calibracion_nucleo.py"] if path == NUCLEO else []
+        return ["tests/unit/test_calibrar_kraken.py", *core]
     if path == VELAS:
         return ["tests/db/test_calibracion_sql.py"]
     if path == CALIBRADOR:

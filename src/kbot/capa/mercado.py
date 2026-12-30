@@ -22,17 +22,18 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
 import psycopg
 from pydantic import ValidationError
 
 from kbot.capa.captura import Par
+from kbot.core.decimal import accounting
 from kbot.history.timeframes import Quality
 from kbot.indicators.price import ATR
 from kbot.indicators.series import Point
-from kbot.market.reference import por_contrato
+from kbot.market.reference import contrato
 from kbot.risk.quantize import exact
 from kbot.risk.snapshot import (
     Atr,
@@ -478,21 +479,22 @@ def _metadatos(
                 ),
                 Decimal(1),
             )
-        unit = por_contrato(step)
-        lot, orders = step / unit, largest / unit
-        if unit != 1:
-            orders = orders.to_integral_value(ROUND_FLOOR)
-        if lot != lot.to_integral_value() or orders != orders.to_integral_value():
+        unit, coins = contrato(step, multiplier)
+        with accounting():  # whatever the context of the caller (F5K2-06)
+            lot, left = divmod(step, unit)
+            orders, rest = divmod(largest, unit)
+        # of what the exchange counts in coins, an order takes the whole contracts that fit
+        if left != 0 or (unit == 1 and rest != 0):
             raise _SinForma("contratos que no son enteros")
         if (limit := _positivo(cap)) is not None:
-            topes = limit, -limit
+            topes = limit, limit.copy_negate()
         return (
             activo(base),
             FuturesMetadata(
                 market="FUTURES",
                 version=version,
                 lot_size=int(lot),
-                multiplier=multiplier * unit,
+                multiplier=coins,
                 max_order_qty=int(orders),
                 tick_size=tick,
                 risk_tiers=_tramos(read.rows(TIERS), par[1]),
@@ -504,6 +506,8 @@ def _metadatos(
         )
     except ValidationError as error:
         raise _SinForma(f"metadatos sin su forma: {error.errors()[0]['msg']}") from error
+    except ArithmeticError as error:
+        raise _SinForma(f"metadatos sin una cuenta exacta: {error!r}") from error
 
 
 def _cierres(read: _Lectura, at: datetime) -> tuple[HourlyClose, ...]:

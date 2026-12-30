@@ -51,29 +51,33 @@ MINUTO: Final = timedelta(minutes=1)
 UNO_POR_CIENTO: Final = Decimal("0.01")
 ANTES: Final = timedelta(minutes=10)  # where the last mark before an entry is looked for
 
-# The lives of Futures of an account that opened a position, the oldest first: whether each one is
-# closed and released, and the batch after all that it had seen, which is that of its last step and
-# that of its last evidence: the replay is one step more, and always the same one.
+# The lives of Futures of an account, the oldest first: all that opened a position, and the entries
+# that may open one yet. With whether each one is closed and released, and the batch after all that
+# it had seen, which is that of its last step and that of its last evidence: the replay is one step
+# more, and always the same one. Without that batch it is of the account all the same (F5K2-07).
 VIDAS: Final = """
-SELECT r.reservation_id::text, r.symbol, b.batch_id, b.hasta, p.status = 'cerrada', p.recorded_at,
+SELECT r.reservation_id::text, r.position_id, r.symbol, r.family, c.consumed_at,
+       b.batch_id, b.hasta, p.status IS NOT DISTINCT FROM 'cerrada', p.recorded_at,
        EXISTS (SELECT 1 FROM trading.life_releases l WHERE l.reservation_id = r.reservation_id)
 FROM trading.risk_reservations r
-JOIN trading.life_steps s ON s.reservation_id = r.reservation_id
-CROSS JOIN LATERAL (
+JOIN trading.consumptions c ON c.intent_id = r.intent_id AND c.outcome = 'consumida'
+LEFT JOIN trading.life_steps s ON s.reservation_id = r.reservation_id
+LEFT JOIN LATERAL (
     SELECT q.status, q.recorded_at FROM trading.position_states q
     WHERE q.paper_account_id = r.paper_account_id AND q.position_id = r.position_id
     ORDER BY q.seq DESC LIMIT 1
-) p
-CROSS JOIN LATERAL (
+) p ON true
+LEFT JOIN LATERAL (
     SELECT n.batch_id, n.hasta FROM market.feed_batches n
     WHERE n.batch_id > s.batch_id AND n.hasta > (
         SELECT max(e.available_until) FROM trading.sim_evidence e
         JOIN trading.sim_results t USING (result_id)
         WHERE t.paper_account_id = r.paper_account_id AND t.position_id = r.position_id)
     ORDER BY n.batch_id LIMIT 1
-) b
-WHERE r.paper_account_id = %s AND r.market = 'FUTURES'
-ORDER BY r.reservation_id
+) b ON true
+WHERE r.paper_account_id = %s AND r.market = 'FUTURES' AND (p.status IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM trading.life_releases l WHERE l.reservation_id = r.reservation_id))
+ORDER BY c.consumed_at, r.reservation_id
 """
 ASENTADO: Final = """
 SELECT f.funding_time, f.amount
@@ -135,11 +139,14 @@ WHERE t.market = 'FUTURES' AND t.symbol = %s AND t.observed_at = %s
 
 @dataclass(frozen=True)
 class Situacion:
-    """A life of the account, and the batch until which it is replayed."""
+    """A life of the account, and the batch until which it is replayed, if there is one yet."""
 
     reserva: str
+    vida: str
     simbolo: str
-    corte: Corte
+    familia: str
+    consumida: datetime  # its entry, which is never after its position
+    corte: Corte | None
     cerrada: datetime | None  # when its close was recorded
     soltada: bool  # nothing changes it any more
 
@@ -403,6 +410,8 @@ def medir(
 ) -> Medida:
     """A life with a position. ``tasas``: those of its contract, that Kraken's public history
     gives."""
+    if situacion.corte is None:
+        raise SinMedir("todavía no tiene un lote hasta el que rehacerla")
     vida = casos.leer(conn, cuenta, situacion.reserva, modelo)
     paso = rehacer(conn, vida, situacion.corte)
     line, held = paso.linea, paso.linea.posicion
@@ -475,11 +484,16 @@ def _liquidaciones(
 
 
 def vidas(conn: psycopg.Connection, cuenta: int) -> list[Situacion]:
-    """The lives of Futures of the account that opened a position, the oldest first."""
+    """All the lives of Futures of the account, the oldest first."""
     rows: list[tuple[Any, ...]] = conn.execute(VIDAS, (cuenta,)).fetchall()
     return [
-        Situacion(name, symbol, Corte(batch, until), at if closed else None, released)
-        for name, symbol, batch, until, closed, at, released in rows
+        Situacion(
+            *(name, vida, symbol, family, consumed),
+            corte=None if batch is None else Corte(batch, until),
+            cerrada=at if closed else None,
+            soltada=released,
+        )
+        for name, vida, symbol, family, consumed, batch, until, closed, at, released in rows
     ]
 
 

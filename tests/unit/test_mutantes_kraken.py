@@ -34,6 +34,20 @@ def test_every_rule_of_the_pure_code_has_a_mutant() -> None:
     assert {f"KR{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13)} | {"SK1"} == rules
 
 
+def test_no_mutant_is_run_from_its_bytecode() -> None:
+    """One of the same length, put back within the second, was still there for the tests that came
+    after it: all the tools that start a pytest say that nothing is kept."""
+    start = [
+        p
+        for p in (REPO / "tools").glob("mutantes*.py")
+        if "subprocess.run(" in p.read_text("utf-8")
+    ]
+    assert len(start) > 5
+    assert [
+        p.name for p in start if 'PYTHONDONTWRITEBYTECODE="1"' not in p.read_text("utf-8")
+    ] == []
+
+
 VELA = dict(zip(CAMPOS, ("1.0", "3", "0.5", "2", "7"), strict=True))
 SUYA = dict(zip(CAMPOS_REST, ("1", "3.0", "0.5", "2", "7.00"), strict=True)) | {"time": "60000"}
 

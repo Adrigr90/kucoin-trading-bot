@@ -829,6 +829,7 @@ TOOL = (
 
 INSIDE = "test_the_contract_with_everything_is_in_and_the_others_say_why_not"
 BOOKS = "test_the_books_are_those_of_5_levels_and_each_day_is_of_the_given_window"
+FEW = "test_with_less_than_three_instruments_there_is_no_set"
 CAPTURE = "test_only_a_whole_capture_of_before_the_cut_gives_the_fee"
 OPENING = "test_two_openings_or_one_without_its_zone_stop_it"
 #: What Kraken's calibration adds (§7.12.6), wherever it is: its tests are the ones of its tool,
@@ -836,8 +837,8 @@ OPENING = "test_two_openings_or_one_without_its_zone_stop_it"
 KRAKEN = (
     _one(
         DE_KRAKEN,
-        "K01 bastan dos instrumentos",
-        INSIDE,
+        "K01 basta un instrumento",
+        FEW,
         "MINIMO: Final = 3",
         "MINIMO: Final = 1",
     ),
@@ -933,6 +934,27 @@ KRAKEN = (
         INSIDE,
         'e.historico / "mark", market',
         'e.historico / "last", market',
+    ),
+    _one(
+        DE_KRAKEN,
+        "K16 el conjunto se hace antes de contar sus instrumentos",
+        FEW,
+        "    if totals is not None and len(inside) >= MINIMO:\n",
+        "    if totals is not None:\n",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K17 el nombre de un archivo puede ser una ruta",
+        "test_a_capture_that_names_a_path_is_refused",
+        "if not ARCHIVO.fullmatch(name)",
+        "if not name",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K18 la captura puede traer lo que su índice no nombra",
+        "test_a_capture_with_something_else_writes_nothing",
+        "if extra := sorted(files.keys() - answers.keys() - {captura.INDEX}):",
+        "if extra := list[str]():",
     ),
 )
 

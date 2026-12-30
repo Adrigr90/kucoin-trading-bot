@@ -25,6 +25,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -42,7 +43,7 @@ from kbot.capa import captura
 from kbot.core.instancia import KRAKEN
 from kbot.core.jcs import canonicalize
 from kbot.history.coverage import EligibilitySpan
-from kbot.limits import parse_dm_limits
+from kbot.limits import RiskLimits, parse_dm_limits
 from kbot.risk.params import GTauPoint, RiskParameters, SideValues, SpotFeeTable
 from kbot.strategies.version import (
     SHA256,
@@ -64,6 +65,7 @@ DIAS: Final[Mapping[str, int]] = {"k1": 14, "k2": 30}  # there is no third one
 MARK: Final = "desarrollo_mark"
 MINIMO: Final = 3  # instruments: below them, once, the longer window
 MARKET: Final = "FUTURES"
+ARCHIVO: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # the name of a file and no path
 
 
 @dataclass(frozen=True)
@@ -160,8 +162,18 @@ def comision(folder: Path, corte: datetime) -> Comision:
         raise captura.CapturaNoValida("la captura no es anterior al corte")
     if hashlib.sha256(row["body"].encode()).hexdigest() != row["body_sha256"]:
         raise captura.CapturaNoValida("la captura no es la que se guardó")
-    files = {name: text.encode() for name, text in json.loads(row["body"]).items()}
+    try:
+        said = json.loads(row["body"])
+    except ValueError as error:
+        raise captura.CapturaNoValida(f"la captura no se lee: {error}") from error
+    if not isinstance(said, dict) or not all(isinstance(t, str) for t in said.values()):
+        raise captura.CapturaNoValida("la captura no es de textos con su nombre")
+    files = {name: text.encode() for name, text in said.items()}
+    if wrong := sorted(name for name in files if not ARCHIVO.fullmatch(name)):
+        raise captura.CapturaNoValida(f"no son nombres de archivo: {wrong}")
     answers = captura.index(files)
+    if extra := sorted(files.keys() - answers.keys() - {captura.INDEX}):
+        raise captura.CapturaNoValida(f"su índice no los nombra: {extra}")
     if captura.KRAKEN_FEES not in answers:
         raise captura.CapturaNoValida(f"falta en la captura: {captura.KRAKEN_FEES}")
     return Comision(
@@ -226,8 +238,30 @@ def horizontes(
     return t_max, record
 
 
+@dataclass(frozen=True)
+class Medido:
+    """What was measured, before anything is decided with it."""
+
+    ventanas: Mapping[str, Ventana]
+    extraccion: Mapping[str, object]
+    comision: Comision
+    limites: RiskLimits
+    dm: Path
+    t_max: dict[str, dict[str, int]]
+    familias: dict[str, object]
+    lector: Mapping[str, object]
+    historico: Mapping[str, object]
+    resultados: Sequence[nucleo.Resultado]
+    filas: Sequence[dict[str, object]]
+
+
 def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
     """Everything, in memory. Raises ``FueraDeVentana`` or ``EntradaNoValida`` on a bad input."""
+    return decide(e, measure(e, inner))
+
+
+def measure(e: Entradas, inner: Reader = read_minutes) -> Medido:
+    """Each contract of the universe, and the horizons of the families."""
     _check(e)
     development = VENTANAS[desarrollo.SOURCE]
     windows = {desarrollo.SOURCE: development, MARK: development, grabador.SOURCE: e.ventana}
@@ -303,11 +337,32 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
             }
         )
 
-    inside = [r for r in results if r.inside]
+    return Medido(
+        ventanas=windows,
+        extraccion=extraction,
+        comision=fee,
+        limites=limits,
+        dm=dm,
+        t_max=t_max,
+        familias=t_max_record,
+        lector=lector.registro(),
+        historico={
+            serie: base.history_files(e.historico / serie, noted) for serie, noted in asked.items()
+        },
+        resultados=results,
+        filas=rows,
+    )
+
+
+def decide(e: Entradas, m: Medido) -> Salida:
+    """The set, its record and its figures. With less than ``MINIMO`` instruments there is no set
+    (§7.12.6), and the record and the figures say it (F5K2-08)."""
+    fee = m.comision
+    inside = [r for r in m.resultados if r.inside]
     totals = nucleo.global_values(inside)
-    maps = nucleo.rounded(results)
+    maps = nucleo.rounded(m.resultados)
     params = conjunto = huella = None
-    if totals is not None:
+    if totals is not None and len(inside) >= MINIMO:
         params = RiskParameters(
             version=e.version,
             exchange=KRAKEN,
@@ -319,7 +374,7 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
             g_tau=tuple(GTauPoint(tau_seconds=t, g=g) for t, g in totals.g_tau),
             g_val=totals.g_val,
             g_cont=totals.g_cont,
-            t_max_seconds=t_max,
+            t_max_seconds=m.t_max,
             spot_fee_table=SpotFeeTable(
                 source="sin contado (§7.12.3)",
                 fetched_at=fee.tabla.recibido.astimezone(UTC).isoformat(),
@@ -339,23 +394,21 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
         "plaza": KRAKEN,
         "ventanas": {
             name: {"inicio": w.inicio.isoformat(), "fin": w.fin.isoformat()}
-            for name, w in sorted(windows.items())
+            for name, w in sorted(m.ventanas.items())
         },
-        "corte": corte.isoformat(),
-        "extraccion": {"commit": e.commit_extraccion, "archivos": extraction},
+        "corte": e.ventana.fin.isoformat(),
+        "extraccion": {"commit": e.commit_extraccion, "archivos": m.extraccion},
         "captura": fee.registro(),
-        "historico": {
-            serie: base.history_files(e.historico / serie, noted) for serie, noted in asked.items()
-        },
+        "historico": m.historico,
         "limites": {
             "archivo": base.DM.as_posix(),
-            "sha256": base.sha256(dm),
-            "huella": limits.fingerprint(),
-            "initial_capital_usdt": str(limits.initial_capital_usdt),
+            "sha256": base.sha256(m.dm),
+            "huella": m.limites.fingerprint(),
+            "initial_capital_usdt": str(m.limites.initial_capital_usdt),
         },
-        "t_max": {"commit_motor": e.commit, "familias": t_max_record},
+        "t_max": {"commit_motor": e.commit, "familias": m.familias},
         "commit_herramienta": e.commit,
-        "lector": lector.registro(),
+        "lector": m.lector,
         "conjunto": None
         if huella is None
         else {"archivo": (base.SETS / f"parametros_{e.version}.json").as_posix(), "huella": huella},
@@ -364,7 +417,7 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
         "formato": FORMAT,
         "version": e.version,
         "comision_tomador": str(fee.tomador),
-        "instrumentos": rows,
+        "instrumentos": list(m.filas),
         "dentro": [r.symbol for r in inside],
         "globales": None
         if totals is None
@@ -374,7 +427,7 @@ def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
             "g_cont": str(totals.g_cont),
             "convenciones": {k: str(v) for k, v in base.CONVENTIONS.items()},
         },
-        "t_max": t_max_record,
+        "t_max": m.familias,
         "conjunto": huella,
     }
     return Salida(e.version, conjunto, huella, registro, cifras, params)
@@ -397,12 +450,11 @@ def run(
     of the capture, for ``/etc/kbot`` on the server: an error writes nothing."""
     if carpeta.exists():
         raise EntradaNoValida(f"la carpeta de la captura ya está: {carpeta}")
-    out, fee = calibrate(e, inner), comision(e.extraccion, e.ventana.fin)
+    measured = measure(e, inner)
+    out = decide(e, measured)
     written = write(out, root)
     carpeta.mkdir(parents=True)
-    for name, body in sorted(fee.archivos.items()):
-        if Path(name).name != name:
-            raise AssertionError(f"not the name of a file: {name!r}")
+    for name, body in sorted(measured.comision.archivos.items()):  # its names, when it was read
         (carpeta / name).write_bytes(body)
         written.append(carpeta / name)
     return out, written
@@ -441,7 +493,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 4
     for path in written:
         print(path.as_posix())
-    print(f"huella del conjunto {out.version}: {out.huella}")
+    if out.huella is not None:
+        print(f"huella del conjunto {out.version}: {out.huella}")
     if (after := que_sigue(out)) is not None:
         print(after, file=sys.stderr)
         return 3

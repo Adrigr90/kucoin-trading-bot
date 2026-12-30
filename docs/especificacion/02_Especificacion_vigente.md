@@ -7457,6 +7457,8 @@ Las dos comisiones de una vida son 10 pb. En esa muestra, la media con signo es 
   - **$b_d$ exige sus dos fuentes** cuando el desarrollo aplica. Si a una le falta cobertura, el contrato queda fuera, aunque la otra baste.
   - **Los libros son siempre los de 5 niveles,** aunque hubiera otros, porque son los que tienen todos los contratos.
   - **La salida dice qué sigue:** 0, hay conjunto; 3, hay menos de tres instrumentos, y toca `k2` o informar; 4, una entrada no vale y no se ha escrito nada; 2, el código no tiene versión.
+  - **Con menos de tres instrumentos no se escribe ningún conjunto,** ni `k1` ni `k2`: solo el registro, las cifras y la captura, para informar (F5K2-08). El mínimo se mira antes de construirlo.
+  - **La captura es su índice y lo que él nombra,** con nombres de archivo y no de ruta. Cualquier otra cosa se rechaza al leerla, antes de escribir nada (F5K2-09).
 - **Sin el conjunto aprobado no se abre ninguna cuenta en Kraken,** y una cuenta abierta no puede pasar a un conjunto de otra plaza.
 
 #### 7.12.7 La base
@@ -11525,3 +11527,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 30 dic 2026 | **Segunda revisión del código de F5-K1c (`ede645a`): APROBADO,** sin hallazgos nuevos. F5K1C-09 y F5K1C-10, cerrados | Revisor |
 | 30 dic 2026 | **Primera revisión del código de F5-K2a (`0dc7ef6`): APROBABLE CON CORRECCIONES.** Un hallazgo MEDIO, corregido. **F5K2-06:** lo que vale un contrato, la mayor orden y la comisión por tanto uno se calculaban con el contexto decimal de quien llamaba, y con otra precisión salían otros. Ahora tienen el suyo, y el límite de la tasa cambia de signo sin redondear. Lo prueban los contextos de S47, sobre los metadatos, sobre las tablas de Kraken y sobre una vida entera de contratos de 0,01 monedas | Revisor |
 | 30 dic 2026 | **Primera revisión del código de F5-K2b (`0dc7ef6`): APROBABLE CON CORRECCIONES.** Un hallazgo MEDIO, corregido. **F5K2-07:** una vida que no se podía medir no dejaba rastro, y el informe concluía como si no existiera. Ahora cada pasada deja un censo de todas las vidas de la cuenta (§7.12.4), y el informe sale de él | Revisor |
+| 30 dic 2026 | **Primera revisión del código de F5-K2c (`0dc7ef6`): APROBABLE CON CORRECCIONES.** Un hallazgo MEDIO y uno BAJO, corregidos. **F5K2-08:** con uno o dos instrumentos el programa avisaba y salía con 3, pero ya había escrito un conjunto que se podía adoptar; ahora el mínimo se mira antes de construirlo. **F5K2-09:** los nombres de la captura se comprobaban después de escribir; ahora, al leerla | Revisor |
+| 30 dic 2026 | **Las herramientas de mutantes del grabador y del archivador** podían ejecutar un mutante ya restaurado, desde su `.pyc`, si medía lo mismo y se restauraba en el mismo segundo. Lo encontró la CI de `0dc7ef6`, que se paró en su control final. Ahora no guardan ningún `.pyc`, y una prueba lo exige en todas | Claude |

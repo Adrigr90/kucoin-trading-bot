@@ -23,6 +23,7 @@ Ctrl+C; never while another test is running on the same checkout)::
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -89,6 +90,7 @@ def measure(selection: str, seed: str | None = None) -> tuple[int, str]:
     done = subprocess.run(
         command,
         cwd=REPO,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),  # see mutantes_kraken._corre
         capture_output=True,
         text=True,
         encoding="utf-8",

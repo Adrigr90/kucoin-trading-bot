@@ -8,8 +8,8 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -43,6 +43,7 @@ CAPTURED = CUT - timedelta(days=2)
 DAYS, MINUTES = 14, 14 * 1440
 WHOLE, HOLES, BLIND = "PFWHOLEUSD", "PFHOLESUSD", "PFBLINDUSD"
 CONTRACTS = (BLIND, HOLES, WHOLE)
+GEMELOS = ("PFAUSD", "PFBUSD", "PFCUSD")  # as WHOLE, once it is measured
 OPENED = datetime(2026, 1, 30, tzinfo=UTC)  # the last two days of the development
 LIVED = (date(2026, 1, 30), date(2026, 1, 31))
 LATER = datetime(2026, 2, 10, tzinfo=UTC)  # HOLES: after the development, that says nothing of it
@@ -107,10 +108,12 @@ def _extraction(folder: Path) -> None:
     _hashes(folder)
 
 
-def _fees(folder: Path, at: datetime = CAPTURED, **changes: str) -> None:
+def _fees(
+    folder: Path, at: datetime = CAPTURED, more: Mapping[str, bytes] | None = None, **changes: str
+) -> None:
     """The daily capture as the recorder keeps it."""
     every = [f"PF_{n}USD" for n in range(9000)]  # as long as the real one
-    files = {KRAKEN_FEES: tablas(), KRAKEN_CONTRACTS: contratos(*every)}
+    files = {KRAKEN_FEES: tablas(), KRAKEN_CONTRACTS: contratos(*every)} | (more or {})
     given = json.loads(observacion([Recibida(n, f"https://k/{n}", at, c) for n, c in files.items()],
                                    ["FUTURES"]))  # fmt: skip
     row = {"received_at": _pg(at), "body_sha256": given["body_sha256"], "body": given["body"]}
@@ -135,22 +138,25 @@ def _history(root: Path) -> None:
         write_days(root / serie, days)
 
 
+ENTRADAS = calibrar_kraken.Entradas(
+    version="k1",
+    desde=G,
+    extraccion=Path("extraccion"),
+    historico=Path("historico"),
+    repositorio=REPO,
+    commit="a" * 40,
+    codigo="c" * 64,
+    commit_extraccion="b" * 40,
+)
+
+
 @dataclass
 class Mundo:
     carpeta: Path
 
     def entradas(self, **changes: Any) -> calibrar_kraken.Entradas:
-        values: dict[str, Any] = {
-            "version": "k1",
-            "desde": G,
-            "extraccion": self.carpeta / "extraccion",
-            "historico": self.carpeta / "historico",
-            "repositorio": REPO,
-            "commit": "a" * 40,
-            "codigo": "c" * 64,
-            "commit_extraccion": "b" * 40,
-        }
-        return calibrar_kraken.Entradas(**{**values, **changes})
+        folders = {name: self.carpeta / name for name in ("extraccion", "historico")}
+        return replace(ENTRADAS, **(folders | changes))
 
 
 @pytest.fixture(scope="module")
@@ -167,8 +173,25 @@ def _trades(n: int) -> list[Operacion]:
 
 @dataclass
 class Hecho:
-    salida: Salida
+    medido: calibrar_kraken.Medido
     pedidas: list[dict[str, Any]]
+
+    @property
+    def uno(self) -> Salida:
+        """What comes out of the world as it is: only one instrument is in."""
+        return calibrar_kraken.decide(ENTRADAS, self.medido)
+
+    def con(self, number: int, version: str = "k1") -> Salida:
+        """With that many instruments in, each like the one that is."""
+        whole = next(r for r in self.medido.resultados if r.symbol == WHOLE)
+        others = [r for r in self.medido.resultados if r.symbol != WHOLE]
+        twins = [replace(whole, symbol=name) for name in (WHOLE, *GEMELOS)[:number]]
+        measured = replace(self.medido, resultados=[*others, *twins])
+        return calibrar_kraken.decide(replace(ENTRADAS, version=version), measured)
+
+    @property
+    def salida(self) -> Salida:
+        return self.con(3)
 
 
 @pytest.fixture(scope="module")
@@ -185,7 +208,7 @@ def hecho(mundo: Mundo) -> Hecho:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(desarrollo, "futures_trades", trades)
-        return Hecho(calibrar_kraken.calibrate(mundo.entradas()), asked)
+        return Hecho(calibrar_kraken.measure(mundo.entradas()), asked)
 
 
 def _rows(salida: Salida) -> dict[str, Any]:
@@ -202,11 +225,54 @@ def test_the_contract_with_everything_is_in_and_the_others_say_why_not(hecho: He
     assert applies == {WHOLE: True, HOLES: False, BLIND: True}
     assert len(blind) == 2 and all(r.startswith("b_d ") and "desarrollo" in r for r in blind)
     params = hecho.salida.params
-    assert params is not None and params.exchange == "kraken" and set(params.g_1m) == {WHOLE}
+    assert params is not None and params.exchange == "kraken"
+    assert set(params.g_1m) == {WHOLE, *GEMELOS[:2]}
     assert params.spot_fee_table.pairs == {} and params.version == "k1"
-    assert calibrar_kraken.que_sigue(hecho.salida) == (
-        "quedan 1 instrumentos: se repite una vez, k2, con 30 días"
-    )
+
+
+@pytest.mark.parametrize("version", ["k1", "k2"])
+@pytest.mark.parametrize("number", [0, 1, 2, 3, 4])
+def test_with_less_than_three_instruments_there_is_no_set(
+    hecho: Hecho,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    number: int,
+    version: str,
+) -> None:
+    """The order, from its arguments to what it leaves: the record and the figures always, and the
+    set only if it can be adopted (F5K2-08)."""
+    whole = hecho.con(number, version)
+    monkeypatch.setattr(calibrar_kraken, "repository_commit", lambda _: "a" * 40)
+    monkeypatch.setattr(calibrar_kraken, "code_identity", lambda *_: "c" * 64)
+    monkeypatch.setattr(calibrar_kraken, "measure", lambda *_: hecho.medido)
+    monkeypatch.setattr(calibrar_kraken, "decide", lambda *_: whole)
+    folder = tmp_path / "captura"
+    ended = calibrar_kraken.main(
+        [f"--version={version}", f"--desde={G}", "--extraccion=x", "--historico=x",
+         "--commit-extraccion=" + "b" * 40, f"--captura={folder}", f"--repositorio={tmp_path}"]
+    )  # fmt: skip
+    said = capsys.readouterr()
+    left = {p.name for p in tmp_path.rglob("*.json") if p.parent != folder}
+    kept = {f"registro_{version}.json", f"cifras_{version}.json"}
+    record = json.loads(next(tmp_path.rglob(f"registro_{version}.json")).read_bytes())
+    figures = json.loads(next(tmp_path.rglob(f"cifras_{version}.json")).read_bytes())
+    assert len(figures["dentro"]) == number
+    if number < 3:
+        after = {
+            "k1": "se repite una vez, k2, con 30 días",
+            "k2": "con 30 días: se informa, y no hay una tercera",
+        }[version]
+        assert (ended, left) == (3, kept), said
+        assert f"quedan {number} instrumentos" in said.err and after in said.err
+        assert record["conjunto"] is None and figures["conjunto"] is None
+        assert "huella" not in said.out
+        return
+    assert (ended, left, said.err) == (0, kept | {f"parametros_{version}.json"}, "")
+    (path,) = (tmp_path / "config" / "riesgo").iterdir()
+    params = RiskParameters.model_validate_json(path.read_bytes())
+    assert params.version == version and len(params.g_1m) == number
+    assert record["conjunto"]["huella"] == params.fingerprint() == figures["conjunto"]
 
 
 def test_exactly_the_80_percent_is_enough_and_one_minute_less_is_not(hecho: Hecho) -> None:
@@ -291,16 +357,10 @@ def test_with_the_engine_itself_and_without_network_it_measures_the_same(
 
     monkeypatch.setattr(socket, "socket", no_network)
     out, paths = calibrar_kraken.run(mundo.entradas(), tmp_path, tmp_path / "captura_k1")
-    assert out.conjunto is not None and out.params is not None and len(paths) == 6
-    # all but the horizons, that there were given by hand: the same bytes
-    assert out.cifras["instrumentos"] == hecho.salida.cifras["instrumentos"]
-    before = hecho.salida.params
-    assert before is not None
-    alone = [p.model_copy(update={"t_max_seconds": {}}) for p in (out.params, before)]
-    assert alone[0].fingerprint() == alone[1].fingerprint()
-    (path,) = (tmp_path / "config" / "riesgo").iterdir()
-    assert path.name == "parametros_k1.json" and path.read_bytes() == out.conjunto
-    assert RiskParameters.model_validate_json(path.read_bytes()).exchange == "kraken"
+    # all but the horizons, that there were given by hand; and with one instrument, no set
+    assert out.cifras["instrumentos"] == hecho.uno.cifras["instrumentos"]
+    assert out.conjunto is None and len(paths) == 5
+    assert not list(tmp_path.rglob("parametros_*"))
     record = json.loads(
         (tmp_path / "docs" / "informes" / "calibracion" / "registro_k1.json").read_bytes()
     )
@@ -316,12 +376,18 @@ def test_with_the_engine_itself_and_without_network_it_measures_the_same(
         calibrar_kraken.write(out, tmp_path)
     with pytest.raises(EntradaNoValida, match="ya está"):
         calibrar_kraken.run(mundo.entradas(), tmp_path / "otra", tmp_path / "captura_k1")
-    _the_simulated_takes_it(tmp_path, monkeypatch)
 
 
-def _the_simulated_takes_it(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_simulated_takes_what_it_writes(
+    hecho: Hecho, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """What was written, with its approval, is a set that a process of Kraken proposes; and not
     with a capture that is another one."""
+    root, whole = tmp_path, hecho.salida
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(calibrar_kraken, "measure", lambda *_: hecho.medido)
+        patch.setattr(calibrar_kraken, "decide", lambda *_: whole)
+        calibrar_kraken.run(ENTRADAS, root, root / "captura_k1")
     monkeypatch.setattr(parametros, "INSTANCE", INSTANCES["kraken"])
     made = root / "config" / "riesgo" / "parametros_k1.json"
     record = root / "docs" / "informes" / "calibracion" / "registro_k1.json"
@@ -381,3 +447,43 @@ def test_only_a_whole_capture_of_before_the_cut_gives_the_fee(tmp_path: Path) ->
     _gz(tmp_path / "comisiones.csv.gz", "received_at,body_sha256,body", [])
     with pytest.raises(CapturaNoValida, match="0 capturas"):
         calibrar_kraken.comision(tmp_path, CUT)
+
+
+@pytest.mark.parametrize("name", ["../nota", "a/b", "a\\b", "C:x", ".x", ".."])
+def test_a_capture_that_names_a_path_is_refused(tmp_path: Path, name: str) -> None:
+    """Though its own index has it, with its sum."""
+    _fees(tmp_path, more={"nota.txt": b"x"})
+    assert "nota.txt" in calibrar_kraken.comision(tmp_path, CUT).respuestas
+    _fees(tmp_path, more={name: b"x"})
+    with pytest.raises(CapturaNoValida, match="nombres de archivo"):
+        calibrar_kraken.comision(tmp_path, CUT)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"../nota": "x"}, {"a/b": "x"}, {"a\\b": "x"}, {"C:x": "x"}, {".": "x"}, {"": "x"},
+     {"nota.txt": "x"}, {"nota.txt": 7}],
+)  # fmt: skip
+def test_a_capture_with_something_else_writes_nothing(
+    hecho: Hecho, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
+) -> None:
+    """Its answers and its index are good: what is refused is what comes with them, before the
+    first file is written (F5K2-09)."""
+    _fees(tmp_path / "extraccion")
+    (row,) = grabador.rows(tmp_path / "extraccion" / "comisiones.csv.gz")
+    body = json.dumps(json.loads(row["body"]) | extra)
+    _fees(tmp_path / "extraccion", body=body, body_sha256=hashlib.sha256(body.encode()).hexdigest())
+
+    def measured(e: calibrar_kraken.Entradas, _inner: object) -> calibrar_kraken.Medido:
+        return replace(hecho.medido, comision=calibrar_kraken.comision(e.extraccion, e.ventana.fin))
+
+    monkeypatch.setattr(calibrar_kraken, "repository_commit", lambda _: "a" * 40)
+    monkeypatch.setattr(calibrar_kraken, "code_identity", lambda *_: "c" * 64)
+    monkeypatch.setattr(calibrar_kraken, "measure", measured)
+    root = tmp_path / "repo"
+    ended = calibrar_kraken.main(
+        ["--version=k1", f"--desde={G}", f"--extraccion={tmp_path / 'extraccion'}",
+         "--historico=x", "--commit-extraccion=" + "b" * 40, f"--captura={root / 'captura'}",
+         f"--repositorio={root}"]
+    )  # fmt: skip
+    assert ended == 4 and not root.exists()

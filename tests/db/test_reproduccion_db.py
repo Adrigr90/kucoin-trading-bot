@@ -110,8 +110,9 @@ def alterados(
     turno: Turno, tablas: Mapping[str, Tabla], rng: random.Random
 ) -> Iterator[tuple[str, Turno]]:
     """The turn with one of its rows changed, without one, with one more, and with one recorded
-    a day before. What the repetition is given (its number, those of an identity and that of a
-    session) is not changed: the next turns, which rest on it, would say it."""
+    a day before. What the repetition is given (its number, those of an identity, that of a
+    session and the beat that it found) is not changed: the next turns, which rest on it, would
+    say it."""
     tables = [t for t, rows in turno.filas.items() if rows]
     for how in ("otra", "menos", "más", "ayer"):
         name = rng.choice(tables)
@@ -129,6 +130,8 @@ def alterados(
         else:
             out = MEDIDAS["*"] | MEDIDAS.get(name, frozenset())
             out |= {"turn", "connection", *tablas[name].generadas}
+            if name == "ops.sessions":
+                out |= {"after_beat"}  # the base keeps only the last beat: nothing else says it
             column = rng.choice([c for c, v in rows[at].items() if c not in out and otra(v)])
             rows[at][column] = otra(rows[at][column])
             said += f".{column}"

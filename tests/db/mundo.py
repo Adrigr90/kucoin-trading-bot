@@ -564,7 +564,7 @@ class Historia:
     VELAS: Final = (-5, -5, -5, -5, 0, 0, -5, 0, 0, -5, 5, 5, 0)
     CALLADO: Final = 3
     PARON: Final = (3.0, 3.2)  # of the recorder: the batch of before it is the last for a while
-    RARAS: Final = (Rara(1, 3.6, "99.5", atraso=10), Rara(5, 12.2, "98", repetida=True))
+    RARAS: Final = (Rara(1, 4.6, "99.5", atraso=10), Rara(5, 12.2, "98", repetida=True))
 
     def __init__(self, reloj: RelojBase, connect: Any, root: Path) -> None:
         self.mundo = Mundo(
@@ -580,8 +580,9 @@ class Historia:
     @classmethod
     @contextmanager
     def sin_trabajo(cls) -> Iterator[None]:
-        """At the last batch before the recorder stops, no step has work enough, and it is tried
-        again with the same batch. So must it be when the history is given again."""
+        """At the last batch before the recorder stops, no step has work enough. One that dies
+        waits for its time, but that wait is of the process: the next ``svc-broker`` tries it again
+        with the same batch. So must it be when the history is given again."""
         real, last = broker.avanzar, T0 + cls.PARON[0] * MIN - S
 
         def avanzar(
@@ -632,6 +633,8 @@ class Historia:
 
         now = 0.1 / 60  # what comes in the same second
         for minute, act in (
+            (3.05, lambda: m.mata("broker")),
+            (3.1, lambda: m.arranca("broker")),
             (5.4, muere_al_decidir),
             (5.5 + now, lambda: m.mata("broker")),
             (5.6, lambda: m.mata("riesgo")),

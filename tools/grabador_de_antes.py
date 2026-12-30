@@ -31,6 +31,12 @@ from alembic.script import ScriptDirectory
 
 INSTALADO: Final = "v0.3.0-kraken"
 PRUEBAS: Final = ("tests/db/test_kraken_db.py",)
+# What the 0012 changes on purpose, and is not of the recorder: from it on, an account can be opened
+# (KR14 gives way to KS5 and KS6), and the services of the account read whose base it is.
+AJENAS: Final = (
+    "test_no_account_can_be_opened_in_the_base_of_kraken",
+    "test_the_tools_of_the_copies_can_see_whose_base_it_is",
+)
 RAIZ: Final = Path(__file__).resolve().parents[1]
 MIGRA: Final = "tests/db/migra.py"  # what its tests make their base with
 
@@ -114,10 +120,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SystemExit(f"the code that runs is not the one of {given.etiqueta}")
         k, n = (int(number) for number in given.parte.split("/"))
         heads = parte(nuevas(cabezas(antes), cabezas(RAIZ)), k, n)
+        fuera = [f"--deselect={path}::{name}" for path in PRUEBAS for name in AJENAS]
         bad = []
         for head in heads:
             sube_hasta(antes, head)
-            code = corre(antes, "pytest", "-q", "-p", "no:cacheprovider", *PRUEBAS)
+            code = corre(antes, "pytest", "-q", "-p", "no:cacheprovider", *PRUEBAS, *fuera)
             print(f"{'BIEN' if code == 0 else 'MAL'}  {given.etiqueta} en la {head}", flush=True)
             bad += [head] if code else []
     return 1 if bad else 0

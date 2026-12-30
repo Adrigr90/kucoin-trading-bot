@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tools.grabador_de_antes import (
+    AJENAS,
     INSTALADO,
     PRUEBAS,
     RAIZ,
@@ -57,5 +58,7 @@ def test_the_tag_in_use_gives_its_whole_tree(tmp_path: Path) -> None:
     """The jobs that run this one have the tags: they fetch the whole history."""
     extrae(INSTALADO, tmp_path)
     assert all((tmp_path / name).is_file() for name in PRUEBAS)
+    tests = "".join((tmp_path / name).read_text(encoding="utf-8") for name in PRUEBAS)
+    assert all(tests.count(f"def {name}(") == 1 for name in AJENAS), "it leaves out what is not"
     assert es_el_suyo(tmp_path), "what runs is the code of the tag, and not the one of now"
     assert cabezas(tmp_path)[-1] not in nuevas(cabezas(tmp_path), cabezas(RAIZ))

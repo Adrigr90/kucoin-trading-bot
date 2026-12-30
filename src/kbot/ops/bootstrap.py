@@ -21,7 +21,8 @@ from pathlib import Path
 
 import psycopg
 
-from kbot.db.roles import SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db import conexion, roles
 
 _CREATE = re.compile(r"^CREATE\s+(ROLE|DATABASE)\s+([a-z_][a-z0-9_]*)\b", re.IGNORECASE)
 _EXISTS = {
@@ -65,9 +66,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="apply sql/roles.sql, resumable")
     parser.add_argument("file", type=Path)
     arguments = parser.parse_args(argv)
-    dsn = os.environ.get("KBOT_ADMIN_DSN", f"host={SOCKET_DIR} dbname=postgres user=postgres")
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        for line in apply(conn, arguments.file.read_text(encoding="utf-8")):
+    ours = INSTANCE.dsn("postgres").replace(f"={INSTANCE.database} ", "=postgres ")
+    with psycopg.connect(os.environ.get("KBOT_ADMIN_DSN") or ours, autocommit=True) as conn:
+        # Whatever the variable says: it chooses where to go, not whose it is (KI1).
+        conexion.check_cluster(conn)
+        for line in apply(conn, roles.database_of(arguments.file.read_text(encoding="utf-8"))):
             print(line)
     return 0
 

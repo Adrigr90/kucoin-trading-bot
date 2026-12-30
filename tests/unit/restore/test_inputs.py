@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from kbot.core.instancia import INSTANCES
 from kbot.restore import inputs
 from kbot.restore.inputs import Refused
 
@@ -18,15 +19,17 @@ GLOBALS = "globales-20261203T065550Z"
 KEY = "age1" + "q" * 58
 
 
-def _copy(directory: Path, name: str, plain: bytes, encrypted: str = "e" * 64) -> dict[str, Any]:
+def _copy(
+    directory: Path, name: str, plain: bytes, encrypted: str = "e" * 64, **said: Any
+) -> dict[str, Any]:
     """A plain dump and its manifest on disk, and the entry of the register for them."""
     dump = directory / (name + inputs.DUMP_SUFFIX)
     manifest = directory / (name + inputs.MANIFEST_SUFFIX)
     dump.write_bytes(plain)
     sha_plain = inputs.sha256_file(dump)
-    manifest.write_text(
-        json.dumps({"nombre": name, "volcado": {"sha256_claro": sha_plain}}), encoding="utf-8"
-    )
+    text = {"nombre": name, "volcado": {"sha256_claro": sha_plain}}
+    said = said or {"instancia": "kucoin"}
+    manifest.write_text(json.dumps(text | said), encoding="utf-8")
     return {
         "copia": name,
         "sha256_claro": sha_plain,
@@ -99,6 +102,45 @@ def test_the_entry_of_another_copy_is_refused(tmp_path: Path) -> None:
     entry = _copy(tmp_path, HOT, b"plain dump")
     with pytest.raises(Refused):
         inputs.authenticate_dump([entry], "caliente-20261204T084000Z", *_paths(tmp_path, HOT))
+
+
+KRAKEN = INSTANCES["kraken"]
+
+
+@pytest.mark.parametrize(
+    ("said", "ours", "krakens"),
+    [
+        ({"instancia": "kucoin"}, True, False),
+        ({"instancia": "kraken"}, False, True),
+        ({"instancia": "otra"}, False, False),
+        ({"instancia": None}, False, False),
+        # those of before there were two: KuCoin's, by their head
+        ({"versiones": {"alembic": ["0005"]}}, True, False),
+        ({"versiones": {"alembic": ["0010"]}}, True, False),
+        ({"versiones": {"alembic": ["0011"]}}, False, False),
+        ({"versiones": {"alembic": ["0011_kraken"]}}, False, False),
+        ({"versiones": {"alembic": ["0010", "0011"]}}, False, False),
+        ({"versiones": {"alembic": [None]}}, False, False),
+        ({"versiones": {"alembic": []}}, False, False),
+        ({"versiones": {}}, False, False),
+        ({"versiones": None}, False, False),
+        ({"clase": "caliente"}, False, False),
+        # what it says is worth more than its head
+        ({"instancia": "kraken", "versiones": {"alembic": ["0005"]}}, False, True),
+    ],
+)
+def test_a_copy_is_restored_only_where_it_is_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: Any, ours: bool, krakens: bool
+) -> None:
+    """KI1: a manifest of the other installation, or one that does not say of which it is."""
+    entry = _copy(tmp_path, HOT, b"plain dump", **said)
+    for here, good in ((INSTANCES["kucoin"], ours), (KRAKEN, krakens)):
+        monkeypatch.setattr(inputs, "INSTANCE", here)
+        if good:
+            assert inputs.authenticate_dump([entry], HOT, *_paths(tmp_path, HOT))
+        else:
+            with pytest.raises(Refused, match=r"installation|a copy of"):
+                inputs.authenticate_dump([entry], HOT, *_paths(tmp_path, HOT))
 
 
 def test_a_manifest_that_disagrees_with_the_register_is_refused(tmp_path: Path) -> None:

@@ -30,7 +30,9 @@ from typing import Any
 
 import psycopg
 
-RESULTS = Path("/srv/kbot/restore/resultados")
+from kbot.core.instancia import INSTANCE
+
+RESULTS = INSTANCE.data / "restore/resultados"
 RECIPIENTS = Path("/etc/kbot/age-recipients.txt")
 RESULT_FORMAT = "kbot-restauracion-1"  # kbot.restore.steps.RESULT_FORMAT
 RESULT_LIMIT = 16 << 20

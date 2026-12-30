@@ -23,7 +23,8 @@ import getpass
 import socket
 import sys
 
-from kbot.db.roles import DATABASE, LOGIN_ROLES, SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db.roles import LOGIN_ROLES
 from kbot.ops.check import METADATA_ALLOWED  # one list for the guard check and this one
 
 METADATA = ("169.254.169.254", 80)
@@ -45,9 +46,7 @@ def postgres_socket_accepts(user: str) -> bool:
     except ImportError:
         return False
     try:
-        with psycopg.connect(
-            f"host={SOCKET_DIR} dbname={DATABASE} user={user}", connect_timeout=5
-        ) as conn:
+        with psycopg.connect(INSTANCE.dsn(user), connect_timeout=5) as conn:
             return conn.execute("SELECT 1").fetchone() == (1,)
     except psycopg.Error:
         return False

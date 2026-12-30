@@ -1228,12 +1228,12 @@ def _parte(text: str) -> tuple[int, int]:
     return i, n
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, mutantes: tuple[M, ...] = MUTANTES) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--only", nargs="+", default=[], help="those whose name has this text")
     parser.add_argument("--parte", type=_parte, default=(1, 1), help="i/n: the i-th of n parts")
     args = parser.parse_args(argv)
-    chosen = [m for m in MUTANTES if not args.only or any(o in m.nombre for o in args.only)]
+    chosen = [m for m in mutantes if not args.only or any(o in m.nombre for o in args.only)]
     chosen = chosen[args.parte[0] - 1 :: args.parte[1]]
     if not chosen:
         print("NO SE MIDE  ningún mutante")

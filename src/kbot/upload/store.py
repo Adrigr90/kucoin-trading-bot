@@ -84,9 +84,15 @@ class ObjectStore(Protocol):
 class CountedStore:
     """An ObjectStore whose every request is reserved in the budget before it is sent."""
 
-    def __init__(self, store: ObjectStore, budget: RequestBudget) -> None:
+    def __init__(
+        self,
+        store: ObjectStore,
+        budget: RequestBudget,
+        before_put: Callable[[Path], None] | None = None,
+    ) -> None:
         self._store = store
         self.budget = budget
+        self._before_put = before_put  # it raises if this PUT, or this retry, must not go out
 
     def _call(self, request: Callable[[], T]) -> T:
         for attempt in range(RETRIES + 1):
@@ -115,7 +121,12 @@ class CountedStore:
                 return versions
 
     def put_new(self, namespace: str, name: str, path: Path) -> None:
-        self._call(lambda: self._store.put_new(namespace, name, path))
+        def put() -> None:
+            if self._before_put is not None:
+                self._before_put(path)
+            self._store.put_new(namespace, name, path)
+
+        self._call(put)
 
     def sha256(self, namespace: str, name: str) -> tuple[str, str | None]:
         """Reads the object again: the SHA-256 of what came back and the version that was

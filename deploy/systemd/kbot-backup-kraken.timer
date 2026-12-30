@@ -1,0 +1,11 @@
+# kbot: the local backup of Kraken's base every six hours, between the two uploads (02 §7.11.4).
+[Unit]
+Description=kbot: local backup of the database (Kraken)
+
+[Timer]
+OnCalendar=*-*-* 00/6:10:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

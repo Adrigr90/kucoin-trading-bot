@@ -23,11 +23,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from kbot.core.instancia import INSTANCE
+from kbot.db.roles import DATABASE
+
 BINDIR = Path("/usr/lib/postgresql/18/bin")
-ROOT = Path("/srv/kbot/restore")
+ROOT = INSTANCE.data / "restore"
 SUPERUSER = "kbot_restore"
 PORT = 5433
-DATABASE = "kbot"
 SETTINGS = "kbot_restore.conf"
 
 

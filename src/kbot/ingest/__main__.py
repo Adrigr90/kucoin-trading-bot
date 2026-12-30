@@ -20,15 +20,14 @@ import signal
 import sys
 from pathlib import Path
 
-import psycopg
 import structlog
 
-from kbot.db.roles import DATABASE, SOCKET_DIR
+from kbot.core.instancia import INSTANCES, KUCOIN
+from kbot.db import conexion
 from kbot.ingest.comisiones import RegistroDB
 from kbot.ingest.rows import RowSink
 from kbot.ingest.service import Recorder
 from kbot.ingest.sinks import DatabaseSink, FileSink, Sink
-from kbot.market import store
 
 
 def _configure_logging() -> None:
@@ -69,9 +68,8 @@ async def _main(arguments: argparse.Namespace) -> int:
         print(summary)
         (arguments.out / "summary.txt").write_text(summary + "\n", encoding="utf-8")
         return 0
-    dsn = os.environ.get("KBOT_INGEST_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user=kbot_ingest")
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        store.check_exchange(conn, Recorder.reglas.exchange)
+    dsn = os.environ.get("KBOT_INGEST_DSN", INSTANCES[KUCOIN].dsn("kbot_ingest"))
+    with conexion.connect(dsn, autocommit=True, instance=INSTANCES[KUCOIN]) as conn:
         sink = DatabaseSink(conn)
         await Recorder(sink, comisiones=RegistroDB(dsn)).run(stop)
     return 0

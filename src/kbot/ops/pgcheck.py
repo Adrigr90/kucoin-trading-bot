@@ -22,7 +22,9 @@ from typing import Any
 
 import psycopg
 
-from kbot.db.roles import DATABASE, SERVICE_ROLES, SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db.conexion import connect
+from kbot.db.roles import DATABASE, SERVICE_ROLES
 from kbot.ops import privileges
 
 # The services that take the account of the paper cannot keep it for longer (02 §7.7.2).
@@ -226,8 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-map", action="store_true", help="the CI, which uses a map")
     arguments = parser.parse_args(argv)
     repo: Path = arguments.repo
-    dsn = os.environ.get("KBOT_ADMIN_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user=postgres")
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    dsn = os.environ.get("KBOT_ADMIN_DSN", INSTANCE.dsn("postgres"))
+    with connect(dsn, autocommit=True) as conn:
         problems = run(
             conn,
             repo / "sql" / "security_definer_catalog.json",

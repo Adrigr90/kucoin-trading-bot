@@ -59,6 +59,7 @@ def make_copy(
         "formato": local.FORMAT,
         "nombre": name,
         "clase": clase,
+        "instancia": "kucoin",
         "creada": "2026-12-04T09:00:00+00:00",
         "volcado": {
             "archivo": local.DUMP,

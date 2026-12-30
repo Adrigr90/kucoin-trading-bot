@@ -56,12 +56,13 @@ from typing import Any
 import psycopg
 
 from kbot.archive.archiver import Connect
+from kbot.core.instancia import INSTANCE
 from kbot.upload import durable
 
-BASE = Path("/srv/kbot/externo")
-ARCHIVE_ROOT = Path("/srv/kbot/archive")
-RECEIPTS = Path("/srv/kbot/sftp/recibos")
-COPIES = Path("/srv/kbot/backups")
+BASE = INSTANCE.data / "externo"
+ARCHIVE_ROOT = INSTANCE.data / "archive"
+RECEIPTS = INSTANCE.data / "sftp/recibos"
+COPIES = INSTANCE.data / "backups"
 REGISTER = "registro.jsonl"
 FORMAT = "kbot-externo-1"
 MAX_DISKS = 2
@@ -1150,17 +1151,18 @@ def main(argv: list[str] | None = None) -> int:
 
     import structlog
 
-    from kbot.db.roles import ARCHIVE, DATABASE, SOCKET_DIR
+    from kbot.db import conexion
+    from kbot.db.roles import ARCHIVE
 
     log = structlog.get_logger()
     parser = argparse.ArgumentParser(description="the external disk (stage E4c-3)")
     parser.add_argument("command", choices=("run", "retirar-disco"))
     parser.add_argument("disk", nargs="?")
     arguments = parser.parse_args(argv)
-    dsn = os.environ.get("KBOT_ARCHIVE_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user={ARCHIVE}")
+    dsn = os.environ.get("KBOT_ARCHIVE_DSN", INSTANCE.dsn(ARCHIVE))
 
     def connect() -> psycopg.Connection:
-        return psycopg.connect(dsn, autocommit=True)
+        return conexion.connect(dsn, autocommit=True)
 
     verifier = Verifier(connect, owner=pwd.getpwnam("kbot_sync").pw_uid)
     if arguments.command == "retirar-disco":

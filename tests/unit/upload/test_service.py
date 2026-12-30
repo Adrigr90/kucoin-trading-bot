@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from kbot.backup import local
-from kbot.upload import retention, service
+from kbot.upload import nombres, retention, service
 from kbot.upload import state as upload_state
 from kbot.upload.budget import RequestBudget
 from kbot.upload.store import CountedStore, Version
@@ -82,7 +82,7 @@ def test_a_cycle_uploads_reads_again_and_verifies_each_copy(tmp_path: Path) -> N
     assert report.errors == []
     assert report.uploaded == [day.path.name, hot.path.name, globals_copy.path.name]
     assert s.storage.current_names() == sorted(
-        name for copy in report.uploaded for name in service.objects_of(copy)
+        name for copy in report.uploaded for name in nombres.objects_of(copy)
     )
     assert s.storage.bytes_of("dia/dia-2026-11-27/volcado.age") == b"day"
     state = s.state()
@@ -249,7 +249,7 @@ def test_the_retention_of_d25_over_three_days_of_hourly_cycles(tmp_path: Path) -
         assert s.run().errors == []
     kept = {n for n in s.storage.current_names() if n.startswith("caliente/")}
     expected = retention.keep_hot(made)
-    assert kept == {name for copy in expected for name in service.objects_of(copy)}
+    assert kept == {name for copy in expected for name in nombres.objects_of(copy)}
     assert expected == {made[0][0], made[24][0], made[48][0], made[-3][0], made[-2][0], made[-1][0]}
     # Every other one left with DeleteObject: a delete marker, its data kept as a version.
     deleted = [n for n in s.storage.sent("DeleteObject") if n.endswith(local.DUMP)]
@@ -359,7 +359,7 @@ def test_the_service_applies_the_residual_with_an_index_it_rebuilds(tmp_path: Pa
     # went with them, the manifest first.
     [intention] = s.deletions.intentions
     assert intention["generations"] == ["G1"] and intention["day"] == date(2026, 11, 27)
-    dump, manifest = service.objects_of("dia-2026-11-27")
+    dump, manifest = nombres.objects_of("dia-2026-11-27")
     assert intention["objects"] == [dump, manifest]
     assert s.storage.sent("DeleteObject")[-2:] == [manifest, dump]
     cycle(4, "G1")  # the local copy of an eligible day is never uploaded again
@@ -447,7 +447,7 @@ def test_the_recoverable_point_needs_the_exact_identity_of_each_dependency(
     s.clock.now = START.replace(hour=6)
     assert s.run(hot_every_hours=6).errors == []
     assert s.state()["ultima_caliente_fuera"] == h6
-    dump, manifest = service.objects_of("dia-2026-11-27")
+    dump, manifest = nombres.objects_of("dia-2026-11-27")
     original = {name: s.storage.bytes_of(name) for name in (dump, manifest)}
     # S made again here, removed from the bucket, uploaded again with other SHA-256.
     shutil.rmtree(first.path)
@@ -496,7 +496,7 @@ def test_two_versions_of_the_same_time_never_keep_a_verification_without_reading
     )
     s.clock.now = START.replace(hour=6)
     assert s.run(hot_every_hours=6).errors == []
-    dump = service.objects_of("dia-2026-11-27")[0]
+    dump = nombres.objects_of("dia-2026-11-27")[0]
     verified_version = s.state()["verificadas"]["dia-2026-11-27"]["version_objeto"]  # type: ignore[index]
     original = s.storage.objects[dump][-1]
     s.storage.tamper(dump, b"other bytes")
@@ -543,7 +543,7 @@ def test_at_the_limit_an_ambiguous_copy_is_read_again_and_a_new_one_is_refused(
     publish(s.backups, h6, b"h6", dias_excluidos=[relying_on(s, "dia-2026-11-27")])
     s.clock.now = START.replace(hour=6)
     assert s.run(hot_every_hours=6).errors == []
-    for name in service.objects_of("dia-2026-11-27"):  # the same bytes, at the same time
+    for name in nombres.objects_of("dia-2026-11-27"):  # the same bytes, at the same time
         original = s.storage.objects[name][-1]
         s.storage.tamper(name, original.data or b"")
         s.storage.objects[name][-1].modified = original.modified
@@ -551,7 +551,7 @@ def test_at_the_limit_an_ambiguous_copy_is_read_again_and_a_new_one_is_refused(
     occupied = (
         s.state()["ocupado"]
         + len(b"day")
-        + 2 * len(s.storage.bytes_of(service.objects_of("dia-2026-11-27")[1]))
+        + 2 * len(s.storage.bytes_of(nombres.objects_of("dia-2026-11-27")[1]))
     )
     monkeypatch.setattr(service, "BUDGET_BYTES", occupied)
     puts = len(s.storage.sent("PutObject"))
@@ -560,7 +560,7 @@ def test_at_the_limit_an_ambiguous_copy_is_read_again_and_a_new_one_is_refused(
     assert report.errors == ["dia-2026-11-28: it does not fit in the 19 GB of the budget"]
     assert len(s.storage.sent("PutObject")) == puts  # nothing sent
     reads = [n for n in s.storage.sent("GetObject")[-2:]]
-    assert reads == list(service.objects_of("dia-2026-11-27"))  # both read again
+    assert reads == list(nombres.objects_of("dia-2026-11-27"))  # both read again
     assert "dia-2026-11-27" in s.state()["verificadas"]  # type: ignore[operator]
     assert s.state()["ultima_caliente_fuera"] == h6
     assert s.state()["ocupado"] <= occupied

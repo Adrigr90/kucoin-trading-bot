@@ -25,12 +25,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from kbot.core.instancia import INSTANCE
 from kbot.upload import durable
 
-UPLOAD_DIR = Path("/srv/kbot/subidas")
+UPLOAD_DIR = INSTANCE.data / "subidas"
 STATE = "estado.json"
 COUNTER = "peticiones.json"
 DEPENDENCIES = "dependencias.json"
+# The name of a hot copy that whoever installs wants in the bucket whatever its hour (KI7).
+ASKED = "pedida"
 FORMAT = "kbot-subidas-1"
 FRESH = timedelta(hours=1)  # E4C2-02: a listing older than this authorises nothing
 # The identity of a copy in the bucket, as a hot copy that depends on it fixes it.
@@ -61,6 +64,15 @@ def load(path: Path) -> dict[str, Any] | None:
     if not isinstance(value, dict) or value.get("formato") != FORMAT:
         return None
     return value
+
+
+def load_or_new(path: Path) -> dict[str, Any]:
+    """The state, or an empty one where there was none. One that is there and cannot be read is
+    an error: it may say what is in the air (02 §7.11.5), and that is not forgotten."""
+    known = load(path)
+    if known is None and path.exists():
+        raise durable.PersistenceError(f"{path}: it is there and cannot be read")
+    return known or empty()
 
 
 def usable_listing(state: dict[str, Any] | None, now: datetime) -> dict[str, Any] | None:

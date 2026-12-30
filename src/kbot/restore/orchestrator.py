@@ -43,13 +43,14 @@ from typing import Any
 from kbot.archive import archiver
 from kbot.archive.externo import ARCHIVE_ROOT
 from kbot.backup import local
+from kbot.core.instancia import INSTANCE
 from kbot.restore import inputs, pedidos, steps
 from kbot.restore.executor import PLAN, PLAN_FORMAT, REHEARSAL_ID
 from kbot.restore.inputs import Refused
 
-EXECUTE_UNIT = "kbot-restaurar-ejecutar"
-REHEARSAL_COPY_UNIT = "kbot-ensayo-copia.service"
-KEYS = Path("/run/kbot-ensayo")
+EXECUTE_UNIT = f"kbot-restaurar-ejecutar{INSTANCE.suffix}"
+REHEARSAL_COPY_UNIT = f"kbot-ensayo-copia{INSTANCE.suffix}.service"
+KEYS = Path(f"/run/kbot-ensayo{INSTANCE.suffix}")
 RECIPIENTS = "destinatarios.txt"
 GENERATION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")

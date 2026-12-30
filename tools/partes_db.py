@@ -28,6 +28,7 @@ SEGUNDOS: Final = {
     "test_averias_db.py": 187,
     "test_procesos_db.py": 119,
     "test_recuperacion_db.py": 114,
+    "test_instancia_db.py": 110,
     "test_recorrido_db.py": 110,
     "test_procesos_vivos.py": 106,
     "test_asiento_db.py": 102,

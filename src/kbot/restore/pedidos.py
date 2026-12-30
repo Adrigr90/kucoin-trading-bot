@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from kbot.core.instancia import INSTANCE
 from kbot.restore import inputs
 
 TERMINAL = frozenset({"completa", "parcial", "fallida", "rechazada", "cortada"})
@@ -48,8 +49,8 @@ class StateError(Exception):
 
 @dataclass(frozen=True)
 class Paths:
-    image: Path = Path("/srv/kbot/sftp/restauracion")
-    restore: Path = Path("/srv/kbot/restore")
+    image: Path = INSTANCE.data / "sftp/restauracion"
+    restore: Path = INSTANCE.data / "restore"
 
     @property
     def uploads(self) -> Path:

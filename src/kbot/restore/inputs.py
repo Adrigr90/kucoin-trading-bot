@@ -25,6 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kbot.core.instancia import INSTANCE, KUCOIN
+
+NAMED_SINCE = "0011"  # the head from which a base, and its copies, say whose they are
 CHUNK = 1 << 20
 BINARY = getattr(os, "O_BINARY", 0)  # Windows, where the tests also run: never text mode
 READ = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | BINARY  # never through a link
@@ -106,6 +109,20 @@ def _manifest(path: Path) -> dict[str, Any]:
     return manifest
 
 
+def _of_this_installation(name: str, manifest: Mapping[str, Any]) -> None:
+    """A copy says whose it is (02 §7.11.2). One that does not is from before there were two:
+    KuCoin's, and of a head without ``market.exchange``."""
+    if "instancia" in manifest:
+        if manifest["instancia"] != INSTANCE.name:
+            raise Refused(f"{name}: a copy of {manifest['instancia']!r}, not of {INSTANCE.name}")
+        return
+    versions = manifest.get("versiones")
+    heads = versions.get("alembic") if isinstance(versions, dict) else None
+    old = isinstance(heads, list) and all(isinstance(h, str) and h < NAMED_SINCE for h in heads)
+    if INSTANCE.name != KUCOIN or not heads or not old:
+        raise Refused(f"{name}: the manifest does not say of which installation it is")
+
+
 def authenticate_dump(
     entries: Sequence[Mapping[str, Any]], name: str, dump: Path, manifest: Path
 ) -> dict[str, Any]:
@@ -131,6 +148,7 @@ def authenticate_dump(
         raise Refused(f"{name}: the manifest is of another copy")
     if volcado.get("sha256_claro") != entry.get("sha256_claro"):
         raise Refused(f"{name}: the manifest and the register disagree")
+    _of_this_installation(name, parsed)
     return parsed
 
 

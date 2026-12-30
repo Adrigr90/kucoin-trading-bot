@@ -26,6 +26,10 @@ copies (``borrados``; «E4c-4b», point 7). One cycle:
    days and the moment of the last complete upload, which is the RPO against the loss of
    the server.
 
+An installation that shares the bucket (``INSTANCE.prefix``) runs the cycle inside its ``turn``
+(``turno``, 02 §7.11.5): it admits only over what the other one may have in the air, and each of
+its uploads is noted before it goes out and read again before the next one.
+
 Every request goes through the budget (E4C2-03). Above 40,000 requests in 32 days only the
 essential runs: the listing, and the sealed-day copies with their reading. A failure stops
 the cycle where it is: what was verified stays verified, and the next cycle goes on.
@@ -46,9 +50,11 @@ from typing import Any
 import psycopg
 
 from kbot.backup import local
-from kbot.upload import borrados, durable, retention
+from kbot.core.instancia import INSTANCE
+from kbot.upload import borrados, durable, retention, turno
 from kbot.upload import state as upload_state
 from kbot.upload.budget import BudgetExhausted, CounterUnreadable, RequestBudget
+from kbot.upload.nombres import FOLDERS, copy_of, objects_of
 from kbot.upload.store import (
     AlreadyExists,
     CountedStore,
@@ -65,29 +71,6 @@ BUDGET_BYTES = 19 * 10**9
 # server the copy stays hourly (02 §13.1, point 4, E4c-2).
 HOT_UPLOAD_HOURS = 6
 STALE = timedelta(days=2)  # an unverified leftover of a past cycle, older than this, goes
-FOLDERS = {
-    local.HOT_PREFIX: "caliente",
-    local.DAY_PREFIX: "dia",
-    local.GLOBALS_PREFIX: "globales",
-    local.PREVIA_PREFIX: "previa",
-}
-
-
-def objects_of(copy: str) -> tuple[str, str]:
-    """The two objects of a copy in the bucket: its dump and its manifest."""
-    prefix = next(p for p in FOLDERS if copy.startswith(p))
-    return f"{FOLDERS[prefix]}/{copy}/{local.DUMP}", f"{FOLDERS[prefix]}/{copy}/{local.MANIFEST}"
-
-
-def copy_of(name: str) -> str | None:
-    """The copy an object of the bucket belongs to, or None for anything else."""
-    parts = name.split("/")
-    if len(parts) != 3 or parts[2] not in (local.DUMP, local.MANIFEST):
-        return None
-    prefix = next((p for p, folder in FOLDERS.items() if folder == parts[0]), None)
-    if prefix is None or not parts[1].startswith(prefix):
-        return None
-    return parts[1]
 
 
 @dataclass(frozen=True)
@@ -138,6 +121,8 @@ class Bucket:
     ambiguous: set[str] = field(default_factory=set)
     # Every (name, ETag) of a version that is not a delete marker, current or not.
     seen: set[tuple[str, str]] = field(default_factory=set)
+    # The SHA-256 and the version of each object already read again in this cycle.
+    read: dict[str, tuple[str, str | None]] = field(default_factory=dict)
 
     @classmethod
     def of(cls, versions: list[Version]) -> Bucket:
@@ -168,6 +153,10 @@ class Bucket:
         ETag, or an object whose current version nothing says."""
         version = self.current.get(name)
         return (version is not None and version.etag == etag) or name in self.ambiguous
+
+    def names(self) -> set[str]:
+        """The objects that are there, whichever their current version is."""
+        return self.current.keys() | self.ambiguous
 
     def has(self, copy: str) -> bool:
         return all(name in self.current for name in objects_of(copy))
@@ -216,6 +205,7 @@ class Uploader:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         ops: durable.FileOps = durable.REAL,
         hot_every_hours: int = HOT_UPLOAD_HOURS,
+        turn: turno.Turn | None = None,  # of an installation that shares the bucket (KI4)
     ) -> None:
         self.store = store
         self.deletions = deletions
@@ -226,6 +216,8 @@ class Uploader:
         self.clock = clock
         self.ops = ops
         self.hot_every_hours = hot_every_hours
+        self.turn = turn
+        self.reserved = 0  # what another installation may still have in the air
         self.state: dict[str, Any] = upload_state.empty()
 
     # -- the state and the index, always durable --------------------------------------
@@ -248,11 +240,25 @@ class Uploader:
     # -- the cycle ----------------------------------------------------------------------
     def run(self) -> Report:
         report = Report()
-        self.state = upload_state.load(self.directory / upload_state.STATE) or upload_state.empty()
+        path = self.directory / upload_state.STATE
+        if self.turn is None:
+            self.state = upload_state.load(path) or upload_state.empty()
+        else:
+            self.state = upload_state.load_or_new(path)
         complete = False
+        if self.turn is not None:
+            self.state["aplazada"] = None
         try:
             complete = self._cycle(report)
-        except (BudgetExhausted, CounterUnreadable, durable.PersistenceError, StoreError) as error:
+        except turno.Deferred as why:  # what is left waits for the next hour, and is no error
+            self.state["aplazada"] = {"motivo": str(why), "hora": self._now()}
+        except (
+            BudgetExhausted,
+            CounterUnreadable,
+            durable.PersistenceError,
+            StoreError,
+            turno.TooLarge,
+        ) as error:
             report.errors.append(f"{type(error).__name__}: {error}")
         finally:
             self.state["errores"] = report.errors
@@ -326,27 +332,39 @@ class Uploader:
 
         copies = local_copies(self.backups, self.globals_dir)
         self._forget_gone(copies)
+        if self.turn is not None:
+            if bucket.used > BUDGET_BYTES:  # also with nothing to upload (F5K1C-08)
+                report.errors.append(f"the bucket holds {bucket.used} bytes, over the 19 GB")
+            self.reserved = self.turn.reserved(bucket.names())
         saving = self.budget.saving()
         wanted = self._wanted(copies, verified, saving)
         if saving:
             report.errors.append(
-                "more than 40000 requests in 32 days: only the sealed-day copies are uploaded"
+                f"more than {INSTANCE.saving} requests in 32 days: only the sealed-day copies"
+                " are uploaded"
             )
+        if not self._settle(namespace, bucket, copies, report):
+            wanted = []  # one object in the air at most, and it is still there
         for copy in wanted:
             # Only the bytes that would really go up count (E4C2-11): reading again what is
             # already there, current or ambiguous, adds nothing to the bucket.
             extra = bucket.bytes_to_send(copy)
-            if extra and bucket.used + extra > BUDGET_BYTES:
+            if extra and bucket.used + self.reserved + extra > BUDGET_BYTES:
                 report.errors.append(f"{copy.name}: it does not fit in the 19 GB of the budget")
                 continue
-            if not self.budget.covers(4):
+            if not self.budget.covers(4 if self.turn is None else 5):
                 report.errors.append(f"{copy.name}: not enough requests left to upload it")
                 break
+            if self.turn is not None and (large := self.turn.too_large(copy.path)):
+                report.errors.append(f"{copy.name}: {large}")
+                continue
             # The admission, just before the upload and never before the whole run (E4C4-28).
             if not self._admitted(copy, report):
                 continue
             if self._upload(namespace, copy, bucket, report):
                 report.uploaded.append(copy.name)
+            elif self.state.get("en_el_aire"):
+                break  # what was sent is not what is there: nothing else goes out
         if not saving:
             self._retention(namespace, bucket, copies, report, may_authorize)
             # The index must know every retained copy, for the recoverable point and for the
@@ -354,6 +372,15 @@ class Uploader:
             self._dependencies(namespace, _retained(self.state["verificadas"]))
         self.state["ocupado"] = bucket.used
         return not saving
+
+    def _asked(self) -> str | None:
+        """The hot copy that the installation has just made and waits for, at whatever hour it
+        is (02 §7.11.6, step 9). It only adds a candidate: the newest one is still the one that
+        goes, so once it is in the bucket, or a later one is, the file says nothing."""
+        try:
+            return (self.directory / upload_state.ASKED).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
 
     def _wanted(
         self, copies: dict[str, LocalCopy], verified: dict[str, Any], saving: bool
@@ -389,10 +416,12 @@ class Uploader:
         if saving:
             return wanted
         uploaded_hot = [n for n in verified if n.startswith(local.HOT_PREFIX)]
+        asked = self._asked()
         cadence = [
             c
             for c in after_refused(missing(local.HOT_PREFIX))
-            if retention.copy_time(c.name, local.HOT_PREFIX).hour % self.hot_every_hours == 0
+            if c.name == asked
+            or retention.copy_time(c.name, local.HOT_PREFIX).hour % self.hot_every_hours == 0
         ]
         if cadence and (not uploaded_hot or cadence[-1].name > max(uploaded_hot)):
             wanted.append(cadence[-1])
@@ -410,18 +439,24 @@ class Uploader:
         records the copy as verified when their SHA-256 match. A name already in use is
         never overwritten (E4C2-01): what is there is read and compared."""
         dump_name, manifest_name = objects_of(copy.name)
-        for name, path in (
-            (dump_name, copy.path / local.DUMP),
-            (manifest_name, copy.path / local.MANIFEST),
+        for name, path, sha256 in (
+            (dump_name, copy.path / local.DUMP, copy.dump_sha256),
+            (manifest_name, copy.path / local.MANIFEST, copy.manifest_sha256),
         ):
             if name in bucket.current or name in bucket.ambiguous:
                 continue  # it is there: never overwritten, the reading below decides
+            if self.turn is not None:
+                if not self._send_noted(self.turn, namespace, name, path, sha256, bucket, report):
+                    return False
+                continue
             # A response lost after the upload gives 412 on the retry: the reading below
             # decides whether what is there is this copy.
             with contextlib.suppress(AlreadyExists):
                 self.store.put_new(namespace, name, path)
             bucket.used += path.stat().st_size
-        dump_sha256, dump_version = self.store.sha256(namespace, dump_name)
+        dump_sha256, dump_version = bucket.read.get(dump_name) or self.store.sha256(
+            namespace, dump_name
+        )
         manifest_bytes, manifest_version = self.store.read_bytes(namespace, manifest_name)
         manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
         entry: dict[str, Any] = {
@@ -452,6 +487,81 @@ class Uploader:
             index = self._load_index() or {}
             index[copy.name] = retention.summary_of(copy.manifest).entry()
             self._save_index(index)
+        return True
+
+    # -- one object in the air at most, and noted (02 §7.11.5) ----------------------------
+    def _send_noted(
+        self,
+        turn: turno.Turn,
+        namespace: str,
+        name: str,
+        path: Path,
+        sha256: str,
+        bucket: Bucket,
+        report: Report,
+    ) -> bool:
+        """A ``PUT`` whose object is in the state, durably, before it goes out, and until it is
+        read again from the bucket with its fingerprint. A copy made again with the same name is
+        another possible content of the same object: the bucket keeps only the first."""
+        turn.before_put(path)  # before the note: nothing is noted that will not go out
+        size = path.stat().st_size
+        note = self.state.get("en_el_aire") or {"objeto": name, "bytes": 0, "huellas": []}
+        if note["objeto"] != name:
+            raise RuntimeError(f"{name}: {note['objeto']} is still in the air")
+        note = {
+            "objeto": name,
+            "bytes": max(size, note["bytes"]),
+            "huellas": sorted({*note["huellas"], sha256}),
+            "anotado": self._now(),
+        }
+        self.state["en_el_aire"] = note
+        self._save()
+        with contextlib.suppress(AlreadyExists):
+            self.store.put_new(namespace, name, path)
+        bucket.used += size
+        return self._landed(namespace, note, bucket, report)
+
+    def _landed(self, namespace: str, note: dict[str, Any], bucket: Bucket, report: Report) -> bool:
+        """The object of the note, read from the bucket: with one of its fingerprints there is
+        nothing in the air any more."""
+        found, version = self.store.sha256(namespace, note["objeto"])
+        if found not in note["huellas"]:
+            report.errors.append(f"{note['objeto']}: what is in the bucket is not what was sent")
+            return False
+        bucket.read[note["objeto"]] = (found, version)
+        self.state["en_el_aire"] = None
+        self._save()
+        return True
+
+    def _settle(
+        self, namespace: str, bucket: Bucket, copies: dict[str, LocalCopy], report: Report
+    ) -> bool:
+        """What was noted and not read again: read, if the listing has it, or sent again with
+        the same name. Whether there is nothing in the air: until then nothing else goes out,
+        and nothing lets it go by itself."""
+        note = self.state.get("en_el_aire")
+        if self.turn is None or note is None:
+            return True
+        name = str(note["objeto"])
+        if name in bucket.names():
+            return self._landed(namespace, note, bucket, report)
+        copy = copies.get(copy_of(name) or "")
+        if copy is None:
+            report.errors.append(f"{name}: its upload has no known end, and its copy is gone")
+            return False
+        dump = name == objects_of(copy.name)[0]
+        path = copy.path / (local.DUMP if dump else local.MANIFEST)
+        size = max(path.stat().st_size, note["bytes"])
+        if bucket.used + self.reserved + size > BUDGET_BYTES:
+            report.errors.append(f"{name}: it does not fit any more in the 19 GB of the budget")
+            return False
+        if not self.budget.covers(2):
+            report.errors.append(f"{name}: not enough requests left to send it again")
+            return False
+        sha256 = copy.dump_sha256 if dump else copy.manifest_sha256
+        if not self._send_noted(self.turn, namespace, name, path, sha256, bucket, report):
+            return False
+        bucket.ambiguous.add(name)  # it is there: the upload of its copy does not send it again
         return True
 
     def _retention(

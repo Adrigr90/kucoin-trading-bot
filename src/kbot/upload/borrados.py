@@ -29,11 +29,13 @@ from typing import Any, Protocol
 
 import psycopg
 
-from kbot.db.roles import DATABASE, SOCKET_DIR, UPLOAD
+from kbot.core.instancia import INSTANCE
+from kbot.db.conexion import connect
+from kbot.db.roles import UPLOAD
 
 DESTINATION = "cubo"
 DESTINATIONS = ("cubo", "servidor")
-DSN = f"host={SOCKET_DIR} dbname={DATABASE} user={UPLOAD} connect_timeout=5"
+DSN = f"{INSTANCE.dsn(UPLOAD)} connect_timeout=5"
 RESULTS = ("borrada", "no_existia")
 
 
@@ -98,7 +100,7 @@ class PgAuthority:
         self.destination = destination
 
     def _value(self, query: str, params: Sequence[Any]) -> Any:
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
+        with connect(self.dsn, autocommit=True) as conn:
             row = conn.execute(query, params).fetchone()
         return None if row is None else row[0]
 
@@ -120,7 +122,7 @@ class PgAuthority:
     ) -> int | None:
         """The authorization and the intention in one ``READ COMMITTED`` transaction,
         committed when this returns: only then may a ``DELETE`` go out."""
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
+        with connect(self.dsn, autocommit=True) as conn:
             conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
             with conn.transaction():
                 row = conn.execute(

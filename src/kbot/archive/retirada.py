@@ -39,8 +39,9 @@ from pathlib import Path
 import psycopg
 
 from kbot.archive import archiver, elegibilidad
+from kbot.core.instancia import INSTANCE
 
-ARCHIVE_ROOT = Path("/srv/kbot/archive")
+ARCHIVE_ROOT = INSTANCE.data / "archive"
 CHUNK = 1 << 20
 
 

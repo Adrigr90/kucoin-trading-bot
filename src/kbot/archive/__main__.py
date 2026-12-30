@@ -38,7 +38,9 @@ from pathlib import Path
 import psycopg
 
 from kbot.archive import archiver
-from kbot.db.roles import ARCHIVE, DATABASE, RETIRE, SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db import conexion
+from kbot.db.roles import ARCHIVE, RETIRE
 
 # A day is sealed 72 h after it ends and archived in that same run: the newest archived day
 # is normally 4 or 5 days old, and a sealed day waits minutes, not hours (02 §3.9, format 3).
@@ -128,7 +130,7 @@ def retirement(dsn: str) -> int:
     from kbot.archive import elegibilidad, retirada
 
     def connect() -> psycopg.Connection:
-        return psycopg.connect(dsn, autocommit=True)
+        return conexion.connect(dsn, autocommit=True)
 
     report = retirada.retire(
         connect,
@@ -164,10 +166,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-age-days", type=int, default=MAX_AGE_DAYS)
     parser.add_argument("--max-pending-hours", type=int, default=MAX_PENDING_HOURS)
     arguments = parser.parse_args(argv)
-    dsn = os.environ.get("KBOT_ARCHIVE_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user={ARCHIVE}")
+    dsn = os.environ.get("KBOT_ARCHIVE_DSN", INSTANCE.dsn(ARCHIVE))
 
     def connect() -> psycopg.Connection:
-        return psycopg.connect(dsn, autocommit=True)
+        return conexion.connect(dsn, autocommit=True)
 
     if arguments.step == "prepare":
         with connect() as conn:
@@ -199,9 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     elif arguments.step == "elegibilidad":
         return eligibility(connect)
     elif arguments.step == "retirar":
-        return retirement(
-            os.environ.get("KBOT_RETIRE_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user={RETIRE}")
-        )
+        return retirement(os.environ.get("KBOT_RETIRE_DSN", INSTANCE.dsn(RETIRE)))
     else:
         try:
             generations = archiver.archive_pending(connect, arguments.root)

@@ -22,7 +22,8 @@ from datetime import datetime, timedelta
 import psycopg
 from psycopg import sql
 
-from kbot.db.roles import DATABASE, SOCKET_DIR
+from kbot.core.instancia import INSTANCE
+from kbot.db.conexion import connect
 
 MAX_AGE = timedelta(hours=48)  # one daily run may be lost
 LOCK_TIMEOUT = "10s"  # it never waits behind the archive or a migration
@@ -82,8 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="the statistics of the partitioned tables (E4d)")
     parser.add_argument("command", choices=("actualizar", "comprobar"))
     command = parser.parse_args(argv).command
-    dsn = os.environ.get("KBOT_ADMIN_DSN", f"host={SOCKET_DIR} dbname={DATABASE} user=postgres")
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    dsn = os.environ.get("KBOT_ADMIN_DSN", INSTANCE.dsn("postgres"))
+    with connect(dsn, autocommit=True) as conn:
         failures = refresh(conn) if command == "actualizar" else check(conn)
     for failure in failures:
         print(f"FAIL {failure}")

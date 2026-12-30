@@ -25,8 +25,8 @@ from typing import Any, Final, Protocol
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-import psycopg
 import structlog
+from psycopg.conninfo import make_conninfo
 
 from kbot.capa.captura import (
     CONTRACTS,
@@ -39,6 +39,8 @@ from kbot.capa.captura import (
     identidades,
 )
 from kbot.core.clock import Clock
+from kbot.core.instancia import INSTANCES, KUCOIN
+from kbot.db import conexion
 from kbot.kucoin.rest import ROUTES, KucoinRestClient, RestResponse
 from kbot.market.timeutil import floor_to
 
@@ -84,9 +86,8 @@ class RegistroDB:
         self._dsn = dsn
 
     def _call(self, query: str, *args: object) -> Any:
-        with psycopg.connect(
-            self._dsn, autocommit=True, connect_timeout=10, options="-c statement_timeout=60s"
-        ) as conn:
+        dsn = make_conninfo(self._dsn, connect_timeout=10, options="-c statement_timeout=60s")
+        with conexion.connect(dsn, autocommit=True, instance=INSTANCES[KUCOIN]) as conn:
             row = conn.execute(query, args).fetchone()
         return None if row is None else row[0]
 

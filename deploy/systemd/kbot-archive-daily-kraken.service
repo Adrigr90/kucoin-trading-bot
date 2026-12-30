@@ -1,0 +1,41 @@
+# kbot: the daily work of the archive of Kraken's base (02 §7.11.4). Without the eligibility,
+# which belongs to the retirement of the old days.
+[Unit]
+Description=kbot: prepare, seal, verify and archive (daily) (Kraken)
+After=postgresql.service
+Requires=postgresql.service
+OnFailure=kbot-alerta@%N.service
+
+[Service]
+Type=oneshot
+User=kbot_archive
+Group=kbot_archive
+WorkingDirectory=/opt/kbot-kraken
+Environment=PYTHONUNBUFFERED=1
+Environment=KBOT_INSTANCIA=kraken
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive prepare --root /srv/kbot/kraken/archive
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive seal --root /srv/kbot/kraken/archive
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive verify --root /srv/kbot/kraken/archive
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive archive --root /srv/kbot/kraken/archive
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.archive feed
+TimeoutStartSec=4h
+MemoryMax=2G
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+UMask=0027
+ReadWritePaths=/srv/kbot/kraken/archive
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

@@ -63,7 +63,7 @@ jobs:
       - name: Aplicar las migraciones como kbot_owner (Alembic)
         env:
           KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
-        run: bash ci/step.sh "alembic" bash -c "uv run alembic upgrade head && uv run alembic current"
+        run: bash ci/step.sh "alembic" bash -c "uv run python tests/db/migra.py upgrade head && uv run python tests/db/migra.py current"
 
       - name: Pruebas unitarias, de propiedades, de la CI y de PostgreSQL 1/4
         env:
@@ -121,7 +121,7 @@ jobs:
       - name: Aplicar las migraciones como kbot_owner (Alembic)
         env:
           KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
-        run: bash ci/step.sh "alembic" bash -c "uv run alembic upgrade head && uv run alembic current"
+        run: bash ci/step.sh "alembic" bash -c "uv run python tests/db/migra.py upgrade head && uv run python tests/db/migra.py current"
 
       - name: Pruebas de PostgreSQL
         env:
@@ -406,6 +406,11 @@ jobs:
             orden: uv run python -m tools.mutantes_kraken --parte 2/3
           - nombre: el grabador de Kraken 3/3
             orden: uv run python -m tools.mutantes_kraken --parte 3/3
+          # 02 §7.11: two installations in one machine (no database)
+          - nombre: las dos instalaciones 1/2
+            orden: uv run python -m tools.mutantes_instancia --parte 1/2
+          - nombre: las dos instalaciones 2/2
+            orden: uv run python -m tools.mutantes_instancia --parte 2/2
     env:
       KBOT_CI: "1"
     steps:
@@ -433,7 +438,7 @@ jobs:
       - name: Aplicar las migraciones como kbot_owner (Alembic)
         env:
           KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
-        run: bash ci/step.sh "alembic" bash -c "uv run alembic upgrade head && uv run alembic current"
+        run: bash ci/step.sh "alembic" bash -c "uv run python tests/db/migra.py upgrade head && uv run python tests/db/migra.py current"
 
       - name: Medir los mutantes
         env:
@@ -441,6 +446,26 @@ jobs:
           KBOT_PGHOST: /var/run/postgresql
           ORDEN: ${{ matrix.orden }}
         run: bash ci/step.sh "mutantes" bash -c "$ORDEN"
+
+  # The two installations on one machine, with systemd and their own clusters (02 §7.11.9).
+  dos-instalaciones:
+    name: Instalar Kraken junto a KuCoin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Descargar el repositorio con todo su historial
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tag that the server runs
+          persist-credentials: false
+
+      - name: Instalar uv 0.13.7
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+
+      - name: Las dos instalaciones, un ciclo de cada una y la vuelta atras
+        run: bash ci/step.sh "dos instalaciones" bash ci/dos_instalaciones.sh
 
   indicators-aarch64:
     name: F3-A3 - indicadores contra TA-Lib en aarch64

@@ -55,6 +55,7 @@ def test_the_restore_unit_isolates_kbot_restore_as_designed() -> None:
         "/srv/kbot/externo",
         "/srv/kbot/restore/pedidos",
         "/srv/kbot/restore/resultados",
+        "/srv/kbot/kraken",  # the other installation, whole (02 §7.11.2)
     }
     # E4C4-08: the chroot replaced by nothing, and only the inputs of this run, read-only.
     assert values["TemporaryFileSystem"] == "/srv/kbot/sftp:ro"

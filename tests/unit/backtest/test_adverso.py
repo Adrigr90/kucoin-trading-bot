@@ -163,8 +163,9 @@ def test_the_weeks_without_trades_are_zeros() -> None:
 def test_the_indicator_by_hand() -> None:
     weeks = [3.0, 0.0, 3.0]
     assert stability(weeks, 1) == pytest.approx(2.0 - 1.645 * 3**0.5 / 3**0.5)
-    # The blocks are 3 and 3, the last one short: without deviation, 3 every two weeks.
-    assert stability(weeks, 2) == pytest.approx(1.5)
+    # The blocks are 3, 3 and 5, and the last one is short.
+    lower = 11 / 3 - 1.645 * (4 / 3) ** 0.5 / 3**0.5
+    assert stability([3.0, 0.0, 3.0, 0.0, 5.0], 2) == pytest.approx(lower / 2)
     with pytest.raises(ValueError, match="two blocks"):
         stability(weeks, 3)
 

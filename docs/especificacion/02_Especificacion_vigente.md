@@ -8818,7 +8818,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **Si el grabador debe guardar también las comprobaciones de los instrumentos sin cambios.** Acortaría el intervalo de multiplicador desconocido (§12.6.4), y sería una ronda del grabador, aparte.
 - Esta sección no decide D12, D16, D22, D28, D29 ni D30.
 
-### 12.7 F5-K3: las tres fichas sobre los Futures de Kraken [diseño del 30 dic 2026, rama `fase-5-k3`. Primera revisión en `ef5e38b`: APROBABLE CON CORRECCIONES DE DISEÑO; F5K3-01 y F5K3-02 corregidos. **Pendiente de la segunda revisión**]
+### 12.7 F5-K3: las tres fichas sobre los Futures de Kraken [diseño del 30 dic 2026, rama `fase-5-k3`. Primera revisión en `ef5e38b`: APROBABLE CON CORRECCIONES DE DISEÑO; F5K3-01 y F5K3-02 corregidos. **APROBADO** en la segunda, `427b4b8`. Código escrito, pendiente de revisión]
 
 Repite la evaluación exploratoria de §12.5 con la historia de los contratos de Kraken y con sus costes. Responde a una pregunta: **si alguna de las tres familias aprobadas, tal como está, merece seguir en la plaza donde se operaría.**
 
@@ -8900,6 +8900,12 @@ Por familia, sobre los contratos con mercado y el desarrollo entero, con el resu
 - **Sin red.** La captura de comisiones la hace antes `python -m kbot.kraken.comisiones_publicas <carpeta nueva>`, con dos peticiones públicas.
 - **Módulos nuevos:** `kbot.backtest.adverso` (el escenario, el esfuerzo de financiación, el indicador y la lectura: funciones puras) y `kbot.backtest.explora_kraken`. **`explore` conserva sus resultados** con la historia de KuCoin.
 - **El informe** se llama como los de §12.5.4, con `kraken` en el nombre. Sin árbol limpio no hay informe.
+- **Precisiones del código:**
+  - **La apertura de un contrato** sale de todas las respuestas `instruments` guardadas en `contratos/`, comprobadas contra su SHA-256. Si dos no coinciden, o falta la de un contrato, no hay informe. Tampoco si `last` y `mark` no tienen los mismos contratos.
+  - **El minuto en que abre no cuenta:** el primero elegible es el siguiente entero. Un minuto elegible sin vela cuenta como un minuto sin operaciones.
+  - **La captura de comisiones** lleva el mismo índice que la diaria del grabador y se lee con el mismo código.
+  - **Un indicador que no se puede calcular,** por falta de semanas, no es positivo. En el desarrollo hay 63.
+  - **El escenario de cada operación** queda en `escenario.jsonl`, junto al registro completo.
 
 #### 12.7.7 Reglas comprobables
 
@@ -11648,3 +11654,5 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 30 dic 2026 | **Tercera revisión del código de F5-K2d (`538c852`): APROBADO,** sin hallazgos nuevos. Las cuatro partes de F5-K2 quedan integradas en la rama principal. En la CI de esa entrega pasaron 75 de los 76 trabajos; el otro, el ensayo de instalar Kraken junto a KuCoin, falló porque la máquina de GitHub daba permisos por defecto a `/home`, que el servidor no tiene. El ensayo los quita ahora (`0920f99`, solo `ci/dos_instalaciones.sh`) y pasó en una ejecución aparte. Lo confirma la CI de la rama principal | Revisor; CI |
 | 30 dic 2026 | **Diseño de F5-K3: las tres fichas sobre los Futures de Kraken** (§12.7, rama `fase-5-k3`, **pendiente de revisión**, antes del código). Repite la evaluación exploratoria con la historia y los costes de Kraken, solo en el desarrollo. Añade un escenario adverso para el salto que las velas de Kraken no enseñan, separa los contratos con mercado de los que casi no operan, y fija antes de ver nada cómo se lee el resultado | Diseño |
 | 30 dic 2026 | **Primera revisión del diseño de F5-K3 (`ef5e38b`): APROBABLE CON CORRECCIONES DE DISEÑO.** Dos hallazgos MEDIO, corregidos. **F5K3-01:** el peor precio publicado de un minuto no acota la ejecución, tampoco con un libro no vacío; ahora se llama escenario adverso, dice qué deja fuera, y la lectura habla de una candidata en el modelo. **F5K3-02:** el intervalo por semanas contaba una racha larga como muchas pruebas; ahora es un indicador heurístico, sin cobertura atribuida, que se exige con bloques de 1, 4 y 13 semanas | Revisor |
+| 30 dic 2026 | **Segunda revisión del diseño de F5-K3 (`427b4b8`): APROBADO,** sin hallazgos nuevos | Revisor |
+| 30 dic 2026 | **Código de F5-K3** (§12.7.6): `kbot.backtest.adverso`, `explora_kraken` e `informe_kraken`, y la captura `kbot.kraken.comisiones_publicas`. `explore`, el motor y las fichas no cambian. **Las fichas no se han corrido todavía sobre los datos de Kraken** | Código |

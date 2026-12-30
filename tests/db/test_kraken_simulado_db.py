@@ -25,6 +25,7 @@ from kbot.market.store import write_instruments, write_risk_tiers
 from kbot.risk.snapshot import FuturesMetadata
 from kbot.sim.ordenes import VelaLast, vela_atraviesa
 from tests.db.test_alimento import feed_partitions as feed_partitions
+from tests.db.test_alimento import refused
 from tests.db.test_asiento_db import (
     FUNDING,
     SECOND,
@@ -101,9 +102,7 @@ def test_an_account_is_in_the_currency_of_its_base(desk: Desk, kind: str, unit: 
         if unit == MONEDA:
             accepted("KS5", f"{kind} in {unit}", write)
         else:
-            with pytest.raises(psycopg.Error) as refused:
-                write()
-            check("KS5", "KS5" in str(refused.value), f"{kind} in {unit}: {refused.value}")
+            refused("KS5", f"{kind} in {unit}", write, "KS5")
 
 
 def test_what_was_booked_is_in_it_and_the_assets_are_not_currencies(desk: Desk) -> None:

@@ -550,23 +550,34 @@ def recientes() -> list[str]:
         return [symbol for (symbol,) in conn.execute(RECIENTES).fetchall()]
 
 
+def _cuenta(path: Path) -> int | None:
+    """Of which account a census is; None if it is not one."""
+    try:
+        said = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    found = said.get("cuenta") if isinstance(said, dict) else None
+    return found if type(found) is int else None
+
+
 def empieza(folder: Path, account: int, now: datetime) -> None:
     """That there is a new attempt, before anything that may fail (F5K2-15): from here on, neither
-    the census nor the report say what the measure of before said."""
-    path, said = folder / "censo.json", None
-    try:
-        if path.exists():
-            said = json.loads(path.read_text(encoding="utf-8"))
-            if said["cuenta"] != account:
-                raise ContrasteError(f"the folder is of the account {said['cuenta']}")
-    finally:
-        if said is None or said["cuenta"] == account:
-            _escribe(
-                folder / "informe.md",
-                "# Lo simulado frente a la regla de Kraken\n\n**Sin concluir:** la medida que "
-                f"empezó el {now.isoformat()} no ha acabado, o no se ha hecho su informe.\n",
-            )
-    if said is not None:
+    the census nor the report say what the measure of before said. Only the folder of another
+    account is left as it is: what is not a census of any concludes nothing (F5K2-17)."""
+    path = folder / "censo.json"
+    there = path.exists()
+    whose = _cuenta(path) if there else None
+    if whose is not None and whose != account:
+        raise ContrasteError(f"the folder is of the account {whose}")
+    _escribe(
+        folder / "informe.md",
+        "# Lo simulado frente a la regla de Kraken\n\n**Sin concluir:** la medida que empezó el "
+        f"{now.isoformat()} no ha acabado, o no se ha hecho su informe.\n",
+    )
+    if there and whose is None:
+        raise ContrasteError(f"{path} is not a census: it has to be looked at")
+    if there:
+        said = json.loads(path.read_text(encoding="utf-8"))
         said |= {"hecho": now.isoformat(), "completo": False, "vidas": {}}
         _escribe(path, json.dumps(said, ensure_ascii=False, indent=1) + "\n")
 

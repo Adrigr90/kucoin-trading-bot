@@ -360,10 +360,15 @@ def test_the_measure_of_another_account_or_over_a_broken_census(tmp_path: Path) 
     before = [p.read_bytes() for p in files]
     says("KS2", "another account", c.main(["medir", str(tmp_path), "--cuenta", "8"]), 2)
     says("KS2", "what is there", [p.read_bytes() for p in files], before)
-    files[0].write_text("{", encoding="utf-8")
-    with pytest.raises(ValueError):
-        c.main(["medir", str(tmp_path), "--cuenta", "1"])
-    says("KS2", "the report", "**Sin concluir:**" in files[1].read_text(encoding="utf-8"), True)
+    broken = ("", "{", "null", "{}", "[]", '"1"', '{"cuenta": "1"}', '{"cuenta": true}',
+              '{"cuenta": 1.0}', '{"cuenta": null}', '{"cuenta": [1]}')  # fmt: skip
+    for text in (*broken, b"\xff"):
+        files[0].write_bytes(text if isinstance(text, bytes) else text.encode())
+        files[1].write_bytes(before[1])
+        for more in ([], ["--informe"]):
+            says("KS2", f"{text!r}", c.main(["medir", str(tmp_path), "--cuenta", "1", *more]), 2)
+            said = files[1].read_text(encoding="utf-8")
+            says("KS2", f"the report over {text!r}", "**Sin concluir:**" in said, True)
 
 
 # The census (F5K2-07): what could not be measured is in the report too.

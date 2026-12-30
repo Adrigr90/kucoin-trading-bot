@@ -24,9 +24,11 @@ from psycopg.types.json import Jsonb
 
 from kbot import propietario
 from kbot.capa import broker
+from kbot.core.instancia import INSTANCE
 from kbot.core.jcs import canonicalize
 from kbot.db.roles import OWNER
 from kbot.ingest.alimento_db import escribir_comprobacion, leer_comprobacion, por_contrastar
+from kbot.market.reglas import KRAKEN, KUCOIN
 from kbot.procesos import watchdog
 from kbot.procesos.__main__ import con_registro, servir_broker, servir_riesgo, servir_watchdog
 from kbot.procesos.comun import Sesion, abrir, mantener
@@ -49,6 +51,10 @@ from tools.reproduccion.reloj import EPOCA, RelojBase, particiones
 from tools.reproduccion.turnos import Planificador, Programa
 
 REPO: Final = Path(__file__).resolve().parents[2]
+# the state of a minute, that of its candle and its series: what the bridge reads
+CON_VELA: Final = ("datos", "cerrada_cruzada", "last")
+SIN_VELA: Final = ("sin_operaciones_probable", "ausencia_sin_trades_probable", None)
+REGLAS: Final = KRAKEN if INSTANCE.name == KRAKEN.exchange else KUCOIN
 # The day of the UTC begins with it: the reference of the losses of a day is taken in its first ten
 # minutes, and without it there is no entry (§6.10.3).
 T0: Final = datetime(2025, 3, 4, tzinfo=UTC)
@@ -137,6 +143,7 @@ class Grabador:
     contratos: list[Contrato]
     parones: list[tuple[float, float]] = field(default_factory=list)
     desde: datetime = EPOCA  # since when it writes
+    cierres: dict[str, D] = field(default_factory=dict)  # that of the last candle of each contract
 
     def __call__(self, programa: Programa) -> None:
         since = self.desde = second(programa.ahora())
@@ -163,21 +170,23 @@ class Grabador:
                 self._visto(b, c, t)
         for alta, market, symbol, baja, opened in self.conn.execute(SIN_RESPUESTA).fetchall():
             if not opened:
-                b.coverage.append((market, symbol, "abierta", alta, t - MIN, None, None, True))
+                deep = REGLAS.libro_50
+                b.coverage.append((market, symbol, "abierta", alta, t - MIN, None, None, deep))
             if baja:
                 b.coverage.append((market, symbol, "cerrada", alta, None, t, None))
         write(self.conn, b)
 
     def _visto(self, b: Batch, c: Contrato, t: datetime) -> None:
-        """A deep book, its trades and the mark."""
+        """A book as deep as the feed of the exchange has it (KS4), its trades and the mark."""
         c.sequence += 10
         best = c.ask(t)
+        depth = 50 if REGLAS.libro_50 else 5
         bids, asks = (
-            [[str(first + sign * n * D("0.1")), "100000"] for n in range(50)]
+            [[str(first + sign * n * D("0.1")), "100000"] for n in range(depth)]
             for first, sign in ((best - D("0.1"), -1), (best, 1))
         )
         levels = (c.sequence, t, Jsonb(bids), Jsonb(asks), None)
-        b.books.append((second(t), t, "FUTURES", c.symbol, 50, True, *levels))
+        b.books.append((second(t), t, "FUTURES", c.symbol, depth, True, *levels))
         for at, number, price in c.operaciones(t):
             b.trades.append((t, *c.plaza.par, str(nanos(at)), str(number), str(price), "1", "buy"))
         b.marks.append((t, c.symbol, str(millis(t)), str(best)))
@@ -192,7 +201,9 @@ class Grabador:
             )
 
     def velas(self, minute: datetime) -> None:
-        """What the trades of the minute say, and its marks. KuCoin counts both sides."""
+        """The candle of the minute, as each exchange gives it, and its marks. KuCoin counts both
+        sides of each trade, and has none without trades; Kraken's opens at the close of the one
+        before, and is flat and of volume 0 without them (§7.10.2)."""
         for c in self.contratos:
             trades = [price for _, _, price in c.del_minuto(minute)]
             if minute < self.desde:  # the one before it, which it finds closed
@@ -205,17 +216,28 @@ class Grabador:
                         " reconnections) VALUES (%s, %s, %s, %s, 'S1', %s, 0, 0, 0)",
                         (*c.plaza.par, channel, minute, messages),
                     )
+                own = trades
+                if REGLAS.abre_en_el_cierre:
+                    trades = [self.cierres.get(c.symbol, c.ask(minute)), *trades]
                 if trades:
+                    self.cierres[c.symbol] = trades[-1]
                     seen = (trades[0], max(trades), min(trades), trades[-1])
-                    volume, turnover = 2 * len(trades), 2 * sum(trades)
+                    volume, turnover = REGLAS.lados * len(own), REGLAS.lados * sum(own)
+                    given = (volume, turnover) if own else (None, None)
                     self.conn.execute(
                         "INSERT INTO market.candles (series, market, symbol, open_time, open, high,"
                         " low, close, volume, turnover, ws_volume, ws_turnover, state, evidence,"
                         " flow_channel, flow_state) VALUES ('last', %s, %s, %s, %s, %s, %s, %s,"
                         " %s, %s, %s, %s, 'cerrada_cruzada', 'vela_cruzada_consistente', 'trade',"
                         " 'S1')",
-                        (*c.plaza.par, minute, *seen, volume, turnover, volume, turnover),
+                        (*c.plaza.par, minute, *seen, volume, turnover, *given),
                     )
+                self.conn.execute(
+                    "INSERT INTO market.minute_status (market, symbol, minute_start, status,"
+                    " candle_state, flow_channel, flow_state, candle_series) VALUES (%s, %s, %s,"
+                    " %s, %s, 'trade', 'S1', %s)",
+                    (*c.plaza.par, minute, *(CON_VELA if trades else SIN_VELA)),
+                )
                 marks = [c.ask(minute + (n + 0.7) * S) for n in range(60)]
                 self.conn.execute(
                     "INSERT INTO market.candles (series, market, symbol, open_time, open, high,"
@@ -224,10 +246,10 @@ class Grabador:
                     " 'construida_flujo', 60, 'mark-price', 'S1')",
                     (*c.plaza.par, minute, marks[0], max(marks), min(marks), marks[-1]),
                 )
-            if (minute - T0) // MIN - 1 in c.callados:
+            if not REGLAS.abre_en_el_cierre and (minute - T0) // MIN - 1 in c.callados:
                 self.acredita(c, minute - MIN)
-        for vela in por_contrastar(self.conn, T0, frozenset(), 100):
-            hecha = leer_comprobacion(self.conn, vela)
+        for vela in por_contrastar(self.conn, T0, frozenset(), 100, reglas=REGLAS):
+            hecha = leer_comprobacion(self.conn, vela, REGLAS)
             if hecha is not None and hecha.resultado is not None:
                 escribir_comprobacion(self.conn, hecha)
 

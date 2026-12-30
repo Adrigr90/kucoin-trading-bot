@@ -39,10 +39,12 @@ from pglast.parser import ParseError, parse_plpgsql_json
 from pglast.visitors import Visitor
 from psycopg import sql
 
+from kbot.core.instancia import INSTANCE, KRAKEN
 from kbot.db.roles import OWNER
 from kbot.ops.pgcheck import live_catalog
 
 ESQUEMA: Final = "reproduccion"
+PLATAFORMA: Final = "0011"  # the migration that says of which exchange a base is
 MARCA: Final = "kbot: base desechable de la reproducción"
 DELANTE: Final = (ESQUEMA, "pg_catalog")
 RELOJES: Final = {
@@ -206,6 +208,24 @@ def crear(admin: psycopg.Connection, nombre: str) -> None:
     admin.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(base, sql.Literal(MARCA)))
 
 
+def _migra(url: str, repo: Path, hasta: str) -> None:
+    done = subprocess.run(
+        [sys.executable, "-m", "tools.reproduccion.migra", "upgrade", hasta],
+        cwd=repo, env=os.environ | {"KBOT_DB_ADMIN_URL": url}, capture_output=True, text=True,
+        check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise RelojError(f"las migraciones: {done.stderr[-2000:]}")
+
+
+def _de_kraken(conn: psycopg.Connection) -> None:
+    """The migration that says of which exchange a base is looks at its name, and that of a replay
+    is another: it is told here, before the migrations that depend on it."""
+    conn.execute("ALTER TABLE market.exchange DISABLE TRIGGER exchange_solo_insercion")
+    conn.execute("UPDATE market.exchange SET name = %s, book_levels = 10", (KRAKEN,))
+    conn.execute("ALTER TABLE market.exchange ENABLE TRIGGER exchange_solo_insercion")
+
+
 def preparar(
     conn: psycopg.Connection,
     ruta: Path,
@@ -248,13 +268,10 @@ def preparar(
     reloj.pon(simulada)
     # alembic makes its table without a schema: in the first one of the path
     conn.execute(f"GRANT CREATE ON SCHEMA {ESQUEMA} TO {OWNER}")
-    done = subprocess.run(
-        [sys.executable, "-m", "tools.reproduccion.migra", "upgrade", "head"],
-        cwd=repo, env=os.environ | {"KBOT_DB_ADMIN_URL": url}, capture_output=True, text=True,
-        check=False,
-    )  # fmt: skip
-    if done.returncode != 0:
-        raise RelojError(f"las migraciones: {done.stderr[-2000:]}")
+    if INSTANCE.name == KRAKEN:
+        _migra(url, repo, PLATAFORMA)
+        _de_kraken(conn)
+    _migra(url, repo, "head")
     conn.execute(f"ALTER TABLE {ESQUEMA}.alembic_version SET SCHEMA public")
     conn.execute(f"REVOKE CREATE ON SCHEMA {ESQUEMA} FROM {OWNER}")
     _delante(conn)

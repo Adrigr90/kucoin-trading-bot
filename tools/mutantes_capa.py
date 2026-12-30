@@ -5092,8 +5092,8 @@ COMISIONES = (
         "una captura sin contratos vale",
         "PR13",
         COMISIONES_PY,
-        '{"SPOT", "FUTURES"} - {',
-        '{"SPOT"} - {',
+        "set(mercados) - {market",
+        'set(mercados) - {"FUTURES"} - {market',
         "",
     ),
     M(
@@ -5101,8 +5101,8 @@ COMISIONES = (
         "una captura sin pares de Spot vale",
         "PR13",
         COMISIONES_PY,
-        '{"SPOT", "FUTURES"} - {',
-        '{"FUTURES"} - {',
+        "set(mercados) - {market",
+        'set(mercados) - {"SPOT"} - {market',
         "",
     ),
     M(
@@ -6850,8 +6850,8 @@ ACREDITADOS_DB = (
         "la vela de un minuto se libera antes de conocerse su hueco",
         "S48",
         REPETICION_PY,
-        "max(recorded, known[m]))",
-        "recorded)",
+        "max(recorded, known[m]), inherited)",
+        "recorded, inherited)",
         "candles_of",
     ),
     M(

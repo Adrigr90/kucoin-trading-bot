@@ -34,6 +34,7 @@ from kbot.upload.durable import FileOps
 from kbot.watchdog.__main__ import verificar
 from kbot.watchdog.cuaderno import Cuaderno
 from kbot.watchdog.registro import Registro, RegistroError
+from tests.db.conftest import BASE
 from tests.db.test_actuaciones_db import Guardia
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_intenciones_db import Connect
@@ -165,7 +166,7 @@ class Mundo:
     def sesion(self, role: str) -> Any:
         """Another session, once the one of before is over; it may die at any statement."""
         while True:
-            conn = Fragil.connect(host=self.host, dbname="kbot", user=role)
+            conn = Fragil.connect(host=self.host, dbname=BASE, user=role)
             try:
                 found = self.stack.enter_context(abrir(lambda c=conn: c, self.paper))
             except psycopg.errors.RaiseException:
@@ -232,7 +233,7 @@ class Mundo:
         return self.riesgo
 
     def _connect(self, role: str) -> Any:
-        conn = Fragil.connect(host=self.host, dbname="kbot", user=role)
+        conn = Fragil.connect(host=self.host, dbname=BASE, user=role)
         if self.suerte(0.5):
             conn.vida, conn.tras = self.rng.randint(5, 150), self.rng.random() < 0.5
         return conn

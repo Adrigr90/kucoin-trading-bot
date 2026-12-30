@@ -73,6 +73,7 @@ FIXED = [
     "tests/unit/sim/test_vivo.py",
     "tests/unit/sim/test_resultado.py",
     "tests/unit/sim/test_contable.py",
+    "tests/unit/sim/test_contratos_de_un_paso.py",
     "tests/unit/sim/test_ramas_vivas.py",
     "tests/unit/sim/test_tardios.py",
     "tests/unit/sim/test_alternativas.py",
@@ -197,9 +198,9 @@ MUTANTS = (
         (
             Edit(
                 LOTE,
-                "        n = min(int(_available(libro, side, level, taken_by)), "
+                "        n = min(_contratos(libro, side, level, taken_by, futuros), "
                 "open_contracts - closed)\n",
-                "        n = int(_available(libro, side, level, taken_by))\n",
+                "        n = _contratos(libro, side, level, taken_by, futuros)\n",
             ),
         ),
     ),

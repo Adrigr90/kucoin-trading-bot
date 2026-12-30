@@ -96,8 +96,7 @@ def test_a_life_until_its_target_is_measured(desk: Mesa, connect: Connect) -> No
     check("KS2", found.comisiones == paid > 0, f"its fees: {found.comisiones}, and {paid}")
     done = [(e.compra, e.bid, e.ask, e.niveles, e.lejos) for e in found.ejecuciones]
     entry = (True, D("99.9"), D("100"), ((D("100"), 3),), False)
-    check("KS4", done[0] == entry and len(done) == 2, f"{done}")
-    check("KS4", not done[1][0] and done[1][4] is False, f"{done}")
+    check("KS4", done == [entry], f"the target is a limit, and it is not one of them: {done}")
 
 
 def test_an_open_life_is_looked_at_as_far_as_its_rates_go(desk: Mesa, connect: Connect) -> None:
@@ -105,13 +104,14 @@ def test_an_open_life_is_looked_at_as_far_as_its_rates_go(desk: Mesa, connect: C
     life.enter()
     life.feed("101", "101")
     life.step()
+    life.minutes()
     found = measured(connect, life)
     check("KS8", (found.cerrada, found.res) == (None, None), f"{found}")
     check("KS2", (found.financiacion, found.falta) == (None, "sigue abierta"), f"{found}")
     check("KS8", found.juicio is Juicio.ACREDITADA, f"{found.finales}")
     check("KS8", found.abierta < found.visto <= desk.now(), f"{found.visto}")
     found = measured(connect, life, {})
-    missing = "aún no hay una hora entera con su tasa"
+    missing = "aún no hay con qué mirarla"
     check("KS8", {f.motivo for f in found.finales} == {missing}, f"{found.finales}")
 
 
@@ -127,7 +127,7 @@ def test_a_rate_that_is_not_that_of_the_base_measures_nothing(desk: Mesa, connec
         desk.conn.execute("SET LOCAL session_replication_role = replica")
         desk.conn.execute(
             "INSERT INTO market.funding_rates (market, symbol, kind, funding_time, observed_at,"
-            " rate, source) VALUES ('FUTURES', %s, 'liquidado', %s, %s, 0.0002, 'historia')"
+            " rate, origen) VALUES ('FUTURES', %s, 'liquidado', %s, %s, 0.0002, 'historia')"
             " ON CONFLICT (market, symbol, kind, funding_time, observed_at)"
             " DO UPDATE SET rate = 0.0002",
             (life.symbol, *[datetime.fromtimestamp(hour / 10**9, UTC)] * 2),
@@ -244,6 +244,27 @@ def test_a_payment_out_of_the_hour_is_not_one_of_kraken(desk: Mesa, connect: Con
     found = measured(connect, life)
     check("KS2", found.falta == "un cobro fuera de su hora", f"{found}")
     check("KS8", found.juicio is Juicio.ACREDITADA, f"{found.finales}")
+
+
+def test_a_stop_far_from_the_best_price_is_told(desk: Mesa, connect: Connect) -> None:
+    """It takes a level at 1.1 % of the best bid: Kraken would have left it there."""
+    life = Operativa(desk)
+    life.enter()
+    given = {
+        "price": "94",
+        "mark": "94",
+        "book": ("94", "95"),
+        "size": "1",
+        "deep": [("92.9", "9")],
+    }
+    life.feed(**given)
+    life.until("the stop", **given)
+    life.minutes()
+    found = measured(connect, life)
+    stop = found.ejecuciones[-1]
+    levels = ((D("94"), 1), (D("92.9"), 2))
+    said = (stop.compra, stop.bid, stop.ask, stop.niveles, stop.lejos)
+    check("KS4", said == (False, D("94"), D("95"), levels, True), f"{said}")
 
 
 def test_a_corrected_result_has_no_funding_but_all_its_ends(desk: Mesa, connect: Connect) -> None:

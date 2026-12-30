@@ -86,16 +86,17 @@ SELECT f.funding_time, f.rate FROM market.funding_rates f
 WHERE f.market = 'FUTURES' AND f.symbol = %(symbol)s AND f.kind = 'liquidado'
   AND f.funding_time BETWEEN %(desde)s AND %(fin)s
 """
-# The best prices of the book of each execution, by the instant at which it was executed.
+# The orders of a life that were executed against a book, by their instant, with its best prices:
+# without them if the feed no longer has it. A target is a limit, and it is not one of them.
 LIBROS: Final = """
 SELECT l.economic_at, b.bids -> 0 ->> 0, b.asks -> 0 ->> 0
 FROM trading.lots l
 JOIN trading.sim_orders o USING (paper_account_id, order_id)
 JOIN trading.risk_reservations r ON r.paper_account_id = l.paper_account_id
   AND (r.position_id = o.position_id OR r.intent_id = o.intent_id)
-JOIN market.feed_books b ON b.market = r.market AND b.symbol = r.symbol AND b.valid
+LEFT JOIN market.feed_books b ON b.market = r.market AND b.symbol = r.symbol AND b.valid
   AND b.recibido = l.book_received_at AND b.segundo = date_trunc('second', l.book_received_at)
-WHERE r.paper_account_id = %s AND r.reservation_id = %s AND b.depth = 5
+WHERE r.paper_account_id = %s AND r.reservation_id = %s AND l.kind = 'propia'
 """
 # The marks by the time that Kraken gives them, in ms as the model takes them (KR12).
 MARKS: Final = """
@@ -115,6 +116,11 @@ LEFT JOIN market.data_quality_minute q ON q.market = 'FUTURES' AND q.symbol = %(
 LEFT JOIN market.candles c ON c.series = 'mark' AND c.market = 'FUTURES'
   AND c.symbol = %(symbol)s AND c.open_time = g.minute
 ORDER BY g.minute
+"""
+# The last minute whose flow of marks has been judged: nothing after it can be vouched for yet.
+JUZGADO: Final = """
+SELECT max(q.minute_start) FROM market.data_quality_minute q
+WHERE q.market = 'FUTURES' AND q.symbol = %(symbol)s AND q.channel = 'mark-price'
 """
 # The bracket of the position at its entry, and the largest maintenance of its table.
 TRAMO: Final = """
@@ -274,7 +280,7 @@ def recorrido(entrada: Asentado, camino: Camino, visto: int | None = None) -> Re
     if visto is not None and (states[-1].contratos or states[-1].instante > visto):
         states = [s for s in states if s.instante <= visto]
         if not states:
-            raise SinMedir("aún no hay una hora entera con su tasa")
+            raise SinMedir("aún no hay con qué mirarla")
         states.append(Estado(visto, 0, Decimal(0), Decimal(0)))
         paid = [c for c in paid if c.hora <= visto]
         liquidated = liquidated if liquidated is not None and liquidated <= visto else None
@@ -364,24 +370,27 @@ def _ejecuciones(
     books = {at: (bid, ask) for at, bid, ask in conn.execute(LIBROS, (cuenta, vida.reserva))}
     direction = vida.caso.posicion.direccion
     found = []
-    for part in _partes(asentados):
+    for asentado in asentados:
         for side, kind in ((direction, MargenFutures), (-direction, CierreFutures)):
-            levels = tuple((e.price, e.contracts) for e in part.eventos if type(e) is kind)
-            if levels:
-                at = part.suceso.instante
-                bid, ask = (v and Decimal(v) for v in books.get(at, (None, None)))
-                found.append(Ejecucion(at, side > 0, bid, ask, levels))
+            levels = tuple((e.price, e.contracts) for e in asentado.eventos if type(e) is kind)
+            if levels and asentado.t_eco in books:
+                bid, ask = (v and Decimal(v) for v in books[asentado.t_eco])
+                found.append(Ejecucion(asentado.t_eco, side > 0, bid, ask, levels))
     return tuple(found)
 
 
-def _visto(processed: datetime | None, first: datetime, tasas: Mapping[int, Tasa]) -> int:
-    """Up to when an open life is looked at: what the engine processed, and no hour without rate."""
+def _visto(
+    processed: datetime | None, judged: datetime | None, first: datetime, tasas: Mapping[int, Tasa]
+) -> int:
+    """Up to when an open life is looked at: what the engine processed, no hour without its rate,
+    and no minute that has not been judged yet."""
     end = cuentas.suelo_hora(ns(first))
     while end in tasas:
         end += cuentas.HORA
-    seen = min(end, ns(processed or first))
+    judged = first if judged is None else judged + MINUTO
+    seen = min(end, ns(processed or first), ns(judged))
     if seen <= ns(first):
-        raise SinMedir("aún no hay una hora entera con su tasa")
+        raise SinMedir("aún no hay con qué mirarla")
     return seen
 
 
@@ -413,7 +422,10 @@ def medir(
     except SinMedir as why:
         missing = str(why)
     try:
-        until = None if closed else _visto(line.procesado_hasta, entry.t_eco, tasas)
+        until = None
+        if not closed:
+            judged = lectura.rows(JUZGADO)[0][0]
+            until = _visto(line.procesado_hasta, judged, entry.t_eco, tasas)
         paths = [recorrido(entry, c, until) for c in caminos(paso)]
         seen = _instante(max(p.estados[-1].instante for p in paths))
         _comprueba(lectura, entry.t_eco, seen, tasas)

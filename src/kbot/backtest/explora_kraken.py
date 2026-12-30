@@ -39,7 +39,7 @@ from kbot.backtest.partitions import DEVELOPMENT, VALIDATION_START, SealedPartit
 from kbot.backtest.position import Trade
 from kbot.backtest.reader import Read, read_minutes
 from kbot.backtest.report import Evaluation, Piece
-from kbot.capa.captura import KRAKEN_FEES, identidades, index
+from kbot.capa.captura import INDEX, KRAKEN_FEES, Archivos, identidades, index
 from kbot.history import store
 from kbot.history.coverage import EligibilitySpan
 from kbot.kraken.traductor import simbolo
@@ -96,8 +96,26 @@ def contratos(root: Path) -> list[str]:
     return found[0]
 
 
-def comisiones(folder: Path, symbols: Sequence[str]) -> dict[tuple[str, str], Fee]:
+def captura_de(folder: Path) -> Archivos:
+    """The index of a capture and the answers it names, as they came and checked against it."""
     files = {path.name: path.read_bytes() for path in sorted(folder.iterdir())}
+    return {name: files[name] for name in (INDEX, *sorted(index(files)))}
+
+
+def conserva(files: Archivos, folder: Path) -> Path:
+    """The whole capture beside the records, once for all the families (F5K3-03)."""
+    target = folder / hashlib.sha256(files[INDEX]).hexdigest()[:12]
+    if target.exists():
+        if captura_de(target) != files:
+            raise EntradaNoValida(f"{target} no es la captura que dice su nombre")
+        return target
+    target.mkdir(parents=True)
+    for name, body in files.items():
+        (target / name).write_bytes(body)
+    return target
+
+
+def comisiones(files: Archivos, symbols: Sequence[str]) -> dict[tuple[str, str], Fee]:
     table, rates = index(files)[KRAKEN_FEES], identidades(files)
     if missing := [s for s in symbols if (MARKET, s) not in rates]:
         raise EntradaNoValida(f"la captura no tiene la comisión de {missing}")
@@ -248,6 +266,7 @@ def contenido(
     valued: Mapping[Clave, Adverse],
     activity: Mapping[str, Actividad],
     hashes: Sequence[str],
+    captura: Archivos,
 ) -> dict[str, Any]:
     """The JSON of the report: that of F3-E5, with all the contracts, and what this one adds."""
     data = report.content(evaluation)
@@ -255,6 +274,9 @@ def contenido(
     data["formato"] = informe_kraken.FORMATO
     data["costes"]["funding"] = "sin la financiación real (§12.7.3)"
     data["costes"]["financiacion_supuesta_por_hora"] = format(adverso.FUNDING_HOUR, "f")
+    data["costes"]["captura"] = {
+        name: hashlib.sha256(body).hexdigest() for name, body in sorted(captura.items())
+    }
     data["contratos_sha256"] = list(hashes)
     data["actividad"] = {
         symbol: {
@@ -286,7 +308,7 @@ def explora(
     fichas: Sequence[Ficha],
     commit: str,
     root: Path,
-    captura: Path,
+    captura: Archivos,
     *,
     windows: Sequence[Segment] | None = None,
 ) -> list[tuple[Evaluation, dict[str, Any], dict[Clave, Adverse]]]:
@@ -321,7 +343,7 @@ def explora(
     out = []
     for evaluation in evaluations:
         valued = escenarios(root, evaluation.pieces)
-        out.append((evaluation, contenido(evaluation, valued, activity, hashes), valued))
+        out.append((evaluation, contenido(evaluation, valued, activity, hashes, captura), valued))
     return out
 
 
@@ -356,10 +378,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     names = list(FAMILIES) if given.familia == ALL else [given.familia]
     fichas = [FAMILIES[name]() for name in names]
-    for evaluation, data, valued in explora(fichas, commit, given.carpeta, given.comisiones):
-        record = write_record(evaluation, given.carpeta / "informes")
+    captura, records = captura_de(given.comisiones), given.carpeta / "informes"
+    done = explora(fichas, commit, given.carpeta, captura)
+    kept = conserva(captura, records / "capturas")
+    for evaluation, data, valued in done:
+        record = write_record(evaluation, records)
         _registra(record, valued)
-        path = informe_kraken.escribe(evaluation.name, data, given.salida, record)
+        path = informe_kraken.escribe(evaluation.name, data, given.salida, record, kept)
         log.info("explore_report", family=evaluation.family, report=str(path))
     return 0
 

@@ -344,6 +344,22 @@ MUTANTES = (
         (E + "the_capture_has_the_fee_of_every_contract",),
     ),
     M(
+        "la captura no se conserva entera",
+        "KE6",
+        EXPLORA,
+        "    for name, body in files.items():\n",
+        "    for name, body in list(files.items())[:2]:\n",
+        (E + "the_whole_capture_is_kept_and_is_the_one_it_says",),
+    ),
+    M(
+        "una captura guardada no se comprueba",
+        "KE6",
+        EXPLORA,
+        "        if captura_de(target) != files:\n",
+        "        if not files:\n",
+        (E + "the_whole_capture_is_kept_and_is_the_one_it_says",),
+    ),
+    M(
         "sin versión también hay informe",
         "KE6",
         EXPLORA,

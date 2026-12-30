@@ -8818,7 +8818,7 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **Si el grabador debe guardar también las comprobaciones de los instrumentos sin cambios.** Acortaría el intervalo de multiplicador desconocido (§12.6.4), y sería una ronda del grabador, aparte.
 - Esta sección no decide D12, D16, D22, D28, D29 ni D30.
 
-### 12.7 F5-K3: las tres fichas sobre los Futures de Kraken [diseño del 30 dic 2026, rama `fase-5-k3`. Primera revisión en `ef5e38b`: APROBABLE CON CORRECCIONES DE DISEÑO; F5K3-01 y F5K3-02 corregidos. **APROBADO** en la segunda, `427b4b8`. Código escrito, pendiente de revisión]
+### 12.7 F5-K3: las tres fichas sobre los Futures de Kraken [diseño del 30 dic 2026, rama `fase-5-k3`. Primera revisión en `ef5e38b`: APROBABLE CON CORRECCIONES DE DISEÑO; F5K3-01 y F5K3-02 corregidos. **APROBADO** en la segunda, `427b4b8`. Primera revisión del código en `8beca01`: APROBABLE CON CORRECCIONES; F5K3-03 corregido. Pendiente de la segunda]
 
 Repite la evaluación exploratoria de §12.5 con la historia de los contratos de Kraken y con sus costes. Responde a una pregunta: **si alguna de las tres familias aprobadas, tal como está, merece seguir en la plaza donde se operaría.**
 
@@ -8903,7 +8903,7 @@ Por familia, sobre los contratos con mercado y el desarrollo entero, con el resu
 - **Precisiones del código:**
   - **La apertura de un contrato** sale de todas las respuestas `instruments` guardadas en `contratos/`, comprobadas contra su SHA-256. Si dos no coinciden, o falta la de un contrato, no hay informe. Tampoco si `last` y `mark` no tienen los mismos contratos.
   - **El minuto en que abre no cuenta:** el primero elegible es el siguiente entero. Un minuto elegible sin vela cuenta como un minuto sin operaciones.
-  - **La captura de comisiones** lleva el mismo índice que la diaria del grabador y se lee con el mismo código.
+  - **La captura de comisiones** lleva el mismo índice que la diaria del grabador y se lee con el mismo código. Se conserva entera, con sus bytes y su índice, en `informes/capturas/`, junto a los registros y una sola vez para las tres familias; el JSON de cada informe lleva los SHA-256 de sus archivos (F5K3-03).
   - **Un indicador que no se puede calcular,** por falta de semanas, no es positivo. En el desarrollo hay 63.
   - **El escenario de cada operación** queda en `escenario.jsonl`, junto al registro completo.
 
@@ -11656,3 +11656,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 30 dic 2026 | **Primera revisión del diseño de F5-K3 (`ef5e38b`): APROBABLE CON CORRECCIONES DE DISEÑO.** Dos hallazgos MEDIO, corregidos. **F5K3-01:** el peor precio publicado de un minuto no acota la ejecución, tampoco con un libro no vacío; ahora se llama escenario adverso, dice qué deja fuera, y la lectura habla de una candidata en el modelo. **F5K3-02:** el intervalo por semanas contaba una racha larga como muchas pruebas; ahora es un indicador heurístico, sin cobertura atribuida, que se exige con bloques de 1, 4 y 13 semanas | Revisor |
 | 30 dic 2026 | **Segunda revisión del diseño de F5-K3 (`427b4b8`): APROBADO,** sin hallazgos nuevos | Revisor |
 | 30 dic 2026 | **Código de F5-K3** (§12.7.6): `kbot.backtest.adverso`, `explora_kraken` e `informe_kraken`, y la captura `kbot.kraken.comisiones_publicas`. `explore`, el motor y las fichas no cambian. **Las fichas no se han corrido todavía sobre los datos de Kraken** | Código |
+| 30 dic 2026 | **Primera revisión del código de F5-K3 (`8beca01`): APROBABLE CON CORRECCIONES.** Un hallazgo BAJO, corregido. **F5K3-03:** el registro guardaba las tarifas ya extraídas, pero no las respuestas de Kraken de las que salieron; ahora conserva la captura entera, y se vuelve a leer con el mismo código | Revisor |

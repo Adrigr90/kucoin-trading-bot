@@ -22,7 +22,9 @@ from kbot.backtest.explora_kraken import (
     EntradaNoValida,
     actividad,
     aperturas,
+    captura_de,
     comisiones,
+    conserva,
     contratos,
     explora,
     lector,
@@ -30,7 +32,7 @@ from kbot.backtest.explora_kraken import (
 )
 from kbot.backtest.partitions import VALIDATION_START, SealedPartition, segment
 from kbot.backtest.position import ExitReason
-from kbot.capa.captura import CapturaNoValida
+from kbot.capa.captura import Archivos, CapturaNoValida
 from kbot.history.timeframes import MinuteCandle
 from kbot.kraken.comisiones_publicas import guarda, recoge
 from kbot.kraken.comisiones_publicas import main as captura_main
@@ -116,12 +118,12 @@ def capture(folder: Path, symbols: list[str]) -> Path:
 
 
 @pytest.fixture(scope="module")
-def fees(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return capture(tmp_path_factory.mktemp("c") / "captura", list(OPENED))
+def fees(tmp_path_factory: pytest.TempPathFactory) -> Archivos:
+    return captura_de(capture(tmp_path_factory.mktemp("c") / "captura", list(OPENED)))
 
 
 @pytest.fixture(scope="module")
-def done(history: Path, fees: Path) -> list[Any]:
+def done(history: Path, fees: Archivos) -> list[Any]:
     return explora(short_fichas(), COMMIT, history, fees, windows=WINDOWS)
 
 
@@ -170,7 +172,7 @@ def test_the_costs_are_those_of_kraken(done: list[Any]) -> None:
 
 
 def test_the_engine_knows_that_the_candles_inherit(
-    history: Path, fees: Path, monkeypatch: pytest.MonkeyPatch
+    history: Path, fees: Archivos, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     given: dict[str, Any] = {}
 
@@ -186,7 +188,7 @@ def test_the_engine_knows_that_the_candles_inherit(
 
 
 def test_mark_changes_nothing_but_the_scenario(
-    history: Path, fees: Path, done: list[Any], tmp_path: Path
+    history: Path, fees: Archivos, done: list[Any], tmp_path: Path
 ) -> None:
     """KE4, and a minute without mark is counted and uses last alone."""
     root = tmp_path / "otra"
@@ -206,7 +208,9 @@ def test_mark_changes_nothing_but_the_scenario(
     assert missing > 0
 
 
-def test_the_same_input_gives_the_same_report(history: Path, fees: Path, done: list[Any]) -> None:
+def test_the_same_input_gives_the_same_report(
+    history: Path, fees: Archivos, done: list[Any]
+) -> None:
     again = explora(short_fichas(), COMMIT, history, fees, windows=WINDOWS)
     for (_, one, _), (_, two, _) in zip(done, again, strict=True):
         assert json.dumps(one) == json.dumps(two), "KE6"
@@ -269,7 +273,7 @@ def test_the_two_series_have_the_same_contracts(history: Path, tmp_path: Path) -
 
 
 def test_a_history_without_the_opening_of_a_contract_stops(
-    history: Path, fees: Path, tmp_path: Path
+    history: Path, fees: Archivos, tmp_path: Path
 ) -> None:
     root = tmp_path / "otra"
     shutil.copytree(history, root)
@@ -280,27 +284,53 @@ def test_a_history_without_the_opening_of_a_contract_stops(
 
 def test_the_capture_has_the_fee_of_every_contract(tmp_path: Path) -> None:
     folder = capture(tmp_path / "una", ["PFXBTUSD"])
-    (fee,) = comisiones(folder, ["PFXBTUSD"]).values()
+    files = captura_de(folder)
+    (fee,) = comisiones(files, ["PFXBTUSD"]).values()
     assert (fee.taker, fee.origin[:21]) == (Decimal("0.0005"), "https://x/feeschedule")
     with pytest.raises(EntradaNoValida, match="PFETHUSD"):
-        comisiones(folder, ["PFETHUSD", "PFXBTUSD"])
+        comisiones(files, ["PFETHUSD", "PFXBTUSD"])
     with pytest.raises(FileExistsError):
         capture(folder, ["PFXBTUSD"])  # never over another one
     with pytest.raises(SystemExit):
         captura_main([str(folder)])
     (folder / "tablas_kraken.json").write_text("{}")
     with pytest.raises(CapturaNoValida, match="no es el archivo capturado"):
-        comisiones(folder, ["PFXBTUSD"])
+        captura_de(folder)
     with pytest.raises(CapturaNoValida):
         capture(tmp_path / "vacia", [])
     assert not (tmp_path / "vacia").exists()
 
 
+def test_the_whole_capture_is_kept_and_is_the_one_it_says(tmp_path: Path) -> None:
+    """F5K3-03: with what is not of the capture left out."""
+    folder = capture(tmp_path / "una", ["PFXBTUSD"])
+    (folder / "notas.txt").write_text("no es suyo")
+    files = captura_de(folder)
+    kept = conserva(files, tmp_path / "capturas")
+    names = {"captura.json", "contratos_kraken.json", "tablas_kraken.json"}
+    assert {p.name for p in kept.iterdir()} == names
+    assert conserva(files, tmp_path / "capturas") == kept, "once for all the families"
+    for name in names - {"captura.json"}:
+        whole = (kept / name).read_bytes()
+        (kept / name).write_bytes(whole + b" ")
+        with pytest.raises(CapturaNoValida, match="no es el archivo capturado"):
+            captura_de(kept)
+        with pytest.raises(CapturaNoValida):
+            conserva(files, tmp_path / "capturas")
+        (kept / name).write_bytes(whole)
+    other = captura_de(capture(tmp_path / "dos", ["PFXBTUSD", "PFETHUSD"]))
+    for name, body in other.items():
+        (kept / name).write_bytes(body)
+    with pytest.raises(EntradaNoValida, match="no es la captura"):
+        conserva(files, tmp_path / "capturas")
+
+
 def test_from_the_command_line(
-    history: Path, fees: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    history: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, out = tmp_path / "historia", tmp_path / "salida"
     shutil.copytree(history, root)
+    fees = capture(tmp_path / "captura", list(OPENED))
     monkeypatch.setattr(explora_kraken, "repository_commit", lambda _: COMMIT)
     monkeypatch.setattr(explora_kraken, "FAMILIES", {"tendencia": lambda: short_fichas()[0]})
     arguments = ["--familia", "todas", "--carpeta", str(root), "--comisiones", str(fees)]
@@ -309,8 +339,16 @@ def test_from_the_command_line(
     data = json.loads(report.read_text("utf-8"))
     assert data["lectura"]["lectura"] in set(Reading)
     assert not (root / "validacion").exists() and not (root / "last/validacion").exists(), "KE1"
-    (record,) = (root / "informes").iterdir()
+    given = comisiones(captura_de(fees), list(OPENED))
+    shutil.rmtree(fees)
+    (kept,) = (root / "informes/capturas").iterdir()
+    assert comisiones(captura_de(kept), list(OPENED)) == given, "F5K3-03: without the one given"
+    for name, sha in data["costes"]["captura"].items():
+        assert hashlib.sha256((kept / name).read_bytes()).hexdigest() == sha
+    assert kept.as_posix() in report.with_suffix(".md").read_text("utf-8")
+    (record,) = (p for p in (root / "informes").iterdir() if p.name != "capturas")
     lines = (record / "escenario.jsonl").read_text("utf-8").splitlines()
     assert len(lines) == data["todos"]["total"]["recuentos"]["operaciones"]
     monkeypatch.setattr(explora_kraken, "repository_commit", repository_commit)
-    assert main([*arguments, "--repositorio", str(tmp_path)]) == 2, "no version, no report"
+    arguments += ["--comisiones", str(kept), "--repositorio", str(tmp_path)]
+    assert main(arguments) == 2, "no version, no report"

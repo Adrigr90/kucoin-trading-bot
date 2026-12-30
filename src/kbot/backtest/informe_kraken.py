@@ -105,7 +105,7 @@ def _universo(title: str, data: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def texto(data: Mapping[str, Any], record: Path | None = None) -> str:
+def texto(data: Mapping[str, Any], record: Path | None = None, captura: Path | None = None) -> str:
     fees = sorted({c["comision_tomador"] for c in data["costes"]["comisiones"]})
     coverage = {c["simbolo"]: c for c in data["cobertura"]}
     lines = [
@@ -172,13 +172,25 @@ def texto(data: Mapping[str, Any], record: Path | None = None) -> str:
     ]  # fmt: skip
     if record is not None:
         lines += [f"El registro completo está en `{record.as_posix()}`, fuera del repositorio.", ""]
+    if captura is not None:
+        lines += [
+            f"Las respuestas de Kraken con las comisiones, enteras y con su índice, están en "
+            f"`{captura.as_posix()}`, y sus SHA-256, en el JSON.",
+            "",
+        ]
     return "\n".join(lines)
 
 
-def escribe(name: str, data: Mapping[str, Any], folder: Path, record: Path | None = None) -> Path:
+def escribe(
+    name: str,
+    data: Mapping[str, Any],
+    folder: Path,
+    record: Path | None = None,
+    captura: Path | None = None,
+) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"kraken_{name}.md"
-    path.write_text(texto(data, record), encoding="utf-8", newline="\n")
+    path.write_text(texto(data, record, captura), encoding="utf-8", newline="\n")
     figures = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
     path.with_suffix(".json").write_text(figures, encoding="utf-8", newline="\n")
     return path

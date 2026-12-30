@@ -999,8 +999,8 @@ MUTANTES = (
         "la tasa absoluta",
         "KR9",
         REFERENCIA,
-        '        rate = _finito(row.get("relativeFundingRate"))',
-        '        rate = _finito(row.get("fundingRate"))',
+        '_tasas(datos, "relativeFundingRate").items()',
+        '_tasas(datos, "fundingRate").items()',
         (X + "the_rate_is_the_relative_one_from_its_hour",),
     ),
     M(

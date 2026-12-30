@@ -28,6 +28,7 @@ from typing import Final
 HORA: Final = 3_600 * 10**9
 MINUTO: Final = 60 * 10**9
 CERO: Final = Fraction(0)
+FALTA_TASA: Final = "falta la tasa absoluta de una hora"
 
 
 class CuentasError(ValueError):
@@ -116,7 +117,7 @@ def _cambios(cambios: Sequence[Cambio]) -> None:
 def _tasa(tasas: Mapping[int, Tasa], hora: int) -> Tasa:
     found = tasas.get(hora)
     if found is None:
-        raise SinMedir("falta la tasa absoluta de una hora")
+        raise SinMedir(FALTA_TASA)
     return found
 
 
@@ -133,6 +134,8 @@ def financiacion(
     booked = {c.hora: c for c in cobros}
     first, last = cambios[0].instante, cambios[-1].instante
     hours = range(suelo_hora(first), last, HORA)
+    if any(hour % HORA for hour in booked):
+        raise SinMedir("un cobro fuera de su hora")
     if not booked.keys() <= {*hours, last}:
         raise CuentasError("a payment outside the life")
     found = []
@@ -448,6 +451,7 @@ def liquidaciones(vida: Vida) -> Liquidaciones:
 
 
 __all__ = [
+    "FALTA_TASA",
     "HORA",
     "MINUTO",
     "Cambio",

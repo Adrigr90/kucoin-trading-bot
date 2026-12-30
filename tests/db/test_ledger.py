@@ -20,7 +20,7 @@ import pytest
 from psycopg import errors
 from psycopg.types.json import Jsonb
 
-from kbot.db.roles import LOGIN_ROLES
+from kbot.db.roles import LOGIN_ROLES, connect_roles
 from kbot.ledger.db import (
     GROUPS_SQL,
     ConflictoIdempotencia,
@@ -706,6 +706,10 @@ def test_the_reconciliation_finds_a_corrupted_posting(
 
 @pytest.mark.parametrize("role", sorted(LOGIN_ROLES))
 def test_no_service_can_post_or_write_the_ledger(connect: Connect, role: str) -> None:
+    if role not in connect_roles():  # in Kraken's base it does not even get in
+        with pytest.raises(psycopg.OperationalError, match="CONNECT"):
+            connect(role)
+        return
     with connect(role) as conn:
         with pytest.raises(errors.InsufficientPrivilege):
             conn.execute("SELECT ledger.post_event(1, '{}'::jsonb)")

@@ -304,7 +304,13 @@ def test_a_candle_is_a_minute(mano: Mano, how: str) -> None:
     else:
         since, milestone = minute, "asiento"
         middle = minute + timedelta(seconds=30)
-        mano.settle(mano.hit(mano.position, seen, economic=middle, released=end))
+        symbol = one(
+            mano.conn,
+            "SELECT symbol FROM trading.paper_positions WHERE position_id = %s",
+            mano.position,
+        )[0]
+        came = mano.candle(symbol, minute)  # in Kraken's base it is asked for (KS3)
+        mano.settle(mano.hit(mano.position, seen, economic=middle, released=came))
     row = one(
         mano.conn,
         "SELECT crossed_at, crossed_until, milestone FROM trading.crossings WHERE position_id = %s",

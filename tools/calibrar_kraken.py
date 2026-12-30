@@ -129,19 +129,23 @@ class Comision:
 
     tomador: Decimal
     respuestas: Mapping[str, captura.Respuesta]
-    huella: str
+    archivos: Mapping[str, bytes]  # the answers as they came, and their index
+    huella: str  # of its row
 
     @property
     def tabla(self) -> captura.Respuesta:
         return self.respuestas[captura.KRAKEN_FEES]
 
     def registro(self) -> dict[str, object]:
+        """With the form that the F5 compares with the files before it takes the set
+        (``kbot.capa.parametros``, §7.5.9)."""
         return {
-            "huella": self.huella,
-            "respuestas": {
-                name: {"url": r.url, "recibido": r.recibido.isoformat()}
+            "indice": hashlib.sha256(self.archivos[captura.INDEX]).hexdigest(),
+            "archivos": {
+                name: {"url": r.url, "recibido": r.recibido.isoformat(), "sha256": r.sha256}
                 for name, r in sorted(self.respuestas.items())
             },
+            "fila": self.huella,
         }
 
 
@@ -161,7 +165,7 @@ def comision(folder: Path, corte: datetime) -> Comision:
     if captura.KRAKEN_FEES not in answers:
         raise captura.CapturaNoValida(f"falta en la captura: {captura.KRAKEN_FEES}")
     return Comision(
-        captura.kraken_taker_rate(files[captura.KRAKEN_FEES]), answers, row["body_sha256"]
+        captura.kraken_taker_rate(files[captura.KRAKEN_FEES]), answers, files, row["body_sha256"]
     )
 
 
@@ -386,10 +390,22 @@ def que_sigue(out: Salida) -> str | None:
     return f"quedan {inside} instrumentos con 30 días: se informa, y no hay una tercera"
 
 
-def run(e: Entradas, root: Path, inner: Reader = read_minutes) -> tuple[Salida, list[Path]]:
-    """Compute everything, then write it under ``root``: an error writes nothing."""
-    out = calibrate(e, inner)
-    return out, write(out, root)
+def run(
+    e: Entradas, root: Path, carpeta: Path, inner: Reader = read_minutes
+) -> tuple[Salida, list[Path]]:
+    """Compute everything, then write it under ``root``, and in ``carpeta``, that is new, the files
+    of the capture, for ``/etc/kbot`` on the server: an error writes nothing."""
+    if carpeta.exists():
+        raise EntradaNoValida(f"la carpeta de la captura ya está: {carpeta}")
+    out, fee = calibrate(e, inner), comision(e.extraccion, e.ventana.fin)
+    written = write(out, root)
+    carpeta.mkdir(parents=True)
+    for name, body in sorted(fee.archivos.items()):
+        if Path(name).name != name:
+            raise AssertionError(f"not the name of a file: {name!r}")
+        (carpeta / name).write_bytes(body)
+        written.append(carpeta / name)
+    return out, written
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -399,6 +415,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--extraccion", type=Path, required=True)
     parser.add_argument("--historico", type=Path, required=True)
     parser.add_argument("--commit-extraccion", required=True)
+    parser.add_argument("--captura", type=Path, required=True, help="carpeta nueva, sus comisiones")
     parser.add_argument("--repositorio", type=Path, default=Path())
     given = parser.parse_args(argv)
     try:
@@ -418,7 +435,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         given.commit_extraccion,
     )
     try:
-        out, written = run(entradas, given.repositorio)
+        out, written = run(entradas, given.repositorio, given.captura)
     except (FueraDeVentana, EntradaNoValida, captura.CapturaNoValida) as error:
         print(f"la calibración se detiene sin escribir nada: {error}", file=sys.stderr)
         return 4

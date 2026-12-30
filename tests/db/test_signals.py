@@ -23,6 +23,7 @@ from psycopg import errors
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from kbot.db.roles import connect_roles
 from kbot.market.timeutil import as_utc
 from kbot.strategies.recorded import CandleRow
 from kbot.strategies.service import INSERT, Service, postgres
@@ -153,7 +154,7 @@ def test_f3_a10_kbot_strategy_reads_what_it_needs(strategy: psycopg.Connection, 
 
 
 def test_only_kbot_strategy_reads_the_approved_versions(connect: Connect) -> None:
-    for role in ("kbot_risk", "kbot_ingest", "kbot_web"):
+    for role in {"kbot_risk", "kbot_ingest", "kbot_web"} & set(connect_roles()):
         with connect(role) as conn, pytest.raises(errors.InsufficientPrivilege):
             conn.execute("SELECT * FROM config.strategy_versions")
 

@@ -8071,8 +8071,8 @@ DESMENTIDOS_DB = (
         "el paso no pide los de un minuto sin vela",
         "R20",
         BROKER_PY,
-        ", frozenset(por_index(states))",
-        "",
+        "    supposed = frozenset(por_index(states))\n",
+        "    supposed: frozenset[datetime] = frozenset()\n",
         "out_of_the_index",
     ),
     M(

@@ -16,6 +16,7 @@ on the same checkout)::
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -1189,6 +1190,9 @@ def _corre(pruebas: list[str]) -> tuple[int, list[str]]:
                 *(f"--junitxml={report}", f"--basetemp={Path(folder) / 'pruebas'}", *pruebas),
             ],
             cwd=REPO,
+            # A mutant of the same length, put back within the second, would still run from its
+            # bytecode: Python tells one file from the other by its size and its second.
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
             capture_output=True,
             timeout=600,
         ).returncode

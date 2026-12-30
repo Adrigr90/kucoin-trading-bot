@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -748,3 +750,41 @@ def test_nothing_of_kucoin_starts_here(ingest: psycopg.Connection) -> None:
     assert run._start_quiet(run._clock) is None  # type: ignore[arg-type]
     assert run._start_fees(asyncio.Event(), run._clock) is None  # type: ignore[arg-type]
     assert nombre("PFXBTUSD") == BTC
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_extraction_of_the_calibration_reads_this_base(
+    base: str, connect: Connect, tmp_path: Path
+) -> None:
+    """The queries that ``extraer_kraken.sh`` makes (§7.12.6), as it runs them: with a contract in
+    the universe, its opening is that of Kraken's answer."""
+    script = (RAIZ / "tools" / "calibracion" / "extraer_kraken.sh").as_posix()
+    made = f'source "{script}"; window 2026-12-25 k1; queries "{tmp_path.as_posix()}"'
+    subprocess.run(["bash", "-c", made], check=True, capture_output=True, timeout=60)
+    with connect("postgres", dbname=base, autocommit=False) as conn:
+        at = datetime(2027, 1, 7, tzinfo=UTC)
+        conn.execute("SET TIME ZONE 'UTC'")
+        conn.execute(
+            "INSERT INTO market.instruments (market, symbol, observed_at, base_currency,"
+            " quote_currency, settle_currency, tick_size, quantity_step, multiplier,"
+            " trading_status, is_trading, raw)"
+            " VALUES ('FUTURES', 'PFXBTUSD', %s, 'BTC', 'USD', 'USD', 1, 0.0001, 1, 'Open',"
+            " true, %s)",
+            (at, json.dumps({"openingDate": "2022-03-22T13:15:36Z"})),
+        )
+        conn.execute(
+            "INSERT INTO market.universe_snapshots (evaluated_at, market, symbol, rank,"
+            " in_universe, l50_candidate, quote_volume_24h, criteria_version)"
+            " VALUES (%s, 'FUTURES', 'PFXBTUSD', 1, true, true, 1, 'x')",
+            (at,),
+        )
+        read = {}
+        for path in tmp_path.rglob("*.sql"):
+            text = path.read_text(encoding="utf-8").replace(":'dia'", "'2026-12-25'")
+            code = "\n".join(x for x in text.splitlines() if not x.startswith("--"))
+            with conn.cursor() as cursor, cursor.copy(code.rstrip().rstrip(";")) as copy:
+                read[path.stem] = b"".join(bytes(b) for b in copy).decode().splitlines()
+        conn.rollback()
+    assert len(read) == 7 and read["comisiones"] == ["received_at,body_sha256,body"]
+    assert len(read["universo"]) == 2 and read["universo"][1].startswith("2027-01-07")
+    assert [row.rpartition(",")[2] for row in read["metadatos"][1:]] == ["2022-03-22T13:15:36Z"]

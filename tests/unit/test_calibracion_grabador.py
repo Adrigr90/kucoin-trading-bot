@@ -253,7 +253,7 @@ def test_books_read_with_the_multiplier_of_their_instant(tmp_path: Path) -> None
     got = costs[("FUTURES", "XBTUSDTM")]
     # the first book is between the two observations of different multiplier: no sample;
     # the second is after the second observation: it reads with 0.1
-    assert [(c.minute, c.mid) for c in got] == [(grabador._index(t + M), Fraction(100))]
+    assert [(c.minute, c.mid) for c in got] == [(grabador.REJILLA.indice(t + M), Fraction(100))]
     assert got[0].cost == Fraction(1, 100)
     thin = {("FUTURES", "XBTUSDTM"): [(W0 - timedelta(days=30), Fraction(1, 10**9))]}
     costs = grabador.book_costs(tmp_path, Lector(), five, thin, Fraction(1000))
@@ -263,7 +263,7 @@ def test_books_read_with_the_multiplier_of_their_instant(tmp_path: Path) -> None
         costs = grabador.book_costs(
             tmp_path, Lector(), {XBT: Canal(depth, {})}, steady, Fraction(1000)
         )
-        assert [c.minute for c in costs[XBT]] == [grabador._index(m) for m in minutes]
+        assert [c.minute for c in costs[XBT]] == [grabador.REJILLA.indice(m) for m in minutes]
 
 
 @pytest.mark.parametrize("seed", range(10))
@@ -313,5 +313,5 @@ def test_evidence_excludes_the_minutes_before_an_opening(tmp_path: Path) -> None
     opened = W0 + timedelta(days=2)
     spans = (EligibilitySpan(datetime(2015, 1, 1, tzinfo=UTC), opened, False, "firstOpenDate"),)
     serie = grabador.empty(spans)
-    assert serie.excluded[0] and not serie.excluded[grabador._index(opened)]
+    assert serie.excluded[0] and not serie.excluded[grabador.REJILLA.indice(opened)]
     _ = json, Decimal

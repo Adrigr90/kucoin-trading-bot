@@ -142,8 +142,15 @@ def resolved(minutes: Frame, start: datetime, end: datetime) -> datetime:
 
 
 def simulate(
-    ficha: Ficha, frames: Frames, decision: Decision, window_end: datetime, costs: Costs
+    ficha: Ficha,
+    frames: Frames,
+    decision: Decision,
+    window_end: datetime,
+    costs: Costs,
+    *,
+    hereda_apertura: bool = False,
 ) -> Execution:
+    """``hereda_apertura``: the open of a candle is the close of the one before (KS3)."""
     signal, d = decision.signal, decision.signal.direction
     minutes = frames[ONE_MINUTE]
     entry_minute = execution_minute(decision.at)
@@ -186,7 +193,8 @@ def simulate(
         elif limit is not None and minute >= limit:
             exit_ = (ExitReason.TIME, minute, candle.open)
         else:
-            touched = level_exit(d, candle.low, candle.high, stop, target)
+            inherited = candle.open if hereda_apertura else None
+            touched = level_exit(d, candle.low, candle.high, stop, target, inherited)
             if touched is LevelExit.STOP:
                 exit_ = (ExitReason.STOP, minute, stop_fill(d, stop, candle.open))
             elif touched is LevelExit.TARGET and target is not None:

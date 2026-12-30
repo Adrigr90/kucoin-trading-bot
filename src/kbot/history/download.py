@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import asyncio
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -88,16 +89,16 @@ def chunks(window: Window, size: int) -> Iterator[tuple[datetime, datetime]]:
 Sleep = Callable[[float], Awaitable[None]]
 
 
-class Downloader:
+class Descarga(ABC):
+    """The days of an instrument, whoever answers: ``_fetch`` asks its exchange."""
+
     def __init__(
         self,
-        client: KucoinRestClient,
         root: Path,
         *,
         sleep: Sleep = asyncio.sleep,
         retry_seconds: float = RETRY_SECONDS,
     ) -> None:
-        self.client = client
         self.root = root
         self._sleep = sleep
         self._retry = retry_seconds
@@ -121,7 +122,7 @@ class Downloader:
     async def day(
         self, instrument: Instrument, day: date, window: Window, now: datetime
     ) -> DayRecord:
-        size = PER_REQUEST[instrument.market] - 2  # one minute more on each side
+        size = self._tamano(instrument)
         requests: list[Request] = []
         candles: dict[datetime, list[Ohlcv]] = {}  # the different candles of each minute
         for first, last in chunks(window, size):
@@ -174,6 +175,34 @@ class Downloader:
             if attempt + 1 < ATTEMPTS:
                 await self._sleep(self._retry * (attempt + 1))
         return None
+
+    @abstractmethod
+    def _tamano(self, instrument: Instrument) -> int:
+        """How many minutes are asked for in a request."""
+
+    @abstractmethod
+    async def _fetch(
+        self, instrument: Instrument, first: datetime, last: datetime
+    ) -> list[Ohlcv] | None:
+        """The candles of ``[first, last]``, or None if the request failed."""
+
+
+class Downloader(Descarga):
+    """KuCoin's."""
+
+    def __init__(
+        self,
+        client: KucoinRestClient,
+        root: Path,
+        *,
+        sleep: Sleep = asyncio.sleep,
+        retry_seconds: float = RETRY_SECONDS,
+    ) -> None:
+        super().__init__(root, sleep=sleep, retry_seconds=retry_seconds)
+        self.client = client
+
+    def _tamano(self, instrument: Instrument) -> int:
+        return PER_REQUEST[instrument.market] - 2  # one minute more on each side
 
     async def _fetch(
         self, instrument: Instrument, first: datetime, last: datetime

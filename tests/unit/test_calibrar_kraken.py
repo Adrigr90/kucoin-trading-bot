@@ -238,8 +238,8 @@ def test_a_contract_that_opens_within_the_given_window_has_nothing_before_it() -
     key, window = ("FUTURES", WHOLE), Ventana(START, CUT)
     evidence = calibrar_kraken.base.evidence_of(key, {key: START + 5 * M}, CUT)
     serie = grabador.empty(evidence, grabador.Rejilla(window))
-    assert len(serie.excluded) == MINUTES and serie.excluded.index(False) == 5
-    assert not any(serie.excluded[5:])
+    assert len(serie.excluded) == MINUTES
+    assert [i for i, out in enumerate(serie.excluded) if out] == [0, 1, 2, 3, 4]
 
 
 def test_a_universe_with_spot_stops_it(mundo: Mundo, monkeypatch: pytest.MonkeyPatch) -> None:

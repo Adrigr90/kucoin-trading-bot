@@ -511,6 +511,51 @@ jobs:
           ORDEN: ${{ matrix.orden }}
         run: bash ci/step.sh "mutantes" bash -c "$ORDEN"
 
+  # 02 §7.12.8 and Q10: phase 2 of the installation migrates under the recorder that is in use
+  recorder-before:
+    name: El grabador de Kraken instalado, en cada base nueva ${{ matrix.cabezas }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cabezas: ["1/2", "2/2"]
+    env:
+      KBOT_CI: "1"
+    steps:
+      - name: Descargar el repositorio con todo su historial
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tests of the restore take old commits
+          persist-credentials: false
+
+      - name: Instalar uv 0.13.7
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+
+      - name: Instalar exactamente uv.lock
+        run: bash ci/step.sh "uv sync" uv sync --frozen
+
+      - name: Instalar PostgreSQL 18 en el runner (no en contenedor)
+        run: bash ci/step.sh "postgresql" bash ci/install_postgres.sh
+
+      - name: Crear roles y base de datos (sql/roles.sql)
+        run: >-
+          bash ci/step.sh "roles.sql"
+          psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -f sql/roles.sql
+
+      - name: Migraciones de la base de KuCoin, que sus pruebas tambien abren
+        env:
+          KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
+        run: bash ci/step.sh "alembic upgrade head" uv run python tests/db/migra.py upgrade head
+
+      - name: Sus pruebas, con su codigo, en cada cabeza
+        env:
+          KBOT_TEST_DB: "1"
+          KBOT_PGHOST: /var/run/postgresql
+        run: bash ci/step.sh "el grabador de antes" uv run python -m tools.grabador_de_antes --parte ${{ matrix.cabezas }}
+
   # The two installations on one machine, with systemd and their own clusters (02 §7.11.9).
   dos-instalaciones:
     name: Instalar Kraken junto a KuCoin

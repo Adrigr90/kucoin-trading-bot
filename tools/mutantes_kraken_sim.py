@@ -22,6 +22,7 @@ A = "tests/unit/sim/test_apertura_heredada.py::test_"
 P = "tests/unit/sim/test_contratos_de_un_paso.py::test_"
 F = "tests/unit/capa/test_captura_kraken.py::test_"
 S = "tests/unit/capa/test_parametros.py::test_"
+X = "tests/unit/capa/test_contexto_lectura.py::test_"
 C = "tests/unit/capa/test_mercado.py::test_"
 G = "tests/unit/kraken/test_grabador.py::test_"
 D = "tests/unit/kraken/test_comisiones.py::test_"
@@ -67,6 +68,50 @@ MUTANTES = (
         "    return offered - int(consumo.get((libro.book_id, side, level.price), ZERO))\n",
         "    return offered\n",
         (P + "a_level_gives_only_its_whole_contracts_and_only_once",),
+    ),
+    # --- KS1: whatever the decimal context of the caller (F5K2-06)
+    M(
+        "lo que vale un contrato lo redondea quien llama",
+        "KS1",
+        REFERENCIA,
+        "    with accounting():\n        return unit, multiplier * unit\n",
+        "    return unit, multiplier * unit\n",
+        (
+            X + "the_product_is_exact",
+            X + "the_contract_is_the_same_for_every_caller",
+        ),
+    ),
+    M(
+        "la mayor orden la redondea quien llama",
+        "KS1",
+        MERCADO,
+        "        with accounting():  # whatever",
+        "        if True:  # whatever",
+        (X + "the_contract_is_the_same_for_every_caller",),
+    ),
+    M(
+        "el límite de la tasa lo redondea quien llama",
+        "KS1",
+        MERCADO,
+        "limit, limit.copy_negate()",
+        "limit, -limit",
+        (X + "the_contract_is_the_same_for_every_caller",),
+    ),
+    M(
+        "la comisión la redondea quien llama",
+        "KS1",
+        CAPTURA,
+        "    with accounting():  # whatever",
+        "    if True:  # whatever",
+        (X + "the_fee_of_the_real_tables_is_the_same_for_every_caller",),
+    ),
+    M(
+        "una orden de contratos partidos",
+        "KS1",
+        MERCADO,
+        "        if left != 0 or (unit == 1 and rest != 0):\n",
+        "        if left != 0:\n",
+        (X + "contracts_that_are_not_whole_are_not_read",),
     ),
     # --- KS1: the rates from before the recorder
     M(
@@ -188,8 +233,8 @@ MUTANTES = (
         "un tanto por ciento se lee como un tanto por uno",
         "KS7",
         CAPTURA,
-        "    return taker.scaleb(-2)\n",
-        "    return taker\n",
+        "        return taker.scaleb(-2)\n",
+        "        return taker\n",
         (F + "the_real_tables_say_five_hundredths",),
     ),
     # --- KS4: the book

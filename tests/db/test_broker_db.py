@@ -8,7 +8,7 @@ kept between two steps: each one starts from the evidence of the last.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -227,9 +227,10 @@ class Operativa:
         book: tuple[str, str] | None = None,
         tau: datetime | None = None,
         size: str = "9",
+        deep: Sequence[Sequence[str]] = (),
     ) -> datetime:
         """A batch with an operation, a mark (perhaps a late one, of ``tau``) and a book, of that
-        size, all received together."""
+        size and with those ``deep`` bids under it, all received together."""
         b = batch_after(self.desk.conn, self.desk.now())
         t = just_before(b)
         after(t)
@@ -241,7 +242,7 @@ class Operativa:
             said = ms if tau is None else int(tau.timestamp() * 1000)
             b.marks = [(t, self.symbol, str(said), mark)]
         if book:
-            sides = Jsonb([[book[0], size]]), Jsonb([[book[1], size]])
+            sides = Jsonb([[book[0], size], *deep]), Jsonb([[book[1], size]])
             number = next(self.desk.sequence)
             b.books = [(second(t), t, self.market, self.symbol, 50, True, number, t, *sides, None)]
         b.proofs = [proof(t, self.market)]

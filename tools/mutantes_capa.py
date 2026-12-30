@@ -7373,8 +7373,8 @@ FINALES = (
         "dos que hicieron lo mismo son dos",
         "R19",
         CIERRE_PY,
-        "        ends[_hecho(asentados, held, res)] = res if",
-        "        ends[object()] = res if",
+        "        key = _hecho(done, held, res)\n",
+        "        key: object = object()\n",
         "",
     ),
     M(

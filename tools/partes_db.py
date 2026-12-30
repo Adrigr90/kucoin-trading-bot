@@ -35,6 +35,7 @@ SEGUNDOS: Final = {
     "test_asiento_db.py": 102,
     "test_sucesos_db.py": 96,
     "test_kraken_simulado_db.py": 150,
+    "test_contraste_plaza_db.py": 250,
 }
 # Those of the simulator, which has the same rules in both bases (02 §7.12.8): they run in Kraken's
 # too. The rest are of KuCoin's recorder, of its copies or of the two at once.
@@ -50,6 +51,7 @@ SIMULADO: Final = (
     "test_ciclo_db.py",
     "test_comisiones_db.py",
     "test_componentes_db.py",
+    "test_contraste_plaza_db.py",
     "test_declaraciones_db.py",
     "test_eventos_db.py",
     "test_foto_db.py",

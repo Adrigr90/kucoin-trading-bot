@@ -406,13 +406,24 @@ def turnover(
 
 def tasas(datos: Mapping[str, Any]) -> dict[datetime, Decimal]:
     """The relative rate of each hour, by the hour from which it is in force (F5K1-05)."""
-    found: dict[datetime, Decimal] = {}
+    return {hour: relative for hour, (relative,) in _tasas(datos, "relativeFundingRate").items()}
+
+
+def tasas_absolutas(datos: Mapping[str, Any]) -> dict[datetime, tuple[Decimal, Decimal]]:
+    """The relative rate of each hour and the absolute one, in USD per coin and hour, which is what
+    Kraken charges (§7.12.4)."""
+    found = _tasas(datos, "relativeFundingRate", "fundingRate")
+    return {hour: (relative, absolute) for hour, (relative, absolute) in found.items()}
+
+
+def _tasas(datos: Mapping[str, Any], *fields: str) -> dict[datetime, tuple[Decimal, ...]]:
+    found: dict[datetime, tuple[Decimal, ...]] = {}
     for row in lista(datos, "rates"):
         at = row.get("timestamp")
         if not isinstance(at, str) or _HORA_DE_TASA.fullmatch(at) is None:
             raise DatoError(f"a rate that does not start on the hour: {at!r}")
         hour = datetime.fromisoformat(at[:19]).replace(tzinfo=UTC)
-        rate = _finito(row.get("relativeFundingRate"))
+        rate = tuple(_finito(row.get(field)) for field in fields)
         if found.setdefault(hour, rate) != rate:
             raise DatoError(f"two rates for {at}")
     return found

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
@@ -179,14 +180,28 @@ def _hecho(asentados: Iterable[Asentado], held: Posicion | None, res: Decimal | 
     return did, res, left
 
 
-def finales(paso: Paso) -> tuple[Decimal | None, int]:
-    """The worst end known of all that the step simulated, and how many of its continuations have
-    none yet (§7.6.6): what is booked, with its corrections, the line of each world, and the
-    branches that they do not follow. Two are one only if they did the same with the same money."""
-    ends: dict[object, Decimal | None] = {}
+@dataclass(frozen=True)
+class Camino:
+    """A path of a step after the entry: what it did, what it holds after it, and its result once
+    it has one. The one of a branch without a result has only its name (``clave``)."""
+
+    clave: object
+    asentados: tuple[Asentado, ...] = ()
+    posicion: Posicion | None = None
+    res: Decimal | None = None
+
+
+def caminos(paso: Paso) -> tuple[Camino, ...]:
+    """All that the step simulated: what is booked, with its corrections, the line of each world,
+    and the branches that they do not follow. Two are one only if they did the same with the same
+    money."""
+    found: dict[object, Camino] = {}
 
     def note(asentados: Iterable[Asentado], held: Posicion | None, res: Decimal | None) -> None:
-        ends[_hecho(asentados, held, res)] = res if held is not None and held.cerrada else None
+        done = tuple(asentados)
+        key = _hecho(done, held, res)
+        end = res if held is not None and held.cerrada else None
+        found[key] = Camino(key, done, held, end)
 
     for line in (paso.linea, *(m.linea for m in paso.mundos.todos)):
         end = paso.retenido if line is paso.linea else line.posicion.res
@@ -197,9 +212,17 @@ def finales(paso: Paso) -> tuple[Decimal | None, int]:
         for res in line.resoluciones:  # a branch that lacked something, or was not even looked at
             lost = [None] if res.ramas is None else [r for r in res.ramas if r.posicion is None]
             there = _hasta(line, res) if lost else None
-            ends |= {(there, res.clave, r and r.orden): None for r in lost}
-    known = [end for end in ends.values() if end is not None]
-    return min(known, default=None), sum(end is None for end in ends.values())
+            for key in ((there, res.clave, r and r.orden) for r in lost):
+                found[key] = Camino(key)
+    return tuple(found.values())
+
+
+def finales(paso: Paso) -> tuple[Decimal | None, int]:
+    """The worst end known of all that the step simulated, and how many of its continuations have
+    none yet (§7.6.6)."""
+    ends = [c.res for c in caminos(paso)]
+    known = [end for end in ends if end is not None]
+    return min(known, default=None), sum(end is None for end in ends)
 
 
 def _hasta(line: Simulacion, res: Resolucion) -> object:
@@ -270,6 +293,8 @@ def renuncia(conn: psycopg.Connection, vida: Vida, paso: Paso) -> dict[str, Any]
 
 
 __all__ = [
+    "Camino",
+    "caminos",
     "clasificacion",
     "escrita",
     "finales",

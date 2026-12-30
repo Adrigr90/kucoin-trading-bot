@@ -232,6 +232,11 @@ sudo -u postgres createdb -p 5434 kbot_kraken
   for tool in "$new -m kbot.ops.bootstrap sql/roles.sql" ".venv/bin/alembic upgrade head"; do
     read -ra words <<<"$tool"
     must_fail "not that of kraken" sudo -u postgres env KBOT_INSTANCIA=kraken "${words[@]}"
+    # The same with the destination given by hand: it is looked at all the same.
+    must_fail "not that of kraken" sudo -u postgres env KBOT_INSTANCIA=kraken \
+      KBOT_ADMIN_DSN="host=/var/run/postgresql port=5434 dbname=postgres user=postgres" \
+      KBOT_DB_ADMIN_URL="postgresql+psycopg://postgres@/kbot_kraken?host=/var/run/postgresql&port=5434" \
+      "${words[@]}"
   done
 )
 left="$(sudo -u postgres psql -X -At -p 5434 -d kbot_kraken -c "SELECT

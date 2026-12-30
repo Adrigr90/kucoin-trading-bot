@@ -14,4 +14,4 @@ text = Path("sql/roles.sql").read_text(encoding="utf-8")
 print(database_of(text)[text.index(CREATE_DATABASE) :])
 PY
 KBOT_DB_ADMIN_URL="postgresql+psycopg://postgres@/kbot_kraken?host=$host" \
-  uv run alembic upgrade head
+  uv run python tests/db/migra.py upgrade head

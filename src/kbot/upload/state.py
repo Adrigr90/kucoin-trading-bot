@@ -32,6 +32,8 @@ UPLOAD_DIR = INSTANCE.data / "subidas"
 STATE = "estado.json"
 COUNTER = "peticiones.json"
 DEPENDENCIES = "dependencias.json"
+# The name of a hot copy that whoever installs wants in the bucket whatever its hour (KI7).
+ASKED = "pedida"
 FORMAT = "kbot-subidas-1"
 FRESH = timedelta(hours=1)  # E4C2-02: a listing older than this authorises nothing
 # The identity of a copy in the bucket, as a hot copy that depends on it fixes it.

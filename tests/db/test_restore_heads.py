@@ -67,6 +67,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 REPO = Path(__file__).resolve().parents[2]
+MIGRA = Path(__file__).with_name("migra.py")
 BASE = "16ba003"
 BASE_0005 = "2694da6"
 BASE_0006 = "72eed8f"
@@ -219,7 +220,7 @@ def _then(
         _psql(cluster, "postgres", ["-f", str(code / "sql" / "roles.sql")])
         made = Then(code, cluster, identity, recipients, root, Copy(root, root), root)
         migrated = subprocess.run(
-            [sys.executable, "-m", "alembic", "-c", str(code / "alembic.ini"), "upgrade", "head"],
+            [sys.executable, str(MIGRA), "-c", str(code / "alembic.ini"), "upgrade", "head"],
             capture_output=True,
             text=True,
             cwd=code,

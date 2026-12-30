@@ -26,6 +26,9 @@ U, G = "tests/ci/test_unidades_kraken.py::test_", "tests/ci/test_instala_kraken.
 CONEXION, NOMBRES = "src/kbot/db/conexion.py", "src/kbot/upload/nombres.py"
 INSTANCIA, UNIDADES = "src/kbot/core/instancia.py", "deploy/systemd/"
 GUION = "deploy/install/11_kraken.sh"
+AJENO = "tests/unit/ops/test_cluster_ajeno.py::test_"
+PASO = "tests/ci/test_paso9_kraken.py::test_"
+MIRA = "        check_cluster(connection.connection.driver_connection)\n"
 
 MUTANTES = (
     # --- KI4: its part of the hour and the lock
@@ -358,6 +361,56 @@ MUTANTES = (
         "    if row != expected:\n",
         "    if row is None or row[1] != expected[1]:\n",
         (C + "before_there_is_a_table_the_cluster_says_it",),
+    ),
+    M(
+        "un destino dado a mano no se mira, en las migraciones",
+        "KI1",
+        "migrations/env.py",
+        MIRA,
+        '        if "KBOT_DB_ADMIN_URL" not in os.environ:\n    ' + MIRA,
+        (AJENO + "the_cluster_of_another_is_refused_before_anything",),
+    ),
+    M(
+        "un destino dado a mano no se mira, en los roles",
+        "KI1",
+        "src/kbot/ops/bootstrap.py",
+        "        conexion.check_cluster(conn)\n",
+        '        if "KBOT_ADMIN_DSN" not in os.environ:\n'
+        "            conexion.check_cluster(conn)\n",
+        (AJENO + "the_cluster_of_another_is_refused_before_anything",),
+    ),
+    M(
+        "las migraciones van a su clúster, no al que se les da",
+        "KI1",
+        "migrations/env.py",
+        'os.environ.get("KBOT_DB_ADMIN_URL") or INSTANCE.admin_url',
+        "INSTANCE.admin_url",
+        (AJENO + "its_own_cluster_is_looked_at_and_it_goes_on",),
+    ),
+    # --- KI7: the copy that the installation makes
+    M(
+        "la copia pedida espera a su hora",
+        "KI7",
+        SUBIDA,
+        "            if c.name == asked\n            or retention",
+        "            if retention",
+        (PASO + "the_copy_is_in_the_bucket_at_whatever_hour",),
+    ),
+    M(
+        "pide la copia más vieja",
+        "KI7",
+        GUION,
+        "| sort | tail -n 1)",
+        "| sort | head -n 1)",
+        (PASO + "repeated_it_wants_the_new_copy_and_not_the_old_one",),
+    ),
+    M(
+        "la pide donde la subida no mira",
+        "KI7",
+        GUION,
+        """/dev/stdin "$own/subidas/pedida" <<<"$newest"\n""",
+        """/dev/stdin "$own/subidas/pedida$try" <<<"$newest"\n""",
+        (PASO + "a_deferral_takes_it_to_an_hour_without_cadence",),
     ),
     M(
         "una herramienta que abre la base sin mirar",

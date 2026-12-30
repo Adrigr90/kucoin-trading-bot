@@ -43,6 +43,7 @@ DESARROLLO = CALIBRACION / "desarrollo.py"
 CINTA = CALIBRACION / "cinta.py"
 DESCARGA = CALIBRACION / "descargar_cinta.py"
 CALIBRADOR = REPO / "tools" / "calibrar_riesgo.py"
+TWICE = "test_an_instrument_twice_in_the_universe_writes_nothing"
 DE_KRAKEN = REPO / "tools" / "calibrar_kraken.py"
 VELAS = CALIBRACION / "sql" / "por_dia" / "velas_last.sql"
 
@@ -955,6 +956,34 @@ KRAKEN = (
         "test_a_capture_with_something_else_writes_nothing",
         "if extra := sorted(files.keys() - answers.keys() - {captura.INDEX}):",
         "if extra := list[str]():",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K19 un instrumento puede estar dos veces en el universo",
+        TWICE,
+        '    distintos("el universo", [(row["market"], row["symbol"]) for row in rows])\n',
+        "    list(rows)\n",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K20 un instrumento puede estar dos veces en las medidas",
+        TWICE,
+        '    distintos("las medidas", [(r.market, r.symbol) for r in m.resultados])\n',
+        "",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K21 no se mira si la captura da los contratos",
+        "test_a_capture_without_its_contracts_writes_nothing",
+        "    known = captura.identidades(files)",
+        '    known = {("FUTURES", f"PF{s}USD"): "0.0005" for s in ("WHOLE", "A", "B", "C")}',
+    ),
+    _one(
+        DE_KRAKEN,
+        "K22 un instrumento puede quedarse sin su comisión",
+        "test_a_capture_without_its_contracts_writes_nothing",
+        "if (r.market, r.symbol) not in fee.identidades]:",
+        "if (r.market, r.symbol) in [(None, None)]]:",
     ),
 )
 

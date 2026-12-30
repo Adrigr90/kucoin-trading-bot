@@ -103,6 +103,23 @@ def _opened(text: str) -> datetime:
     return moment.astimezone(UTC)
 
 
+def distintos(what: str, keys: Sequence[tuple[str, str]]) -> None:
+    """Each instrument once: what is counted is instruments, and not rows (F5K2-10)."""
+    if repeated := sorted({key for key in keys if keys.count(key) > 1}):
+        raise EntradaNoValida(f"{what}: instrumentos repetidos: {repeated}")
+
+
+def universo(folder: Path, corte: datetime) -> list[tuple[str, str]]:
+    """As ``calibrar_riesgo.universe``, of Futures only and with no instrument twice, nor once in
+    and once out."""
+    rows = grabador.rows(folder / "universo.csv.gz")
+    distintos("el universo", [(row["market"], row["symbol"]) for row in rows])
+    members = base.universe(folder, corte)
+    if any(market != MARKET for market, _ in members):
+        raise EntradaNoValida("el universo de Kraken solo tiene Futures")
+    return members
+
+
 def metadatos(folder: Path, members: Sequence[tuple[str, str]]) -> base.Metadatos:
     """As ``calibrar_riesgo.metadata``: what the recorder noted of each contract. The base keeps
     its books in coins, and its ``multiplier`` says the coins of what a book counts."""
@@ -133,6 +150,7 @@ class Comision:
     respuestas: Mapping[str, captura.Respuesta]
     archivos: Mapping[str, bytes]  # the answers as they came, and their index
     huella: str  # of its row
+    identidades: Mapping[captura.Par, str]  # as the F5 reads them when it adopts the set
 
     @property
     def tabla(self) -> captura.Respuesta:
@@ -176,9 +194,9 @@ def comision(folder: Path, corte: datetime) -> Comision:
         raise captura.CapturaNoValida(f"su índice no los nombra: {extra}")
     if captura.KRAKEN_FEES not in answers:
         raise captura.CapturaNoValida(f"falta en la captura: {captura.KRAKEN_FEES}")
-    return Comision(
-        captura.kraken_taker_rate(files[captura.KRAKEN_FEES]), answers, files, row["body_sha256"]
-    )
+    known = captura.identidades(files)  # what the adoption will read, or it is not a capture
+    rate = captura.kraken_taker_rate(files[captura.KRAKEN_FEES])
+    return Comision(rate, answers, files, row["body_sha256"], known)
 
 
 def horizontes(
@@ -271,9 +289,7 @@ def measure(e: Entradas, inner: Reader = read_minutes) -> Medido:
     readers = {serie: desarrollo.recording(inner, noted) for serie, noted in asked.items()}
     extraction = base.extraction_files(e.extraccion)
     fee = comision(e.extraccion, corte)
-    members = base.universe(e.extraccion, corte)
-    if any(market != MARKET for market, _ in members):
-        raise EntradaNoValida("el universo de Kraken solo tiene Futures")
+    members = universo(e.extraccion, corte)
     meta = metadatos(e.extraccion, members)
     evidence = {key: base.evidence_of(key, meta.opened, corte) for key in members}
     dm = e.repositorio / base.DM
@@ -356,9 +372,13 @@ def measure(e: Entradas, inner: Reader = read_minutes) -> Medido:
 
 def decide(e: Entradas, m: Medido) -> Salida:
     """The set, its record and its figures. With less than ``MINIMO`` instruments there is no set
-    (§7.12.6), and the record and the figures say it (F5K2-08)."""
+    (§7.12.6), and the record and the figures say it (F5K2-08). They are distinct ones, and each
+    has its fee in the capture: without it the simulated would not enter in it (F5K2-10, 11)."""
     fee = m.comision
+    distintos("las medidas", [(r.market, r.symbol) for r in m.resultados])
     inside = [r for r in m.resultados if r.inside]
+    if missing := [r.symbol for r in inside if (r.market, r.symbol) not in fee.identidades]:
+        raise captura.CapturaNoValida(f"la captura no da la comisión de {missing}")
     totals = nucleo.global_values(inside)
     maps = nucleo.rounded(m.resultados)
     params = conjunto = huella = None

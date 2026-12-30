@@ -1,7 +1,7 @@
 {
   "cabeza": "0012",
-  "base": "107824c",
-  "nota": "Las expectativas de una caliente de la cabeza 0012: los atributos de los roles (pgcheck.EXPECTED_ATTRIBUTES), los roles con login (kbot.db.roles.LOGIN_ROLES) y la matriz de permisos (tools.grant_policy.ALLOWED_GRANTS), tal como estaban en Git en 107824c, con roles.sql y security_definer_catalog.json",
+  "base": "4c13dec",
+  "nota": "Las expectativas de una caliente de la cabeza 0012: los atributos de los roles (pgcheck.EXPECTED_ATTRIBUTES), los roles con login (kbot.db.roles.LOGIN_ROLES) y la matriz de permisos (tools.grant_policy.ALLOWED_GRANTS), tal como estaban en Git en 4c13dec, con roles.sql y security_definer_catalog.json",
   "atributos": {
     "kbot_owner": [
       false,

@@ -66,6 +66,19 @@ def test_a_payment_and_the_target_are_what_the_ledger_did() -> None:
     says("KS2", "the difference", funding.diferencia, F(2, 10) - exact)
 
 
+def test_a_branch_never_goes_back() -> None:
+    """Its order is the one that it supposes: a close that would be before the payment that goes
+    first in it is at the instant of the payment."""
+    paso = played(hour_market([op(1, OPEN + 30, "111")]))
+    line = paso.linea
+    *rest, last = line.asentados
+    *before, part = last.partes
+    early = replace(part, suceso=replace(part.suceso, instante=at(OPEN - 5)))
+    path = Camino(None, (*rest[1:], replace(last, partes=(*before, early))), line.posicion, None)
+    states = recorrido(line.asentados[0], path).estados
+    says("KS8", "its end", (states[-1].instante, states[-1].contratos), (ns(at(OPEN)), 0))
+
+
 def test_each_partial_close_is_a_state() -> None:
     """The book has one contract for the stop, and the next one the other two."""
 

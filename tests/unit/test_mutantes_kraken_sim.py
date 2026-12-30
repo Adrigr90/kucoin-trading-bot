@@ -26,6 +26,5 @@ def test_each_mutant_names_tests_that_exist() -> None:
 
 
 def test_every_rule_of_the_code_and_the_base_has_a_mutant() -> None:
-    """KS2 and KS8 are of the contrast with the real rates (K2b)."""
     here = {m.regla for m in MUTANTES} | {m.rule for m in KRAKEN_MUTANTS}
-    assert here == {"KS1", "KS3", "KS4", "KS5", "KS6", "KS7"}
+    assert here == {f"KS{n}" for n in range(1, 9)}

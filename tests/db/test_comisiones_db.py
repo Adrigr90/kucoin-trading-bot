@@ -14,6 +14,8 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from kbot.capa.captura import identidades
+from kbot.core.instancia import INSTANCE
+from kbot.db.roles import connect_roles
 from kbot.ingest.comisiones import RegistroDB, observacion
 from tests.db.test_resultados import accepted, call, check, refused
 from tests.unit.ingest.test_comisiones import three
@@ -42,7 +44,7 @@ def test_the_recorder_keeps_a_capture_and_knows_when(
 ) -> None:
     with connect("kbot_ingest") as conn:
         dsn = conn.info.dsn
-    registro = RegistroDB(dsn)
+    registro = RegistroDB(dsn, INSTANCE)
     # later than any other test: the last one is of the whole base
     before = accepted("PR13", "the last", registro.ultima)
     at = call(admin, "SELECT clock_timestamp()")
@@ -89,7 +91,7 @@ def test_the_recorder_has_nothing_else_of_trading(connect: Connect) -> None:
                 lambda s=sql, a=args: call(conn, s, *a),
                 because="permission denied for schema trading",
             )
-    for role in ("kbot_strategy", "kbot_telegram", "kbot_broker"):
+    for role in sorted({"kbot_strategy", "kbot_telegram", "kbot_broker"} & set(connect_roles())):
         with connect(role) as conn:
             refused("PR13", f"{role}", lambda c=conn: call(c, FEES, given), because="denied")
 

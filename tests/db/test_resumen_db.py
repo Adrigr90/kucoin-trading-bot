@@ -22,6 +22,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from kbot.core.instancia import INSTANCE
 from kbot.db.roles import DATABASE
 from kbot.watchdog.registro import Registro
 from kbot.watchdog.resumen import Resumen, redactar
@@ -131,7 +132,7 @@ def test_the_summary_says_what_the_account_has(
 
     at, _, _ = when = stored(guardia)
     value = Decimal(when[1]["valuation"]["e_market"])
-    said = found.datos["Equity"][0].partition(" USDT")[0]
+    said = found.datos["Equity"][0].partition(f" {INSTANCE.currency}")[0]
     check("PR14", Decimal(said.replace(".", "").replace(",", ".")) == round(value, 2), f"{said}")
     check("PR14", f"(evaluado {at:%Y-%m-%d %H:%M:%S})" in found.datos["Estado"][0], f"{found}")
     lives = conn.execute(

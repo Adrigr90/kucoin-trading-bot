@@ -3750,7 +3750,7 @@ REDUCIDA = (
         "R17",
         REDUCIDA_PY,
         "    return frozenset((*corregidos, *(",
-        "    return frozenset((*(",
+        "    return frozenset((*(), *(",
         "what_is_booked",
     ),
     M(

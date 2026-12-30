@@ -59,7 +59,7 @@ def base(connect: Connect, pghost: str) -> Iterator[str]:
         admin.execute(f"DROP DATABASE IF EXISTS {BASE} WITH (FORCE)")
         admin.execute(f"CREATE DATABASE {BASE} OWNER kbot_owner")
         done = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            [sys.executable, "tests/db/migra.py", "upgrade", "head"],
             cwd=RAIZ,
             env=os.environ
             | {"KBOT_DB_ADMIN_URL": f"postgresql+psycopg://postgres@/{BASE}?host={pghost}"},

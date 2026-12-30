@@ -5,6 +5,8 @@ where they go, never whether they look whose it is."""
 from __future__ import annotations
 
 import runpy
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -116,8 +118,33 @@ def test_its_own_cluster_is_looked_at_and_it_goes_on(
 
 
 def test_only_the_tests_can_take_the_check_away() -> None:
-    """Nothing that an installation runs names the program of the tests that takes it away."""
+    """Nothing that an installation runs names the program of the tests that takes it away, nor
+    that of the replay, which looks at the mark of a disposable base in its place."""
+    allowed = {  # the recorder of before, in a cluster of tests; and the replay
+        "migra.py": {"tools/grabador_de_antes.py"},
+        "reproduccion.migra": {"tools/reproduccion/migra.py", "tools/reproduccion/reloj.py"},
+    }
     for folder in ("src", "deploy", "migrations", "tools"):
         for path in (ROOT / folder).rglob("*"):
             if path.is_file() and path.suffix in {".py", ".sh", ".service", ".ini"}:
-                assert "migra.py" not in path.read_text(encoding="utf-8"), path
+                text, name = path.read_text(encoding="utf-8"), path.relative_to(ROOT).as_posix()
+                for program, by in allowed.items():
+                    assert program not in text or name in by, f"{name} names {program}"
+
+
+def test_the_migrations_of_a_replay_refuse_a_base_without_its_mark() -> None:
+    code = (
+        "import sys; sys.argv = ['x']\n"
+        "from kbot.db import conexion\n"
+        "from tools.reproduccion import migra, reloj\n"
+        "class Base:\n"
+        "    def execute(self, *_): return self\n"
+        "    def fetchall(self): return [(mark, False)]\n"
+        "    def fetchone(self): return None\n"
+        "mark = reloj.MARCA; conexion.check_cluster(Base())\n"
+        "mark = 'otra'\n"
+        "try: conexion.check_cluster(Base())\n"
+        "except reloj.RelojError: print('refused')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert done.stdout.strip() == "refused", done.stderr

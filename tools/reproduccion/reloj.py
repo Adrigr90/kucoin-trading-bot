@@ -217,7 +217,7 @@ def preparar(
     """The base of ``conn``, an administrator, with its clock at ``simulada`` and the schema of the
     product, whose migrations are run with it. ``url`` is the same base for alembic, and ``ruta`` a
     file that the server can read."""
-    _solo_desechable(conn)
+    solo_desechable(conn)
     [(nombre,)] = conn.execute("SELECT current_database()").fetchall()
     ruta.write_bytes(b"")
     ruta.chmod(0o644)
@@ -249,7 +249,7 @@ def preparar(
     # alembic makes its table without a schema: in the first one of the path
     conn.execute(f"GRANT CREATE ON SCHEMA {ESQUEMA} TO {OWNER}")
     done = subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        [sys.executable, "-m", "tools.reproduccion.migra", "upgrade", "head"],
         cwd=repo, env=os.environ | {"KBOT_DB_ADMIN_URL": url}, capture_output=True, text=True,
         check=False,
     )  # fmt: skip
@@ -263,7 +263,7 @@ def preparar(
     return reloj
 
 
-def _solo_desechable(conn: psycopg.Connection) -> None:
+def solo_desechable(conn: psycopg.Connection) -> None:
     [(said, there)] = conn.execute(
         "SELECT shobj_description(d.oid, 'pg_database'), to_regclass('trading.paper_accounts')"
         " IS NOT NULL FROM pg_database d WHERE d.datname = current_database()"

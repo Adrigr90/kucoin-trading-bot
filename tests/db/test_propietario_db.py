@@ -27,6 +27,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from kbot.ledger.accounts import MONEDA
 from kbot.propietario import Consola, main
 from tests.db import test_riesgo_db as riesgo
 from tests.db.test_actuaciones_db import Guardia
@@ -124,7 +125,8 @@ def test_an_account_from_its_opening_to_its_first_entries(
     count = "SELECT count(*) FROM trading.paper_accounts WHERE name = %s"
     check("OW2", call(admin, count, new) == 0, "opened without its confirmation")
     check("OW2", tool.corre(*given, typed=f" {new} ") == 0, f"with its name: {tool.said}")
-    check("OW2", any("10000 USDT" in x for x in tool.said[:-1]), f"not shown: {tool.said}")
+    shown = any(f"10000 {MONEDA} " in f"{x} " for x in tool.said[:-1])
+    check("OW2", shown, f"not shown: {tool.said}")
     paper = int(tool.said[-1].removeprefix("hecho: "))
     row = admin.execute(
         "SELECT name, capital FROM trading.paper_accounts WHERE paper_account_id = %s", (paper,)
@@ -132,9 +134,9 @@ def test_an_account_from_its_opening_to_its_first_entries(
     check("OW3", row == (new, Decimal(10000)), f"it opened {row}")
     check("OW3", tool.hace(new, *given) == str(paper), "opened twice")
     for other in ("10001", "9999.99", "1000"):
-        tool.niega(new, "cuentan desde 10000 USDT", "abrir", new, "--capital", other)
+        tool.niega(new, f"cuentan desde 10000 {MONEDA}", "abrir", new, "--capital", other)
         fresh = name()
-        tool.niega(fresh, "cuentan desde 10000 USDT", "abrir", fresh, "--capital", other)
+        tool.niega(fresh, f"cuentan desde 10000 {MONEDA}", "abrir", fresh, "--capital", other)
         check("OW2", call(admin, count, fresh) == 0, f"it was opened with {other}")
 
     check("OW1", tool.espera(new) == [["quitar-pausa", new, "--causa", "…"]], f"{tool.said}")

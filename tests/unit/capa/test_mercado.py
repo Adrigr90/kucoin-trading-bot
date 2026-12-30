@@ -220,7 +220,10 @@ def test_the_history_of_kraken_goes_before_its_announcements(
     rows = [(first, named, H1)]
     rows += [(at(10 + k) + timedelta(minutes=2), at(11 + k), H1) for k in range(after)]
     since, until = at(9 - before), at(10 + after)
-    calendar = calendario(rows, since)
+    try:
+        calendar = calendario(rows, since)
+    except ValidationError as error:
+        pytest.fail(f"its periods are not in order: {error}")
     assert calendar is not None
     found = instants(calendar, since, until)
     assert found == [since + k * timedelta(hours=1) for k in range(before + after + 1)]

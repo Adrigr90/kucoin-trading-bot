@@ -23,10 +23,10 @@ from psycopg import errors
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from kbot.db.roles import DATABASE
 from kbot.market.timeutil import as_utc
 from kbot.strategies.recorded import CandleRow
 from kbot.strategies.service import INSERT, Service, postgres
+from tests.db.conftest import BASE
 from tests.unit.strategies.recorder import COMMIT, Recorder, comparable, engine_rows
 from tests.unit.strategies.support import START, short_fichas, walk_minutes
 
@@ -384,7 +384,7 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
     memory.approved = {(f.family, f.params_hash()) for f in fichas}
 
     def connect() -> psycopg.Connection:
-        return psycopg.connect(host=pghost, dbname=DATABASE, user="kbot_strategy")
+        return psycopg.connect(host=pghost, dbname=BASE, user="kbot_strategy")
 
     open_view, write = postgres(connect)
     now = START + timedelta(days=3, minutes=31, seconds=30)
@@ -423,7 +423,7 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
         import psycopg
         try:
             psycopg.connect(
-                host="127.0.0.1", hostaddr="127.0.0.1", port={port}, dbname="kbot",
+                host="127.0.0.1", hostaddr="127.0.0.1", port={port}, dbname={BASE!r},
                 user="kbot_strategy", connect_timeout=3,
             )
         except psycopg.OperationalError as error:
@@ -433,7 +433,7 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
         from kbot.strategies.service import Service, postgres
         from tests.unit.strategies.support import short_fichas
         open_view, write = postgres(
-            lambda: psycopg.connect(host={pghost!r}, dbname="kbot", user="kbot_strategy")
+            lambda: psycopg.connect(host={pghost!r}, dbname={BASE!r}, user="kbot_strategy")
         )
         done = Service(short_fichas()[:1], {COMMIT!r}).cycle(
             open_view, write, datetime.fromisoformat({now.isoformat()!r})

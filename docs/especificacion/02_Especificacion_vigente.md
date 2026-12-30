@@ -7140,7 +7140,7 @@ La UE prohíbe desde el 18 dic 2026 las transacciones con KuCoin Global, y el pr
 | **KR11** | El grabador de KuCoin no cambia: ni su base, ni su bloqueo, ni sus unidades, ni sus resultados con las mismas entradas |
 | **KR12** | Un número de Kraken se guarda con su valor exacto, y una hora, con su unidad y su precisión de §7.10.3 |
 | **KR13** | Ningún libro, vela o tasa se da por conocido antes de la lectura que lo entregó |
-| **KR14** | En una base de Kraken no se abre ninguna cuenta hasta F5-K2 |
+| **KR14** | En una base de Kraken no se abre ninguna cuenta hasta F5-K2. Desde su migración 0012, la sustituyen KS5 y KS6 |
 
 #### 7.10.11 Partes y pruebas
 

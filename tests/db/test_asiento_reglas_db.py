@@ -546,7 +546,8 @@ def test_an_own_execution_uses_the_book_in_force(desk: Desk) -> None:
 
 def test_nothing_is_released_before_it_can_be(desk: Desk) -> None:
     # F5E5A-12: an operation or a liquidation, when it happens; a candle, when its minute ends
-    position = desk.position()
+    symbol = future_symbol()
+    position = desk.position(symbol)
     _, acts = desk.order(f"objetivo:{position}", "objetivo")
     start = minute(desk.now()) - 3 * MINUTE
     desk.back(position, acts - start - timedelta(seconds=10))  # it acts within the minute start
@@ -565,6 +566,16 @@ def test_nothing_is_released_before_it_can_be(desk: Desk) -> None:
             order={"class": "liquidacion", "position_id": position, "asset": None},
         )[0]  # fmt: skip
 
+    # they prove a trade past the target, that Kraken's base asks of them (KS3)
+    for t in (start, start + MINUTE):
+        desk.candle(symbol, t, ohlc=("100", "120", "90", "110"))
+    with desk.conn.transaction():  # recorded as its minute ended
+        desk.conn.execute("SET LOCAL session_replication_role = replica")
+        desk.conn.execute(
+            "UPDATE market.candles SET recorded_at = open_time + interval '1 minute'"
+            " WHERE series = 'last' AND symbol = %s",
+            (symbol,),
+        )
     half = start + MINUTE + timedelta(seconds=30)  # what a candle has as its instant
     for what, at, first in (
         ("op:5", half, half),

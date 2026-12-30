@@ -632,7 +632,7 @@ def test_the_tools_of_the_copies_can_see_whose_base_it_is(base: str, connect: Co
                 with rechaza("KR2", psycopg.errors.InsufficientPrivilege):
                     conn.execute("INSERT INTO market.exchange (name, book_levels) VALUES ('x', 5)")
     with (
-        connect("kbot_strategy", dbname=base) as conn,
+        connect("kbot_news", dbname=base) as conn,
         rechaza("KR2", psycopg.errors.InsufficientPrivilege),
     ):
         conexion.check_exchange(conn, "kraken")
@@ -662,12 +662,6 @@ def test_each_service_starts_only_with_its_own_base(
         asyncio.run(start())
         assert started == ["kraken" if own == base else "kucoin"]
         started.clear()
-
-
-def test_no_account_can_be_opened_in_the_base_of_kraken(jefe: psycopg.Connection) -> None:
-    """KR14, before any other condition of an account."""
-    with rechaza("KR14", psycopg.errors.RaiseException, "KR14 | no account"):
-        jefe.execute("INSERT INTO trading.paper_accounts DEFAULT VALUES")
 
 
 # Which evidence each series may have, with its samples and its flow (KR8, 02 §7.10.6).

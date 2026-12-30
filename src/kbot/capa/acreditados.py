@@ -24,7 +24,9 @@ if TYPE_CHECKING:
 # The same signs of a trade that ``market.record_quiet`` looks at (``0009``), each with when it was
 # known. The trades of a minute are looked up around it by their reception, and the few that came
 # more than five minutes before or after their time by their own indexes (``0008`` and ``0009``): a
-# step reads this every second, and goes through no other trade.
+# step reads this every second, and goes through no other trade. The bound of the two minutes, which
+# ``q`` implies, is said in each table with a partition of each day: without it the plan opens the
+# 45 that there are, and takes longer than all the rest of the step.
 _FUENTE: Final = "market.quiet_minutes q"
 ACREDITADOS: Final = """
 SELECT q.minute, q.recorded_at, least(
@@ -51,27 +53,32 @@ SELECT q.minute, q.recorded_at, least(
     (
         SELECT min(c.recorded_at) FROM market.candles c
         WHERE c.series = 'last' AND c.market = q.market AND c.symbol = q.symbol
-          AND c.open_time = q.minute AND c.volume > 0 AND c.recorded_at <= %(hasta)s
+          AND c.open_time = q.minute AND c.open_time BETWEEN %(primero)s AND %(ultimo)s
+          AND c.volume > 0 AND c.recorded_at <= %(hasta)s
     ),
     (
         SELECT min(w.recorded_at) FROM market.ws_candles w
         WHERE w.market = q.market AND w.symbol = q.symbol AND w.open_time = q.minute
+          AND w.open_time BETWEEN %(primero)s AND %(ultimo)s
           AND w.traded AND w.recorded_at <= %(hasta)s
     ),
     (
         SELECT min(w.recorded_at) FROM market.late_ws_candles w
         WHERE w.market = q.market AND w.symbol = q.symbol AND w.open_time = q.minute
+          AND w.open_time BETWEEN %(primero)s AND %(ultimo)s
           AND w.volume > 0 AND w.recorded_at <= %(hasta)s
     ),
     (
         SELECT min(l.recorded_at) FROM market.trading_seen_late l
         WHERE l.market = q.market AND l.symbol = q.symbol AND l.minute_start = q.minute
+          AND l.minute_start BETWEEN %(primero)s AND %(ultimo)s
           AND l.recorded_at <= %(hasta)s
     ),
     (
         SELECT min(d.recorded_at) FROM market.data_quality_minute d
         WHERE d.market = q.market AND d.symbol = q.symbol AND d.channel = 'trade'
-          AND d.minute_start = q.minute AND d.messages > 0 AND d.recorded_at <= %(hasta)s
+          AND d.minute_start = q.minute AND d.minute_start BETWEEN %(primero)s AND %(ultimo)s
+          AND d.messages > 0 AND d.recorded_at <= %(hasta)s
     )
 )
 FROM market.quiet_minutes q

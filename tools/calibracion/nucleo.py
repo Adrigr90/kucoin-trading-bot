@@ -87,8 +87,9 @@ class Entrada:
     symbol: str
     grabador: Fuente
     desarrollo: Fuente | None  # None: the development does not apply (no population)
-    marks: Sequence[Fraction | None] = ()
+    marks: Sequence[Fraction | None] = ()  # of the recorder
     costs: Sequence[Coste] = ()
+    marks_desarrollo: Sequence[Fraction | None] | None = None  # None: its history has none
 
 
 @dataclass(frozen=True)
@@ -192,19 +193,25 @@ def measure(entrada: Entrada) -> Resultado:
     rec = entrada.grabador
     population = coverage_of_minutes(rec.states()).population
     if entrada.market == "FUTURES":
-        sides = []
-        pairs = [
-            (c.close, m)
-            for c, m, x in zip(rec.velas, entrada.marks, rec.excluded, strict=True)
-            if c is not None and m is not None and not x
-        ]
-        for direction in (1, -1):
-            cov = Coverage(len(pairs), population)
-            q = b_d(basis(last, mark, direction) for last, mark in pairs)
-            side = "b_d largo" if direction == 1 else "b_d corto"
-            sides.append(_add(result, side, "grabador", None, cov, q))
-        if all(s is not None for s in sides):
-            result.b_d = (sides[0], sides[1])  # type: ignore[assignment]
+        sides: dict[int, list[Fraction | None]] = {1: [], -1: []}
+        sources = [("grabador", rec, entrada.marks)]
+        if entrada.desarrollo is not None and entrada.marks_desarrollo is not None:
+            sources.append(("desarrollo", entrada.desarrollo, entrada.marks_desarrollo))
+        for source, fuente, marks in sources:
+            pairs = [
+                (c.close, m)
+                for c, m, x in zip(fuente.velas, marks, fuente.excluded, strict=True)
+                if c is not None and m is not None and not x
+            ]
+            cov = Coverage(len(pairs), coverage_of_minutes(fuente.states()).population)
+            for direction, values in sides.items():
+                q = b_d(basis(last, mark, direction) for last, mark in pairs)
+                side = "b_d largo" if direction == 1 else "b_d corto"
+                values.append(_add(result, side, source, None, cov, q))
+        # as g: the greater of its sources, and with one without it there is none
+        known = {d: [v for v in values if v is not None] for d, values in sides.items()}
+        if all(len(known[d]) == len(sources) for d in sides):
+            result.b_d = (max(known[1]), max(known[-1]))
     costs: list[Sample] = [c.cost for c in entrada.costs if not rec.excluded[c.minute]]
     cov = Coverage(len(costs), population)
     result.s_min = _add(result, "s_min", "grabador", None, cov, s_min(costs))

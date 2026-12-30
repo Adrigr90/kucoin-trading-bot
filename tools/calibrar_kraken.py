@@ -1,0 +1,435 @@
+"""The risk calibration of Kraken, the sets ``k1`` and ``k2`` (``02`` §7.12.6): the algorithm of
+§6.11 and its same constants, over Kraken's data.
+
+It is ``tools.calibrar_riesgo`` with other sources, and what does not change is not here: one
+reader for every minute, no network and no clock, nothing written until everything is computed,
+and never over an existing version. What changes:
+
+* **The window of the recorder is given:** ``[G, G + 14 days)``, with G the first UTC midnight
+  after the installation. ``k2``, the only extension there is, has 30 days.
+* **The development has two series,** last and mark, and ``b_d`` is the greater of the two
+  sources, as ``g`` always was.
+* **There is no trade tape.** Kraken gives a candle for every minute; one without trades is flat
+  at the last price, in the history and in the recorder.
+* **``T_max``** comes from the F3 engine with the contracts of the universe and the fee that the
+  recorder captured, and with candles that inherit their open (KS3).
+* **There is no Spot,** so its table of fees is empty.
+
+Use: ``python -m tools.calibrar_kraken --version k1 --desde 2027-01-08 --extraccion <carpeta>
+--historico <carpeta> --commit-extraccion <commit>``, from a clean checkout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+from typing import Final
+
+from kbot.backtest.explore import FAMILIES, Reader
+from kbot.backtest.fees import Fee
+from kbot.backtest.partitions import DEVELOPMENT, segments
+from kbot.backtest.reader import read_minutes
+from kbot.capa import captura
+from kbot.core.instancia import KRAKEN
+from kbot.core.jcs import canonicalize
+from kbot.history.coverage import EligibilitySpan
+from kbot.limits import parse_dm_limits
+from kbot.risk.params import GTauPoint, RiskParameters, SideValues, SpotFeeTable
+from kbot.strategies.version import (
+    SHA256,
+    NoVersion,
+    code_identity,
+    params_hash,
+    repository_commit,
+    risk_version,
+    strategy_version,
+)
+from tools import calibrar_riesgo as base
+from tools.calibracion import desarrollo, grabador, horizonte, nucleo
+from tools.calibracion.estadisticos import CENSURADA
+from tools.calibracion.lector import VENTANAS, FueraDeVentana, Lector, Ventana
+from tools.calibrar_riesgo import EntradaNoValida, Salida, write
+
+FORMAT: Final = "kbot calibración del riesgo de Kraken 1"
+DIAS: Final[Mapping[str, int]] = {"k1": 14, "k2": 30}  # there is no third one
+MARK: Final = "desarrollo_mark"
+MINIMO: Final = 3  # instruments: below them, once, the longer window
+MARKET: Final = "FUTURES"
+
+
+@dataclass(frozen=True)
+class Entradas:
+    version: str
+    desde: date  # G
+    extraccion: Path
+    historico: Path  # with its folders ``last`` and ``mark``
+    repositorio: Path
+    commit: str
+    codigo: str
+    commit_extraccion: str
+
+    @property
+    def ventana(self) -> Ventana:
+        start = datetime.combine(self.desde, time(), UTC)
+        return Ventana(start, start + timedelta(days=DIAS[self.version]))
+
+
+def _check(e: Entradas) -> None:
+    if e.version not in DIAS:
+        raise EntradaNoValida(f"las versiones de Kraken son {', '.join(DIAS)}: {e.version!r}")
+    for name, commit in (("commit", e.commit), ("commit de la extracción", e.commit_extraccion)):
+        if not base.COMMIT.fullmatch(commit):
+            raise EntradaNoValida(f"{name}: 40 caracteres hexadecimales, no {commit!r}")
+    if not SHA256.fullmatch(e.codigo):
+        raise EntradaNoValida(f"identidad del código: 64 caracteres hexadecimales, no {e.codigo!r}")
+
+
+def _opened(text: str) -> datetime:
+    """Kraken's ``openingDate``."""
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        raise EntradaNoValida(f"una apertura sin su zona: {text!r}")
+    return moment.astimezone(UTC)
+
+
+def metadatos(folder: Path, members: Sequence[tuple[str, str]]) -> base.Metadatos:
+    """As ``calibrar_riesgo.metadata``: what the recorder noted of each contract. The base keeps
+    its books in coins, and its ``multiplier`` says the coins of what a book counts."""
+    wanted = set(members)
+    observations: dict[tuple[str, str], list[tuple[datetime, Fraction]]] = {k: [] for k in wanted}
+    openings: dict[tuple[str, str], set[datetime]] = {}
+    for row in grabador.rows(folder / "metadatos.csv.gz"):
+        key = (row["market"], row["symbol"])
+        if key not in wanted:
+            raise EntradaNoValida(f"metadatos de un instrumento fuera del universo: {key}")
+        moment = grabador.instant(row["observed_at"])
+        observations[key].append((moment, Fraction(Decimal(row["multiplier"]))))
+        if row["first_open_date"]:
+            openings.setdefault(key, set()).add(_opened(row["first_open_date"]))
+    opened = {}
+    for key, seen in openings.items():
+        if len(seen) != 1:
+            raise EntradaNoValida(f"{key}: apertura en conflicto: {sorted(seen)}")
+        (opened[key],) = seen
+    return base.Metadatos(observations, opened)
+
+
+@dataclass(frozen=True)
+class Comision:
+    """The only taker fee of Kraken's linear tables, and the capture it comes from."""
+
+    tomador: Decimal
+    respuestas: Mapping[str, captura.Respuesta]
+    huella: str
+
+    @property
+    def tabla(self) -> captura.Respuesta:
+        return self.respuestas[captura.KRAKEN_FEES]
+
+    def registro(self) -> dict[str, object]:
+        return {
+            "huella": self.huella,
+            "respuestas": {
+                name: {"url": r.url, "recibido": r.recibido.isoformat()}
+                for name, r in sorted(self.respuestas.items())
+            },
+        }
+
+
+def comision(folder: Path, corte: datetime) -> Comision:
+    """The last daily capture of the recorder before the cut, read as the F5 reads it."""
+    csv.field_size_limit(1 << 26)  # its answers are long: all the contracts of Kraken
+    found = list(grabador.rows(folder / "comisiones.csv.gz"))
+    if len(found) != 1:
+        raise captura.CapturaNoValida(f"la extracción trae {len(found)} capturas, y no una")
+    (row,) = found
+    if grabador.instant(row["received_at"]) >= corte:
+        raise captura.CapturaNoValida("la captura no es anterior al corte")
+    if hashlib.sha256(row["body"].encode()).hexdigest() != row["body_sha256"]:
+        raise captura.CapturaNoValida("la captura no es la que se guardó")
+    files = {name: text.encode() for name, text in json.loads(row["body"]).items()}
+    answers = captura.index(files)
+    if captura.KRAKEN_FEES not in answers:
+        raise captura.CapturaNoValida(f"falta en la captura: {captura.KRAKEN_FEES}")
+    return Comision(
+        captura.kraken_taker_rate(files[captura.KRAKEN_FEES]), answers, row["body_sha256"]
+    )
+
+
+def horizontes(
+    e: Entradas,
+    lector: Lector,
+    inner: Reader,
+    members: Sequence[tuple[str, str]],
+    evidence: Mapping[tuple[str, str], Sequence[EligibilitySpan]],
+    fee: Comision,
+) -> tuple[dict[str, dict[str, int]], dict[str, object]]:
+    """``T_max`` of each family with the parameters it has: its trades over the development of the
+    contracts of the universe that were open in it."""
+    rate, table = fee.tomador, fee.tabla
+    fees = {(m, s): Fee(m, s, rate, table.url, table.recibido) for m, s in members}
+    t_max: dict[str, dict[str, int]] = {}
+    record: dict[str, object] = {}
+    for family, make in FAMILIES.items():
+        ficha = make()
+        params = ficha.params.as_json()
+        engine_version, version = strategy_version(e.commit, params), risk_version(e.codigo, params)
+        found = horizonte.t_max(
+            desarrollo.futures_trades(
+                [ficha],
+                e.commit,
+                e.historico / "last",
+                members,
+                fees,
+                universe=f"{e.version}: el de la extracción",
+                evidence=evidence,
+                lector=lector,
+                inner=inner,
+                hereda_apertura=True,
+            ).get((family, engine_version), [])
+        )
+        if found.seconds is not None:
+            t_max[family] = {version: found.seconds}
+        record[family] = {
+            "version": version,
+            "version_motor": engine_version,
+            "hash_parametros": params_hash(params),
+            "comision_tomador": str(rate),
+            "contratos": [symbol for _, symbol in members],
+            "tramos": [
+                {
+                    "nombre": s.name,
+                    "desde": s.window.start.isoformat(),
+                    "hasta": s.window.end.isoformat(),
+                    "calentamiento_desde": s.warmup_from.isoformat(),
+                }
+                for s in segments(DEVELOPMENT)
+            ],
+            "operaciones": found.trades,
+            "censuradas": found.censored,
+            "segundos": found.seconds,
+            "razon": found.reason,
+        }
+    return t_max, record
+
+
+def calibrate(e: Entradas, inner: Reader = read_minutes) -> Salida:
+    """Everything, in memory. Raises ``FueraDeVentana`` or ``EntradaNoValida`` on a bad input."""
+    _check(e)
+    development = VENTANAS[desarrollo.SOURCE]
+    windows = {desarrollo.SOURCE: development, MARK: development, grabador.SOURCE: e.ventana}
+    corte, rejilla = e.ventana.fin, grabador.Rejilla(e.ventana)
+    lector = Lector(windows)
+    asked: dict[str, list[desarrollo.Request]] = {"last": [], "mark": []}
+    readers = {serie: desarrollo.recording(inner, noted) for serie, noted in asked.items()}
+    extraction = base.extraction_files(e.extraccion)
+    fee = comision(e.extraccion, corte)
+    members = base.universe(e.extraccion, corte)
+    if any(market != MARKET for market, _ in members):
+        raise EntradaNoValida("el universo de Kraken solo tiene Futures")
+    meta = metadatos(e.extraccion, members)
+    evidence = {key: base.evidence_of(key, meta.opened, corte) for key in members}
+    dm = e.repositorio / base.DM
+    limits = parse_dm_limits(dm.read_text("utf-8"))
+    capital = Fraction(limits.initial_capital_usdt)
+    # one opened after the development has nothing in it; one that does not say when, does
+    lived = [k for k in members if k not in meta.opened or meta.opened[k] < development.fin]
+    t_max, t_max_record = horizontes(e, lector, readers["last"], lived, evidence, fee)
+
+    recorded = grabador.load_candles(e.extraccion, lector, evidence, set(members), rejilla)
+    channels = grabador.channels(e.extraccion, rejilla, solo_5=True)
+    chosen = {k: v for k, v in channels.items() if k in set(members)}
+    costs = grabador.book_costs(e.extraccion, lector, chosen, meta.observations, capital, rejilla)
+
+    results: list[nucleo.Resultado] = []
+    rows: list[dict[str, object]] = []
+    for key in members:
+        market, symbol = key
+        rec, own_costs = recorded[key], costs.get(key, [])
+        last = mark = None
+        if key in lived:
+            last = desarrollo.series(
+                e.historico / "last", market, symbol, evidence[key], lector, readers["last"]
+            )
+            mark = desarrollo.series(
+                e.historico / "mark", market, symbol, evidence[key], lector, readers["mark"], MARK
+            )
+        result = nucleo.measure(
+            nucleo.Entrada(
+                market,
+                symbol,
+                nucleo.Fuente(rec.datos, rec.excluded),
+                None if last is None else nucleo.Fuente(last.candles, last.excluded),
+                rec.marks,
+                own_costs,
+                marks_desarrollo=None if mark is None else [c and c.close for c in mark.candles],
+            )
+        )
+        results.append(result)
+        opened = meta.opened.get(key)
+        rows.append(
+            {
+                "mercado": market,
+                "simbolo": symbol,
+                "dentro": result.inside,
+                "por_que_fuera": result.why_outside,
+                "apertura": None if opened is None else opened.isoformat(),
+                "desarrollo_aplicable": key in lived,
+                "canal": base._channel(chosen.get(key)),
+                "libros": {
+                    "muestras": len(own_costs),
+                    "censurados": sum(1 for c in own_costs if c.cost is CENSURADA),
+                },
+                "contradicciones": {
+                    "grabador": rec.contradictions,
+                    "desarrollo": None if last is None else last.contradictions,
+                    "desarrollo_mark": None if mark is None else mark.contradictions,
+                },
+                "g_tau": {str(t): str(v) for t, v in sorted(result.g_tau.items())},
+                "medidas": base._matrix(result),
+            }
+        )
+
+    inside = [r for r in results if r.inside]
+    totals = nucleo.global_values(inside)
+    maps = nucleo.rounded(results)
+    params = conjunto = huella = None
+    if totals is not None:
+        params = RiskParameters(
+            version=e.version,
+            exchange=KRAKEN,
+            s_min=maps["s_min"],
+            kappa=maps["kappa"],
+            k_atr=maps["k_atr"],
+            b_d={s: SideValues(long=v["long"], short=v["short"]) for s, v in maps["b_d"].items()},  # type: ignore[index, attr-defined]
+            g_1m=maps["g_1m"],
+            g_tau=tuple(GTauPoint(tau_seconds=t, g=g) for t, g in totals.g_tau),
+            g_val=totals.g_val,
+            g_cont=totals.g_cont,
+            t_max_seconds=t_max,
+            spot_fee_table=SpotFeeTable(
+                source="sin contado (§7.12.3)",
+                fetched_at=fee.tabla.recibido.astimezone(UTC).isoformat(),
+                class_rates={},
+                pairs={},
+            ),
+            **base.CONVENTIONS,  # type: ignore[arg-type]
+        )
+        conjunto = canonicalize(params.model_dump())
+        huella = params.fingerprint()
+        if RiskParameters.model_validate_json(conjunto).fingerprint() != huella:
+            raise AssertionError("the set does not round-trip through its canonical JSON")
+
+    registro: dict[str, object] = {
+        "formato": FORMAT,
+        "version": e.version,
+        "plaza": KRAKEN,
+        "ventanas": {
+            name: {"inicio": w.inicio.isoformat(), "fin": w.fin.isoformat()}
+            for name, w in sorted(windows.items())
+        },
+        "corte": corte.isoformat(),
+        "extraccion": {"commit": e.commit_extraccion, "archivos": extraction},
+        "captura": fee.registro(),
+        "historico": {
+            serie: base.history_files(e.historico / serie, noted) for serie, noted in asked.items()
+        },
+        "limites": {
+            "archivo": base.DM.as_posix(),
+            "sha256": base.sha256(dm),
+            "huella": limits.fingerprint(),
+            "initial_capital_usdt": str(limits.initial_capital_usdt),
+        },
+        "t_max": {"commit_motor": e.commit, "familias": t_max_record},
+        "commit_herramienta": e.commit,
+        "lector": lector.registro(),
+        "conjunto": None
+        if huella is None
+        else {"archivo": (base.SETS / f"parametros_{e.version}.json").as_posix(), "huella": huella},
+    }
+    cifras: dict[str, object] = {
+        "formato": FORMAT,
+        "version": e.version,
+        "comision_tomador": str(fee.tomador),
+        "instrumentos": rows,
+        "dentro": [r.symbol for r in inside],
+        "globales": None
+        if totals is None
+        else {
+            "g_tau": {str(t): str(g) for t, g in totals.g_tau},
+            "g_val": str(totals.g_val),
+            "g_cont": str(totals.g_cont),
+            "convenciones": {k: str(v) for k, v in base.CONVENTIONS.items()},
+        },
+        "t_max": t_max_record,
+        "conjunto": huella,
+    }
+    return Salida(e.version, conjunto, huella, registro, cifras, params)
+
+
+def que_sigue(out: Salida) -> str | None:
+    """What §7.12.6 says of a set with less than three instruments."""
+    inside = len(out.cifras["dentro"])  # type: ignore[arg-type]
+    if inside >= MINIMO:
+        return None
+    if out.version == "k1":
+        return f"quedan {inside} instrumentos: se repite una vez, k2, con 30 días"
+    return f"quedan {inside} instrumentos con 30 días: se informa, y no hay una tercera"
+
+
+def run(e: Entradas, root: Path, inner: Reader = read_minutes) -> tuple[Salida, list[Path]]:
+    """Compute everything, then write it under ``root``: an error writes nothing."""
+    out = calibrate(e, inner)
+    return out, write(out, root)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="La calibración del riesgo de Kraken")
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--desde", type=date.fromisoformat, required=True, help="G, §7.12.6")
+    parser.add_argument("--extraccion", type=Path, required=True)
+    parser.add_argument("--historico", type=Path, required=True)
+    parser.add_argument("--commit-extraccion", required=True)
+    parser.add_argument("--repositorio", type=Path, default=Path())
+    given = parser.parse_args(argv)
+    try:
+        commit = repository_commit(given.repositorio)
+        codigo = code_identity(given.repositorio, commit)
+    except NoVersion as error:
+        print(f"sin versión no hay calibración: {error}", file=sys.stderr)
+        return 2
+    entradas = Entradas(
+        given.version,
+        given.desde,
+        given.extraccion,
+        given.historico,
+        given.repositorio,
+        commit,
+        codigo,
+        given.commit_extraccion,
+    )
+    try:
+        out, written = run(entradas, given.repositorio)
+    except (FueraDeVentana, EntradaNoValida, captura.CapturaNoValida) as error:
+        print(f"la calibración se detiene sin escribir nada: {error}", file=sys.stderr)
+        return 4
+    for path in written:
+        print(path.as_posix())
+    print(f"huella del conjunto {out.version}: {out.huella}")
+    if (after := que_sigue(out)) is not None:
+        print(after, file=sys.stderr)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

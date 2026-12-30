@@ -17,6 +17,8 @@ set -euo pipefail
 FIRST_DAY=2026-11-19
 LAST_DAY=2026-12-19
 NOT_BEFORE=2026-12-20T00:35:00Z
+BASE=(-d kbot)
+SQL_DIR="" # that of this folder; extraer_kraken.sh gives another
 
 quiet_time() { # wait while the copies, the upload or the daily archive may run
   while true; do
@@ -36,7 +38,7 @@ run_query() { # sql out [day]: one query to out, published only whole
   rm -f "$out.tmp"
   (cd /tmp && sudo -u postgres env \
     PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=1800s -c work_mem=64MB -c timezone=UTC" \
-    psql -X -q -v ON_ERROR_STOP=1 -v dia="$day" -d kbot -f "$sql") | gzip -c >"$out.tmp"
+    psql -X -q -v ON_ERROR_STOP=1 -v dia="$day" "${BASE[@]}" -f "$sql") | gzip -c >"$out.tmp"
   mv "$out.tmp" "$out"
 }
 
@@ -52,11 +54,12 @@ main() {
   fi
   local here day sql name started
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local queries="${SQL_DIR:-$here/sql}"
   install -d -m 0755 "$out"
 
   day="$FIRST_DAY"
   while [[ ! "$day" > "$LAST_DAY" ]]; do
-    for sql in "$here"/sql/por_dia/*.sql; do
+    for sql in "$queries"/por_dia/*.sql; do
       name="$(basename "$sql" .sql)"
       install -d -m 0755 "$out/$name"
       quiet_time
@@ -66,7 +69,7 @@ main() {
     done
     day=$(date -u -d "$day + 1 day" +%F)
   done
-  for sql in "$here"/sql/una_vez/*.sql; do
+  for sql in "$queries"/una_vez/*.sql; do
     name="$(basename "$sql" .sql)"
     quiet_time
     started=$(date +%s.%N)

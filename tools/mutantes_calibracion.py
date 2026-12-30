@@ -43,6 +43,7 @@ DESARROLLO = CALIBRACION / "desarrollo.py"
 CINTA = CALIBRACION / "cinta.py"
 DESCARGA = CALIBRACION / "descargar_cinta.py"
 CALIBRADOR = REPO / "tools" / "calibrar_riesgo.py"
+DE_KRAKEN = REPO / "tools" / "calibrar_kraken.py"
 VELAS = CALIBRACION / "sql" / "por_dia" / "velas_last.sql"
 
 #: The tests of each file: every one of them, for each mutant of it.
@@ -239,14 +240,14 @@ RECORDER = (
         GRABADOR,
         "D01 el 80 % exacto no basta",
         CHANNEL,
-        "sum(depths[50].values()) >= _enough(SLOTS)",
-        "sum(depths[50].values()) > _enough(SLOTS)",
+        "sum(depths[50].values()) >= _enough(rejilla.intervalos)",
+        "sum(depths[50].values()) > _enough(rejilla.intervalos)",
     ),
     _one(
         GRABADOR,
         "D02 el canal exige el 80 % de cada día",
         CHANNEL,
-        "        depth = 50 if sum(depths[50].values()) >= _enough(SLOTS) else 5\n",
+        "        depth = 50 if whole and not solo_5 else 5\n",
         "        depth = 5 if Canal(50, depths[50]).dias_bajos else 50\n",
     ),
     _one(
@@ -260,15 +261,15 @@ RECORDER = (
         "D04 un día que no es de la ventana",
         WRONG_CHANNEL,
         (
-            Edit(GRABADOR, "        if day not in SLOTS_OF:\n", "        if False:\n"),
-            Edit(GRABADOR, "not 0 <= slots <= SLOTS_OF[day]", "slots > SLOTS_OF.get(day, slots)"),
+            Edit(GRABADOR, "        if day not in slots_of:\n", "        if False:\n"),
+            Edit(GRABADOR, "not 0 <= slots <= slots_of[day]", "slots > slots_of.get(day, slots)"),
         ),
     ),
     _one(
         GRABADOR,
         "D05 más intervalos de los que tiene el día",
         WRONG_CHANNEL,
-        " or not 0 <= slots <= SLOTS_OF[day]:\n",
+        " or not 0 <= slots <= slots_of[day]:\n",
         ":\n",
     ),
     _one(
@@ -826,7 +827,115 @@ TOOL = (
     ),
 )
 
-MUTANTS = (*PROPAGACION, *RECORDER, *TAPE, *SUMMARY, *DOWNLOAD, *TOOL)
+INSIDE = "test_the_contract_with_everything_is_in_and_the_others_say_why_not"
+BOOKS = "test_the_books_are_those_of_5_levels_and_each_day_is_of_the_given_window"
+CAPTURE = "test_only_a_whole_capture_of_before_the_cut_gives_the_fee"
+OPENING = "test_two_openings_or_one_without_its_zone_stop_it"
+#: What Kraken's calibration adds (§7.12.6), wherever it is: its tests are the ones of its tool.
+KRAKEN = (
+    _one(
+        DE_KRAKEN,
+        "K01 bastan dos instrumentos",
+        INSIDE,
+        "MINIMO: Final = 3",
+        "MINIMO: Final = 1",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K02 el horizonte se mide sin mirar si la vela heredó su apertura",
+        "test_the_engine_is_asked_as_kraken_needs",
+        "hereda_apertura=True",
+        "hereda_apertura=False",
+    ),
+    _one(DE_KRAKEN, "K03 los libros son los de 50", BOOKS, "solo_5=True", "solo_5=False"),
+    _one(
+        NUCLEO,
+        "K04 b_d es el menor de sus fuentes",
+        "test_the_basis_is_the_greater_of_the_two_sources",
+        "(max(known[1]), max(known[-1]))",
+        "(min(known[1]), min(known[-1]))",
+    ),
+    _one(
+        NUCLEO,
+        "K05 basta con el b_d de una fuente",
+        INSIDE,
+        "all(len(known[d]) == len(sources) for d in sides)",
+        "all(known[d] for d in sides)",
+    ),
+    _one(
+        NUCLEO,
+        "K06 la cobertura del b_d del desarrollo es sobre los minutos del grabador",
+        "test_exactly_the_80_percent_is_enough_and_one_minute_less_is_not",
+        "Coverage(len(pairs), coverage_of_minutes(fuente.states()).population)",
+        "Coverage(len(pairs), population)",
+    ),
+    _one(
+        GRABADOR,
+        "K07 una apertura se mira en la ventana de KuCoin",
+        "test_a_contract_that_opens_within_the_given_window_has_nothing_before_it",
+        "eligibility(rejilla.ventana.inicio + MINUTE * i, evidence)",
+        "eligibility(WINDOW.inicio + MINUTE * i, evidence)",
+    ),
+    _one(
+        GRABADOR,
+        "K08 los días de un canal son los de la ventana de KuCoin",
+        BOOKS,
+        "        slots_of = self.rejilla.por_dia\n",
+        "        slots_of = SLOTS_OF\n",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K09 la segunda versión tiene 28 días",
+        "test_there_is_a_second_version_of_30_days_and_no_third",
+        '"k2": 30',
+        '"k2": 28',
+    ),
+    _one(
+        DE_KRAKEN,
+        "K10 vale una captura del mismo instante del corte",
+        CAPTURE,
+        'instant(row["received_at"]) >= corte',
+        'instant(row["received_at"]) > corte',
+    ),
+    _one(
+        DE_KRAKEN,
+        "K11 no se mira si la captura es la que se guardó",
+        CAPTURE,
+        'if hashlib.sha256(row["body"].encode()).hexdigest() != row["body_sha256"]:',
+        "if False:",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K12 una apertura sin zona es la de este PC",
+        OPENING,
+        "    if moment.tzinfo is None:\n",
+        "    if False:\n",
+    ),
+    Mutant(
+        "K13 de dos aperturas vale la primera",
+        OPENING,
+        (
+            Edit(DE_KRAKEN, "        if len(seen) != 1:\n", "        if not seen:\n"),
+            Edit(DE_KRAKEN, "        (opened[key],) = seen\n", "        opened[key] = min(seen)\n"),
+        ),
+    ),
+    _one(
+        DE_KRAKEN,
+        "K14 a uno abierto después se le pide historia del desarrollo",
+        INSIDE,
+        "if k not in meta.opened or meta.opened[k] < development.fin]",
+        "if k not in meta.opened or meta.opened[k] < corte]",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K15 el mark del desarrollo es el último precio",
+        INSIDE,
+        'e.historico / "mark", market',
+        'e.historico / "last", market',
+    ),
+)
+
+MUTANTS = (*PROPAGACION, *RECORDER, *TAPE, *SUMMARY, *DOWNLOAD, *TOOL, *KRAKEN)
 
 BY_TEST = re.compile(r"^(test_\w+) \| (.*)", re.DOTALL)
 #: What pytest raises when a refusal does not happen, by the name that it gives itself.
@@ -834,6 +943,8 @@ NOT_RAISED = f"{pytest.fail.Exception.__module__}.{pytest.fail.Exception.__qualn
 
 
 def _tests(mutant: Mutant) -> list[str]:
+    if mutant in KRAKEN:
+        return ["tests/unit/test_calibrar_kraken.py"]
     path = mutant.edits[0].path
     if path == VELAS:
         return ["tests/db/test_calibracion_sql.py"]

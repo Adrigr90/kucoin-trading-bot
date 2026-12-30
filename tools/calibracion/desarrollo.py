@@ -51,13 +51,13 @@ def recording(inner: Reader, requests: list[Request]) -> Reader:
     return read
 
 
-def reader_through(lector: Lector, inner: Reader = read_minutes) -> Reader:
+def reader_through(lector: Lector, inner: Reader = read_minutes, fuente: str = SOURCE) -> Reader:
     """``inner`` with every minute it returns checked and counted by ``lector``."""
 
     def read(root: Path, market: str, symbol: str, start: datetime, end: datetime) -> Read:
         got = inner(root, market, symbol, start, end)
         for minute in got.minutes:
-            lector.leer(SOURCE, symbol, minute.candle.open_time)
+            lector.leer(fuente, symbol, minute.candle.open_time)
         return got
 
     return read
@@ -88,9 +88,10 @@ def series(
     evidence: Sequence[EligibilitySpan],
     lector: Lector,
     inner: Reader = read_minutes,
+    fuente: str = SOURCE,
 ) -> Serie:
     window = VENTANAS[SOURCE]
-    got = reader_through(lector, inner)(root, market, symbol, window.inicio, window.fin)
+    got = reader_through(lector, inner, fuente)(root, market, symbol, window.inicio, window.fin)
     by_minute = {m.candle.open_time: m.candle for m in got.minutes}
     candles: list[Vela | None] = []
     excluded: list[bool] = []
@@ -128,6 +129,7 @@ def futures_trades(
     evidence: Mapping[tuple[str, str], Sequence[EligibilitySpan]],
     lector: Lector,
     inner: Reader = read_minutes,
+    hereda_apertura: bool = False,
 ) -> dict[tuple[str, str], list[Operacion]]:
     """The Futures trades of each (family, version) over the development spans."""
     evaluations = evaluate(
@@ -140,6 +142,7 @@ def futures_trades(
         universe=universe,
         evidence=evidence,
         reader=reader_through(lector, inner),
+        hereda_apertura=hereda_apertura,
     )
     out: dict[tuple[str, str], list[Operacion]] = {}
     for evaluation in evaluations:

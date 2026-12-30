@@ -142,15 +142,15 @@ def extraction_files(folder: Path) -> dict[str, str]:
     return found
 
 
-def universe(folder: Path) -> list[tuple[str, str]]:
-    """The instruments of the last universe before C (§6.11.4)."""
+def universe(folder: Path, corte: datetime = CORTE) -> list[tuple[str, str]]:
+    """The instruments of the last universe before the cut (§6.11.4)."""
     out = []
     evaluated = set()
     for row in grabador.rows(folder / "universo.csv.gz"):
         evaluated.add(grabador.instant(row["evaluated_at"]))
         if row["in_universe"] == "t":
             out.append((row["market"], row["symbol"]))
-    if len(evaluated) != 1 or not max(evaluated) < CORTE:
+    if len(evaluated) != 1 or not max(evaluated) < corte:
         raise EntradaNoValida(f"el universo no es una sola evaluación anterior a C: {evaluated}")
     return sorted(out)
 
@@ -197,7 +197,7 @@ def metadata(
 
 
 def evidence_of(
-    key: tuple[str, str], opened: Mapping[tuple[str, str], datetime]
+    key: tuple[str, str], opened: Mapping[tuple[str, str], datetime], corte: datetime = CORTE
 ) -> list[EligibilitySpan]:
     """The only evidence of a minute outside the population: the opening of a contract."""
     moment = opened.get(key) if key[0] == "FUTURES" else None
@@ -205,7 +205,7 @@ def evidence_of(
         return []
     return [
         EligibilitySpan(EPOCH, moment, False, "firstOpenDate"),
-        EligibilitySpan(moment, CORTE, True, "firstOpenDate"),
+        EligibilitySpan(moment, corte, True, "firstOpenDate"),
     ]
 
 
@@ -396,10 +396,10 @@ def _channel(canal: grabador.Canal | None) -> dict[str, object] | None:
         return None
     return {
         "niveles": canal.depth,
-        "cobertura": str(Fraction(canal.intervalos, grabador.SLOTS)),
+        "cobertura": str(Fraction(canal.intervalos, canal.rejilla.intervalos)),
         "por_dia": {
             day.isoformat(): str(Fraction(canal.por_dia.get(day, 0), slots))
-            for day, slots in grabador.SLOTS_OF.items()
+            for day, slots in canal.rejilla.por_dia.items()
         },
         "dias_por_debajo_del_80": [day.isoformat() for day in canal.dias_bajos],
     }

@@ -23,11 +23,12 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from functools import cached_property
 from pathlib import Path
 
 from kbot.history.coverage import Eligibility, EligibilitySpan, eligibility
 from tools.calibracion.estadisticos import MINIMUM_COVERAGE, Sample, exact
-from tools.calibracion.lector import VENTANAS, Lector
+from tools.calibracion.lector import VENTANAS, Lector, Ventana
 from tools.calibracion.medidas import (
     Dato,
     Discrepante,
@@ -39,10 +40,45 @@ from tools.calibracion.medidas import (
 )
 
 SOURCE = "grabador"
-WINDOW = VENTANAS[SOURCE]
 MINUTE = timedelta(minutes=1)
-MINUTES = (WINDOW.fin - WINDOW.inicio) // MINUTE
-SLOTS = MINUTES * 6  # 10-second slots
+
+
+@dataclass(frozen=True)
+class Rejilla:
+    """The minutes and the 10-second slots of a window of the recorder."""
+
+    ventana: Ventana
+
+    @cached_property
+    def minutos(self) -> int:
+        return (self.ventana.fin - self.ventana.inicio) // MINUTE
+
+    @property
+    def intervalos(self) -> int:
+        return self.minutos * 6
+
+    @cached_property
+    def por_dia(self) -> dict[date, int]:
+        """The slots of the window in each of its UTC days."""
+        out: dict[date, int] = {}
+        moment = self.ventana.inicio
+        while moment < self.ventana.fin:
+            midnight = datetime.combine(moment.date() + timedelta(days=1), time(), UTC)
+            end = min(midnight, self.ventana.fin)
+            out[moment.date()] = (end - moment) // timedelta(seconds=10)
+            moment = end
+        return out
+
+    def indice(self, minute: datetime) -> int:
+        return (minute - self.ventana.inicio) // MINUTE
+
+
+#: That of §6.11.2, for the sets of KuCoin. Kraken's is given by hand (§7.12.6).
+WINDOW = VENTANAS[SOURCE]
+REJILLA = Rejilla(WINDOW)
+MINUTES = REJILLA.minutos
+SLOTS = REJILLA.intervalos
+SLOTS_OF = REJILLA.por_dia
 CLOSED = frozenset({"cerrada_rest", "cerrada_cruzada", "cerrada_propia"})
 SILENT = "sin_operaciones_probable"
 UNKNOWN = frozenset({"hueco", "sin_explicar"})
@@ -68,10 +104,6 @@ def days(folder: Path, query: str) -> Iterator[dict[str, str]]:
         yield from rows(path)
 
 
-def _index(minute: datetime) -> int:
-    return (minute - WINDOW.inicio) // MINUTE
-
-
 @dataclass
 class Serie:
     """The recorder window of one instrument, minute by minute."""
@@ -82,12 +114,13 @@ class Serie:
     contradictions: int = 0
 
 
-def empty(evidence: Sequence[EligibilitySpan]) -> Serie:
+def empty(evidence: Sequence[EligibilitySpan], rejilla: Rejilla = REJILLA) -> Serie:
+    n = rejilla.minutos
     excluded = [
-        eligibility(WINDOW.inicio + MINUTE * i, evidence) is Eligibility.NO_ELEGIBLE
-        for i in range(MINUTES)
+        eligibility(rejilla.ventana.inicio + MINUTE * i, evidence) is Eligibility.NO_ELEGIBLE
+        for i in range(n)
     ]
-    return Serie([None] * MINUTES, excluded, [None] * MINUTES)
+    return Serie([None] * n, excluded, [None] * n)
 
 
 def _vela(high: str, low: str, close: str) -> Vela:
@@ -113,18 +146,19 @@ def load_candles(
     lector: Lector,
     evidence: dict[tuple[str, str], Sequence[EligibilitySpan]],
     instruments: set[tuple[str, str]],
+    rejilla: Rejilla = REJILLA,
 ) -> dict[tuple[str, str], Serie]:
     """What the recorder has of each minute of last, and the mark closes of Futures, of each
     instrument."""
-    out = {key: empty(evidence.get(key, ())) for key in instruments}
-    seen = {key: bytearray(MINUTES) for key in instruments}
+    out = {key: empty(evidence.get(key, ()), rejilla) for key in instruments}
+    seen = {key: bytearray(rejilla.minutos) for key in instruments}
     for row in days(folder, "velas_last"):
         key = (row["market"], row["symbol"])
         minute = lector.leer(SOURCE, row["symbol"], instant(row["open_time"]))
         serie = out.get(key)
         if serie is None:
             raise ValueError(f"a candle of an instrument outside the universe: {key}")
-        i = _index(minute)
+        i = rejilla.indice(minute)
         if seen[key][i]:
             raise ValueError(f"{key}: the minute {minute.isoformat()} comes twice")
         seen[key][i] = 1
@@ -139,7 +173,7 @@ def load_candles(
         serie = out.get(key)
         if serie is None:
             raise ValueError(f"a mark candle of an instrument outside the universe: {key}")
-        i = _index(minute)
+        i = rejilla.indice(minute)
         if not serie.excluded[i] and row["state"] in CLOSED:
             serie.marks[i] = exact(Decimal(row["close"]))
     return out
@@ -151,6 +185,7 @@ class Canal:
 
     depth: int
     por_dia: dict[date, int]
+    rejilla: Rejilla = REJILLA
 
     @property
     def intervalos(self) -> int:
@@ -159,22 +194,8 @@ class Canal:
     @property
     def dias_bajos(self) -> list[date]:
         """The days of the window in which it does not reach the 80 %: information."""
-        return [day for day, slots in SLOTS_OF.items() if self.por_dia.get(day, 0) < _enough(slots)]
-
-
-def _slots_of() -> dict[date, int]:
-    """The 10-second slots of the window in each of its UTC days."""
-    out: dict[date, int] = {}
-    moment = WINDOW.inicio
-    while moment < WINDOW.fin:
-        midnight = datetime.combine(moment.date() + timedelta(days=1), time(), UTC)
-        end = min(midnight, WINDOW.fin)
-        out[moment.date()] = (end - moment) // timedelta(seconds=10)
-        moment = end
-    return out
-
-
-SLOTS_OF = _slots_of()
+        slots_of = self.rejilla.por_dia
+        return [day for day, slots in slots_of.items() if self.por_dia.get(day, 0) < _enough(slots)]
 
 
 def _enough(slots: int) -> int:
@@ -182,24 +203,28 @@ def _enough(slots: int) -> int:
     return math.ceil(MINIMUM_COVERAGE * slots)
 
 
-def channels(folder: Path) -> dict[tuple[str, str], Canal]:
+def channels(
+    folder: Path, rejilla: Rejilla = REJILLA, *, solo_5: bool = False
+) -> dict[tuple[str, str], Canal]:
     """The book channel of each instrument: 50 if it had a state in 80 % of the slots of the
-    window (rule D). It looks at no book."""
+    window (rule D); Kraken's is always the one of 5 (§7.12.6). It looks at no book."""
     counted: dict[tuple[str, str], dict[int, dict[date, int]]] = {}
+    slots_of = rejilla.por_dia
     for path in sorted((folder / "canales").glob("*.csv.gz")):
         day = date.fromisoformat(path.name.removesuffix(".csv.gz"))
-        if day not in SLOTS_OF:
+        if day not in slots_of:
             raise ValueError(f"canales: {day} is not of the window")
         for row in rows(path):
             depths = counted.setdefault((row["market"], row["symbol"]), {5: {}, 50: {}})
             slots = int(row["intervalos"])
-            if day in depths[int(row["depth"])] or not 0 <= slots <= SLOTS_OF[day]:
+            if day in depths[int(row["depth"])] or not 0 <= slots <= slots_of[day]:
                 raise ValueError(f"canales: {row} of {day} comes twice or has too many slots")
             depths[int(row["depth"])][day] = slots
     chosen = {}
     for key, depths in counted.items():
-        depth = 50 if sum(depths[50].values()) >= _enough(SLOTS) else 5
-        chosen[key] = Canal(depth, depths[depth])
+        whole = sum(depths[50].values()) >= _enough(rejilla.intervalos)
+        depth = 50 if whole and not solo_5 else 5
+        chosen[key] = Canal(depth, depths[depth], rejilla)
     return chosen
 
 
@@ -218,6 +243,7 @@ def book_costs(
     chosen: dict[tuple[str, str], Canal],
     observations: dict[tuple[str, str], list[tuple[datetime, Fraction]]],
     capital: Fraction,
+    rejilla: Rejilla = REJILLA,
 ) -> dict[tuple[str, str], list[Coste]]:
     """The cost ``c_t`` of each book of effective validity of the chosen channel."""
     out: dict[tuple[str, str], list[Coste]] = {key: [] for key in chosen}
@@ -237,7 +263,7 @@ def book_costs(
         if cost is None:
             continue
         mid = (bids[0].price + asks[0].price) / 2
-        out[key].append(Coste(_index(minute), cost, mid))
+        out[key].append(Coste(rejilla.indice(minute), cost, mid))
     return out
 
 

@@ -4,16 +4,21 @@ KS8): what is kept, when a life is final, and when its window concludes and what
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from fractions import Fraction as F
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from kbot.capa.alimento import Corte
 from kbot.capa.contraste_plaza import Ejecucion, Medida, Situacion, ns
+from kbot.core.instancia import INSTANCES, KRAKEN, Instance
 from kbot.kraken.cuentas import (
     FALTA_TASA,
     HORA,
@@ -27,6 +32,7 @@ from kbot.kraken.cuentas import (
 from kbot.kraken.referencia import DatoError
 from tools import contraste_kraken as c
 
+READ_ONLY = "SET default_transaction_read_only = on"
 OPENED = datetime(2027, 2, 1, 7, 30, tzinfo=UTC)
 DAY = timedelta(days=1)
 NOBODY = dict.fromkeys(Lectura)
@@ -240,3 +246,40 @@ def test_the_report_is_written_from_the_folder(tmp_path: Path) -> None:
     says("KS2", "it ends well", c.main(["informe", str(tmp_path)]), 0)
     text = (tmp_path / "informe.md").read_text(encoding="utf-8")
     says("KS2", "its life", "| todas | 1 | 1 | 12.500000 |" in text, True)
+
+
+def test_each_day_it_reads_the_base_of_kraken_and_writes_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rates of another folder are only read; the report is made with a warning."""
+    asked: list[tuple[str, str]] = []
+    done: list[str] = []
+
+    class Base:
+        def execute(self, order: str) -> None:
+            done.append(order)
+
+        def commit(self) -> None:
+            done.append("commit")
+
+    @contextmanager
+    def connect(dsn: str, instance: Instance) -> Iterator[Base]:
+        asked.append((dsn, instance.name))
+        yield Base()
+
+    def mide(folder: Path, conn: Base, account: int, _model: Any, _now: Any, rates: Path) -> int:
+        says("KS2", "what it only reads", done[-2:], [READ_ONLY, "commit"])
+        says("KS2", "its folders", (folder, account, rates), (tmp_path / "own", 7, tmp_path / "r"))
+        said = json.dumps({"cuenta": 7, "abierta": OPENED.isoformat()})
+        folder.mkdir()
+        (folder / "cuenta.json").write_text(said, encoding="utf-8")
+        return 1
+
+    monkeypatch.delenv("KBOT_CONTRASTE_DSN", raising=False)
+    monkeypatch.setattr(c, "connect", connect)
+    monkeypatch.setattr(c, "mide", mide)
+    monkeypatch.setattr(c, "leer", lambda *_: SimpleNamespace(modelo=None))
+    order = ["medir", str(tmp_path / "own"), "--cuenta", "7", "--tasas", str(tmp_path / "r")]
+    says("KS8", "the warning is not lost", c.main([*order, "--informe"]), 1)
+    says("KS2", "whose base", asked, [(INSTANCES[KRAKEN].dsn("kbot_broker"), KRAKEN)])
+    says("KS2", "its report", (tmp_path / "own" / "informe.md").exists(), True)

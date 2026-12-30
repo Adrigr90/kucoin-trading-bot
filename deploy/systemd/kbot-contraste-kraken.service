@@ -1,0 +1,55 @@
+# kbot: what Kraken would have charged and liquidated in each life of the account (02 §7.12.4, §7.12.5
+# and §7.12.8; KS2 and KS8), with the rates that the unit before it brought. It only reads the base,
+# without network, and leaves a file for each life and informe.md in /var/lib/kbot-contraste-kraken. It
+# ends with an error, once, for each life that becomes arguable. Without new rates, it goes on: the
+# lives that lack one wait.
+[Unit]
+Description=kbot daily comparison with what Kraken would charge
+Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
+Wants=kbot-contraste-tasas-kraken.service
+After=postgresql.service kbot-contraste-tasas-kraken.service
+OnFailure=kbot-alerta-kraken@%N.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1h
+User=kbot_broker
+Group=kbot_broker
+SupplementaryGroups=kbot
+WorkingDirectory=/opt/kbot-kraken
+StateDirectory=kbot-contraste-kraken
+StateDirectoryMode=0700
+# KBOT_CUENTA, the paper account.
+EnvironmentFile=/etc/kbot/procesos-kraken.env
+Environment=PYTHONUNBUFFERED=1
+Environment=KBOT_INSTANCIA=kraken
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m tools.contraste_kraken medir /var/lib/kbot-contraste-kraken --cuenta ${KBOT_CUENTA} --tasas /var/lib/kbot-contraste-tasas-kraken --informe
+MemoryMax=1G
+TasksMax=64
+
+# Isolation (02 §2: ProtectSystem=strict, MemoryMax=).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# No network (§7.7.2).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

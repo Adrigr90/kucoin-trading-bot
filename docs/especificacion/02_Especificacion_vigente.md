@@ -7478,6 +7478,7 @@ Las unidades de §7.8.8 con `-kraken`, en el árbol `/opt/kbot-kraken`, con sus 
 - **El conjunto** es el `k1` de §7.12.6, con su registro y su captura en `/etc/kbot/captura_k1`; `config/procesos-kraken.json` lo nombra, y los tiempos son los de KuCoin.
 - **La copia de fuera** es la del bucket, y no la del disco externo: la última copia caliente tiene que estar verificada en él y tener menos de 13 horas, el doble de su cadencia y una más.
 - **Las alertas** tienen aquí su unidad, `kbot-alerta-kraken@`. Las unidades de Kraken la nombran en su `OnFailure`, en lugar de la de KuCoin, que no existe en el servidor.
+- **El contraste de cada día** (§7.12.4 y §7.12.5), a las 03:30 UTC, con dos unidades y dos identidades. `kbot-contraste-tasas-kraken` baja las tasas absolutas de los contratos del grabador: tiene red y es de `kbot_ingest`, que no ve nada de la cuenta. `kbot-contraste-kraken` mide cada vida y escribe el informe: es de `kbot_broker`, solo lee y no tiene red (F5-A11). Sin tasas nuevas, la segunda sigue y las vidas a las que les falte alguna esperan. Una vida que pasa a ser discutible avisa una vez. Son unas 25 peticiones seguidas al día, de una en una, fuera del presupuesto del grabador, que usa el suyo con su cerrojo.
 - **Q10** se hace con el grabador de Kraken instalado, su etiqueta y sus pruebas, en cada base desde la `0012`.
 
 #### 7.12.9 Reglas

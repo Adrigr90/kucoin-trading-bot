@@ -408,6 +408,7 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
     # of its own, a barrier of the operating system that also stops the native connections of
     # libpq. A TCP connection of psycopg to a listener of the test is refused there, while
     # the same listener answers outside; the cycle works through the Unix socket.
+    alone = without_network()  # or the test ends here, with nothing opened
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -443,7 +444,7 @@ def test_svc_strategy_writes_the_engine_signals_of_the_recorded_candles(
         """
     )
     finished = subprocess.run(
-        [*without_network(), sys.executable, "-c", code],
+        [*alone, sys.executable, "-c", code],
         capture_output=True,
         text=True,
         timeout=600,

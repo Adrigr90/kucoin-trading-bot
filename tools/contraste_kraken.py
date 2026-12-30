@@ -1,25 +1,32 @@
 """What Kraken would have charged and liquidated in the lives of a paper account (02 §7.12.4 and
 §7.12.5; KS2 and KS8). By hand or once a day: it reads the base and writes only in its folder.
 
-    python -m tools.contraste_kraken tasas CARPETA PFXBTUSD [...]        # with network
+    python -m tools.contraste_kraken tasas CARPETA [PFXBTUSD ...]        # with network
     python -m tools.contraste_kraken medir CARPETA --cuenta N            # without network
-    python -m tools.contraste_kraken informe CARPETA                     # without network nor base
+    python -m tools.contraste_kraken informe CARPETA                     # with neither
 
-``tasas`` keeps each answer of the public history as it came, with its SHA-256. ``medir`` leaves a
-file for each life: it has to be run within the days that the feed of a life lasts, and it ends
-with 1 if a life became arguable or could not be read. The file of a life is final once nothing can
-change it and its rates are published, or 48 hours after its close; until then it is ``pendiente``.
+``tasas`` keeps each answer of the public history as it came, compressed, with its SHA-256; without
+contracts, those of the last days of the recorder. ``medir`` leaves a file for each life: it has to
+be run within the days that the feed of a life lasts, and it ends with 1 if a life became arguable
+or could not be read. The file of a life is final once nothing can change it and its rates are
+published, or 48 hours after its close; until then it is ``pendiente``.
+
+In the server, two units with two identities do it each day, and the one that has network has
+nothing of the account (§7.12.8).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import gzip
 import hashlib
 import json
 import os
 import sys
+import zlib
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -30,8 +37,8 @@ from typing import Any, Final
 import psycopg
 
 from kbot.capa.contraste_plaza import Medida, Situacion, medir, ns, vidas
+from kbot.core.instancia import INSTANCES, KRAKEN
 from kbot.db.conexion import connect
-from kbot.db.roles import SOCKET_DIR
 from kbot.kraken.cuentas import FALTA_TASA, Juicio, Tasa
 from kbot.kraken.referencia import tasas_absolutas
 from kbot.kraken.rest import Rest
@@ -42,6 +49,10 @@ VENTANA: Final = timedelta(days=30)
 PLAZO: Final = timedelta(hours=48)
 SIN_MEDIR_MAXIMO: Final = Fraction(1, 100)
 DIFERENCIA_MAXIMA: Final = Fraction(5, 100)
+RECIENTES: Final = """
+SELECT DISTINCT symbol FROM market.universe_snapshots
+WHERE market = 'FUTURES' AND in_universe AND evaluated_at >= now() - interval '40 days' ORDER BY 1
+"""  # more than what a life lasts, with what its file waits for
 CUENTA: Final = "SELECT created_at FROM trading.paper_accounts WHERE paper_account_id = %s"
 GRUPOS: Final = (
     ("todas", None),
@@ -56,9 +67,13 @@ class ContrasteError(RuntimeError):
 
 
 def _escribe(path: Path, text: str) -> None:
+    _guarda(path, text.encode())
+
+
+def _guarda(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8", newline="\n")
+    temporary.write_bytes(data)
     temporary.replace(path)
 
 
@@ -67,9 +82,9 @@ def _escribe(path: Path, text: str) -> None:
 
 def guarda_tasas(folder: Path, symbol: str, text: str, at: datetime) -> Path:
     """An answer, as it came. The name says when, and its sum is beside it."""
-    path = folder / "tasas" / f"{symbol}_{at:%Y%m%dT%H%M%SZ}.json"
+    path = folder / "tasas" / f"{symbol}_{at:%Y%m%dT%H%M%SZ}.json.gz"
     _escribe(path.with_suffix(".sha256"), hashlib.sha256(text.encode()).hexdigest() + "\n")
-    _escribe(path, text)
+    _guarda(path, gzip.compress(text.encode(), mtime=0))
     return path
 
 
@@ -77,8 +92,11 @@ def lee_tasas(folder: Path, symbol: str) -> dict[int, Tasa]:
     """All that was kept of a contract. Two answers that do not agree in an hour are an error: one
     of them was charged."""
     found: dict[int, Tasa] = {}
-    for path in sorted((folder / "tasas").glob(f"{symbol}_*.json")):
-        text = path.read_bytes()
+    for path in sorted((folder / "tasas").glob(f"{symbol}_*.json.gz")):
+        try:
+            text = gzip.decompress(path.read_bytes())
+        except (EOFError, OSError, zlib.error) as error:
+            raise ContrasteError(f"{path.name} is not what was kept") from error
         if hashlib.sha256(text).hexdigest() != path.with_suffix(".sha256").read_text().strip():
             raise ContrasteError(f"{path.name} is not what was kept")
         for hour, (relative, absolute) in tasas_absolutas(lee(text.decode())).items():
@@ -241,7 +259,14 @@ def lee_fichas(folder: Path) -> list[Ficha]:
 # --- the measure ------------------------------------------------------------------------------
 
 
-def mide(folder: Path, conn: psycopg.Connection, account: int, modelo: Any, now: datetime) -> int:
+def mide(
+    folder: Path,
+    conn: psycopg.Connection,
+    account: int,
+    modelo: Any,
+    now: datetime,
+    rates: Path | None = None,
+) -> int:
     """All the lives that have no final file yet. 1 if one of them became arguable, or failed."""
     row = conn.execute(CUENTA, (account,)).fetchone()
     if row is None:
@@ -254,7 +279,7 @@ def mide(folder: Path, conn: psycopg.Connection, account: int, modelo: Any, now:
         if before is not None and before.definitiva:
             continue
         try:
-            found = medir(conn, account, one, modelo, lee_tasas(folder, one.simbolo))
+            found = medir(conn, account, one, modelo, lee_tasas(rates or folder, one.simbolo))
         except Exception as error:  # the others are measured all the same
             conn.rollback()
             print(f"FALLO {one.reserva}: {type(error).__name__}: {error}", file=sys.stderr)
@@ -395,15 +420,37 @@ def _apartadas(cards: Iterable[Ficha]) -> Iterator[str]:
     yield ""
 
 
+def escribe_informe(folder: Path, now: datetime) -> None:
+    said = json.loads((folder / "cuenta.json").read_text(encoding="utf-8"))
+    opened = datetime.fromisoformat(said["abierta"])
+    _escribe(folder / "informe.md", "\n".join(informe(lee_fichas(folder), opened, now)) + "\n")
+
+
+@contextmanager
+def solo_lee(role: str) -> Iterator[psycopg.Connection]:
+    base = os.environ.get("KBOT_CONTRASTE_DSN") or INSTANCES[KRAKEN].dsn(role)
+    with connect(base, INSTANCES[KRAKEN]) as conn:
+        conn.execute("SET default_transaction_read_only = on")
+        conn.commit()
+        yield conn
+
+
+def recientes() -> list[str]:
+    with solo_lee("kbot_ingest") as conn:
+        return [symbol for (symbol,) in conn.execute(RECIENTES).fetchall()]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lo simulado frente a la regla de Kraken")
     orders = parser.add_subparsers(dest="orden", required=True)
     rates = orders.add_parser("tasas", help="baja las tasas absolutas de unos contratos")
     rates.add_argument("carpeta", type=Path)
-    rates.add_argument("contratos", nargs="+")
+    rates.add_argument("contratos", nargs="*", help="sin ninguno, los del grabador")
     measure = orders.add_parser("medir", help="mide las vidas que no tienen su archivo")
     measure.add_argument("carpeta", type=Path)
     measure.add_argument("--cuenta", type=int, required=True)
+    measure.add_argument("--tasas", type=Path, help="la carpeta de las tasas, si es otra")
+    measure.add_argument("--informe", action="store_true", help="y después, el informe")
     measure.add_argument("--repositorio", type=Path, default=Path())
     measure.add_argument("--configuracion", type=Path)
     report = orders.add_parser("informe", help="escribe informe.md con lo medido")
@@ -412,24 +459,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     now = datetime.now(UTC)
     try:
         if given.orden == "tasas":
-            asyncio.run(baja(given.carpeta, given.contratos))
+            asyncio.run(baja(given.carpeta, given.contratos or recientes()))
             return 0
         if given.orden == "informe":
-            said = json.loads((given.carpeta / "cuenta.json").read_text(encoding="utf-8"))
-            opened = datetime.fromisoformat(said["abierta"])
-            text = "\n".join(informe(lee_fichas(given.carpeta), opened, now)) + "\n"
-            _escribe(given.carpeta / "informe.md", text)
+            escribe_informe(given.carpeta, now)
             return 0
         config = given.configuracion or given.repositorio / "config" / "procesos-kraken.json"
         modelo = leer(config, given.repositorio).modelo
     except (ConfiguracionInvalida, ContrasteError, OSError) as error:
         print(error, file=sys.stderr)
         return 2
-    base = f"host={SOCKET_DIR} dbname=kbot_kraken user=kbot_broker"
-    with connect(os.environ.get("KBOT_CONTRASTE_DSN", base)) as conn:
-        conn.execute("SET default_transaction_read_only = on")
-        conn.commit()
-        return mide(given.carpeta, conn, given.cuenta, modelo, now)
+    with solo_lee("kbot_broker") as conn:
+        ended = mide(given.carpeta, conn, given.cuenta, modelo, now, given.tasas)
+    if given.informe:
+        escribe_informe(given.carpeta, now)
+    return ended
 
 
 if __name__ == "__main__":

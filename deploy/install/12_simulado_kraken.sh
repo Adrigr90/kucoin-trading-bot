@@ -290,7 +290,8 @@ phase_servicios() {
   done
   step "their units, without starting them"
   for unit in "${services[@]/%/.service}" kbot-alerta-kraken@.service \
-    kbot-resumen-kraken.service kbot-resumen-kraken.timer kbot-netcheck-kraken@.service; do
+    kbot-resumen-kraken.service kbot-resumen-kraken.timer kbot-netcheck-kraken@.service \
+    kbot-contraste-tasas-kraken.service kbot-contraste-kraken.service kbot-contraste-kraken.timer; do
     install -o root -g root -m 0644 "$repo/deploy/systemd/$unit" "$units/$unit"
     new+=("$units/$unit")
   done
@@ -332,7 +333,7 @@ SQL
 stop_services() {
   local back=() i
   for ((i = ${#services[@]} - 1; i >= 0; i--)); do back+=("${services[i]}.service"); done
-  systemctl disable --now "${back[@]}" kbot-resumen-kraken.timer || true
+  systemctl disable --now "${back[@]}" kbot-resumen-kraken.timer kbot-contraste-kraken.timer || true
 }
 
 phase_cuenta() {
@@ -369,7 +370,7 @@ SQL
     stop_services
     stop "the four are stopped: the account goes on paused, and without operations"
   fi
-  systemctl enable --now kbot-resumen-kraken.timer
+  systemctl enable --now kbot-resumen-kraken.timer kbot-contraste-kraken.timer
   owner estado "$account"
   finish cuenta
 }

@@ -267,7 +267,7 @@ def test_the_whole_installation(servidor: Servidor) -> None:
         "python -m kbot.propietario conservar",
         "python -m kbot.propietario abrir simulada-1 --capital 10000 --confirmo simulada-1",
         *(f"systemctl enable --now {name}.service" for name in SERVICES),
-        "systemctl enable --now kbot-resumen-kraken.timer",
+        "systemctl enable --now kbot-resumen-kraken.timer kbot-contraste-kraken.timer",
     )  # fmt: skip
     env = (servidor.here / "etc" / "procesos-kraken.env").read_text(encoding="utf-8")
     check("GI2", env == "KBOT_CUENTA=1\n", f"the environment is {env!r}")
@@ -365,7 +365,9 @@ def test_the_four_stop_together(servidor: Servidor, failed: str) -> None:
     servidor.fails(f"systemctl enable --now {failed}.service")
     check("GI5", servidor.run("cuenta") != 0, "it went on")
     back = " ".join(f"{name}.service" for name in reversed(SERVICES))
-    servidor.in_order(f"systemctl disable --now {back} kbot-resumen-kraken.timer")
+    servidor.in_order(
+        f"systemctl disable --now {back} kbot-resumen-kraken.timer kbot-contraste-kraken.timer"
+    )
     hold = (next((servidor.here / "state").iterdir()) / "hold").read_text(encoding="utf-8")
     servidor.fails()
     check("GI2", servidor.run("cuenta") == 0, servidor.said)

@@ -10,7 +10,7 @@ from itertools import pairwise
 from math import ceil
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from kbot.kraken.cuentas import (
@@ -98,7 +98,7 @@ def test_what_cannot_be_measured_is_said(what: str) -> None:
     rates = tasas("1") if what == "an hour without its rate" else tasas("1.5", "1")
     with pytest.raises(SinMedir):
         financiacion(1, D(1), changes, paid, rates)
-        pytest.fail("KS2 | " + what)
+        raise AssertionError("KS2 | " + what)
 
 
 @pytest.mark.parametrize(
@@ -388,6 +388,7 @@ def test_without_the_rate_of_an_hour_it_is_not_measured() -> None:
         Juicio.SIN_MEDIR, "falta la tasa absoluta de una hora"), "KS8"  # fmt: skip
 
 
+@example(direction=-1, first=1, steps=[(38, 0)], marks=[(38, 1)], pace=[0, -28], offset=4)
 @settings(max_examples=400, deadline=None)
 @given(
     direction=st.sampled_from((1, -1)),
@@ -402,7 +403,8 @@ def test_each_instant_is_that_of_an_account_kept_every_millisecond(
     pace: list[int], offset: int,
 ) -> None:  # fmt: skip
     """The second account knows nothing of lines: it adds what each ms pays and looks. ``pace`` is
-    paid by a coin in each ms, in tenths; the hour changes ``offset`` ms after the entry."""
+    paid by a coin in each ms, in tenths; the hour changes ``offset`` ms after the entry. In the
+    example the line crosses within a ms, and at the end of it a mark would save the position."""
     entry = T + HORA - offset * MS
     rates = {
         T + i * HORA: Tasa(T + i * HORA, D(p) * 3600, D(p) * 360_000) for i, p in enumerate(pace)
@@ -439,7 +441,9 @@ def test_each_instant_is_that_of_an_account_kept_every_millisecond(
                 keeps = F(5, 100) * n * (mark if reading.sobre_el_mark else 100)
                 return equity - (owed if reading.en_el_margen else 0) <= keeps
 
-            bad = short(n, owed)
+            # what was paid until this ms is looked at first with the mark of until then
+            old = next((v for t, v in reversed(seen) if t < ms), mark)
+            bad = short(n, owed, old) or short(n, owed)
             for change, left in path[1:]:
                 if change == ms:
                     owed, n = owed * left / n if n else F(0), left

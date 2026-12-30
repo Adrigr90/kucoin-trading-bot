@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = Path(__file__).with_name("herramientas.py")
 KEYS = ROOT / "deploy" / "etc" / "kbot" / "age-recipients.txt"
 KRAKEN, OLD, HALF, NOBODY = "kbot_kraken", "ki_antigua", "ki_a_medias", "ki_sin_nombre"
+# KuCoin's, and not that of the rest of the tests: here the archiver seals the day that it chooses
+KUCOIN = "ki_kucoin"
 SILENT = "does not say of which exchange it is"
 
 
@@ -41,13 +43,14 @@ def _alembic(pghost: str, database: str, revision: str) -> None:
 @pytest.fixture(scope="module")
 def bases(connect: Connect, pghost: str) -> Iterator[None]:
     """Each one goes on from the one before. The name decides whose it is, in its migration."""
-    made = (OLD, HALF, KRAKEN, NOBODY)
+    made = (OLD, HALF, KUCOIN, KRAKEN, NOBODY)
     with connect("postgres") as admin:
         for name in made:
             admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")  # type: ignore[arg-type]
         for name, template, revision in (
             (OLD, "template0", "0005"),
             (HALF, OLD, "0010"),
+            (KUCOIN, HALF, "head"),
             (KRAKEN, HALF, "head"),
             (NOBODY, KRAKEN, "head"),
         ):
@@ -97,7 +100,7 @@ def _rows(connect: Connect, database: str) -> tuple[object, ...]:
 @pytest.mark.parametrize(
     ("instance", "database", "said"),
     [
-        ("kraken", "kbot", "is of 'kucoin', not of 'kraken'"),
+        ("kraken", KUCOIN, "is of 'kucoin', not of 'kraken'"),
         ("kraken", OLD, SILENT),
         ("kraken", HALF, SILENT),
         ("kraken", NOBODY, "is of None, not of 'kraken'"),
@@ -119,7 +122,7 @@ def test_no_tool_does_anything_in_a_base_that_is_not_its_own(
     assert _rows(connect, database) == before
 
 
-@pytest.mark.parametrize(("instance", "database"), [("kraken", KRAKEN), (None, "kbot")])
+@pytest.mark.parametrize(("instance", "database"), [("kraken", KRAKEN), (None, KUCOIN)])
 def test_in_its_own_base_each_tool_goes_on(
     bases: None, connect: Connect, pghost: str, instance: str | None, database: str
 ) -> None:

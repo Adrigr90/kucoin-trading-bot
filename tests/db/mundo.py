@@ -347,7 +347,7 @@ class Mundo:
         plaza.metadata(now, now, raw=Jsonb(largest), base_currency=c.symbol[:-5])
         plaza.tiers(now, now, "0.004", "0.005", "0.006")
         plaza.candles(
-            now.replace(second=0, microsecond=0) - 2 * MIN, None, count=60, close=c.asks[0]
+            now.replace(second=0, microsecond=0) - 2 * MIN, now, count=60, close=c.asks[0]
         )
         following = T0 + 8 * HORA
         for n in range(6, 1, -1):

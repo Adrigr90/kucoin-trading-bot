@@ -30,8 +30,8 @@ from typing import Any, Final
 import psycopg
 
 from kbot.capa.contraste_plaza import Medida, Situacion, medir, ns, vidas
+from kbot.core.instancia import INSTANCES, KRAKEN
 from kbot.db.conexion import connect
-from kbot.db.roles import SOCKET_DIR
 from kbot.kraken.cuentas import FALTA_TASA, Juicio, Tasa
 from kbot.kraken.referencia import tasas_absolutas
 from kbot.kraken.rest import Rest
@@ -425,8 +425,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ConfiguracionInvalida, ContrasteError, OSError) as error:
         print(error, file=sys.stderr)
         return 2
-    base = f"host={SOCKET_DIR} dbname=kbot_kraken user=kbot_broker"
-    with connect(os.environ.get("KBOT_CONTRASTE_DSN", base)) as conn:
+    base = os.environ.get("KBOT_CONTRASTE_DSN") or INSTANCES[KRAKEN].dsn("kbot_broker")
+    with connect(base, instance=INSTANCES[KRAKEN]) as conn:
         conn.execute("SET default_transaction_read_only = on")
         conn.commit()
         return mide(given.carpeta, conn, given.cuenta, modelo, now)

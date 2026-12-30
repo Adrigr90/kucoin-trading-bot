@@ -468,6 +468,9 @@ jobs:
             orden: uv run python -m tools.mutantes_instancia --parte 1/2
           - nombre: las dos instalaciones 2/2
             orden: uv run python -m tools.mutantes_instancia --parte 2/2
+          # 02 §12.7.8: the three fichas over Kraken's Futures (no database)
+          - nombre: las fichas sobre Kraken
+            orden: uv run python -m tools.mutantes_explora_kraken
           # 02 §7.12.9: the simulated with Kraken, its code and its base
           - nombre: el simulado con Kraken
             orden: >-

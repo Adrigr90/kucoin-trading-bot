@@ -8818,6 +8818,116 @@ Fija la migración `0004`, con `trading.signals` y `config.strategy_versions`; l
 - **Si el grabador debe guardar también las comprobaciones de los instrumentos sin cambios.** Acortaría el intervalo de multiplicador desconocido (§12.6.4), y sería una ronda del grabador, aparte.
 - Esta sección no decide D12, D16, D22, D28, D29 ni D30.
 
+### 12.7 F5-K3: las tres fichas sobre los Futures de Kraken [diseño del 30 dic 2026, rama `fase-5-k3`. Primera revisión en `ef5e38b`: APROBABLE CON CORRECCIONES DE DISEÑO; F5K3-01 y F5K3-02 corregidos. **APROBADO** en la segunda, `427b4b8`. Primera revisión del código en `8beca01`: APROBABLE CON CORRECCIONES; F5K3-03 corregido. **APROBADO** en la segunda, `a6eaeaf`]
+
+Repite la evaluación exploratoria de §12.5 con la historia de los contratos de Kraken y con sus costes. Responde a una pregunta: **si alguna de las tres familias aprobadas, tal como está, merece seguir en la plaza donde se operaría.**
+
+- **No cambia** ninguna ficha, ningún parámetro ni ninguna regla del motor, y no toca la validación ni la prueba.
+- **Fuera de aquí:** familias nuevas, el Spot de Kraken, y cualquier cambio en el simulado de §7.12, que corre con las tres fichas para probar el sistema, ganen o no.
+
+#### 12.7.1 Lo que se sabía al escribirlo
+
+- **Medido el 30 dic 2026 sobre uno de cada veinte días de la historia guardada** (`last`, 439 días por contrato): hay una vela en cada minuto desde que el contrato tiene datos, y en el 99,9 % de los minutos la apertura es el cierre del anterior. Los minutos sin operaciones (volumen 0) van del 1,5 % en ETH y el 2,1 % en BTC y SOL al 89,8 % en STRK, y RIVER no tiene ninguna en los días mirados. En ocho de los veinte contratos son más de la mitad.
+- **No se ha mirado ningún resultado** de las fichas sobre estos datos. Los de KuCoin en el mismo periodo sí se conocen (§12.5.8 y sus informes): las tres familias perdían después de costes. Es el mismo mercado y las mismas fechas, así que **esto no es una prueba independiente** de aquello, y el informe lo dice.
+- La estrategia de tendencia diaria que se estudió aparte no es ninguna de estas fichas.
+
+#### 12.7.2 Los datos
+
+- **La historia pública de §7.12.6,** ya descargada: velas de 1 minuto de `last` y de `mark`, [19 nov 2024, 1 feb 2026). No se pide ningún minuto más. Las señales y los precios salen de `last`; `mark` solo entra en el escenario adverso de §12.7.4.
+- **La partición es el desarrollo,** con los cuatro tramos y el calentamiento de §12.5.2. Pedir otra se rechaza con un error: la validación y la prueba siguen cerradas para Kraken, y una reserva de §12.5.1 no las abre.
+- **Los contratos** son los veinte que se descargaron: los de más volumen el 30 dic 2026. **Están elegidos con lo que se sabe hoy,** y el informe lo declara como sesgo de supervivencia.
+- **Desde cuándo cuenta un contrato:** desde la apertura que da `instruments`, guardada con la historia. Lo anterior es «no elegible». Uno sin ningún minuto elegible en el desarrollo sale como «no aplicable».
+- **Un minuto sin operaciones es un minuto observado.** La plaza publica su vela, plana en el último precio y con volumen 0. No es un relleno nuestro, y por eso la regla de §12.5.8 no cambia. Pero esa vela **no acredita que a ese precio se pudiera comprar o vender**.
+- **Dos universos, y los dos en el informe:**
+  - **los contratos con mercado:** los que tienen operaciones en al menos el 80 % de sus minutos elegibles del desarrollo. **Con ellos se lee el resultado** (§12.7.5);
+  - **todos,** al lado y sin conclusión. En los demás, muchas entradas caerían en minutos sin una sola operación.
+
+  El 80 % es la cobertura mínima que ya usa el proyecto (§6.11.4). Se ha fijado conociendo las cuotas de §12.7.1, y ningún resultado. Es un filtro de actividad, no una garantía de liquidez, y se calcula sobre todos los minutos elegibles, no sobre la muestra de §12.7.1.
+
+#### 12.7.3 Los costes
+
+- **La comisión** es la de tomador del primer nivel de cada contrato, leída una vez de las respuestas públicas `feeschedules` e `instruments`. Se guarda con el informe, con sus bytes y su hash. Un contrato sin tarifa detiene el informe.
+- **El deslizamiento** es el de §12.5.3, un 0,05 % por ejecución, y la prueba de esfuerzo dobla los dos.
+- **La financiación.** Kraken la cobra cada hora, y su historia pública solo cubre el último año aproximado, casi todo dentro de la validación y de la prueba. **No se descarga:** el resultado neto no la lleva, como en §12.5.3. En su lugar, una **segunda prueba de esfuerzo** cobra a cada operación un 0,00125 % del nocional de entrada por hora empezada, siempre en contra (0,01 % cada 8 horas) [supuesto declarado: ni una medida de Kraken ni un tope]. Las horas van del comienzo del minuto de entrada al final del de salida, redondeadas hacia arriba: 60 minutos son una, y 61, dos. El coste se divide por el mismo $r$ que el resultado base. El informe da además las horas medias que dura una operación.
+
+#### 12.7.4 El salto que la vela no enseña
+
+Con la apertura heredada, el motor ejecuta a un precio que ya había pasado: el de la última operación del minuto anterior. Si la primera operación del minuto salta, no se ve. Afecta a tres precios:
+
+| Ejecución | Precio del motor | Lo que pudo pasar |
+|---|---|---|
+| Entrada, y salida por invalidación o por tiempo | la apertura heredada | la orden se ejecutó a cualquier precio del minuto |
+| Stop | el stop | la primera operación ya estaba al otro lado: entre el stop y el extremo del minuto |
+| Objetivo | el objetivo | nada: es una orden limitada, y KS3 ya exige que el extremo pase la apertura |
+
+- **El motor no se toca.** Sus operaciones son el **resultado base**.
+- **El escenario adverso de precios publicados** se calcula aparte, operación a operación, con las mismas entradas y salidas y con el mismo $r$. Con $d$ la dirección:
+  - una **compra** a mercado (la entrada de un largo, la salida de un corto) se hace al mayor de los dos máximos de su minuto, el de `last` y el de `mark`; una **venta**, al menor de los dos mínimos. Nunca mejor que el precio base. La liquidación de fin de ventana también es una salida a mercado;
+  - el objetivo conserva su precio: es una orden limitada;
+  - después se aplican el mismo deslizamiento y la misma comisión.
+- **Por qué también `mark`:** en un minuto sin operaciones, `last` está parado, y el precio de marca sigue moviéndose. Si falta la vela de `mark` de ese minuto, se usa solo `last`, y el informe cuenta cuántas veces.
+- **No es una cota de la ejecución** (F5K3-01). Es el peor precio **publicado** en esos minutos, aplicado a las operaciones **del modelo**. Queda fuera:
+  - la horquilla, la profundidad y el impacto de la propia orden, **aunque el libro no esté vacío**: quien vende puede pedir un precio que no salió en ninguna operación ni en la marca;
+  - la trayectoria: con otro precio de entrada, alguna operación no se habría abierto o habría salido en otro momento.
+
+  Que un contrato tenga operaciones en todos sus minutos no quita ninguna de las dos. Acotar la ejecución pediría libros, que la historia pública no tiene. El informe lleva esta limitación junto a la tabla.
+
+#### 12.7.5 Cómo se lee, fijado antes de ver nada
+
+Por familia, sobre los contratos con mercado y el desarrollo entero, con el resultado en $R$ del modelo, neto de comisión y deslizamiento y **sin la financiación real**:
+
+| Resultado | Lectura |
+|---|---|
+| Menos de 100 operaciones | **Sin datos suficientes.** No se dice si gana ni si pierde |
+| Media base ≤ 0 | **Descartada tal como está** en Kraken |
+| Media base > 0 y media del escenario adverso ≤ 0 | **Frágil:** lo que gana cabe en un minuto de precio. No sigue |
+| Las dos medias > 0, sin las dos condiciones de abajo | **Positiva en el modelo, sin estabilidad.** No sigue |
+| Las dos medias > 0, con las dos | **Candidata en el modelo** |
+
+- **Primera condición:** la media base es positiva en al menos tres de los cuatro tramos.
+- **Segunda condición, el indicador de estabilidad** (F5K3-02): se suman los $R$ netos base por semana UTC del minuto de salida, con las semanas sin operaciones en cero. Las semanas se agrupan, desde la primera, en bloques seguidos de $g$ semanas, y el último puede quedar corto. Con $n$ bloques de suma $x_i$, se calcula $I_g = (\bar{x} - 1{,}645\,s/\sqrt{n})/g$. **Se exige $I_g > 0$ para $g$ = 1, 4 y 13 a la vez.**
+  - **Es un criterio heurístico, no un intervalo de confianza,** y no se le atribuye ninguna cobertura. Una racha que dura meses hace que las semanas se parezcan, y $g$ = 1 la contaría como muchas pruebas; con $g$ = 13 cuenta como pocas. Una dependencia más larga que un trimestre se le escapa.
+  - Los tres tamaños (una semana, cuatro y un trimestre) quedan fijados aquí, y el informe da los tres valores.
+- **Ser candidata no quita la dependencia de la ejecución** de §12.7.4: el informe lo dice con esas palabras.
+- **Las dos pruebas de esfuerzo** se dan siempre y no cambian la lectura.
+- **Son tres familias a la vez:** que una salga bien por azar es más fácil que con una sola. El informe lo dice.
+- **«Candidata en el modelo» no es rentabilidad acreditada en la plaza, ni autoriza dinero real.** Solo permite proponer que se gaste su única consulta de la validación (§12.5.1). D16 y la F8 no cambian.
+- **Un resultado malo no se arregla** cambiando parámetros sobre estos mismos meses y presentándolo como nuevo: sería otra versión, elegida con el desarrollo ya visto.
+
+#### 12.7.6 La herramienta
+
+- **`python -m kbot.backtest.explora_kraken --familia todas --carpeta <historia> --comisiones <captura>`.** Usa `evaluate` de §12.5.5 con `hereda_apertura`, y el mismo informe y el mismo registro, con un apartado más para el escenario adverso, los dos universos, la financiación supuesta y la lectura.
+- **Sin red.** La captura de comisiones la hace antes `python -m kbot.kraken.comisiones_publicas <carpeta nueva>`, con dos peticiones públicas.
+- **Módulos nuevos:** `kbot.backtest.adverso` (el escenario, el esfuerzo de financiación, el indicador y la lectura: funciones puras) y `kbot.backtest.explora_kraken`. **`explore` conserva sus resultados** con la historia de KuCoin.
+- **El informe** se llama como los de §12.5.4, con `kraken` en el nombre. Sin árbol limpio no hay informe.
+- **Precisiones del código:**
+  - **La apertura de un contrato** sale de todas las respuestas `instruments` guardadas en `contratos/`, comprobadas contra su SHA-256. Si dos no coinciden, o falta la de un contrato, no hay informe. Tampoco si `last` y `mark` no tienen los mismos contratos.
+  - **El minuto en que abre no cuenta:** el primero elegible es el siguiente entero. Un minuto elegible sin vela cuenta como un minuto sin operaciones.
+  - **La captura de comisiones** lleva el mismo índice que la diaria del grabador y se lee con el mismo código. Se conserva entera, con sus bytes y su índice, en `informes/capturas/`, junto a los registros y una sola vez para las tres familias; el JSON de cada informe lleva los SHA-256 de sus archivos (F5K3-03).
+  - **Un indicador que no se puede calcular,** por falta de semanas, no es positivo. En el desarrollo hay 63.
+  - **El escenario de cada operación** queda en `escenario.jsonl`, junto al registro completo.
+
+#### 12.7.7 Reglas comprobables
+
+- **KE1.** Ninguna lectura toca un minuto igual o posterior al 1 feb 2026, ni crea una reserva.
+- **KE2.** El escenario adverso nunca es mejor que el resultado base, en ninguna operación. No dice nada de cualquier ejecución posible.
+- **KE3.** Sin saltos ni recorrido en los minutos de entrada y de salida, el escenario y el resultado base son iguales.
+- **KE4.** Cambiar `mark` no cambia ninguna señal, ninguna operación ni el resultado base.
+- **KE5.** La lectura sale solo de los contratos con mercado, y la tabla de §12.7.5 da una sola respuesta para cualquier entrada.
+- **KE6.** Los mismos datos, la misma versión y la misma captura dan el mismo informe, byte a byte.
+- **KE7.** Con la historia de KuCoin, `explore` da los mismos informes que antes.
+
+#### 12.7.8 Pruebas
+
+- **Casos a mano del escenario:** un largo y un corto por cada motivo de salida, con salto en la entrada, en el stop y en los dos; un minuto sin operaciones con `mark` moviéndose; y un minuto sin vela de `mark`.
+- **El contraejemplo de F5K3-01:** con las velas planas en 100 y una compra posible a 100,4, el escenario da lo mismo que la base y la ejecución da menos. La prueba lo fija, para que nadie lea KE2 como una cota.
+- **KE2 y KE3 con Hypothesis,** contra un cálculo de referencia escrito aparte con fracciones exactas.
+- **Los bordes de la lectura:** 99 y 100 operaciones, media exactamente cero, dos y tres tramos positivos, y un indicador que toca el cero. Una semana sin operaciones cuenta como cero.
+- **El contraejemplo de F5K3-02:** 63 semanas en rachas de 16, 16, 15 y 16, a +1, +1, +1 y −1 $R$. Con $g$ = 1 el indicador es positivo, y con $g$ = 13, negativo: la familia no es candidata.
+- **El corte del 80 %** justo en el borde, y un contrato que abre a mitad del desarrollo.
+- **Un histórico sintético completo** en una carpeta temporal, con dos contratos: el informe sale con todos sus apartados; pedir otra partición, dar una captura sin un contrato o tener el árbol sucio lo detienen.
+- **Mutantes** de cada regla, con la herramienta de siempre.
+
 ## 13. Infraestructura, monitorización y alertas
 
 | Componente | RAM | Prioridad |
@@ -11542,3 +11652,9 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 30 dic 2026 | **Lo que encontró la CI de `dfd8f27`,** todo en las pruebas y en las herramientas: la lista de tablas partidas sin `feed_turns`; dos pruebas que necesitaban particiones hechas por otra; el repetidor, que daba por distinta la misma hora leída con otro nombre de la zona UTC; y un mutante de la apertura que ninguna prueba distinguía | Claude |
 | 30 dic 2026 | **Segunda revisión del código de F5-K2d (`5d6d9ce`).** La parte 2, APROBADA. La parte 3, APROBABLE CON CORRECCIONES, con un hallazgo BAJO, corregido. **F5K2-17:** con un `censo.json` legible pero sin su forma, la conclusión del día anterior quedaba a la vista (§7.12.4) | Revisor |
 | 30 dic 2026 | **Tercera revisión del código de F5-K2d (`538c852`): APROBADO,** sin hallazgos nuevos. Las cuatro partes de F5-K2 quedan integradas en la rama principal. En la CI de esa entrega pasaron 75 de los 76 trabajos; el otro, el ensayo de instalar Kraken junto a KuCoin, falló porque la máquina de GitHub daba permisos por defecto a `/home`, que el servidor no tiene. El ensayo los quita ahora (`0920f99`, solo `ci/dos_instalaciones.sh`) y pasó en una ejecución aparte. Lo confirma la CI de la rama principal | Revisor; CI |
+| 30 dic 2026 | **Diseño de F5-K3: las tres fichas sobre los Futures de Kraken** (§12.7, rama `fase-5-k3`, **pendiente de revisión**, antes del código). Repite la evaluación exploratoria con la historia y los costes de Kraken, solo en el desarrollo. Añade un escenario adverso para el salto que las velas de Kraken no enseñan, separa los contratos con mercado de los que casi no operan, y fija antes de ver nada cómo se lee el resultado | Diseño |
+| 30 dic 2026 | **Primera revisión del diseño de F5-K3 (`ef5e38b`): APROBABLE CON CORRECCIONES DE DISEÑO.** Dos hallazgos MEDIO, corregidos. **F5K3-01:** el peor precio publicado de un minuto no acota la ejecución, tampoco con un libro no vacío; ahora se llama escenario adverso, dice qué deja fuera, y la lectura habla de una candidata en el modelo. **F5K3-02:** el intervalo por semanas contaba una racha larga como muchas pruebas; ahora es un indicador heurístico, sin cobertura atribuida, que se exige con bloques de 1, 4 y 13 semanas | Revisor |
+| 30 dic 2026 | **Segunda revisión del diseño de F5-K3 (`427b4b8`): APROBADO,** sin hallazgos nuevos | Revisor |
+| 30 dic 2026 | **Código de F5-K3** (§12.7.6): `kbot.backtest.adverso`, `explora_kraken` e `informe_kraken`, y la captura `kbot.kraken.comisiones_publicas`. `explore`, el motor y las fichas no cambian. **Las fichas no se han corrido todavía sobre los datos de Kraken** | Código |
+| 30 dic 2026 | **Primera revisión del código de F5-K3 (`8beca01`): APROBABLE CON CORRECCIONES.** Un hallazgo BAJO, corregido. **F5K3-03:** el registro guardaba las tarifas ya extraídas, pero no las respuestas de Kraken de las que salieron; ahora conserva la captura entera, y se vuelve a leer con el mismo código | Revisor |
+| 30 dic 2026 | **Segunda revisión del código de F5-K3 (`a6eaeaf`): APROBADO,** sin hallazgos nuevos. Su CI, 77 trabajos en verde. Integrado en la rama principal **antes de correr las fichas** sobre los datos de Kraken. La CI de la rama principal con F5-K2 entera (`845eec2`) también acabó en verde, con el ensayo de las dos instalaciones | Revisor; CI |

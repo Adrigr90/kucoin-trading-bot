@@ -221,6 +221,18 @@ def test_a_life_without_scares_is_vouched_for() -> None:
     assert (found.juicio, found.instantes) == (Juicio.ACREDITADA, NADIE), "KS8"
 
 
+def test_to_touch_the_maintenance_is_enough() -> None:
+    """With the maintenance over the entry it is 5, and the mark is worth exactly 5 for a while."""
+    life = vida(
+        1, [(T, 1, "100", "100"), (T + 9 * S, 0, "0", "0")],
+        [(T, "100"), (T + 2 * S, "5"), (T + 4 * S, "100")], tasas("0"),
+    )  # fmt: skip
+    found = liquidaciones(life)
+    assert found.juicio is Juicio.DISCUTIBLE, "KS8"
+    entry = {Lectura.ENTRADA_MARGEN: T + 2 * S, Lectura.ENTRADA_MONEDERO: T + 2 * S}
+    assert found.instantes == {**NADIE, **entry}, "KS8"
+
+
 def test_the_short_of_the_design_is_arguable() -> None:
     """§7.12.5: it receives 0.5 % at T and the mark is at 190.6 a second later. The model has the
     0.5 already; with the maintenance over the mark, Kraken liquidates it."""

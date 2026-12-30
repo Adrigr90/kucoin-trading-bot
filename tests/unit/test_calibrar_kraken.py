@@ -5,6 +5,7 @@ less than 100 trades has no horizon. And nothing outside the two windows is read
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 from collections.abc import Sequence
@@ -17,7 +18,9 @@ from typing import Any
 
 import pytest
 
+from kbot.capa import parametros
 from kbot.capa.captura import KRAKEN_CONTRACTS, KRAKEN_FEES, CapturaNoValida
+from kbot.core.instancia import INSTANCES
 from kbot.ingest.comisiones import Recibida, observacion
 from kbot.market.last_candles import Ohlcv
 from kbot.risk.params import RiskParameters
@@ -287,8 +290,8 @@ def test_with_the_engine_itself_and_without_network_it_measures_the_same(
         raise AssertionError("the calibration uses no network")
 
     monkeypatch.setattr(socket, "socket", no_network)
-    out, paths = calibrar_kraken.run(mundo.entradas(), tmp_path)
-    assert out.conjunto is not None and out.params is not None and len(paths) == 3
+    out, paths = calibrar_kraken.run(mundo.entradas(), tmp_path, tmp_path / "captura_k1")
+    assert out.conjunto is not None and out.params is not None and len(paths) == 6
     # all but the horizons, that there were given by hand: the same bytes
     assert out.cifras["instrumentos"] == hecho.salida.cifras["instrumentos"]
     before = hecho.salida.params
@@ -311,13 +314,39 @@ def test_with_the_engine_itself_and_without_network_it_measures_the_same(
     assert set(record["historico"]) == {"last", "mark"}
     with pytest.raises(EntradaNoValida, match="una sola vez"):
         calibrar_kraken.write(out, tmp_path)
+    with pytest.raises(EntradaNoValida, match="ya está"):
+        calibrar_kraken.run(mundo.entradas(), tmp_path / "otra", tmp_path / "captura_k1")
+    _the_simulated_takes_it(tmp_path, monkeypatch)
+
+
+def _the_simulated_takes_it(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What was written, with its approval, is a set that a process of Kraken proposes; and not
+    with a capture that is another one."""
+    monkeypatch.setattr(parametros, "INSTANCE", INSTANCES["kraken"])
+    made = root / "config" / "riesgo" / "parametros_k1.json"
+    record = root / "docs" / "informes" / "calibracion" / "registro_k1.json"
+    approved = {
+        "version": "k1",
+        "huella": RiskParameters.model_validate_json(made.read_bytes()).fingerprint(),
+        "dictamen": "d" * 40,
+        "huella_registro": hashlib.sha256(record.read_bytes()).hexdigest(),
+    }
+    listing = root / "aprobados.json"
+    listing.write_text(json.dumps({"aprobados": [approved]}), encoding="utf-8")
+    folder = root / "captura_k1"
+    given = parametros.propuesta(made, listing, record, folder)
+    assert given.parametros.version == "k1" and given.identidades["FUTURES", "PF7USD"]
+    index = folder / "captura.json"
+    index.write_bytes(index.read_bytes() + b" ")
+    with pytest.raises(parametros.PropuestaInvalida, match="no son los del registro"):
+        parametros.propuesta(made, listing, record, folder)
 
 
 def test_a_minute_outside_the_given_window_stops_it(mundo: Mundo, tmp_path: Path) -> None:
     for moved in (-1, 1):
         entradas = mundo.entradas(desde=G + timedelta(days=moved))
         with pytest.raises((FueraDeVentana, EntradaNoValida)):
-            calibrar_kraken.run(entradas, tmp_path)
+            calibrar_kraken.run(entradas, tmp_path, tmp_path / "captura_k1")
     assert not list(tmp_path.iterdir())
 
 

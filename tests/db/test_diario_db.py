@@ -131,6 +131,22 @@ def test_what_its_strategy_asks_to_close_is_no_other_trade(desk: Mesa) -> None:
     check("J1", positions == [life.position], f"one trade, one row: {sorted(rows)}")
 
 
+def test_the_stop_is_the_last_one(desk: Mesa) -> None:
+    life = Operativa(desk)
+    life.enter()
+    with desk.conn.transaction(force_rollback=True):  # as if the bridge had moved it
+        desk.conn.execute("SET LOCAL session_replication_role = replica")
+        desk.conn.execute(
+            "INSERT INTO trading.position_stops SELECT p.paper_account_id, p.position_id, 2, 97,"
+            " '97', 'mover', p.in_force_at + interval '1 second' FROM trading.position_stops p"
+            " WHERE p.position_id = %s",
+            (life.position,),
+        )
+        (row,) = journal(desk.conn, desk.paper).values()
+    said = [row[k] for k in ("first_stop", "stop", "stop_source")]
+    check("J1", said == [D("95.1"), 97, "97"], f"its stops: {said}")
+
+
 def test_a_classified_result_says_its_state(desk: Mesa) -> None:
     life = Operativa(desk)
     life.enter()

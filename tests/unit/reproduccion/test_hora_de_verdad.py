@@ -32,6 +32,8 @@ LISTA = {
     "capa/cuenta.py en_cuenta": "the wait between two attempts, when another one has the account",
     "propietario.py _situacion": "for the owner to read: how long ago",
     "propietario.py _pendiente": "for the owner to read: what is still in time",
+    "kraken/grabador.py GrabadorKraken.__init__": "the clock of the recorder of Kraken",
+    "kraken/ws.py Conexion.__init__": "the clock of the recorder of Kraken",
     "watchdog/registro.py Registro._tomado": "the wait for the file, which decides nothing",
     "watchdog/__main__.py _resumen": "the daily summary: of a timer, and not of the chain",
     "watchdog/__main__.py main": "what systemd notes when a unit fails",

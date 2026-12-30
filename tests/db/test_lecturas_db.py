@@ -52,7 +52,6 @@ CLOCK = {
     "market.feed_keep": NOBODY,
     "market.object_results": NOBODY,
     "market.record_quiet": NOBODY,
-    "market.record_readings": NOBODY,
     "market.seal_day": NOBODY,
 }
 BEATS = {

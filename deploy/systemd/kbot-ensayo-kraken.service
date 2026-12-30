@@ -4,7 +4,7 @@
 Description=kbot: rehearsal of the restore, with test keys (Kraken)
 Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
 After=postgresql.service
-OnFailure=kbot-alerta@%N.service
+OnFailure=kbot-alerta-kraken@%N.service
 
 [Service]
 Type=oneshot

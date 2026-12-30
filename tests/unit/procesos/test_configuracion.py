@@ -15,8 +15,8 @@ from typing import Any
 import pytest
 
 from kbot.procesos import configuracion
-from kbot.procesos.__main__ import CONFIGURACION, main
-from kbot.procesos.configuracion import ConfiguracionInvalida, leer, reparos, versiones
+from kbot.procesos.__main__ import main
+from kbot.procesos.configuracion import ARCHIVO, ConfiguracionInvalida, leer, reparos, versiones
 from kbot.puente.calendario import Calendario
 from kbot.risk.params import RiskParameters
 from kbot.sim.trabajo import B_TRABAJO
@@ -29,7 +29,7 @@ SEC = timedelta(seconds=1)
 
 @pytest.fixture
 def dicho() -> dict[str, Any]:
-    return dict(json.loads((REPO / CONFIGURACION).read_text(encoding="utf-8")))
+    return dict(json.loads((REPO / ARCHIVO).read_text(encoding="utf-8")))
 
 
 def escrita(root: Path, said: Any) -> Path:
@@ -38,8 +38,20 @@ def escrita(root: Path, said: Any) -> Path:
     return path
 
 
+def test_that_of_kraken_changes_only_its_set() -> None:
+    """02 §7.12.8: the same times, and the set, the record and the capture of ``k1``."""
+    mine, other = (
+        json.loads((REPO / "config" / name).read_text(encoding="utf-8"))
+        for name in ("procesos-kraken.json", "procesos.json")
+    )
+    assert mine.pop("version") == "k1" and other.pop("version") == "v1"
+    its_own, of_the_other = mine.pop("riesgo"), other.pop("riesgo")
+    assert mine == other
+    assert its_own == {k: v.replace("_v2", "_k1") for k, v in of_the_other.items()}
+
+
 def test_the_installed_one_is_whole_and_agrees_with_the_approved_set(dicho: dict[str, Any]) -> None:
-    found = leer(REPO / CONFIGURACION, REPO)
+    found = leer(REPO / ARCHIVO, REPO)
     assert found.limites == LIMITS, "PR2 | the limits are not the ones of the DM"
     assert found.calendario == Calendario(), "PR10 | the calendar is not the one of §7.4.2"
     assert found.modelo.L == 2 * SEC and found.latencia > timedelta(0)
@@ -180,7 +192,7 @@ def test_the_real_process_does_not_fail_with_a_number_out_of_range(
 
 def test_a_set_of_another_code_opens_no_account(tmp_path: Path) -> None:
     """§7.8.8, the first phase: it says all that is missing, and nothing when it is whole."""
-    found = leer(REPO / CONFIGURACION, REPO)
+    found = leer(REPO / ARCHIVO, REPO)
     assert reparos(found, "c") == [f"el conjunto no vale: {found.propuesta_invalida}"]
     files = Carpeta(tmp_path)
     # one of them without its horizon: it had too few operations to measure it

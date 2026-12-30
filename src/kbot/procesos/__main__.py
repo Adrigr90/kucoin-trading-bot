@@ -41,7 +41,7 @@ from kbot.procesos.comun import (
     abrir,
     mantener,
 )
-from kbot.procesos.configuracion import Configuracion, ConfiguracionInvalida, leer
+from kbot.procesos.configuracion import ARCHIVO, Configuracion, ConfiguracionInvalida, leer
 from kbot.procesos.tareas_broker import TareasBroker
 from kbot.procesos.tareas_riesgo import TareasRiesgo
 from kbot.procesos.tareas_watchdog import TareasWatchdog
@@ -50,8 +50,7 @@ from kbot.watchdog.registro import Registro, RegistroError
 
 log = structlog.get_logger("kbot.procesos")
 ROLES: Final = {"riesgo": "kbot_risk", "broker": "kbot_broker", "watchdog": "kbot_watchdog"}
-CONFIGURACION: Final = Path("config/procesos.json")
-REGISTRO: Final = Path("/var/lib/kbot-watchdog/registro")
+REGISTRO: Final = Path(f"/var/lib/kbot-watchdog{INSTANCE.suffix}/registro")
 type Sesiones = Callable[[], AbstractContextManager[Sesion]]
 
 
@@ -133,9 +132,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
     )
     try:
-        configuracion = leer(
-            given.configuracion or given.repositorio / CONFIGURACION, given.repositorio
-        )
+        configuracion = leer(given.configuracion or given.repositorio / ARCHIVO, given.repositorio)
     except ConfiguracionInvalida as error:
         log.error("configuracion_invalida", error=str(error))
         return 2

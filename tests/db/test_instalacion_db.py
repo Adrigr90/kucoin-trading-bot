@@ -1,5 +1,5 @@
-"""What ``deploy/install/10_simulado.sh`` asks the base for (02 §7.8.8), over the schema of the
-code: a name that is not there would only be seen with the server half installed.
+"""What ``deploy/install/12_simulado_kraken.sh`` asks the base for (02 §7.12.8), over the schema
+of the code: a name that is not there would only be seen with the server half installed.
 
 Rules, as "IN<n> | what failed":
   IN1 each query of the script is one that the base accepts, and those of a wait say t or f;
@@ -18,7 +18,7 @@ from tests.db.test_resultados import check
 
 pytestmark = pytest.mark.db
 
-SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "install" / "10_simulado.sh"
+SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "install" / "12_simulado_kraken.sh"
 BLOCKS = re.compile(r"^([^\n]*)<<'SQL'[^\n]*\n(.*?)\nSQL\n", re.M | re.S)
 GIVEN = {":'since'": "'2025-01-01T00:00:00Z'", ":'name'": "'x'"}
 USERS = ("kbot_risk", "kbot_broker", "kbot_watchdog", "kbot_strategy")
@@ -37,7 +37,7 @@ def queries(who: str = "kbot_risk") -> list[tuple[str, str]]:
 def test_each_query_is_accepted(admin: psycopg.Connection) -> None:
     given = queries()
     waits = [line for line, _ in given if line.startswith("wait_for")]
-    check("IN1", len(given) >= 10 and len(waits) >= 6, f"only {len(given)}, {len(waits)} waits")
+    check("IN1", len(given) >= 9 and len(waits) >= 5, f"only {len(given)}, {len(waits)} waits")
     for line, query in given:
         try:
             rows = admin.execute(query).fetchall()  # type: ignore[arg-type]

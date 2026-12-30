@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# kbot, stage F5-E7 (02 §7.8.8): the paper account on the server, by phases, each one after the
-# one before. Run as root with the code at the approved tag (02_codigo.sh):
+# kbot, stage F5-K2d (02 §7.8.8 and §7.12.8): the paper account of Kraken on the server, by phases,
+# each one after the one before. Nothing of KuCoin's installation is touched (KI6). Run as root with
+# Kraken's clone at the approved tag:
 #
-#   sudo bash /opt/kbot/deploy/install/10_simulado.sh comprobar <tag> <tag of the recorder in use>
-#   sudo bash /opt/kbot/deploy/install/10_simulado.sh base
+#   cd /opt/kbot-kraken/deploy/install
+#   sudo bash 12_simulado_kraken.sh comprobar <tag> <tag of the recorder in use>
+#   sudo bash 12_simulado_kraken.sh base
 #   ... grabador, copias, servicios, cuenta and, two hours later, entradas
 #
 # Each phase can be run again: it looks at what there is and does what is left. It says that it
@@ -15,24 +17,29 @@
 set -euo pipefail
 
 # The rehearsal gives other places (§7.8.8, «El ensayo»); the installation, none.
-repo="${KBOT_REPO:-/opt/kbot}"
-state="${KBOT_STATE:-/var/lib/kbot-simulado}"
+repo="${KBOT_REPO:-/opt/kbot-kraken}"
+state="${KBOT_STATE:-/var/lib/kbot-simulado-kraken}"
 etc="${KBOT_ETC:-/etc/kbot}"
 units="${KBOT_UNITS:-/etc/systemd/system}"
 socket="${KBOT_SOCKET:-/var/run/postgresql}"
-data="${KBOT_DATA:-/srv/kbot}"
-register="${KBOT_REGISTRO:-/var/lib/kbot-watchdog/registro}"
+port="${KBOT_PORT:-5434}"
+database=kbot_kraken
+data="${KBOT_DATA:-/srv/kbot/kraken}"
+register="${KBOT_REGISTRO:-/var/lib/kbot-watchdog-kraken/registro}"
 python="$repo/.venv/bin/python"
 
 account=simulada-1
-head=0012
+head=0013
 # Fourteen days of the feed, twice over: what is measured in the rehearsal replaces it.
 free_gib=30
-services=(svc-risk svc-broker svc-watchdog svc-strategy)
+recorder=svc-ingest-kraken.service
+services=(svc-risk-kraken svc-broker-kraken svc-watchdog-kraken svc-strategy-kraken)
 users=(kbot_risk kbot_broker kbot_watchdog kbot_strategy)
 # What may write in the base, or in its copies, while it is changed.
-busy=(kbot-archive-daily kbot-archive-externo kbot-archive-prepare kbot-backup kbot-backup-globals
-  kbot-backup-previa kbot-ensayo kbot-restaurar kbot-retirar kbot-upload)
+busy=(kbot-archive-daily-kraken kbot-archive-prepare-kraken kbot-backup-kraken
+  kbot-backup-globals-kraken kbot-ensayo-kraken kbot-upload-kraken)
+# Every tool of the clone checks whose base it opens (KI1).
+export KBOT_INSTANCIA=kraken
 # git reads the clone, which is of the administrator, as in the units.
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$repo"
 
@@ -49,7 +56,7 @@ as() {
 sql_as() {
   local user="$1"
   shift
-  as "$user" psql -X -v ON_ERROR_STOP=1 -At -h "$socket" -d kbot "$@"
+  as "$user" psql -X -v ON_ERROR_STOP=1 -At -h "$socket" -p "$port" -d "$database" "$@"
 }
 # Refused by the base because of who asks, and not because of anything else.
 denied() {
@@ -62,7 +69,8 @@ denied() {
   fi
 }
 alembic() {
-  as postgres env KBOT_DB_ADMIN_URL="postgresql+psycopg://postgres@/kbot?host=$socket" \
+  local url="postgresql+psycopg://postgres@/$database?host=$socket&port=$port"
+  as postgres env KBOT_DB_ADMIN_URL="$url" \
     "$repo/.venv/bin/alembic" -c "$repo/alembic.ini" "$@"
 }
 owner() { as postgres "$python" -m kbot.propietario "$@"; }
@@ -132,22 +140,21 @@ phase_comprobar() {
   # The capture of the fees goes in its folder before, by hand: it is not in the repository.
   (cd "$repo" && "$python" -m kbot.procesos.configuracion --repositorio "$repo")
 
-  step "the newest copy that was verified outside Oracle"
-  "$python" - "$data/externo/privado/estado.json" <<'PY'
+  step "the newest hot copy, verified in the bucket"
+  "$python" - "$data/subidas/estado.json" "$data/backups" <<'PY'
 import json, sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 with open(sys.argv[1], encoding="utf-8") as file:
-    disks = json.load(file)["discos"]
-limit = datetime.now(timezone.utc) - timedelta(days=2)
-seen = {
-    disk: (record.get("ultima_sin_errores"), record["punto"]["copia"])
-    for disk, record in disks.items()
-    if record.get("punto") and record.get("ultima_sin_errores")
-}
-print(seen or "no disk has a hot copy")
-if not any(datetime.fromisoformat(at) >= limit for at, _ in seen.values()):
-    sys.exit("no disk was visited without errors in the last two days, with a hot copy")
+    state = json.load(file)
+newest = max((p.name for p in Path(sys.argv[2]).glob("caliente-*")), default=None)
+print(newest or "there is no hot copy", "- verified:", len(state["verificadas"]))
+if newest is None or newest not in state["verificadas"]:
+    sys.exit("the newest hot copy is not verified in the bucket")
+at = datetime.strptime(newest, "caliente-%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+if at < datetime.now(timezone.utc) - timedelta(hours=13):
+    sys.exit("the newest hot copy is older than two of its turns")
 PY
 
   step "the space for the feed"
@@ -166,7 +173,7 @@ PY
 # The timers that were on, once: when the phase is run again they are already off.
 stop_timers() {
   if [[ ! -e "$done_in/timers" ]]; then
-    systemctl list-units --type=timer --state=active --plain --no-legend 'kbot-*' |
+    systemctl list-units --type=timer --state=active --plain --no-legend 'kbot-*-kraken.timer' |
       awk '{print $1}' >"$done_in/timers.tmp"
     mv "$done_in/timers.tmp" "$done_in/timers"
   fi
@@ -178,12 +185,12 @@ phase_base() {
   begin base comprobar
   idle
   quiet_hour
-  step "the timers of kbot stop; the recorder goes on"
+  step "the timers of Kraken stop; the recorder goes on"
   stop_timers
   idle
   if [[ "$(alembic current 2>/dev/null)" != *"$head"* ]]; then
     step "a copy of before, and the global objects"
-    systemctl start kbot-backup-previa.service kbot-backup-globals.service
+    systemctl start kbot-backup-kraken.service kbot-backup-globals-kraken.service
     step "the roles, and the migrations up to $head from the head that the base says"
     as postgres "$python" -m kbot.ops.bootstrap "$repo/sql/roles.sql"
     alembic upgrade "$head"
@@ -192,7 +199,7 @@ phase_base() {
     stop "the base is not at $head"
   fi
   as postgres "$python" -m kbot.ops.pgcheck --repo "$repo"
-  systemctl is-active svc-ingest.service >/dev/null || stop "the recorder is not running"
+  systemctl is-active "$recorder" >/dev/null || stop "the recorder is not running"
   finish base
 }
 
@@ -202,27 +209,23 @@ recorder_before() {
   before="$(<"$done_in/before")"
   echo "the recorder goes back to $before" >&2
   git -C "$repo" -c advice.detachedHead=false checkout --quiet "refs/tags/$before"
-  sudo -u ubuntu -H env UV_PROJECT_ENVIRONMENT="$repo/.venv" \
+  sudo -u ubuntu -H env UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT="$repo/.venv" \
     uv sync --frozen --no-dev --directory "$repo"
-  install -o root -g root -m 0644 "$repo/deploy/systemd/svc-ingest.service" "$units/"
+  install -o root -g root -m 0644 "$repo/deploy/systemd/$recorder" "$units/"
   systemctl daemon-reload
-  systemctl restart svc-ingest.service
+  systemctl restart "$recorder"
   start_timers
   stop "the recorder is the one of $before again, over the base of now"
 }
-# What is recorded since it was started: batches of the feed, candles, and the first readings of
-# a minute that had none, or none left to read again (§7.9.4).
+# What is recorded since it was started: batches of the feed, and candles of its 20 contracts.
 recorded() {
   wait_for "a batch of the feed of the last ten seconds" 120 -v since="$1" <<'SQL' || return 1
 SELECT count(*) > 0 FROM market.feed_batches
 WHERE recorded_at > :'since'::timestamptz AND hasta > now() - interval '10 seconds'
 SQL
   wait_for "candles of a minute of after the start" 300 -v since="$1" <<'SQL' || return 1
-SELECT count(DISTINCT symbol) >= 30 FROM market.candles
+SELECT count(DISTINCT symbol) >= 20 FROM market.candles
 WHERE series = 'last' AND open_time >= :'since'::timestamptz
-SQL
-  wait_for "the candles that are read again" 900 -v since="$1" <<'SQL' || return 1
-SELECT EXISTS (SELECT FROM market.candle_readings WHERE received_at > :'since'::timestamptz)
 SQL
 }
 
@@ -233,7 +236,7 @@ phase_grabador() {
     stop "not between 23:00 and 01:00 UTC: run it later"
   fi
   step "the units that were already installed, as they are in this code"
-  for unit in "$repo"/deploy/systemd/*; do
+  for unit in "$repo"/deploy/systemd/*-kraken*; do
     if [[ -e "$units/$(basename "$unit")" ]]; then
       install -o root -g root -m 0644 "$unit" "$units/"
     fi
@@ -242,7 +245,7 @@ phase_grabador() {
   # Away from the end of a candle: the minute that is lost is one, and not of five or fifteen.
   while (("$(date -u +%-M)" % 5 != 2 || "$(date -u +%-S)" > 20)); do sleep 1; done
   since="$(date -u +%FT%TZ)"
-  systemctl restart svc-ingest.service || recorder_before
+  systemctl restart "$recorder" || recorder_before
   recorded "$since" || recorder_before
   cut="$(sql_as postgres -v since="$since" <<'SQL'
 SELECT coalesce(max(lost_to - lost_from), interval '0') FROM market.feed_batches
@@ -258,12 +261,12 @@ phase_copias() {
   local since
   begin copias grabador
   step "the global objects with the new roles, and a hot copy of the new base"
-  systemctl start kbot-backup-globals.service
-  systemctl start kbot-backup.service
-  step "it is restored, by sample and with test keys (it took an hour on 3 Dec 2026)"
+  systemctl start kbot-backup-globals-kraken.service
+  systemctl start kbot-backup-kraken.service
+  step "it is restored, by sample and with test keys"
   since="$(date +%s)"
-  systemctl start kbot-ensayo.service || true
-  journalctl --no-pager -o cat _SYSTEMD_UNIT=kbot-ensayo.service --since "@$since" | tail -n 5
+  systemctl start kbot-ensayo-kraken.service || true
+  journalctl --no-pager -o cat _SYSTEMD_UNIT=kbot-ensayo-kraken.service --since "@$since" | tail -n 5
   "$python" -m kbot.restore comprobar || stop "the restore did not end well: no account yet"
   finish copias
 }
@@ -286,8 +289,8 @@ phase_servicios() {
     chmod -R u=rwX,g=rX,o= "$folder"
   done
   step "their units, without starting them"
-  for unit in "${services[@]/%/.service}" kbot-alerta@.service kbot-resumen.service \
-    kbot-resumen.timer; do
+  for unit in "${services[@]/%/.service}" kbot-alerta-kraken@.service \
+    kbot-resumen-kraken.service kbot-resumen-kraken.timer kbot-netcheck-kraken@.service; do
     install -o root -g root -m 0644 "$repo/deploy/systemd/$unit" "$units/$unit"
     new+=("$units/$unit")
   done
@@ -298,12 +301,12 @@ phase_servicios() {
 }
 
 # What each one can and cannot do, with the real users (F5-A11). It is run again at the end of the
-# window of 72 h (V6): sudo bash 10_simulado.sh identidades
+# window of 72 h (V6): sudo bash 12_simulado_kraken.sh identidades
 identities() {
   local user others
   step "what each identity can and cannot do"
   for user in "${users[@]}"; do
-    systemctl start "kbot-netcheck@$user.service" || stop "$user is not isolated from the network"
+    systemctl start "kbot-netcheck-kraken@$user.service" || stop "$user is not isolated from the network"
     [[ "$(sql_as "$user" -c 'SELECT current_user')" == "$user" ]]
     denied "$user" "UPDATE trading.paper_accounts SET name = name"
     denied "$user" "DELETE FROM trading.paper_accounts"
@@ -329,7 +332,7 @@ SQL
 stop_services() {
   local back=() i
   for ((i = ${#services[@]} - 1; i >= 0; i--)); do back+=("${services[i]}.service"); done
-  systemctl disable --now "${back[@]}" kbot-resumen.timer || true
+  systemctl disable --now "${back[@]}" kbot-resumen-kraken.timer || true
 }
 
 phase_cuenta() {
@@ -337,7 +340,7 @@ phase_cuenta() {
   begin cuenta servicios
   since="$(date -u +%FT%TZ)"
   step "the partitions of the turns, the hold of the feed and the account, which is born paused"
-  systemctl start kbot-archive-prepare.service
+  systemctl start kbot-archive-prepare-kraken.service
   if [[ ! -e "$done_in/hold" ]]; then
     sql_as postgres -F $'\n' <<<"SELECT gen_random_uuid(), to_char(now() AT TIME ZONE 'UTC',
       'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')" >"$done_in/hold.tmp"
@@ -351,9 +354,9 @@ SELECT paper_account_id FROM trading.paper_accounts WHERE name = :'name'
 SQL
 )"
   [[ "$number" =~ ^[0-9]+$ ]] || stop "there is no account $account"
-  printf 'KBOT_CUENTA=%s\n' "$number" >"$etc/procesos.env.tmp"
-  chmod 0644 "$etc/procesos.env.tmp"
-  mv "$etc/procesos.env.tmp" "$etc/procesos.env"
+  printf 'KBOT_CUENTA=%s\n' "$number" >"$etc/procesos-kraken.env.tmp"
+  chmod 0644 "$etc/procesos-kraken.env.tmp"
+  mv "$etc/procesos-kraken.env.tmp" "$etc/procesos-kraken.env"
 
   step "the four services, one after the other"
   for service in "${services[@]}"; do
@@ -366,7 +369,7 @@ SQL
     stop_services
     stop "the four are stopped: the account goes on paused, and without operations"
   fi
-  systemctl enable --now kbot-resumen.timer
+  systemctl enable --now kbot-resumen-kraken.timer
   owner estado "$account"
   finish cuenta
 }
@@ -393,7 +396,7 @@ phase_entradas() {
   if (($(date +%s) - $(date -d "$opened" +%s) < 7200)); then
     stop "the account is of $opened: two hours of it have to be seen before"
   fi
-  number="$(sed -n 's/^KBOT_CUENTA=//p' "$etc/procesos.env")"
+  number="$(sed -n 's/^KBOT_CUENTA=//p' "$etc/procesos-kraken.env")"
   systemctl is-active "${services[@]/%/.service}" >/dev/null || stop "not all of them are running"
   step "the alerts since the account was opened"
   alerts="$(sql_as postgres -v paper="$number" <<'SQL'

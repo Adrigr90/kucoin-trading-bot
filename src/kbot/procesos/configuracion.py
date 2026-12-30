@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from kbot.capa import puente
 from kbot.capa.caso import Modelo
 from kbot.capa.parametros import Conjunto, PropuestaInvalida, propuesta
+from kbot.core.instancia import INSTANCE
 from kbot.limits import DmParseError, RiskLimits, parse_dm_limits
 from kbot.puente.calendario import Calendario, CalendarioError
 from kbot.strategies.breakout import Breakout
@@ -29,6 +30,7 @@ from kbot.strategies.trend import Trend
 from kbot.strategies.version import NoVersion, repository_commit, risk_version_of
 
 MS: Final = timedelta(milliseconds=1)
+ARCHIVO: Final = Path(f"config/procesos{INSTANCE.suffix}.json")  # of this installation
 LIMITES: Final = "docs/especificacion/01_Documento_Maestro.md"  # the limits of the installed code
 Texto = Annotated[str, Field(min_length=1)]
 # No time of these is longer than an hour, and no count needs more than nine digits: beyond them a
@@ -201,7 +203,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--repositorio", type=Path, default=Path())
     root = parser.parse_args(argv).repositorio
     try:
-        said = leer(root / "config" / "procesos.json", root)
+        said = leer(root / ARCHIVO, root)
         found = reparos(said, repository_commit(root))
     except (ConfiguracionInvalida, NoVersion) as error:
         found = [str(error)]

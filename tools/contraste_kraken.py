@@ -420,7 +420,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             text = "\n".join(informe(lee_fichas(given.carpeta), opened, now)) + "\n"
             _escribe(given.carpeta / "informe.md", text)
             return 0
-        config = given.configuracion or given.repositorio / "config" / "procesos.json"
+        config = given.configuracion or given.repositorio / "config" / "procesos-kraken.json"
         modelo = leer(config, given.repositorio).modelo
     except (ConfiguracionInvalida, ContrasteError, OSError) as error:
         print(error, file=sys.stderr)

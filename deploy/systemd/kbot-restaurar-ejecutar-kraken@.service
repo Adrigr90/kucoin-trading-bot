@@ -3,7 +3,7 @@
 [Unit]
 Description=kbot: restore %i in the isolated cluster (Kraken)
 Documentation=file:///opt/kbot-kraken/docs/especificacion/02_Especificacion_vigente.md
-OnFailure=kbot-alerta@%N.service
+OnFailure=kbot-alerta-kraken@%N.service
 
 [Service]
 Type=oneshot

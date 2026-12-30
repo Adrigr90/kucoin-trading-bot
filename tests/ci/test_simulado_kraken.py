@@ -1,6 +1,7 @@
-"""The phases of ``deploy/install/10_simulado.sh`` (02 §7.8.8) with everything that it calls put in
-the place of the real one: what it does, in which order, and what it leaves when something fails.
-The real commands are for the rehearsal on the server; the queries, for ``test_instalacion_db``.
+"""The phases of ``deploy/install/12_simulado_kraken.sh`` (02 §7.8.8 and §7.12.8) with everything
+that it calls put in the place of the real one: what it does, in which order, and what it leaves
+when something fails. The real commands are for the rehearsal on the server; the queries, for
+``test_instalacion_db``.
 
 Rules, as "GI<n> | what failed":
   GI1 no phase begins before the end of the one before, of the same code;
@@ -15,21 +16,24 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPT = REPO / "deploy" / "install" / "10_simulado.sh"
+SCRIPT = REPO / "deploy" / "install" / "12_simulado_kraken.sh"
 PHASES = ("comprobar", "base", "grabador", "copias", "servicios", "cuenta", "entradas")
-SERVICES = ("svc-risk", "svc-broker", "svc-watchdog", "svc-strategy")
+SERVICES = ("svc-risk-kraken", "svc-broker-kraken", "svc-watchdog-kraken", "svc-strategy-kraken")
+RECORDER = "svc-ingest-kraken.service"
+TIMERS = "kbot-backup-kraken.timer kbot-upload-kraken.timer"
 # Each command writes its line in $HERE/log and answers what is in $HERE/say, by its name.
 FAKE = r"""#!/usr/bin/env bash
 me="$(basename "$0")"
@@ -85,7 +89,7 @@ case "$me" in
         ;;
       *"SELECT paper_account_id"*) echo 1 ;;
       *"SELECT recorded_at, dedupe_key"*) cat "$HERE/alerts" 2>/dev/null ;;
-      *candle_readings*) fails readings && echo f || echo t ;;
+      *market.candles*) fails candles && echo f || echo t ;;
       *) echo t ;;
     esac
     exit
@@ -180,19 +184,22 @@ def servidor(tmp_path: Path) -> Iterator[Servidor]:
     for name in ("bash", "git", "install", "xargs"):
         if shutil.which(name) is None:
             pytest.skip(f"{name} not installed")
-    here, repo = tmp_path / "here", tmp_path / "kbot"
+    here, repo = tmp_path / "here", tmp_path / "kbot-kraken"
     fakes = here / "bin"
-    for folder in (fakes, here / "users", here / "units", here / "etc" / "captura_v3"):
+    for folder in (fakes, here / "users", here / "units", here / "etc" / "captura_k1"):
         folder.mkdir(parents=True)
     for name in FAKES:
         (fakes / name).write_text(FAKE, encoding="utf-8", newline="\n")
-    (here / "timers").write_text("kbot-backup.timer\nkbot-upload.timer\n", encoding="utf-8")
-    (here / "head").write_text("0005 (head)\n", encoding="utf-8")
+    (here / "timers").write_text(TIMERS.replace(" ", "\n") + "\n", encoding="utf-8")
+    (here / "head").write_text("0011 (head)\n", encoding="utf-8")
     (here / "log").touch()
-    copy = here / "data" / "externo" / "privado"
-    copy.mkdir(parents=True)
-    disk = {"ultima_sin_errores": datetime.now(UTC).isoformat(), "punto": {"copia": "c1"}}
-    (copy / "estado.json").write_text(json.dumps({"discos": {"d1": disk}}), encoding="utf-8")
+    copies = here / "data" / "backups"
+    hot = f"caliente-{datetime.now(UTC) - timedelta(hours=2):%Y%m%dT%H%M%SZ}"
+    (copies / hot).mkdir(parents=True)
+    (here / "data" / "subidas").mkdir()
+    (here / "data" / "subidas" / "estado.json").write_text(
+        json.dumps({"verificadas": {hot: {}}}), encoding="utf-8"
+    )
     for part in ("deploy/install", "deploy/systemd"):
         shutil.copytree(REPO / part, repo / part)
     text = SCRIPT.read_text(encoding="utf-8")
@@ -225,6 +232,7 @@ def servidor(tmp_path: Path) -> Iterator[Servidor]:
         made.git("add", "-A")
         made.git("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", tag)
         made.git("tag", tag)
+    shutil.copy(REPO / "deploy/systemd" / RECORDER, here / "units")
     shutil.copy(REPO / "deploy/systemd/svc-ingest.service", here / "units")
     yield made
 
@@ -232,35 +240,36 @@ def servidor(tmp_path: Path) -> Iterator[Servidor]:
 def test_the_whole_installation(servidor: Servidor) -> None:
     servidor.until("base")
     servidor.in_order(
-        "systemctl stop kbot-backup.timer kbot-upload.timer",
-        "systemctl start kbot-backup-previa.service",
+        f"systemctl stop {TIMERS}",
+        "systemctl start kbot-backup-kraken.service kbot-backup-globals-kraken.service",
         "python -m kbot.ops.bootstrap", "alembic upgrade 0013", "python -m kbot.ops.pgcheck",
     )  # fmt: skip
-    check("GI2", not any("start kbot-backup.timer" in x for x in servidor.last()),
+    check("GI2", not any("start kbot-backup-kraken.timer" in x for x in servidor.last()),
           "the timers are back before the recorder")  # fmt: skip
     check("GI2", not any("svc-ingest" in x and "is-active" not in x for x in servidor.last()),
           "the recorder was touched with the base")  # fmt: skip
     check("GI2", servidor.run("grabador") == 0, servidor.said)
     servidor.in_order(
-        "systemctl daemon-reload", "systemctl restart svc-ingest.service",
-        "systemctl start kbot-backup.timer kbot-upload.timer",
+        "systemctl daemon-reload", f"systemctl restart {RECORDER}", f"systemctl start {TIMERS}",
     )  # fmt: skip
     check("GI2", servidor.run("copias") == 0, servidor.said)
     servidor.in_order(
-        "systemctl start kbot-backup-globals.service", "systemctl start kbot-backup.service",
-        "systemctl start kbot-ensayo.service", "python -m kbot.restore comprobar",
+        "systemctl start kbot-backup-globals-kraken.service",
+        "systemctl start kbot-backup-kraken.service",
+        "systemctl start kbot-ensayo-kraken.service", "python -m kbot.restore comprobar",
     )  # fmt: skip
     check("GI2", servidor.run("servicios") == 0, servidor.said)
     started = [x for x in servidor.last() if "enable" in x or x.startswith("systemctl start svc")]
     check("GI2", not started, f"a service was started without an account: {started}")
     check("GI2", servidor.run("cuenta") == 0, servidor.said)
     servidor.in_order(
-        "systemctl start kbot-archive-prepare.service", "python -m kbot.propietario conservar",
+        "systemctl start kbot-archive-prepare-kraken.service",
+        "python -m kbot.propietario conservar",
         "python -m kbot.propietario abrir simulada-1 --capital 10000 --confirmo simulada-1",
         *(f"systemctl enable --now {name}.service" for name in SERVICES),
-        "systemctl enable --now kbot-resumen.timer",
+        "systemctl enable --now kbot-resumen-kraken.timer",
     )  # fmt: skip
-    env = (servidor.here / "etc" / "procesos.env").read_text(encoding="utf-8")
+    env = (servidor.here / "etc" / "procesos-kraken.env").read_text(encoding="utf-8")
     check("GI2", env == "KBOT_CUENTA=1\n", f"the environment is {env!r}")
     check("GI5", not any("quitar-pausa" in x for x in servidor.lines()), "the pause was removed")
 
@@ -293,12 +302,31 @@ def test_what_stops_it_before_it_begins(
     check("GI1", servidor.run("base") != 0, "and the next one began")
 
 
-def test_a_copy_that_is_not_outside_stops_it(servidor: Servidor) -> None:
-    state = servidor.here / "data" / "externo" / "privado" / "estado.json"
-    good = state.read_text(encoding="utf-8")
-    for bad in (good.replace("20", "19", 1), good.replace('{"copia": "c1"}', "null")):
-        state.write_text(bad, encoding="utf-8")
-        check("GI1", servidor.run("comprobar", "v2", "v1") != 0, f"accepted: {bad}")
+def test_a_copy_that_is_not_in_the_bucket_or_is_old_stops_it(servidor: Servidor) -> None:
+    copies = servidor.here / "data" / "backups"
+    state = servidor.here / "data" / "subidas" / "estado.json"
+    (hot,) = copies.iterdir()
+    old = f"caliente-{datetime.now(UTC) - timedelta(hours=14):%Y%m%dT%H%M%SZ}"
+    for there, verified in ((hot.name, []), (hot.name, [old]), (old, [old]), (None, [hot.name])):
+        shutil.rmtree(copies)
+        copies.mkdir()
+        if there is not None:
+            (copies / there).mkdir()
+        state.write_text(json.dumps({"verificadas": {name: {} for name in verified}}), "utf-8")
+        check("GI1", servidor.run("comprobar", "v2", "v1") != 0, f"accepted: {there} {verified}")
+
+
+def test_nothing_of_the_other_installation_is_touched(servidor: Servidor) -> None:
+    """KI6: neither its units nor its base; and the units that change are only Kraken's."""
+    theirs = servidor.here / "units" / "svc-ingest.service"
+    theirs.write_text("the one that is installed", encoding="utf-8")
+    servidor.until("cuenta")
+    said = [x for x in servidor.lines() if x.startswith("systemctl ") and "daemon-reload" not in x]
+    others = [x for x in said if any("kraken" not in u for u in re.findall(r"(?:svc|kbot)-\S+", x))]
+    check("GI2", not others, f"it touched {others}")
+    check("GI2", theirs.read_text(encoding="utf-8") == "the one that is installed", "its unit")
+    new = {p.name for p in (servidor.here / "units").iterdir()} - {"svc-ingest.service"}
+    check("GI2", all("-kraken" in name for name in new), f"it installed {sorted(new)}")
 
 
 def test_a_migration_that_fails_is_taken_up_again(servidor: Servidor) -> None:
@@ -314,21 +342,20 @@ def test_a_migration_that_fails_is_taken_up_again(servidor: Servidor) -> None:
     done = [x for x in servidor.last() if "upgrade" in x or x.startswith("systemctl start")]
     check("GI3", not done, f"with the base ready it did {done}")
     check("GI2", servidor.run("grabador") == 0, servidor.said)
-    servidor.in_order("systemctl start kbot-backup.timer kbot-upload.timer")
+    servidor.in_order(f"systemctl start {TIMERS}")
 
 
-@pytest.mark.parametrize("what", ["systemctl restart svc-ingest.service", "readings"])
+@pytest.mark.parametrize("what", [f"systemctl restart {RECORDER}", "candles"])
 def test_a_recorder_that_does_not_record_goes_back(servidor: Servidor, what: str) -> None:
     servidor.until("base")
     servidor.fails(what)
     check("GI4", servidor.run("grabador") != 0, "it went on")
     check("GI4", servidor.git("rev-parse", "HEAD") == servidor.git("rev-parse", "v1^{commit}"),
           "the clone is not at the code of before")  # fmt: skip
-    if what == "readings":
+    if what == "candles":
         servidor.in_order(
-            "systemctl restart svc-ingest.service", "uv sync",
-            "systemctl restart svc-ingest.service",
-            "systemctl start kbot-backup.timer kbot-upload.timer",
+            f"systemctl restart {RECORDER}", "uv sync", f"systemctl restart {RECORDER}",
+            f"systemctl start {TIMERS}",
         )  # fmt: skip
 
 
@@ -338,7 +365,7 @@ def test_the_four_stop_together(servidor: Servidor, failed: str) -> None:
     servidor.fails(f"systemctl enable --now {failed}.service")
     check("GI5", servidor.run("cuenta") != 0, "it went on")
     back = " ".join(f"{name}.service" for name in reversed(SERVICES))
-    servidor.in_order(f"systemctl disable --now {back} kbot-resumen.timer")
+    servidor.in_order(f"systemctl disable --now {back} kbot-resumen-kraken.timer")
     hold = (next((servidor.here / "state").iterdir()) / "hold").read_text(encoding="utf-8")
     servidor.fails()
     check("GI2", servidor.run("cuenta") == 0, servidor.said)

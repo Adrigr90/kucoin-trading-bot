@@ -3,7 +3,7 @@
     "signature": "ledger.check_currency()",
     "owner": "kbot_fn_owner",
     "config": [
-      "search_path=trading, ledger, pg_temp",
+      "search_path=ledger, trading, pg_temp",
       "TimeZone=UTC",
       "lock_timeout=5s"
     ],

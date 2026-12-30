@@ -25,10 +25,11 @@ from typing import Any, Final
 import psycopg
 
 from kbot.capa.foto import UNBOUNDED
+from kbot.core.instancia import INSTANCE
 from kbot.ledger.accounts import MONEDA
 from kbot.watchdog.registro import leer
 
-RESUMENES: Final = Path("/var/lib/kbot-watchdog/resumen")
+RESUMENES: Final = Path(f"/var/lib/kbot-watchdog{INSTANCE.suffix}/resumen")
 DAY: Final = timedelta(days=1)
 # Two days and more of what grows most, the marks of the broker. The rows are read from the last
 # one back: the tables have no index by their time, and they grow for ever.

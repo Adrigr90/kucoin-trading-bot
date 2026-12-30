@@ -100,6 +100,17 @@ PAIRS: dict[str, tuple[str, dict[str, str]]] = {
         },
     ),
 }
+# The simulated account (02 §7.12.8): what changes is in the rules of every unit.
+SIMULATED = {
+    **{
+        f"{name}-kraken.service": (f"{name}.service", {})
+        for name in ("svc-risk", "svc-broker", "svc-watchdog", "svc-strategy", "kbot-resumen")
+    },
+    "kbot-resumen-kraken.timer": ("kbot-resumen.timer", {}),
+    "kbot-alerta-kraken@.service": ("kbot-alerta@.service", {}),
+    "kbot-netcheck-kraken@.service": ("kbot-netcheck@.service", {}),
+}
+PAIRS |= SIMULATED
 OWN = ("kbot-vigila-kraken.service", "kbot-vigila-kraken.timer")  # it has no pair (F5K1C-08)
 
 
@@ -118,6 +129,8 @@ def expected(name: str) -> list[str]:
     lines = lines.replace("kbot-ensayo\n", "kbot-ensayo-kraken\n")
     lines = lines.replace("/run/kbot-ensayo/", "/run/kbot-ensayo-kraken/")
     lines = lines.replace("kbot-archive-prepare.service", "kbot-archive-prepare-kraken.service")
+    lines = lines.replace("/etc/kbot/procesos.env", "/etc/kbot/procesos-kraken.env")
+    lines = lines.replace("kbot-watchdog", "kbot-watchdog-kraken")  # its register and summaries
     if name.endswith(".timer"):
         lines = lines.replace(f"Unit={pair[:-6]}.service", f"Unit={name[:-6]}.service")
     for before, after in changes.items():
@@ -127,7 +140,12 @@ def expected(name: str) -> list[str]:
     if name.endswith(".service"):
         assert lines.count(INSTANCE + "\n") == 1
         lines = lines.replace(INSTANCE, INSTANCE + "\nEnvironment=KBOT_INSTANCIA=kraken")
-        lines = lines.replace("[Service]", "OnFailure=kbot-alerta@%N.service\n[Service]")
+        # the alert is of this tree: that of KuCoin's has none (02 §7.12.8)
+        failure = "OnFailure=kbot-alerta-kraken@%N.service"
+        if "OnFailure=" in lines:
+            lines = lines.replace("OnFailure=kbot-alerta@%N.service", failure)
+        elif not name.startswith(("kbot-alerta", "kbot-netcheck")):
+            lines = lines.replace("[Service]", f"{failure}\n[Service]")
     return [
         line + " (Kraken)" if line.startswith("Description=") and "Kraken" not in line else line
         for line in lines.splitlines()

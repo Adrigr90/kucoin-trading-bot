@@ -1434,7 +1434,8 @@ def test_the_instruments_are_loaded_one_at_a_time_and_in_their_order(
     """The lives, the signals that wait, the entries, the new signals and the others."""
     p = Escena(admin, servicio_riesgo)
     p.entra()
-    waiting, flying, new, extra = (p.quieto() for _ in range(4))
+    # Their names go backwards: loaded by their name, the order would never be this one.
+    waiting, flying, new, extra = sorted((p.quieto() for _ in range(4)), reverse=True)
     entry = p.senal(flying)
     p.pasan([5, 6, 7], "99", "99", "101", par=flying)
     same("an entry", p.estados_de(p.paso(8, 30)), {entry.signal_id: "decidida"})

@@ -1,6 +1,6 @@
 # F5-K1: instalación del grabador de Kraken en el servidor
 
-**31 dic 2026. Instalación terminada a las 03:14:54 UTC con `v0.3.1-kraken` (`964ffe0`).** Las cifras salen del diario de la unidad `kbot-instala-kraken` y de `systemctl show`, salvo donde se dice otra cosa.
+**31 dic 2026. Instalación terminada a las 03:14:54 UTC con `v0.3.1-kraken` (`964ffe0`).** Las cifras salen del diario de la unidad `kbot-instala-kraken` y de `systemctl show`, salvo las consultas posteriores, que se dicen en su sitio y se reúnen en §6.
 
 ## 1. La ventana de `k1` (§7.12.6)
 
@@ -48,9 +48,9 @@ El ensayo `parcial` es el resultado que el paso exige: restaura con claves de pr
 
 ## 4. Lo que hay grabado
 
-Medido a las 03:25 UTC con `deploy/install/kraken_minutos.sql`, desde las 23:07 del 30 dic:
+Dos consultas de solo lectura a la base de Kraken (§6): los minutos, con `deploy/install/kraken_minutos.sql` a las 03:25 UTC; los huecos, con otra distinta sobre `market.data_gaps`, agrupada por causa y minuto, a las 03:35.
 
-- **255 minutos, de las 23:08 a las 03:22: los 20 contratos con su vela cerrada en todos, y 0 discrepantes.** Incluye el minuto del reinicio.
+- **Desde las 23:07 del 30 dic: 255 minutos, de las 23:08 a las 03:22: los 20 contratos con su vela cerrada en todos, y 0 discrepantes.** Incluye el minuto del reinicio.
 - Esto mide las velas. No mide la cobertura del libro ni de los demás canales en los segundos del reinicio: eso lo dirán los minutos S2 y S3 al calibrar. No se ha leído ningún dato para la calibración.
 - **`market.data_gaps` tenía 360 filas, 90 por cada uno de cuatro sucesos:**
 
@@ -70,11 +70,24 @@ El último hueco se anota desde el principio del minuto, por eso es mayor que lo
 | Memoria máxima | 202,1 MB | 125 MB en los primeros 15 min |
 | CPU | 1 h 28 min 40 s | 33 % de un núcleo en 900 s |
 
-A las 03:34 UTC el clúster de Kraken ocupaba 206 MB y sus copias locales 9,9 MB; `/srv/kbot` tenía 69 GB libres.
+Con `du` y `df` en el servidor (§6): a las 03:34 UTC el clúster de Kraken ocupaba 206 MB y sus copias locales 9,9 MB; `/srv/kbot` tenía 69 GB libres.
 
 ## 5. Lo que hay que saber
 
 - **Todavía no llega ningún aviso si falla una unidad de Kraken,** el grabador incluido. Está previsto así en §7.11: su `OnFailure` nombra `kbot-alerta@`, que se instala con el simulado. Hasta entonces hay que mirar `systemctl --failed` en cada revisión del servidor.
 - **La copia de KuCoin de las 01:40 falló** con «another backup is running in /srv/kbot/backups»: coincidió con la del paso 2. Se apartó sin tocar nada, y la siguiente (02:40:04 a 02:50:20) acabó bien. Una instalación lanzada poco antes del minuto 40 lo repetirá.
-- **En las 24 h anteriores al segundo intento, el grabador de KuCoin había perdido 63 minutos.** Entre ellos están los del primer intento: 15 cayeron entre las 22:00 y las 23:00, cuando corrían sus pasos 2 a 7. Que los causara el primer intento no se ha demostrado ni descartado; 18 cayeron entre las 11:00 y las 12:00, antes de instalar nada.
+- **En las 24 h anteriores al segundo intento, el grabador de KuCoin había perdido 63 minutos.** El total lo da el diario del instalador; el reparto por horas, una consulta posterior con `kucoin_minutos.sql` (§6). Entre ellos están los del primer intento: 15 cayeron entre las 22:00 y las 23:00, cuando corrían sus pasos 2 a 7. Que los causara el primer intento no se ha demostrado ni descartado; 18 cayeron entre las 11:00 y las 12:00, antes de instalar nada.
 - **Sin comprobar todavía:** la primera ejecución por su temporizador de la copia (06:10), la subida (06:05), el archivo diario (1 ene) y la copia global semanal (3 ene).
+
+## 6. Lo que no sale de los diarios
+
+Mediciones del autor en el servidor, de solo lectura, hechas entre las 03:25 y las 03:35 UTC del 31 dic. Sus salidas no se adjuntan al informe.
+
+| Qué | De dónde |
+|---|---|
+| Los 255 minutos completos | `kraken_minutos.sql`, con `desde` = 30 dic 23:07 UTC |
+| Las 360 filas de huecos, sus cuatro causas y sus duraciones | consulta sobre `market.data_gaps`: `cause`, `detail`, minuto de `start_at`, `count(*)` y `max(end_at - start_at)` |
+| Los minutos perdidos por KuCoin, por horas | `kucoin_minutos.sql`, del 30 dic 01:35:22 al 31 dic 01:35:22 UTC, agrupado por hora |
+| 206 MB del clúster y 9,9 MB de copias locales | `du -sh` de sus dos carpetas |
+| 69 GB libres en `/srv/kbot` | `df -h` |
+| Memoria y reinicios a las 00:07 y a las 03:34 | `systemctl show svc-ingest-kraken` |

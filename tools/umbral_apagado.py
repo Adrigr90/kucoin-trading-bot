@@ -7,10 +7,14 @@ The sequence is the one the rule watches: the trades in order of closing, and al
 close in the same minute are one step, with the sum of their results. A simulated life takes
 blocks of consecutive steps, so that contracts that fall together stay together.
 
+"Within 300 trades" takes in the whole step that reaches or passes the trade 300, for the good
+strategies and for the bad ones: a step is never split.
+
     python tools/umbral_apagado.py C:/kbot_historico_kraken/informes
 """
 
 import json
+import math
 import random
 import statistics
 import sys
@@ -20,6 +24,7 @@ from pathlib import Path
 PATHS, BLOCK, SEED = 10_000, 5, 20261231
 GOOD, BAD, TRADES, MISTAKE = 0.10, -0.10, 300, 0.10
 HORIZON = 1_000
+NEVER = math.inf
 
 
 def read_lines(path):
@@ -76,15 +81,17 @@ def worst_drop(steps, rng):
     return worst
 
 
-def trades_until(steps, x, rng):
-    """The trades closed when the fall reaches x; HORIZON + 1 when it never does."""
+def switched_off(steps, x, rng):
+    """The trades closed before and after the step where the fall reaches x; or never."""
     total = best = 0.0
+    before = 0
     for done, result in life(steps, HORIZON, rng):
         total += result
         best = max(best, total)
         if best - total >= x:
-            return done
-    return HORIZON + 1
+            return before, done
+        before = done
+    return NEVER, NEVER
 
 
 def moved(steps, mean):
@@ -102,8 +109,9 @@ def threshold(steps, rng):
         return sum(drop >= x for drop in worst) / PATHS
 
     x = next(k for k in range(5, 500, 5) if mistakes(k) <= MISTAKE)
-    when = [trades_until(bad, x, rng) for _ in range(PATHS)]
-    return x, mistakes(x), sum(n <= TRADES for n in when) / PATHS, statistics.median(when)
+    off = [switched_off(bad, x, rng) for _ in range(PATHS)]
+    caught = sum(before < TRADES for before, _ in off) / PATHS
+    return x, mistakes(x), caught, statistics.median(done for _, done in off)
 
 
 def main(folder):

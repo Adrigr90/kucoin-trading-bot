@@ -8976,7 +8976,7 @@ Contratos con mercado: ADA, DOGE, ETH, LINK, SOL, SUI, XBT y XRP. Medias en $R$ 
 
 **X es de cada seguimiento y se escribe en su ficha antes de su primera operación:** el menor múltiplo de 5 $R$ con el que, en 10.000 recorridos simulados de una estrategia que gana 0,10 $R$ netos por operación, se apagan como mucho el 10 % dentro de 300 operaciones.
 
-**El recorrido reproduce la secuencia que se vigila** (`tools/umbral_apagado.py`): los cierres de la evaluación de esa ficha, en orden, con los de un mismo minuto en un paso, tomados en bloques de 5 pasos seguidos. La media se desplaza lo mismo en cada operación.
+**El recorrido reproduce la secuencia que se vigila** (`tools/umbral_apagado.py`): los cierres de la evaluación de esa ficha, en orden, con los de un mismo minuto en un paso, tomados en bloques de 5 pasos seguidos. La media se desplaza lo mismo en cada operación. «Dentro de 300 operaciones» incluye entero el paso que llega a 300 o lo pasa, igual para las buenas que para las malas (F5K4-04); un paso no se parte nunca.
 
 Con las tres fichas de F5-K3, **solo como orden de magnitud**: están descartadas, y esto ni las rehabilita ni autoriza su X. Operaciones del escenario adverso en 19 contratos:
 
@@ -11741,3 +11741,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **Segunda revisión del resultado de F5-K3 (`f0076c9`): APROBADO,** sin hallazgos nuevos. Integrado en la rama principal | Revisor |
 | 31 dic 2026 | **Diseño de F5-K4 (§12.8): cuándo se apaga una estrategia.** Al caer X $R$ desde su mejor punto, con X fijado por un criterio antes de la primera operación. No apaga en el simulado; con dinero real es condición previa | `tools/umbral_apagado.py` |
 | 31 dic 2026 | **Primera revisión de F5-K4 (`6203684`): APROBABLE CON CORRECCIONES DE DISEÑO.** Tres hallazgos MEDIOS, corregidos. **F5K4-01:** una versión nueva ponía la caída a cero; ahora la estrategia tiene un `seguimiento` que las versiones heredan. **F5K4-02:** se calibraba por orden de entrada y se vigilaba por cierre; ahora las dos cosas van por minuto de cierre, y los X de ejemplo cambian. **F5K4-03:** un resultado sin determinar no decía si se podía abrir; ahora suspende | Revisor |
+| 31 dic 2026 | **Segunda revisión de F5-K4 (`5d4c0a9`): APROBABLE CON CORRECCIONES.** F5K4-01 a F5K4-03, cerrados. Un hallazgo BAJO, corregido. **F5K4-04:** el paso que pasa de 300 operaciones contaba para las buenas y no para las malas; ahora cuenta entero en las dos. La tabla no cambia | Revisor |

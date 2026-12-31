@@ -44,20 +44,20 @@ def test_a_life_ends_with_the_step_that_completes_its_trades():
 
 
 def test_the_fall_counts_from_zero_when_nothing_was_ever_won():
-    assert tool.trades_until([(1, -1.0)], 5, random.Random(1)) == 5
-    assert tool.trades_until([(2, -1.0)], 5, random.Random(1)) == 10
+    assert tool.switched_off([(1, -1.0)], 5, random.Random(1)) == (4, 5)
+    assert tool.switched_off([(2, -1.0)], 5, random.Random(1)) == (8, 10)
 
 
 def test_a_life_that_always_wins_never_stops():
     assert tool.worst_drop([(1, 1.0)], random.Random(1)) == 0.0
-    assert tool.trades_until([(1, 1.0)], 5, random.Random(1)) == tool.HORIZON + 1
+    assert tool.switched_off([(1, 1.0)], 5, random.Random(1)) == (tool.NEVER, tool.NEVER)
 
 
 def test_the_fall_counts_from_the_best_point_and_not_from_zero(monkeypatch):
     steps = list(enumerate([10.0, -2.0, -3.0, 4.0, -1.0], 1))
     monkeypatch.setattr(tool, "life", lambda *_: iter(steps))
     assert tool.worst_drop([], random.Random(1)) == 5.0
-    assert tool.trades_until([], 5, random.Random(1)) == 3
+    assert tool.switched_off([], 5, random.Random(1)) == (2, 3)
 
 
 def test_x_is_the_smallest_step_within_the_accepted_mistakes(monkeypatch):
@@ -67,3 +67,27 @@ def test_x_is_the_smallest_step_within_the_accepted_mistakes(monkeypatch):
     x, good, bad, _ = tool.threshold([(1, -1.0), (1, 1.0)], random.Random(1))
     assert (x, good) == (20, 0.1)
     assert 0.0 <= bad <= 1.0
+
+
+@pytest.mark.parametrize(
+    ("closed", "inside"),
+    [
+        ([(299, 0.0), (1, -10.0)], True),  # the step ends exactly at 300
+        ([(299, 0.0), (2, -10.0)], True),  # it goes from 299 to 301: the whole step counts
+        ([(300, 0.0), (1, -10.0)], False),  # the horizon was already complete
+    ],
+)
+def test_good_and_bad_are_counted_over_the_same_horizon(monkeypatch, closed, inside):
+    def life(steps, trades, rng):
+        done = 0
+        for count, result in closed:
+            done += count
+            yield done, result
+            if done >= trades:
+                return
+
+    monkeypatch.setattr(tool, "life", life)
+    monkeypatch.setattr(tool, "PATHS", 10)
+    monkeypatch.setattr(tool, "MISTAKE", 1.0)
+    x, good, bad, _ = tool.threshold([(1, 0.0)], random.Random(1))
+    assert (x, good, bad) == (5, float(inside), float(inside))

@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 
 import httpx
 import structlog
 
-from kbot.titulares.graba import AGENTE, PLAZO, fuentes, ronda
+from kbot.titulares.graba import AGENTE, PLAZO, Fuente, fuentes, ronda
 from kbot.upload.durable import read_json
 
 log = structlog.get_logger("kbot.titulares")
+
+
+async def _ronda(carpeta: Path, lista: tuple[Fuente, ...]) -> tuple[int, int]:
+    async with httpx.AsyncClient(
+        headers={"User-Agent": AGENTE}, timeout=PLAZO, trust_env=False
+    ) as cliente:
+        return await ronda(carpeta, lista, cliente)
 
 
 def main() -> int:
@@ -20,10 +28,7 @@ def main() -> int:
     opciones.add_argument("--fuentes", type=Path, required=True)
     a = opciones.parse_args()
     lista = fuentes(read_json(a.fuentes))
-    with httpx.Client(
-        headers={"User-Agent": AGENTE}, timeout=PLAZO, follow_redirects=False, trust_env=False
-    ) as cliente:
-        pedidas, malas = ronda(a.dir, lista, cliente)
+    pedidas, malas = asyncio.run(_ronda(a.dir, lista))
     log.info("titulares.ronda", pedidas=pedidas, fallidas=malas)
     # One source down is normal and has its line. All of them down is ours.
     return 1 if malas == pedidas > 1 else 0

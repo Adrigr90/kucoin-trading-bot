@@ -7707,13 +7707,19 @@ El diseño del despliegue, las copias y su restauración en la etapa E4 está en
 - X y las redes sociales (§11).
 
 **La ronda** (`python -m kbot.titulares`, cada 5 min con `kbot-titulares.timer`):
-1. **Pregunta a cada fuente cuando le toca,** cada 5, 30 o 60 min, con `If-None-Match` y `If-Modified-Since`. No sigue redirecciones. Una respuesta de más de 4 MiB o de más de unos 20 s se descarta.
-2. **Guarda la respuesta entera, comprimida, sin leerla,** si es distinta de la anterior. Un documento hostil no encuentra ningún analizador en el servidor. Los titulares se sacan después, en otra máquina.
-3. **Cada pregunta deja una línea** en el índice del día (UTC): cuándo se pidió, cuándo acabó de llegar, código o fallo, huella y archivo. También si no cambió nada o si falló.
-4. **Orden:** la respuesta en el disco, después su línea y después el estado. Un corte deja una respuesta sin línea, que nadie lee, o una pregunta repetida; nunca una línea sin su respuesta.
-5. **Tras un fallo espera más,** el doble cada vez hasta 6 h, y nunca menos de lo que pida la fuente en `Retry-After`, con un máximo de un día.
+1. **Pregunta a cada fuente cuando le toca,** cada 5, 30 o 60 min, con `If-None-Match` y `If-Modified-Since`. No sigue redirecciones. Una respuesta de más de 4 MiB, o que venga comprimida, se descarta: el cuerpo se pide sin comprimir para saber lo que ocupa mientras llega.
+2. **Cada pregunta tiene 20 s en total,** con reloj monótono: nombre, conexión, cabeceras y cuerpo (F6T-02). Se hacen de 5 en 5, y la lista no admite más de 40 fuentes: en el peor caso son 160 s de preguntas, dentro de los 4 min de la unidad. Una fuente que gotea deja su fallo anotado y no quita el sitio a las demás.
+3. **Guarda la respuesta entera, comprimida, sin leerla,** si es distinta de la anterior. Un documento hostil no encuentra ningún analizador en el servidor. Los titulares se sacan después, en otra máquina.
+4. **Lo guardado no se sobrescribe nunca** (F6T-01). El nombre es la fuente y la huella SHA-256 completa, no la hora: un reloj que retrocede no puede dar el mismo nombre a otros bytes. Si ya hay un archivo con ese nombre y está dañado, se queda, y el bueno va al lado.
+5. **Cada pregunta deja una línea** en el índice del día (UTC): cuándo se pidió, cuándo acabó de llegar, código o fallo, huella y archivo. También si no cambió nada o si falló. Un 304 lleva la huella de la respuesta a la que se refiere.
+6. **Orden:** la respuesta en el disco, después su línea y después el estado. Un corte deja una respuesta sin línea, que nadie lee, o una pregunta repetida; nunca una línea sin su respuesta.
+7. **Tras un fallo espera más,** el doble cada vez hasta 6 h. **Lo que pida la fuente en `Retry-After` va aparte** (F6T-03): cuenta desde que llegó su respuesta, con un máximo de un día, y la holgura de 30 s del temporizador no lo adelanta.
 
-**«Visto por primera vez»** es un intervalo, no un punto: entre la última respuesta buena sin el titular y la primera con él. Quien lo use tiene que tomar el extremo final. Si la fuente estuvo caída, el intervalo lo enseña.
+**«Visto por primera vez»** es un intervalo, no un punto: entre la última respuesta buena sin el titular y la primera con él. Quien lo use tiene que tomar el extremo final. Si la fuente estuvo caída, el intervalo lo enseña. Lo que tendrá que respetar quien lo lea:
+- **Un titular que ya está en la primera captura no tiene principio.** No se inventa con la fecha de publicación ni con el arranque.
+- **Una respuesta solo prueba que falta un titular si se puede leer.** Un 200 con una página de error se guarda, pero no prueba ausencia.
+- **Las líneas cortadas se saltan,** y la historia se recorre entera, también entre días.
+- **Si las horas de las líneas retroceden,** ese tramo no da un intervalo fiable.
 
 **Aislamiento:** usuario dinámico, sin rol en PostgreSQL, sin claves, sin acceso a `/srv/kbot` ni al socket de la base, sin salida a la red privada ni a los metadatos (la misma lista que el grabador de precios), en su propio clon. Usa los paquetes ya instalados para el grabador de Kraken, y la instalación comprueba que son los mismos. No toca ni reinicia ningún grabador.
 
@@ -11709,3 +11715,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **Primera revisión del resultado de F5-K3 (`b89aa44`): APROBABLE CON CORRECCIONES.** Las cifras y el descarte de las tres familias, conformes. Un hallazgo BAJO, corregido. **F5K3-04:** §12.7.9 daba por esperable que el simulado pierda, y esta evaluación no lo mide. De paso, la frase sobre las comisiones dice su alcance: esta muestra, con el deslizamiento fijado | Revisor |
 | 31 dic 2026 | **Segunda revisión del resultado de F5-K3 (`f0076c9`): APROBADO,** sin hallazgos nuevos. Integrado en la rama principal | Revisor |
 | 31 dic 2026 | **F6-T (§11.1): el grabador de titulares,** diseño y código. Quince fuentes públicas, la respuesta entera con el instante en que llegó, sin leerla y sin que nada la use para operar. Pedido del propietario | `kbot.titulares` |
+| 31 dic 2026 | **Primera revisión de F6-T (`e7c6f0c`): APROBABLE CON CORRECCIONES.** Dos hallazgos MEDIOS y uno BAJO, corregidos. **F6T-01:** el nombre salía de la hora, y un reloj que retrocede podía sobrescribir una respuesta guardada; ahora sale de la huella. **F6T-02:** el plazo total no se miraba mientras llegaban trozos pequeños; ahora es de la pregunta entera, y se hacen varias a la vez. **F6T-03:** la holgura del temporizador adelantaba lo que pide `Retry-After` | Revisor |

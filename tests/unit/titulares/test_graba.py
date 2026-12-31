@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,6 +30,22 @@ def lista(*nombres, cada=5):
     )
 
 
+class Red(httpx.AsyncBaseTransport):
+    """What the test answers, with a body still to be read, as it comes from a real source."""
+
+    def __init__(self, responde):
+        self.responde = responde
+
+    async def handle_async_request(self, peticion):
+        r = self.responde(peticion)
+        if asyncio.iscoroutine(r):
+            r = await r
+        if not isinstance(r.stream, httpx.ByteStream):
+            return r
+        cuerpo = b"".join(r.stream)
+        return httpx.Response(r.status_code, headers=r.headers, stream=httpx.ByteStream(cuerpo))
+
+
 class Mundo:
     """A clock that the test moves, and sources whose answer it sets."""
 
@@ -42,13 +60,12 @@ class Mundo:
         return algo
 
     def ronda(self, fuentes, **mas):
-        with httpx.Client(transport=httpx.MockTransport(self.responde)) as cliente:
-            return graba.ronda(
-                self.raiz,
-                fuentes,
-                cliente,
-                **{"ahora": lambda: self.t, "libre": lambda _: 10**12} | mas,
-            )
+        async def una():
+            async with httpx.AsyncClient(transport=Red(self.responde)) as cliente:
+                opciones = {"ahora": lambda: self.t, "libre": lambda _: 10**12} | mas
+                return await graba.ronda(self.raiz, fuentes, cliente, **opciones)
+
+        return asyncio.run(una())
 
     def lineas(self):
         return [
@@ -92,7 +109,8 @@ def test_it_asks_only_for_what_changed(mundo):
     mundo.di["a"] = httpx.Response(304)
     assert mundo.ronda(lista("a")) == (1, 0)
     assert mundo.pedidos[1].headers["if-none-match"] == '"x"'
-    assert mundo.lineas()[1]["codigo"] == 304
+    primera, segunda = mundo.lineas()
+    assert (segunda["codigo"], segunda["sha256"]) == (304, primera["sha256"])
 
 
 def test_a_not_modified_that_nobody_asked_for_is_a_failure(mundo):
@@ -112,7 +130,7 @@ def test_nothing_is_asked_before_its_time(mundo):
 def test_a_failure_leaves_its_line_and_does_not_stop_the_others(mundo):
     mundo.di |= {"a": httpx.ConnectError("no"), "b": httpx.Response(200, content=b"b")}
     assert mundo.ronda(lista("a", "b")) == (2, 1)
-    assert mundo.lineas()[0]["fallo"] == "ConnectError"
+    assert {x["fuente"]: x.get("fallo") for x in mundo.lineas()} == {"a": "ConnectError", "b": None}
     assert mundo.archivos() == [b"b"]
 
 
@@ -133,19 +151,109 @@ def test_after_failures_it_waits_longer_and_after_a_good_answer_it_forgets(mundo
 
 
 @pytest.mark.parametrize(
-    ("pedido", "minutos"),
+    ("pedido", "hasta"),
     [
-        ("7200", 120),
-        ("60", 10),
-        ("999999999", 1440),
-        ("Fri, 01 Jan 2027 00:50:00 GMT", 60),
-        ("²", 10),
-        ("mañana", 10),
+        ("7200", timedelta(hours=2)),
+        ("999999999", timedelta(days=1)),
+        ("9" * 40, None),
+        ("Fri, 01 Jan 2027 00:50:00 GMT", timedelta(hours=1)),
+        ("Fri, 01 Jan 2055 00:50:00 GMT", timedelta(days=1)),
+        ("²", None),
+        ("mañana", None),
+        (None, None),
     ],
 )
-def test_it_waits_what_the_source_asks_within_a_day(pedido, minutos):
-    (fuente,) = lista("a")
-    assert graba.espera(fuente, 1, pedido, T0) == timedelta(minutes=minutos)
+def test_what_the_source_asks_counts_from_its_answer_and_within_a_day(pedido, hasta):
+    assert graba.no_antes(pedido, T0) == (None if hasta is None else T0 + hasta)
+
+
+@pytest.mark.parametrize(("segundos", "pregunta"), [(3570, 0), (3606, 0), (3607, 1)])
+def test_the_slack_of_the_timer_does_not_bring_forward_what_the_source_asked(
+    mundo, segundos, pregunta
+):
+    def tarda(peticion):
+        mundo.t += timedelta(seconds=7)  # its hour begins when the answer arrives
+        return httpx.Response(429, headers={"retry-after": "3600"})
+
+    mundo.responde = tarda
+    mundo.ronda(lista("a"))
+    mundo.t = T0 + timedelta(seconds=segundos)
+    assert mundo.ronda(lista("a"))[0] == pregunta
+
+
+def test_a_clock_that_goes_back_does_not_write_over_what_was_kept(mundo):
+    textos = [b"primera", b"segunda", b"tercera"]
+    for texto, dias in zip(textos, (0, 30, 0), strict=True):
+        mundo.t = T0 + timedelta(days=dias)
+        mundo.di["a"] = httpx.Response(200, content=texto)
+        assert mundo.ronda(lista("a")) == (1, 0)
+    assert sorted(mundo.archivos()) == sorted(textos)
+    for indice in mundo.raiz.glob("*/indice.jsonl"):
+        for x in indice.read_text(encoding="utf-8").splitlines():
+            linea = json.loads(x)
+            cuerpo = gzip.decompress((indice.parent / linea["archivo"]).read_bytes())
+            assert hashlib.sha256(cuerpo).hexdigest() == linea["sha256"]
+
+
+@pytest.mark.parametrize("roto", [b"", b"no es gzip", gzip.compress(b"otra cosa")])
+def test_a_damaged_answer_stays_and_the_good_one_goes_beside_it(tmp_path, roto):
+    ops = Falla(0)
+    nombre = graba.guarda(tmp_path, "a", b"uno", ops)
+    assert nombre == f"a_{hashlib.sha256(b'uno').hexdigest()}.gz"
+    assert graba.guarda(tmp_path, "a", b"uno", ops) == nombre
+    (tmp_path / nombre).write_bytes(roto)
+    otro = graba.guarda(tmp_path, "a", b"uno", ops)
+    assert otro != nombre
+    assert (tmp_path / nombre).read_bytes() == roto
+    assert gzip.decompress((tmp_path / otro).read_bytes()) == b"uno"
+
+
+class Gotea(httpx.AsyncByteStream):
+    """A byte now and then: never idle for long, and never done."""
+
+    async def __aiter__(self):
+        while True:
+            await asyncio.sleep(0.02)
+            yield b"x"
+
+
+@pytest.mark.parametrize("donde", ["cuerpo", "cabeceras"])
+def test_a_source_that_drips_costs_its_deadline_and_the_others_are_kept(mundo, monkeypatch, donde):
+    monkeypatch.setattr(graba, "PLAZO", 0.2)
+
+    async def responde(peticion):
+        if peticion.url.host != "a.test":
+            return httpx.Response(200, content=b"b")
+        if donde == "cabeceras":
+            await asyncio.sleep(60)
+        return httpx.Response(200, stream=Gotea())
+
+    mundo.responde = responde
+    assert asyncio.run(asyncio.wait_for(_ronda(mundo, lista("a", "b")), 5)) == (2, 1)
+    fallos = {x["fuente"]: x.get("fallo") for x in mundo.lineas()}
+    assert fallos == {"a": "TimeoutError", "b": None}
+
+
+async def _ronda(mundo, fuentes):
+    async with httpx.AsyncClient(transport=Red(mundo.responde)) as cliente:
+        return await graba.ronda(mundo.raiz, fuentes, cliente, libre=lambda _: 10**12)
+
+
+def test_the_longest_list_fits_in_the_time_of_the_unit():
+    vueltas = -(-graba.MAS_FUENTES // graba.A_LA_VEZ)
+    assert vueltas * graba.PLAZO <= 200  # TimeoutStartSec is 240
+    muchas = [f"f{n}" for n in range(graba.MAS_FUENTES + 1)]
+    assert len(lista(*muchas[:-1])) == graba.MAS_FUENTES
+    with pytest.raises(graba.FuentesError):
+        lista(*muchas)
+
+
+def test_a_compressed_answer_is_refused(mundo):
+    mundo.di["a"] = httpx.Response(
+        200, content=gzip.compress(b"uno"), headers={"content-encoding": "gzip"}
+    )
+    assert mundo.ronda(lista("a")) == (1, 1)
+    assert mundo.pedidos[0].headers["accept-encoding"] == "identity"
 
 
 def test_a_redirection_is_not_followed(mundo):

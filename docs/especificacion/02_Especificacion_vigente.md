@@ -8952,34 +8952,55 @@ Contratos con mercado: ADA, DOGE, ETH, LINK, SOL, SUI, XBT y XRP. Medias en $R$ 
 
 #### 12.8.1 La regla
 
-- **La serie:** las operaciones cerradas de una versión de estrategia (`family`, `params_hash`, `code_commit`), por orden de cierre, con su resultado neto en $R$. Una operación con el resultado sin determinar no entra: cuenta aparte, y mientras haya alguna la medida sale como «incompleta».
-- **La caída:** $C_n = \max(0, P_1, \dots, P_n) - P_n$, con $P_n$ la suma de los $n$ primeros resultados.
-- **Se apaga** en cuanto $C_n \ge X$. No abre más. Lo que tenga abierto se cierra con las salidas de su ficha.
-- **No se vuelve a encender sola,** ni con los mismos parámetros ni con otros elegidos con esas operaciones. Hace falta una ficha aprobada y una prueba con datos que no se hayan usado.
+- **La estrategia que se sigue** es una identidad propia, `seguimiento`, escrita en su ficha y distinta de la versión (`family`, `params_hash`, `code_commit`). Cada versión declara a qué seguimiento pertenece y **hereda su suma, su máximo y su estado** (F5K4-01). Cambiar el nombre, el commit, la instancia, la cuenta o los parámetros no pone nada a cero. Una versión sin seguimiento no se activa.
+- **Una serie nueva es un acto aparte de aprobación,** con su ficha y una prueba con datos que ni la estrategia anterior ni sus autores hayan usado. Se exige igual **antes** de llegar a X que después. La aprobación nombra el seguimiento que deja y la caída que llevaba.
+- **La serie:** las operaciones cerradas de ese seguimiento. $R$ es el resultado neto, con comisiones, deslizamiento y financiación, partido por el riesgo inicial con que se aprobó la entrada. Una operación cierra en el minuto (UTC) en que su cantidad llega a cero.
+- **El paso** es un minuto con algún cierre: se suman todos los que cierran en él, y la caída se mira después de sumarlos (F5K4-02). Así no depende del orden en que se lean.
+- **La caída:** $C_n = \max(0, P_1, \dots, P_n) - P_n$, con $P_n$ la suma hasta el paso $n$.
+
+**Tres estados:**
+
+| Estado | Cuándo | Abre | Cómo sale |
+|---|---|---|---|
+| `activa` | todos sus cierres tienen resultado y nunca ha habido $C_n \ge X$ | sí | — |
+| `suspendida` | algún cierre suyo no tiene resultado determinado (F5K4-03) | no | sola, al determinarse el último, si al recomponer la serie no se alcanzó X |
+| `apagada` | $C_n \ge X$ en algún paso | no | nunca; solo con una serie nueva |
+
+- **No se admite una cota** para seguir abriendo con un resultado sin determinar: es más simple y más prudente. Que el propietario dé por resuelto otro asunto de la cuenta no determina el resultado.
+- **Un resultado que llega tarde o se corrige** entra en su minuto y se recompone la serie entera desde ahí. Si en algún paso se alcanza X, pasa a `apagada`. **Un apagado ya anotado no se quita** porque la serie recompuesta no llegue a X.
+- **En `suspendida` y `apagada`, lo abierto se cierra con las salidas de su ficha.**
+
+**Dónde se mira.** El estado se consulta en la misma transacción que reserva el riesgo de una entrada, y otra vez en el último punto que todavía puede impedirla, antes de mandar la orden. Al dejar de estar `activa` se anulan también las autorizaciones ya dadas y no ejecutadas. Un filtro solo en las señales no vale. Si el estado no se puede leer, no se abre.
 
 #### 12.8.2 Cómo se fija X
 
-**X es de cada ficha y se escribe en ella antes de su primera operación:** el menor múltiplo de 5 $R$ con el que una estrategia que gana 0,10 $R$ netos de media se apaga por mala suerte como mucho el 10 % de las veces en 300 operaciones. La forma de los resultados es la de las operaciones de esa ficha en su evaluación, con la media desplazada, en bloques de 5 operaciones seguidas por orden de entrada, y 10.000 recorridos. El orden importa: varios contratos pierden a la vez, y ordenadas por contrato el X de breakout salía 10 $R$ más bajo.
+**X es de cada seguimiento y se escribe en su ficha antes de su primera operación:** el menor múltiplo de 5 $R$ con el que, en 10.000 recorridos simulados de una estrategia que gana 0,10 $R$ netos por operación, se apagan como mucho el 10 % dentro de 300 operaciones.
 
-Con las tres fichas de F5-K3, solo como ejemplo del orden de magnitud (`tools/umbral_apagado.py`; operaciones del escenario adverso, 19 contratos):
+**El recorrido reproduce la secuencia que se vigila** (`tools/umbral_apagado.py`): los cierres de la evaluación de esa ficha, en orden, con los de un mismo minuto en un paso, tomados en bloques de 5 pasos seguidos. La media se desplaza lo mismo en cada operación.
 
-| Ficha | X | Una buena (+0,10 $R$) se apaga en 300 | Una mala (−0,10 $R$) se apaga en 300 | Mediana hasta apagar la mala |
-|---|---|---|---|---|
-| Breakout | 40 $R$ | 8,2 % | 68,3 % | 223 operaciones |
-| Reversión a la media | 35 $R$ | 7,4 % | 68,8 % | 223 operaciones |
-| Tendencia | 55 $R$ | 6,7 % | 57,5 % | 268 operaciones |
+Con las tres fichas de F5-K3, **solo como orden de magnitud**: están descartadas, y esto ni las rehabilita ni autoriza su X. Operaciones del escenario adverso en 19 contratos:
 
-**Lo que esto enseña:** apagar es lento. Una estrategia mala gasta entre 200 y 300 operaciones, de mediana, antes de que la regla la distinga de la mala suerte. Por eso la regla no sustituye al examen previo ni a un tamaño pequeño.
+| Ficha | Operaciones (pasos) | X | Una buena (+0,10 $R$) se apaga en 300 | Una mala (−0,10 $R$) se apaga en 300 | Mediana hasta apagar la mala |
+|---|---|---|---|---|---|
+| Breakout | 599 (560) | 45 $R$ | 6,5 % | 60,7 % | 255 operaciones |
+| Reversión a la media | 1.350 (1.252) | 35 $R$ | 8,5 % | 69,6 % | 217 operaciones |
+| Tendencia | 778 (715) | 50 $R$ | 9,9 % | 65,4 % | 235 operaciones |
+
+**Lo que esto enseña:** apagar es lento. En estos ejemplos, una estrategia mala gasta entre 200 y 300 operaciones, de mediana, antes de llegar a X. La regla no sustituye al examen previo ni a un tamaño pequeño.
 
 **Límites declarados:**
-- Los porcentajes son de una simulación, no una garantía. Suponen que el futuro tiene la forma de la evaluación y que las operaciones separadas más de un bloque no dependen entre sí. Con rachas más largas, los dos errores cambian.
-- 0,10 $R$, 300 operaciones y 10 % son decisiones, no medidas.
+- **Es una calibración bajo un modelo, no una tasa de error acreditada.** El 10 % es la frecuencia en los recorridos simulados: no cubre la incertidumbre de la muestra ni la de la simulación, y una semilla fija solo permite repetirla.
+- **Desplazar la media supone que una estrategia buena tendría la misma forma** que la evaluada: las mismas colas y las mismas rachas. Un bloque de 5 pasos puede cortar una caída común de muchos contratos.
+- **Vale para las primeras 300 operaciones.** Una vida más larga tiene más ocasiones de apagarse por mala suerte.
+- **X no limita la pérdida en dinero:** quedan lo que siga abierto, varias posiciones a la vez y las paradas de la cuenta.
+- **Llegar a X no demuestra que la estrategia sea mala,** solo que se acordó dejar de abrir.
+- 0,10 $R$, 300 operaciones, 5 pasos y 10 % son decisiones, no medidas. **No se cambian después para obtener otro X.**
 - **Una estrategia de cartera, sin $R$ por operación,** no usa esta fórmula: su ficha tiene que traer su unidad y su límite con el mismo criterio. Sin él no se activa.
 
 #### 12.8.3 Dónde se aplica
 
 - **En el simulado de la F5, no apaga.** Las tres fichas están descartadas (§12.7.9) y siguen solo para probar la cadena (§7.8.3); apagarlas quitaría esa prueba. No cambia el código del simulado.
-- **Con dinero real es condición previa:** ninguna estrategia se activa sin su X escrito en la ficha y sin que el código que la apaga esté hecho, probado y aprobado. Es de la F8, con D16.
+- **Con dinero real es condición necesaria, no suficiente:** ninguna estrategia se activa sin su seguimiento y su X en la ficha, y sin que el código de los tres estados esté hecho, probado y aprobado. Es de la F8, con D16.
 - Esta sección no decide D12, D16 ni D28.
 
 ## 13. Infraestructura, monitorización y alertas
@@ -11719,3 +11740,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **Primera revisión del resultado de F5-K3 (`b89aa44`): APROBABLE CON CORRECCIONES.** Las cifras y el descarte de las tres familias, conformes. Un hallazgo BAJO, corregido. **F5K3-04:** §12.7.9 daba por esperable que el simulado pierda, y esta evaluación no lo mide. De paso, la frase sobre las comisiones dice su alcance: esta muestra, con el deslizamiento fijado | Revisor |
 | 31 dic 2026 | **Segunda revisión del resultado de F5-K3 (`f0076c9`): APROBADO,** sin hallazgos nuevos. Integrado en la rama principal | Revisor |
 | 31 dic 2026 | **Diseño de F5-K4 (§12.8): cuándo se apaga una estrategia.** Al caer X $R$ desde su mejor punto, con X fijado por un criterio antes de la primera operación. No apaga en el simulado; con dinero real es condición previa | `tools/umbral_apagado.py` |
+| 31 dic 2026 | **Primera revisión de F5-K4 (`6203684`): APROBABLE CON CORRECCIONES DE DISEÑO.** Tres hallazgos MEDIOS, corregidos. **F5K4-01:** una versión nueva ponía la caída a cero; ahora la estrategia tiene un `seguimiento` que las versiones heredan. **F5K4-02:** se calibraba por orden de entrada y se vigilaba por cierre; ahora las dos cosas van por minuto de cierre, y los X de ejemplo cambian. **F5K4-03:** un resultado sin determinar no decía si se podía abrir; ahora suspende | Revisor |

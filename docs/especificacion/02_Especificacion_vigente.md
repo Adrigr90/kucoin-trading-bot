@@ -7697,7 +7697,7 @@ El diseño del despliegue, las copias y su restauración en la etapa E4 está en
 - al 80 %, aviso y restricción del nivel 3; **al 100 %, se suspenden las llamadas de pago y el resto sigue funcionando**;
 - **tope en USD** = $0{,}95\cdot25\cdot fx_{min30}/((1+c_{fx})(1+IVA))$ [D23; P: IVA].
 
-### 11.1 F6-T: el grabador de titulares [diseño y código APROBADOS en `a74bea9`; sin instalar]
+### 11.1 F6-T: el grabador de titulares [diseño y código APROBADOS en `a74bea9`; instalado el 31 dic 2026 con `v0.3.2-titulares`; la copia externa, rama `fase-6-titulares-copia`]
 
 **Para qué.** Guardar desde ya qué publica cada fuente y cuándo pudo verlo el bot. Ese instante no se puede reconstruir después: las fechas de publicación se corrigen y no dicen cuándo apareció. Es solo captura. No confirma, no agrupa, no usa IA y **nadie lo lee para operar**: `svc-news`, sus tablas y D19 siguen siendo de la F6.
 
@@ -7726,8 +7726,16 @@ El diseño del despliegue, las copias y su restauración en la etapa E4 está en
 **Límites declarados:**
 - Una lista enseña solo sus últimas entradas: si una fuente publica más de las que caben entre dos preguntas, se pierden.
 - El reloj es el del servidor. No se corrige.
-- **No hay copia externa ni retirada automática todavía.** Con menos de 5 GiB libres deja de guardar, y la unidad queda en fallo. Lo que ocupa se mide en la primera semana.
+- **No hay retirada automática todavía.** Con menos de 5 GiB libres deja de guardar, y la unidad queda en fallo. Lo que ocupa se mide en la primera semana.
 - Las respuestas son para uso propio: no se publican.
+
+**La copia externa** (`python -m tools.trae_titulares <carpeta>`) la hace el PC del propietario, no el servidor:
+- **Por qué no va al almacén de objetos:** lo que se copia es público y no hay que cifrarlo, cada respuesta lleva su huella en el nombre, y así no gasta espacio ni peticiones de las copias de la base. En el servidor no se instala nada.
+- **Solo lee.** Entra por SSH con dos órdenes fijas (`find` y `tar`). Los nombres que pide van por la entrada, nunca en la orden.
+- **Primero los índices y después las respuestas:** como el grabador escribe la línea después de su respuesta, todo lo que nombra una línea traída ya se puede pedir.
+- **No se fía de nada ni pisa nada.** Una respuesta se guarda solo si sus bytes tienen la huella de su nombre y de su línea, y se descomprime hasta el tope del grabador, sin analizarla. Un índice solo crece: si lo de aquí no es el principio de lo que llega, se queda como está y se dice. La línea a medio escribir espera a la siguiente copia.
+- **Una respuesta que falta o está dañada no para el resto:** se dice, el programa acaba en 1 y se vuelve a pedir en cada copia.
+- **Límite:** lo que se pierde si se rompe el servidor es lo grabado desde la última copia. Hoy se lanza a mano; no hay aviso si pasan días sin hacerla.
 
 ## 12. Estrategias y validación
 
@@ -11781,3 +11789,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **Informe de la instalación del grabador de Kraken (F5-K1): APROBADO en `a78cf0c`,** a la segunda ronda. Instalado `v0.3.1-kraken` a las 03:14:54 UTC; ventana de `k1`: [31 dic 2026, 14 ene 2027). **F5K1-14** (de dónde sale cada medición posterior a los diarios), cerrado. Siguiente libre: F5K1-15 | `docs/informes/Informe_F5K1_instalacion.md` |
 | 31 dic 2026 | **Tercera revisión de F6-T (`a74bea9`): APROBADO, con la misma condición de CI en verde antes de instalar.** La CI de `a086131` falló en HV1: faltaba declarar que `titulares/graba.py ronda` lee el reloj de la máquina. Declarado ese único sitio; el producto no cambia | `dictamen_f6t_titulares_r3.md` |
 | 31 dic 2026 | **La prueba del orden de carga del puente (H42): APROBADO en `c0781ee`.** La CI de `main` en `9931cc6` dejó vivo H42: 1 de cada 120 veces los nombres al azar salían ya en el orden de carga. Los papeles se reparten ahora en orden alfabético inverso; el producto no cambia | `tests/db/test_puente_db.py` |
+| 31 dic 2026 | **Copia externa de los titulares (§11.1):** la trae el PC del propietario por SSH, solo leyendo; comprueba cada respuesta con su huella y no pisa lo guardado. El grabador está instalado desde las 12:19 UTC con `v0.3.2-titulares`, con permiso del propietario | `tools/trae_titulares.py` |

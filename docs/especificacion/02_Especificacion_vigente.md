@@ -8946,6 +8946,42 @@ Contratos con mercado: ADA, DOGE, ETH, LINK, SOL, SUI, XBT y XRP. Medias en $R$ 
 - **La validación y la prueba siguen sin leerse,** y ninguna de las tres gana el derecho a consultarlas.
 - **El simulado no depende de esto:** sirve para probar el programa entero con datos en vivo. Estas fichas han perdido en esta evaluación y no han acreditado una ventaja rentable; esta prueba no determina el resultado que tendrá el simulado.
 
+### 12.8 F5-K4: cuándo se apaga una estrategia [diseño del 31 dic 2026, rama `fase-5-k4-apagado`]
+
+**Para qué.** Decidir antes de empezar, y no en plena mala racha, qué pérdida apaga una estrategia. Es una regla de la estrategia y va aparte de las paradas de la cuenta (§6.5), que siguen mandando.
+
+#### 12.8.1 La regla
+
+- **La serie:** las operaciones cerradas de una versión de estrategia (`family`, `params_hash`, `code_commit`), por orden de cierre, con su resultado neto en $R$. Una operación con el resultado sin determinar no entra: cuenta aparte, y mientras haya alguna la medida sale como «incompleta».
+- **La caída:** $C_n = \max(0, P_1, \dots, P_n) - P_n$, con $P_n$ la suma de los $n$ primeros resultados.
+- **Se apaga** en cuanto $C_n \ge X$. No abre más. Lo que tenga abierto se cierra con las salidas de su ficha.
+- **No se vuelve a encender sola,** ni con los mismos parámetros ni con otros elegidos con esas operaciones. Hace falta una ficha aprobada y una prueba con datos que no se hayan usado.
+
+#### 12.8.2 Cómo se fija X
+
+**X es de cada ficha y se escribe en ella antes de su primera operación:** el menor múltiplo de 5 $R$ con el que una estrategia que gana 0,10 $R$ netos de media se apaga por mala suerte como mucho el 10 % de las veces en 300 operaciones. La forma de los resultados es la de las operaciones de esa ficha en su evaluación, con la media desplazada, en bloques de 5 operaciones seguidas por orden de entrada, y 10.000 recorridos. El orden importa: varios contratos pierden a la vez, y ordenadas por contrato el X de breakout salía 10 $R$ más bajo.
+
+Con las tres fichas de F5-K3, solo como ejemplo del orden de magnitud (`tools/umbral_apagado.py`; operaciones del escenario adverso, 19 contratos):
+
+| Ficha | X | Una buena (+0,10 $R$) se apaga en 300 | Una mala (−0,10 $R$) se apaga en 300 | Mediana hasta apagar la mala |
+|---|---|---|---|---|
+| Breakout | 40 $R$ | 8,2 % | 68,3 % | 223 operaciones |
+| Reversión a la media | 35 $R$ | 7,4 % | 68,8 % | 223 operaciones |
+| Tendencia | 55 $R$ | 6,7 % | 57,5 % | 268 operaciones |
+
+**Lo que esto enseña:** apagar es lento. Una estrategia mala gasta entre 200 y 300 operaciones, de mediana, antes de que la regla la distinga de la mala suerte. Por eso la regla no sustituye al examen previo ni a un tamaño pequeño.
+
+**Límites declarados:**
+- Los porcentajes son de una simulación, no una garantía. Suponen que el futuro tiene la forma de la evaluación y que las operaciones separadas más de un bloque no dependen entre sí. Con rachas más largas, los dos errores cambian.
+- 0,10 $R$, 300 operaciones y 10 % son decisiones, no medidas.
+- **Una estrategia de cartera, sin $R$ por operación,** no usa esta fórmula: su ficha tiene que traer su unidad y su límite con el mismo criterio. Sin él no se activa.
+
+#### 12.8.3 Dónde se aplica
+
+- **En el simulado de la F5, no apaga.** Las tres fichas están descartadas (§12.7.9) y siguen solo para probar la cadena (§7.8.3); apagarlas quitaría esa prueba. No cambia el código del simulado.
+- **Con dinero real es condición previa:** ninguna estrategia se activa sin su X escrito en la ficha y sin que el código que la apaga esté hecho, probado y aprobado. Es de la F8, con D16.
+- Esta sección no decide D12, D16 ni D28.
+
 ## 13. Infraestructura, monitorización y alertas
 
 | Componente | RAM | Prioridad |
@@ -11682,3 +11718,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **Resultado de F5-K3 (§12.7.9): tendencia, breakout y reversión a la media, descartadas tal como están en Kraken.** Medias netas de −0,093, −0,102 y −0,188 $R$ por operación en los 8 contratos con mercado. La validación y la prueba no se han leído | Informes de `00dd1ca` |
 | 31 dic 2026 | **Primera revisión del resultado de F5-K3 (`b89aa44`): APROBABLE CON CORRECCIONES.** Las cifras y el descarte de las tres familias, conformes. Un hallazgo BAJO, corregido. **F5K3-04:** §12.7.9 daba por esperable que el simulado pierda, y esta evaluación no lo mide. De paso, la frase sobre las comisiones dice su alcance: esta muestra, con el deslizamiento fijado | Revisor |
 | 31 dic 2026 | **Segunda revisión del resultado de F5-K3 (`f0076c9`): APROBADO,** sin hallazgos nuevos. Integrado en la rama principal | Revisor |
+| 31 dic 2026 | **Diseño de F5-K4 (§12.8): cuándo se apaga una estrategia.** Al caer X $R$ desde su mejor punto, con X fijado por un criterio antes de la primera operación. No apaga en el simulado; con dinero real es condición previa | `tools/umbral_apagado.py` |

@@ -7697,7 +7697,7 @@ El diseño del despliegue, las copias y su restauración en la etapa E4 está en
 - al 80 %, aviso y restricción del nivel 3; **al 100 %, se suspenden las llamadas de pago y el resto sigue funcionando**;
 - **tope en USD** = $0{,}95\cdot25\cdot fx_{min30}/((1+c_{fx})(1+IVA))$ [D23; P: IVA].
 
-### 11.1 F6-T: el grabador de titulares [diseño y código APROBADOS en `a086131`; sin instalar]
+### 11.1 F6-T: el grabador de titulares [diseño y código APROBADOS en `a74bea9`; sin instalar]
 
 **Para qué.** Guardar desde ya qué publica cada fuente y cuándo pudo verlo el bot. Ese instante no se puede reconstruir después: las fechas de publicación se corrigen y no dicen cuándo apareció. Es solo captura. No confirma, no agrupa, no usa IA y **nadie lo lee para operar**: `svc-news`, sus tablas y D19 siguen siendo de la F6.
 
@@ -11779,3 +11779,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **Primera revisión de F6-T (`e7c6f0c`): APROBABLE CON CORRECCIONES.** Dos hallazgos MEDIOS y uno BAJO, corregidos. **F6T-01:** el nombre salía de la hora, y un reloj que retrocede podía sobrescribir una respuesta guardada; ahora sale de la huella. **F6T-02:** el plazo total no se miraba mientras llegaban trozos pequeños; ahora es de la pregunta entera, y se hacen varias a la vez. **F6T-03:** la holgura del temporizador adelantaba lo que pide `Retry-After` | Revisor |
 | 31 dic 2026 | **Segunda revisión de F6-T (`a086131`): APROBADO, sujeto a su CI en verde con los controles de Linux.** F6T-01 a F6T-03 cerrados, sin hallazgos nuevos. No da por comprobado el aislamiento en el servidor ni por hecha la instalación, que pide el permiso del propietario. Siguiente libre: F6T-04 | `dictamen_f6t_titulares_r2.md` |
 | 31 dic 2026 | **Informe de la instalación del grabador de Kraken (F5-K1): APROBADO en `a78cf0c`,** a la segunda ronda. Instalado `v0.3.1-kraken` a las 03:14:54 UTC; ventana de `k1`: [31 dic 2026, 14 ene 2027). **F5K1-14** (de dónde sale cada medición posterior a los diarios), cerrado. Siguiente libre: F5K1-15 | `docs/informes/Informe_F5K1_instalacion.md` |
+| 31 dic 2026 | **Tercera revisión de F6-T (`a74bea9`): APROBADO, con la misma condición de CI en verde antes de instalar.** La CI de `a086131` falló en HV1: faltaba declarar que `titulares/graba.py ronda` lee el reloj de la máquina. Declarado ese único sitio; el producto no cambia | `dictamen_f6t_titulares_r3.md` |

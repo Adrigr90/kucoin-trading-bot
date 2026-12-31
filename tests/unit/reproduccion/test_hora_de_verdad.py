@@ -34,6 +34,7 @@ LISTA = {
     "propietario.py _pendiente": "for the owner to read: what is still in time",
     "kraken/grabador.py GrabadorKraken.__init__": "the clock of the recorder of Kraken",
     "kraken/ws.py Conexion.__init__": "the clock of the recorder of Kraken",
+    "titulares/graba.py ronda": "the hour at which each headline is seen: nobody trades on it",
     "watchdog/registro.py Registro._tomado": "the wait for the file, which decides nothing",
     "watchdog/__main__.py _resumen": "the daily summary: of a timer, and not of the chain",
     "watchdog/__main__.py main": "what systemd notes when a unit fails",

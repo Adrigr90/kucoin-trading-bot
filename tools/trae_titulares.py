@@ -10,8 +10,11 @@ the brought lines name is already there to be brought.
 
 * an answer is kept only if its bytes have the fingerprint of the lines that name it. It is
   decompressed up to the limit of the recorder and looked at by no parser;
-* an index only grows: what is here has to be the beginning of what comes. If it is not, both stay
-  as they are and it is said;
+* an index only grows: what is here has to be the beginning of what comes. If it is not, or if the
+  server has it no more, the one here stays as it is and it is said;
+* only one copy at a time works on a folder (F6T-05), with a lock that the system releases when
+  the process ends;
+* what the server could not list whole is not «nothing new»: the copy fails (F6T-04);
 * the lines are written after the answers, and only the whole ones. An answer that is missing or
   damaged does not stop the rest of its day: it is said, and every later copy asks for it again.
 
@@ -30,7 +33,8 @@ import subprocess
 import sys
 import tarfile
 import zlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
@@ -40,27 +44,65 @@ TOPE: Final = 4 * 1024 * 1024  # bytes of an answer, as in the recorder
 INDICE: Final = re.compile(r"\d{4}-\d{2}-\d{2}/indice\.jsonl")
 RESPUESTA: Final = re.compile(r"[a-z][a-z0-9_]{0,30}_([0-9a-f]{64})(-\d{1,3})?\.gz")
 
-# Given the names wanted, those that are there with their bytes; without names, every index.
+CERROJO: Final = ".copia.lock"
+SIN_LISTA: Final = 90  # what the remote command ends with when the indexes cannot be listed
+
+# Given the names wanted, those that are there with their bytes; without names, every index. It
+# raises OSError if it cannot say which indexes there are.
 Trae = Callable[[Sequence[str]], Mapping[str, bytes]]
 
 
+def ordenes(raiz: str) -> tuple[str, str]:
+    """The two commands of the server, which only read: every index, and the answers whose names
+    come by the input, never in the command. If ``find`` fails, ``tar`` does not run."""
+    tar = f"sudo tar -C {raiz} -cf -"
+    lista = f"sudo find {raiz} -mindepth 2 -maxdepth 2 -name indice.jsonl -printf '%P\\n'"
+    todos = (
+        f"n=$({lista}) || exit {SIN_LISTA}; "
+        f"printf '%s\\n' \"$n\" | {tar} --verbatim-files-from -T -"
+    )
+    return todos, f"{tar} --null -T -"
+
+
 def por_ssh(servidor: str, plazo: float = 600) -> Trae:
-    """Two fixed commands, which only read. The names go by the input, never in the command."""
-    base = f"sudo tar -C {RAIZ} --ignore-failed-read --null -cf - -T -"
-    todos = f"sudo find {RAIZ} -mindepth 2 -maxdepth 2 -name indice.jsonl -printf '%P\\0' | {base}"
+    """How ``tar`` ended counts (F6T-04). 1 is that a file changed while it was read: an index
+    that was growing, whose whole lines are good. 2 is that one is missing or cannot be read: of
+    the answers, ``copia`` misses each one by its name; of the indexes, nobody would."""
+    todos, unas = ordenes(RAIZ)
 
     def trae(nombres: Sequence[str]) -> Mapping[str, bytes]:
         hecho = subprocess.run(
             [_ssh(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", servidor,
-             base if nombres else todos],
+             unas if nombres else todos],
             input="".join(f"{n}\0" for n in nombres).encode(),
             capture_output=True, timeout=plazo, check=False,
         )  # fmt: skip
-        if not hecho.stdout:
-            raise OSError(f"ssh: {hecho.stderr.decode(errors='replace').strip()[-300:]}")
+        if hecho.returncode not in ((0, 1, 2) if nombres else (0, 1)) or not hecho.stdout:
+            dicho = hecho.stderr.decode(errors="replace").strip()[-300:]
+            raise OSError(f"ssh acabó en {hecho.returncode}: {dicho}")
         return desempaqueta(hecho.stdout)
 
     return trae
+
+
+@contextmanager
+def a_solas(destino: Path) -> Iterator[None]:
+    """One copy at a time on a folder, or OSError."""
+    destino.mkdir(parents=True, exist_ok=True)
+    with (destino / CERROJO).open("a+b") as f:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise OSError(f"otra copia trabaja ya en {destino}") from error
+        yield
 
 
 def _ssh() -> str:
@@ -125,9 +167,19 @@ def _leida(ruta: Path) -> bytes:
 
 def copia(destino: Path, trae: Trae) -> tuple[int, int, list[str]]:
     """Returns the answers and the lines that are new, and what went wrong."""
+    with a_solas(destino):
+        return _copia(destino, trae)
+
+
+def _copia(destino: Path, trae: Trae) -> tuple[int, int, list[str]]:
     malos: list[str] = []
     indices: dict[str, bytes] = {}
-    for nombre, datos in sorted(trae(()).items()):
+    del_servidor = trae(())
+    for ruta in sorted(destino.glob("*/indice.jsonl")):
+        nombre = ruta.relative_to(destino).as_posix()
+        if nombre not in del_servidor:
+            malos.append(f"{nombre}: ya no está en el servidor")
+    for nombre, datos in sorted(del_servidor.items()):
         if not INDICE.fullmatch(nombre):
             malos.append(f"{nombre}: no es un índice")
             continue
@@ -150,16 +202,16 @@ def copia(destino: Path, trae: Trae) -> tuple[int, int, list[str]]:
     nuevas = lineas = 0
     for nombre, las in pedidas.items():
         for respuesta, sha256 in las.items():
-            ruta = destino / respuesta if sha256 else None
-            if ruta is not None and huella(_leida(ruta)) == sha256:
+            aqui_esta = destino / respuesta if sha256 else None
+            if aqui_esta is not None and huella(_leida(aqui_esta)) == sha256:
                 continue
             datos = traidas.get(respuesta, b"")
-            if ruta is None or huella(datos) != sha256:
+            if aqui_esta is None or huella(datos) != sha256:
                 malos.append(f"{respuesta}: falta o no tiene su huella")
-            elif ruta.exists():
+            elif aqui_esta.exists():
                 malos.append(f"{respuesta}: la de aquí está dañada, y no se toca")
             else:
-                escribe(ruta, datos)
+                escribe(aqui_esta, datos)
                 nuevas += 1
         antes = _leida(destino / nombre)
         if indices[nombre] != antes:

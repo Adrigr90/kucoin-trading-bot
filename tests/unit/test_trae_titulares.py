@@ -2,7 +2,8 @@
 
 CT1 an answer is kept only with the bytes its line says; CT2 nothing kept is written over;
 CT3 an index only grows, by whole lines; CT4 what is missing is said and asked for again;
-CT5 nothing of the package decides where it is written.
+CT5 nothing of the package decides where it is written; CT6 a list that is not whole is a failure;
+CT7 one copy at a time.
 """
 
 from __future__ import annotations
@@ -11,13 +12,17 @@ import gzip
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import tarfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
 
-from tools.trae_titulares import TOPE, copia, desempaqueta, huella
+from tools import trae_titulares as herramienta
+from tools.trae_titulares import CERROJO, TOPE, copia, desempaqueta, huella, ordenes, por_ssh
 
 DIA = "2026-12-31"
 INDICE = f"{DIA}/indice.jsonl"
@@ -52,7 +57,11 @@ class Servidor:
 
 
 def en(raiz: Path) -> dict[str, bytes]:
-    return {p.relative_to(raiz).as_posix(): p.read_bytes() for p in raiz.rglob("*") if p.is_file()}
+    return {
+        p.relative_to(raiz).as_posix(): p.read_bytes()
+        for p in raiz.rglob("*")
+        if p.is_file() and p.name != CERROJO
+    }
 
 
 @pytest.fixture
@@ -178,3 +187,105 @@ def test_only_the_regular_files_of_the_package() -> None:
         one.size = 3
         tar.addfile(one, io.BytesIO(b"uno"))
     check("CT5", desempaqueta(paquete.getvalue()) == {"a": b"uno"}, "another kind passes")
+
+
+def test_a_day_that_the_server_has_no_more(servidor: Servidor, tmp_path: Path) -> None:
+    servidor.responde(b"uno")
+    copia(tmp_path, servidor)
+    kept = en(tmp_path)
+    del servidor.archivos[INDICE]
+    servidor.archivos["2027-01-01/indice.jsonl"] = b"{}\n"
+    _, new, malos = copia(tmp_path, servidor)
+    check("CT4", len(malos) == 1 and INDICE in malos[0], f"nobody says it: {malos}")
+    check("CT4", new == 1, "the other day does not come")
+    check("CT3", {n: d for n, d in en(tmp_path).items() if n in kept} == kept, "it was touched")
+
+
+def test_two_copies_at_once(servidor: Servidor, tmp_path: Path) -> None:
+    """The second one ends without touching anything: the first can never go back over it."""
+    servidor.responde(b"uno")
+    said: list[str] = []
+
+    def slow(nombres: Sequence[str]) -> Mapping[str, bytes]:
+        taken = servidor(nombres)
+        if nombres:
+            servidor.responde(b"dos")
+            with pytest.raises(OSError, match="otra copia") as error:
+                copia(tmp_path, servidor)
+            said.append(str(error.value))
+        return taken
+
+    check("CT7", copia(tmp_path, slow) == (1, 1, []) and len(said) == 1, f"the first: {said}")
+    check("CT7", copia(tmp_path, servidor) == (1, 1, []), "it does not go on afterwards")
+    check("CT7", en(tmp_path) == servidor.archivos, "at the end")
+
+
+def package(**files: bytes) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, data in files.items():
+            one = tarfile.TarInfo(name)
+            one.size = len(data)
+            tar.addfile(one, io.BytesIO(data))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("names", "code", "good"),
+    [
+        ([], 0, True), ([], 1, True), ([], 2, False), ([], 90, False), ([], 255, False),
+        (["a"], 0, True), (["a"], 2, True), (["a"], 90, False), (["a"], 255, False),
+    ],
+)  # fmt: skip
+def test_how_the_server_ended_counts(
+    monkeypatch: pytest.MonkeyPatch, names: list[str], code: int, good: bool
+) -> None:
+    def run(args: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(args, code, package(a=b"uno"), b"tar: lo que dijo")
+
+    monkeypatch.setattr(herramienta.subprocess, "run", run)
+    if good:
+        check("CT6", por_ssh("x")(names) == {"a": b"uno"}, f"{code}: it is not what came")
+    else:
+        with pytest.raises(OSError, match=f"{code}: tar: lo que dijo"):
+            por_ssh("x")(names)
+
+
+def test_nothing_from_the_server_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        herramienta.subprocess, "run", lambda a, **_: subprocess.CompletedProcess(a, 1, b"", b"")
+    )
+    with pytest.raises(OSError, match="ssh"):
+        por_ssh("x")([])
+
+
+BASH = os.environ.get("KBOT_TEST_BASH") or (shutil.which("bash") if os.name == "posix" else None)
+
+
+@pytest.mark.skipif(BASH is None, reason="the commands of the server are of Linux")
+def test_the_commands_of_the_server(tmp_path: Path) -> None:
+    """The real ones, with a ``sudo`` that only runs what it is given."""
+    raiz, day = tmp_path / "raiz", tmp_path / "raiz" / DIA
+    day.mkdir(parents=True)
+    (raiz / "estado.json").write_bytes(b"{}")
+    (day / "indice.jsonl").write_bytes(b"{}\n")
+    (day / "bce_1.gz").write_bytes(b"uno")
+
+    def ends(command: str, given: bytes = b"") -> tuple[int, dict[str, bytes]]:
+        assert BASH is not None
+        done = subprocess.run(
+            [BASH, "-c", 'sudo() { "$@"; }; ' + command],
+            input=given, capture_output=True, timeout=60, check=False,
+        )  # fmt: skip
+        return done.returncode, desempaqueta(done.stdout) if done.stdout else {}
+
+    todos, unas = ordenes(raiz.as_posix())
+    check("CT6", ends(todos) == (0, {INDICE: b"{}\n"}), f"every index: {ends(todos)}")
+    asked = f"{DIA}/bce_1.gz\0{DIA}/no.gz\0".encode()
+    check("CT4", ends(unas, asked) == (2, {f"{DIA}/bce_1.gz": b"uno"}), f"{ends(unas, asked)}")
+    check("CT5", ends(unas, b"--version\0")[0] == 2, "a name is an option")
+    nowhere = ordenes((tmp_path / "no").as_posix())[0]
+    check("CT6", ends(nowhere) == (90, {}), f"a list that fails: {ends(nowhere)}")
+    (day / "indice.jsonl").unlink()
+    code, there = ends(todos)
+    check("CT6", code == 2 or not there, f"without indexes: {code}, {there}")

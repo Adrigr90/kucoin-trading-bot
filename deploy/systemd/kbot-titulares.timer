@@ -1,0 +1,10 @@
+# kbot: the recorder of headlines, every 5 minutes, away from the start of the minute (02 §11.1).
+[Unit]
+Description=kbot: the recorder of headlines, every 5 minutes
+
+[Timer]
+OnCalendar=*-*-* *:02/5:20
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

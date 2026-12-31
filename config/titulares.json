@@ -1,0 +1,19 @@
+{
+  "fuentes": [
+    {"nombre": "reserva_federal", "clase": "oficial", "cada_min": 5, "url": "https://www.federalreserve.gov/feeds/press_monetary.xml"},
+    {"nombre": "bce", "clase": "oficial", "cada_min": 5, "url": "https://www.ecb.europa.eu/rss/press.html"},
+    {"nombre": "cftc", "clase": "oficial", "cada_min": 30, "url": "https://www.cftc.gov/RSS/RSSGP/rssgp.xml"},
+    {"nombre": "bea", "clase": "oficial", "cada_min": 5, "url": "https://apps.bea.gov/rss/rss.xml"},
+    {"nombre": "esma", "clase": "oficial", "cada_min": 30, "url": "https://www.esma.europa.eu/rss.xml"},
+    {"nombre": "kraken_blog", "clase": "plataforma", "cada_min": 5, "url": "https://blog.kraken.com/rss.xml"},
+    {"nombre": "kraken_estado", "clase": "plataforma", "cada_min": 5, "url": "https://status.kraken.com/history.atom"},
+    {"nombre": "coinbase_estado", "clase": "plataforma", "cada_min": 5, "url": "https://status.coinbase.com/history.atom"},
+    {"nombre": "ethereum", "clase": "plataforma", "cada_min": 60, "url": "https://blog.ethereum.org/en/feed.xml"},
+    {"nombre": "bitcoin_core", "clase": "plataforma", "cada_min": 60, "url": "https://bitcoincore.org/en/rss.xml"},
+    {"nombre": "cointelegraph", "clase": "prensa", "cada_min": 5, "url": "https://cointelegraph.com/rss"},
+    {"nombre": "theblock", "clase": "prensa", "cada_min": 5, "url": "https://www.theblock.co/rss.xml"},
+    {"nombre": "decrypt", "clase": "prensa", "cada_min": 5, "url": "https://decrypt.co/feed"},
+    {"nombre": "cnbc", "clase": "prensa", "cada_min": 5, "url": "https://www.cnbc.com/id/10000664/device/rss/rss.html"},
+    {"nombre": "bbc", "clase": "prensa", "cada_min": 5, "url": "https://feeds.bbci.co.uk/news/business/rss.xml"}
+  ]
+}

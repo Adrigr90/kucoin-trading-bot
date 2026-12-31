@@ -7697,6 +7697,32 @@ El diseño del despliegue, las copias y su restauración en la etapa E4 está en
 - al 80 %, aviso y restricción del nivel 3; **al 100 %, se suspenden las llamadas de pago y el resto sigue funcionando**;
 - **tope en USD** = $0{,}95\cdot25\cdot fx_{min30}/((1+c_{fx})(1+IVA))$ [D23; P: IVA].
 
+### 11.1 F6-T: el grabador de titulares [diseño y código del 31 dic 2026, rama `fase-6-titulares`]
+
+**Para qué.** Guardar desde ya qué publica cada fuente y cuándo pudo verlo el bot. Ese instante no se puede reconstruir después: las fechas de publicación se corrigen y no dicen cuándo apareció. Es solo captura. No confirma, no agrupa, no usa IA y **nadie lo lee para operar**: `svc-news`, sus tablas y D19 siguen siendo de la F6.
+
+**Las fuentes** están en `config/titulares.json`: 15 listas públicas (RSS o Atom), sin clave ni pago, de tres clases: `oficial`, `plataforma` y `prensa`. La clase dice quién podrá confirmar y qué; la captura no la usa. Quedan fuera:
+- la SEC, que pide un correo de contacto a los programas: es un dato personal y lo decide el propietario;
+- BLS, CNMV, CoinDesk y GDELT, que rechazaron la petición el 31 dic 2026: no se insiste;
+- X y las redes sociales (§11).
+
+**La ronda** (`python -m kbot.titulares`, cada 5 min con `kbot-titulares.timer`):
+1. **Pregunta a cada fuente cuando le toca,** cada 5, 30 o 60 min, con `If-None-Match` y `If-Modified-Since`. No sigue redirecciones. Una respuesta de más de 4 MiB o de más de unos 20 s se descarta.
+2. **Guarda la respuesta entera, comprimida, sin leerla,** si es distinta de la anterior. Un documento hostil no encuentra ningún analizador en el servidor. Los titulares se sacan después, en otra máquina.
+3. **Cada pregunta deja una línea** en el índice del día (UTC): cuándo se pidió, cuándo acabó de llegar, código o fallo, huella y archivo. También si no cambió nada o si falló.
+4. **Orden:** la respuesta en el disco, después su línea y después el estado. Un corte deja una respuesta sin línea, que nadie lee, o una pregunta repetida; nunca una línea sin su respuesta.
+5. **Tras un fallo espera más,** el doble cada vez hasta 6 h, y nunca menos de lo que pida la fuente en `Retry-After`, con un máximo de un día.
+
+**«Visto por primera vez»** es un intervalo, no un punto: entre la última respuesta buena sin el titular y la primera con él. Quien lo use tiene que tomar el extremo final. Si la fuente estuvo caída, el intervalo lo enseña.
+
+**Aislamiento:** usuario dinámico, sin rol en PostgreSQL, sin claves, sin acceso a `/srv/kbot` ni al socket de la base, sin salida a la red privada ni a los metadatos (la misma lista que el grabador de precios), en su propio clon. Usa los paquetes ya instalados para el grabador de Kraken, y la instalación comprueba que son los mismos. No toca ni reinicia ningún grabador.
+
+**Límites declarados:**
+- Una lista enseña solo sus últimas entradas: si una fuente publica más de las que caben entre dos preguntas, se pierden.
+- El reloj es el del servidor. No se corrige.
+- **No hay copia externa ni retirada automática todavía.** Con menos de 5 GiB libres deja de guardar, y la unidad queda en fallo. Lo que ocupa se mide en la primera semana.
+- Las respuestas son para uso propio: no se publican.
+
 ## 12. Estrategias y validación
 
 | Familia | Contexto / señal / ejecución | Entrada (resumen) | Invalidación |
@@ -11682,3 +11708,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **Resultado de F5-K3 (§12.7.9): tendencia, breakout y reversión a la media, descartadas tal como están en Kraken.** Medias netas de −0,093, −0,102 y −0,188 $R$ por operación en los 8 contratos con mercado. La validación y la prueba no se han leído | Informes de `00dd1ca` |
 | 31 dic 2026 | **Primera revisión del resultado de F5-K3 (`b89aa44`): APROBABLE CON CORRECCIONES.** Las cifras y el descarte de las tres familias, conformes. Un hallazgo BAJO, corregido. **F5K3-04:** §12.7.9 daba por esperable que el simulado pierda, y esta evaluación no lo mide. De paso, la frase sobre las comisiones dice su alcance: esta muestra, con el deslizamiento fijado | Revisor |
 | 31 dic 2026 | **Segunda revisión del resultado de F5-K3 (`f0076c9`): APROBADO,** sin hallazgos nuevos. Integrado en la rama principal | Revisor |
+| 31 dic 2026 | **F6-T (§11.1): el grabador de titulares,** diseño y código. Quince fuentes públicas, la respuesta entera con el instante en que llegó, sin leerla y sin que nada la use para operar. Pedido del propietario | `kbot.titulares` |

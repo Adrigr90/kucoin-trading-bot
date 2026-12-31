@@ -1,0 +1,50 @@
+# kbot: one round of the recorder of headlines (02 §11.1). It asks public lists of headlines and
+# keeps their answers as they come. A dynamic user: no user of its own to keep, no role in
+# PostgreSQL, no key, and the metadata guard rejects it as any user it does not exempt. It runs
+# its own clone with the packages already installed for Kraken's recorder.
+[Unit]
+Description=kbot: one round of the recorder of headlines
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=kbot-titulares
+StateDirectoryMode=0755
+WorkingDirectory=/opt/kbot-titulares
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/kbot-titulares/src
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.titulares --dir /var/lib/kbot-titulares --fuentes /opt/kbot-titulares/config/titulares.json
+TimeoutStartSec=4min
+MemoryMax=192M
+CPUWeight=20
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/srv/kbot -/etc/kbot -/var/run/postgresql
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0022
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# As the recorder of prices: the internet, and nothing of the private network or the metadata.
+IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 multicast
+IPAddressAllow=localhost

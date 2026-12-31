@@ -1,0 +1,5527 @@
+{
+ "formato": "kbot informe exploratorio de Kraken 1",
+ "aviso": "Este informe no es la validación de la estrategia (D16, F8): sirve para ver si la familia merece seguir.",
+ "familia": "tendencia",
+ "version": "00dd1ca74c2594e75c3d3565c7dd58256cef5d65+8866b51449f119568d5012acb47487d37d411b66fda8d615661564b144fa36d3",
+ "commit": "00dd1ca74c2594e75c3d3565c7dd58256cef5d65",
+ "hash_parametros": "8866b51449f119568d5012acb47487d37d411b66fda8d615661564b144fa36d3",
+ "ficha": "§12.3.4",
+ "parametros": {
+  "familia": "tendencia",
+  "temporalidades": {
+   "contexto": "4h",
+   "senal": "1h",
+   "ejecucion": "15m"
+  },
+  "regimen": {
+   "adx": 14,
+   "adx_tendencia": "25",
+   "adx_rango": "20",
+   "atr": 14,
+   "bollinger": 20,
+   "bollinger_k": "2",
+   "ventana": 100,
+   "expansion_mayor_que": "80",
+   "compresion_menor_que": "80"
+  },
+  "contexto": {
+   "ema_rapida": 20,
+   "ema_lenta": 50
+  },
+  "senal": {
+   "ema_rapida": 20,
+   "ema_lenta": 50,
+   "retroceso": 5,
+   "macd": [
+    12,
+    26,
+    9
+   ],
+   "atr": 14
+  },
+  "ejecucion": {
+   "velas": 4
+  },
+  "stop": {
+   "multiplo_atr": "2"
+  },
+  "arrastre": {
+   "multiplo_atr": "3"
+  }
+ },
+ "particion": "desarrollo",
+ "particiones_consultadas": [
+  "desarrollo"
+ ],
+ "decisiones_tomadas": "ninguna: la lectura de §12.7.5 estaba fijada antes de esta ejecución.",
+ "tramos": [
+  {
+   "nombre": "tramo 1",
+   "desde": "2024-11-19T00:00:00+00:00",
+   "hasta": "2025-03-09T00:00:00+00:00",
+   "calentamiento_desde": "2024-11-19T00:00:00+00:00"
+  },
+  {
+   "nombre": "tramo 2",
+   "desde": "2025-03-09T00:00:00+00:00",
+   "hasta": "2025-06-27T00:00:00+00:00",
+   "calentamiento_desde": "2025-02-07T00:00:00+00:00"
+  },
+  {
+   "nombre": "tramo 3",
+   "desde": "2025-06-27T00:00:00+00:00",
+   "hasta": "2025-10-14T00:00:00+00:00",
+   "calentamiento_desde": "2025-05-28T00:00:00+00:00"
+  },
+  {
+   "nombre": "tramo 4",
+   "desde": "2025-10-14T00:00:00+00:00",
+   "hasta": "2026-02-01T00:00:00+00:00",
+   "calentamiento_desde": "2025-09-14T00:00:00+00:00"
+  }
+ ],
+ "universo": "los 20 contratos de la historia de Kraken",
+ "costes": {
+  "comisiones": [
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFADAUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFALGOUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFDOGEUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFDOTUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFENAUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFETHUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFHYPEUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFLINKUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFLTCUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFNEARUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFPUMPUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFRIVERUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFSOLUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFSTRKUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFSUIUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFTAOUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFUNIUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFXBTUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFXRPUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   },
+   {
+    "mercado": "FUTURES",
+    "simbolo": "PFZECUSD",
+    "comision_tomador": "0.0005",
+    "origen": "https://futures.kraken.com/derivatives/api/v3/feeschedules (SHA-256 7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18)",
+    "leida": "2026-12-30T19:11:55.473340+00:00"
+   }
+  ],
+  "deslizamiento": "0.0005",
+  "prueba_de_esfuerzo": "comisión y deslizamiento por 2",
+  "funding": "sin la financiación real (§12.7.3)",
+  "financiacion_supuesta_por_hora": "0.0000125",
+  "captura": {
+   "captura.json": "4dd5128b3ef301b0f22ef415ff246dd4c3985a5d370ddcf133fd06f6697e2141",
+   "contratos_kraken.json": "3455a24fc145dd04600107f8b9d07f69cc096f94925a56747bbb771afad72452",
+   "tablas_kraken.json": "7848bd23b35b237155e4e9a7630ee18015469f203f85044886a21ecb2bba3f18"
+  }
+ },
+ "cobertura": [
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFADAUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFALGOUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFDOGEUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFDOTUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFENAUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFETHUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFHYPEUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 95964,
+   "elegibilidad_desconocida": 0,
+   "denominador": 536196,
+   "numerador": 535823,
+   "ausentes": 373,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 0.9993043588538519,
+   "presentes_sobre_el_calendario": 535823,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFLINKUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFLTCUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFNEARUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFPUMPUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 342386,
+   "elegibilidad_desconocida": 0,
+   "denominador": 289774,
+   "numerador": 289743,
+   "ausentes": 31,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 0.9998930200777157,
+   "presentes_sobre_el_calendario": 289743,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFRIVERUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 507665,
+   "elegibilidad_desconocida": 0,
+   "denominador": 124495,
+   "numerador": 20989,
+   "ausentes": 103506,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 0.1685931161894052,
+   "presentes_sobre_el_calendario": 20989,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFSOLUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFSTRKUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFSUIUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFTAOUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFUNIUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFXBTUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFXRPUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  },
+  {
+   "mercado": "FUTURES",
+   "simbolo": "PFZECUSD",
+   "minutos": 632160,
+   "fuera_de_lo_solicitado": 0,
+   "no_elegibles": 0,
+   "elegibilidad_desconocida": 0,
+   "denominador": 632160,
+   "numerador": 632160,
+   "ausentes": 0,
+   "en_conflicto": 0,
+   "no_descargados": 0,
+   "contradicciones": 0,
+   "cobertura": 1.0,
+   "presentes_sobre_el_calendario": 632160,
+   "dias_no_validos": []
+  }
+ ],
+ "contratos_sha256": [
+  "2ed8a3a9ba71e2784af1c545483202bbce35ea37d17de23f6e0d6f24ebfd27e3",
+  "bebb116aa1fe4cd1b9971d4d32a52580e6f3d62a090b657a6424a476eedc62fe"
+ ],
+ "actividad": {
+  "PFADAUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 545176,
+   "con_mercado": true
+  },
+  "PFALGOUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 124458,
+   "con_mercado": false
+  },
+  "PFDOGEUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 549540,
+   "con_mercado": true
+  },
+  "PFDOTUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 385459,
+   "con_mercado": false
+  },
+  "PFENAUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 243092,
+   "con_mercado": false
+  },
+  "PFETHUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 620998,
+   "con_mercado": true
+  },
+  "PFHYPEUSD": {
+   "minutos_elegibles": 536195,
+   "con_operaciones": 166354,
+   "con_mercado": false
+  },
+  "PFLINKUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 507418,
+   "con_mercado": true
+  },
+  "PFLTCUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 494575,
+   "con_mercado": false
+  },
+  "PFNEARUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 419261,
+   "con_mercado": false
+  },
+  "PFPUMPUSD": {
+   "minutos_elegibles": 289773,
+   "con_operaciones": 110726,
+   "con_mercado": false
+  },
+  "PFRIVERUSD": {
+   "minutos_elegibles": 124494,
+   "con_operaciones": 187,
+   "con_mercado": false
+  },
+  "PFSOLUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 614174,
+   "con_mercado": true
+  },
+  "PFSTRKUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 71275,
+   "con_mercado": false
+  },
+  "PFSUIUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 550573,
+   "con_mercado": true
+  },
+  "PFTAOUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 297446,
+   "con_mercado": false
+  },
+  "PFUNIUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 392191,
+   "con_mercado": false
+  },
+  "PFXBTUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 615775,
+   "con_mercado": true
+  },
+  "PFXRPUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 603632,
+   "con_mercado": true
+  },
+  "PFZECUSD": {
+   "minutos_elegibles": 632160,
+   "con_operaciones": 270537,
+   "con_mercado": false
+  }
+ },
+ "lectura": {
+  "lectura": "descartada",
+  "operaciones": 332,
+  "media_base": -0.09317605481711345,
+  "media_escenario": -0.21080055179346566,
+  "tramos_positivos": 1,
+  "tramos": 4,
+  "semanas": 63,
+  "indicadores": {
+   "1": -1.68722353607359,
+   "4": -1.5679320399289576,
+   "13": -1.4468116702142153
+  }
+ },
+ "con_mercado": {
+  "total": {
+   "recuentos": {
+    "senales": {
+     "largos": 327,
+     "cortos": 523
+    },
+    "decisiones": 405,
+    "ejecutadas": 332,
+    "operaciones": 332,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 3,
+     "caduca_sin_disparo": 442
+    },
+    "no_ejecutadas": {
+     "ocupado": 73,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 332,
+     "positivas": 100,
+     "media": 0.0021620140700949774,
+     "mediana": -0.8180234201730615,
+     "suma": 0.7177886712715326,
+     "peor": -1.0,
+     "mejor": 9.292603141632181,
+     "caida_maxima": 49.94368533695382
+    },
+    "neto": {
+     "operaciones": 332,
+     "positivas": 94,
+     "media": -0.09317605481711345,
+     "mediana": -0.9290526806757865,
+     "suma": -30.934450199281667,
+     "peor": -1.3306941779776091,
+     "mejor": 9.16955946438885,
+     "caida_maxima": 62.60868469793953
+    },
+    "neto_costes_dobles": {
+     "operaciones": 332,
+     "positivas": 86,
+     "media": -0.18851412262331987,
+     "mediana": -1.005944827346856,
+     "suma": -62.5866887109422,
+     "peor": -1.6613888559552408,
+     "mejor": 9.046520433447084,
+     "caida_maxima": 75.30800784436164
+    },
+    "escenario_adverso": {
+     "operaciones": 332,
+     "positivas": 86,
+     "media": -0.21080055179346566,
+     "mediana": -1.011540323117503,
+     "suma": -69.9857831954306,
+     "peor": -1.8905892016960772,
+     "mejor": 8.925413441817797,
+     "caida_maxima": 81.2388693865997
+    },
+    "financiacion_supuesta": {
+     "operaciones": 332,
+     "positivas": 92,
+     "media": -0.10577959838962758,
+     "mediana": -0.9354860122772537,
+     "suma": -35.11882666535636,
+     "peor": -1.347170632028291,
+     "mejor": 9.128224328690731,
+     "caida_maxima": 64.04659741811892
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 86,
+      "r_bruto_medio": 0.067323227011916,
+      "r_neto_medio": -0.004813844831729991
+     },
+     "tendencia/compresion": {
+      "operaciones": 58,
+      "r_bruto_medio": 0.15927782764383086,
+      "r_neto_medio": 0.04300780070417676
+     },
+     "tendencia/normal": {
+      "operaciones": 179,
+      "r_bruto_medio": -0.0703829351668327,
+      "r_neto_medio": -0.17218659158548397
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.19017527335915346,
+      "r_neto_medio": -0.2437235656437236
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 39,
+      "r_bruto_medio": -0.416693535041331,
+      "r_neto_medio": -0.5059094133535033
+     },
+     "tendencia/compresion": {
+      "operaciones": 21,
+      "r_bruto_medio": 0.34134979209102195,
+      "r_neto_medio": 0.25308639924683324
+     },
+     "tendencia/normal": {
+      "operaciones": 41,
+      "r_bruto_medio": 0.004389950409829826,
+      "r_neto_medio": -0.09151382412678598
+     },
+     "rango/expansion": {
+      "operaciones": 10,
+      "r_bruto_medio": 0.5495160595392545,
+      "r_neto_medio": 0.4656298074119295
+     },
+     "rango/compresion": {
+      "operaciones": 70,
+      "r_bruto_medio": 0.004558743762345384,
+      "r_neto_medio": -0.10167253515406423
+     },
+     "rango/normal": {
+      "operaciones": 80,
+      "r_bruto_medio": 0.014793443492687413,
+      "r_neto_medio": -0.07850990726823012
+     },
+     "transicion/expansion": {
+      "operaciones": 12,
+      "r_bruto_medio": -0.5712374404141666,
+      "r_neto_medio": -0.6479866178882977
+     },
+     "transicion/compresion": {
+      "operaciones": 21,
+      "r_bruto_medio": -0.04966691107176156,
+      "r_neto_medio": -0.15345117398561753
+     },
+     "transicion/normal": {
+      "operaciones": 38,
+      "r_bruto_medio": 0.2768581372756377,
+      "r_neto_medio": 0.1835040885000221
+     }
+    }
+   },
+   "salidas": {
+    "stop": 331,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 1
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 35982735,
+     "solo_rest": 35982735
+    },
+    "resultados": {
+     "minutos": 36424297,
+     "solo_rest": 36424297
+    }
+   },
+   "horas_medias": 22.6355421686747,
+   "minutos_sin_mark": 0
+  },
+  "por_tramo": {
+   "tramo 1": {
+    "recuentos": {
+     "senales": {
+      "largos": 62,
+      "cortos": 132
+     },
+     "decisiones": 100,
+     "ejecutadas": 78,
+     "operaciones": 78,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 1,
+      "caduca_sin_disparo": 93
+     },
+     "no_ejecutadas": {
+      "ocupado": 22,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 78,
+      "positivas": 18,
+      "media": -0.3227121290209335,
+      "mediana": -0.8756021433254291,
+      "suma": -25.171546063632814,
+      "peor": -1.0,
+      "mejor": 3.6823509769958798,
+      "caida_maxima": 27.60439308518079
+     },
+     "neto": {
+      "operaciones": 78,
+      "positivas": 16,
+      "media": -0.39791369557251816,
+      "mediana": -0.9319640428032652,
+      "suma": -31.037268254656418,
+      "peor": -1.2329149196890261,
+      "mejor": 3.5848546614200925,
+      "caida_maxima": 33.309285313972026
+     },
+     "neto_costes_dobles": {
+      "operaciones": 78,
+      "positivas": 15,
+      "media": -0.47311542348017144,
+      "mediana": -0.9883263800821728,
+      "suma": -36.90300303145337,
+      "peor": -1.4743931874209375,
+      "mejor": 3.4873601870197857,
+      "caida_maxima": 39.014191344960125
+     },
+     "escenario_adverso": {
+      "operaciones": 78,
+      "positivas": 15,
+      "media": -0.5076829105432169,
+      "mediana": -1.0509985628893155,
+      "suma": -39.59926702237092,
+      "peor": -1.3895123227783128,
+      "mejor": 3.5021166921222076,
+      "caida_maxima": 41.19431700346323
+     },
+     "financiacion_supuesta": {
+      "operaciones": 78,
+      "positivas": 15,
+      "media": -0.4069897661916141,
+      "mediana": -0.936414868173143,
+      "suma": -31.7452017629459,
+      "peor": -1.2372611455456672,
+      "mejor": 3.5555228512234875,
+      "caida_maxima": 33.97881129605335
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 28,
+       "r_bruto_medio": -0.5062826298597336,
+       "r_neto_medio": -0.557845113681861
+      },
+      "tendencia/compresion": {
+       "operaciones": 13,
+       "r_bruto_medio": -0.49498500079661584,
+       "r_neto_medio": -0.6213308692580338
+      },
+      "tendencia/normal": {
+       "operaciones": 28,
+       "r_bruto_medio": -0.10175892703471026,
+       "r_neto_medio": -0.18381398858629844
+      },
+      "tendencia/sin_etiqueta": {
+       "operaciones": 9,
+       "r_bruto_medio": -0.19017527335915346,
+       "r_neto_medio": -0.2437235656437236
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 9,
+       "r_bruto_medio": -0.31790926347728354,
+       "r_neto_medio": -0.38260965250702506
+      },
+      "tendencia/compresion": {
+       "operaciones": 3,
+       "r_bruto_medio": 1.1766472224164348,
+       "r_neto_medio": 1.1112724177017925
+      },
+      "tendencia/normal": {
+       "operaciones": 9,
+       "r_bruto_medio": -0.12723924602719017,
+       "r_neto_medio": -0.17832323274945538
+      },
+      "rango/expansion": {
+       "operaciones": 2,
+       "r_bruto_medio": 1.0868984172806135,
+       "r_neto_medio": 1.0079114149432096
+      },
+      "rango/compresion": {
+       "operaciones": 26,
+       "r_bruto_medio": -0.6554702192375627,
+       "r_neto_medio": -0.7497050089332826
+      },
+      "rango/normal": {
+       "operaciones": 18,
+       "r_bruto_medio": -0.33035575466269873,
+       "r_neto_medio": -0.41344491732407174
+      },
+      "transicion/expansion": {
+       "operaciones": 1,
+       "r_bruto_medio": -1.0,
+       "r_neto_medio": -1.028850135561784
+      },
+      "transicion/compresion": {
+       "operaciones": 4,
+       "r_bruto_medio": -0.8774665444858543,
+       "r_neto_medio": -0.9354089250027595
+      },
+      "transicion/normal": {
+       "operaciones": 6,
+       "r_bruto_medio": 0.10492458035759045,
+       "r_neto_medio": 0.06105203488859568
+      }
+     }
+    },
+    "salidas": {
+     "stop": 78,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 0
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 6300435,
+      "solo_rest": 6300435
+     },
+     "resultados": {
+      "minutos": 6404356,
+      "solo_rest": 6404356
+     }
+    },
+    "horas_medias": 22.67948717948718,
+    "minutos_sin_mark": 0
+   },
+   "tramo 2": {
+    "recuentos": {
+     "senales": {
+      "largos": 91,
+      "cortos": 142
+     },
+     "decisiones": 98,
+     "ejecutadas": 84,
+     "operaciones": 84,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 0,
+      "caduca_sin_disparo": 134
+     },
+     "no_ejecutadas": {
+      "ocupado": 14,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 84,
+      "positivas": 22,
+      "media": -0.08847774767206967,
+      "mediana": -0.9961247787426599,
+      "suma": -7.432130804453853,
+      "peor": -1.0,
+      "mejor": 9.292603141632181,
+      "caida_maxima": 22.339292251773028
+     },
+     "neto": {
+      "operaciones": 84,
+      "positivas": 22,
+      "media": -0.1789392447088653,
+      "mediana": -1.0430225449176773,
+      "suma": -15.030896555544686,
+      "peor": -1.270283322626939,
+      "mejor": 9.16955946438885,
+      "caida_maxima": 29.29939938396754
+     },
+     "neto_costes_dobles": {
+      "operaciones": 84,
+      "positivas": 19,
+      "media": -0.2694007859845392,
+      "mediana": -1.1029819929936795,
+      "suma": -22.629666022701294,
+      "peor": -1.540567145253899,
+      "mejor": 9.046520433447084,
+      "caida_maxima": 36.29381649940152
+     },
+     "escenario_adverso": {
+      "operaciones": 84,
+      "positivas": 18,
+      "media": -0.3119718070273776,
+      "mediana": -1.0966266305973997,
+      "suma": -26.20563179029972,
+      "peor": -1.8905892016960772,
+      "mejor": 8.925413441817797,
+      "caida_maxima": 40.04455238313648
+     },
+     "financiacion_supuesta": {
+      "operaciones": 84,
+      "positivas": 22,
+      "media": -0.1902785891480939,
+      "mediana": -1.045546348545535,
+      "suma": -15.983401488439888,
+      "peor": -1.2753724235175001,
+      "mejor": 9.128224328690731,
+      "caida_maxima": 30.06778612206558
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 16,
+       "r_bruto_medio": 0.2434619709564794,
+       "r_neto_medio": 0.1835736128085479
+      },
+      "tendencia/compresion": {
+       "operaciones": 18,
+       "r_bruto_medio": 0.18250553686720783,
+       "r_neto_medio": 0.06484066996212583
+      },
+      "tendencia/normal": {
+       "operaciones": 50,
+       "r_bruto_medio": -0.2922524400673453,
+       "r_neto_medio": -0.3827041283959943
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 7,
+       "r_bruto_medio": -0.7321439617078148,
+       "r_neto_medio": -0.8137185922203933
+      },
+      "tendencia/compresion": {
+       "operaciones": 6,
+       "r_bruto_medio": -0.6619067504081225,
+       "r_neto_medio": -0.7549402672902586
+      },
+      "tendencia/normal": {
+       "operaciones": 12,
+       "r_bruto_medio": -0.4845140545393137,
+       "r_neto_medio": -0.5574142138321837
+      },
+      "rango/expansion": {
+       "operaciones": 2,
+       "r_bruto_medio": 1.6175430898405474,
+       "r_neto_medio": 1.53341341632952
+      },
+      "rango/compresion": {
+       "operaciones": 17,
+       "r_bruto_medio": 0.6606775564242607,
+       "r_neto_medio": 0.5467897884637533
+      },
+      "rango/normal": {
+       "operaciones": 22,
+       "r_bruto_medio": -0.33123717911326506,
+       "r_neto_medio": -0.4121765691741261
+      },
+      "transicion/expansion": {
+       "operaciones": 3,
+       "r_bruto_medio": -0.8480011171981374,
+       "r_neto_medio": -0.9289296553028352
+      },
+      "transicion/compresion": {
+       "operaciones": 6,
+       "r_bruto_medio": 0.8576474103951369,
+       "r_neto_medio": 0.7377163017006104
+      },
+      "transicion/normal": {
+       "operaciones": 9,
+       "r_bruto_medio": -0.2558646360840838,
+       "r_neto_medio": -0.3389035332534895
+      }
+     }
+    },
+    "salidas": {
+     "stop": 84,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 0
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 10139295,
+      "solo_rest": 10139295
+     },
+     "resultados": {
+      "minutos": 10236225,
+      "solo_rest": 10236225
+     }
+    },
+    "horas_medias": 19.702380952380953,
+    "minutos_sin_mark": 0
+   },
+   "tramo 3": {
+    "recuentos": {
+     "senales": {
+      "largos": 134,
+      "cortos": 64
+     },
+     "decisiones": 103,
+     "ejecutadas": 85,
+     "operaciones": 85,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 2,
+      "caduca_sin_disparo": 94
+     },
+     "no_ejecutadas": {
+      "ocupado": 18,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 85,
+      "positivas": 28,
+      "media": 0.09300920483163704,
+      "mediana": -0.6938289306744961,
+      "suma": 7.905782410689148,
+      "peor": -1.0,
+      "mejor": 8.618527152864754,
+      "caida_maxima": 23.590498325973876
+     },
+     "neto": {
+      "operaciones": 85,
+      "positivas": 26,
+      "media": -0.01871498660304546,
+      "mediana": -0.7833460070629503,
+      "suma": -1.5907738612588642,
+      "peor": -1.3306941779776091,
+      "mejor": 8.504831905434251,
+      "caida_maxima": 31.28212502346387
+     },
+     "neto_costes_dobles": {
+      "operaciones": 85,
+      "positivas": 24,
+      "media": -0.1304391315331317,
+      "mediana": -0.878099839054759,
+      "suma": -11.087326180316195,
+      "peor": -1.6613888559552408,
+      "mejor": 8.39114096726731,
+      "caida_maxima": 38.97376351620347
+     },
+     "escenario_adverso": {
+      "operaciones": 85,
+      "positivas": 25,
+      "media": -0.12922936325971762,
+      "mediana": -0.9642371028363932,
+      "suma": -10.984495877075998,
+      "peor": -1.5535741969457713,
+      "mejor": 8.295544922557314,
+      "caida_maxima": 38.88011785801063
+     },
+     "financiacion_supuesta": {
+      "operaciones": 85,
+      "positivas": 25,
+      "media": -0.0326714178773898,
+      "mediana": -0.7976883333823864,
+      "suma": -2.777070519578133,
+      "peor": -1.347170632028291,
+      "mejor": 8.452923269600475,
+      "caida_maxima": 32.076967802727644
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 30,
+       "r_bruto_medio": 0.5269986527866355,
+       "r_neto_medio": 0.4390383877977137
+      },
+      "tendencia/compresion": {
+       "operaciones": 8,
+       "r_bruto_medio": -0.6062031848176529,
+       "r_neto_medio": -0.7409383085148081
+      },
+      "tendencia/normal": {
+       "operaciones": 47,
+       "r_bruto_medio": -0.0649904615823126,
+       "r_neto_medio": -0.18796636227812363
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 16,
+       "r_bruto_medio": -0.33575448036405864,
+       "r_neto_medio": -0.43992337559302136
+      },
+      "tendencia/compresion": {
+       "operaciones": 5,
+       "r_bruto_medio": 1.375640335723371,
+       "r_neto_medio": 1.2801018175176326
+      },
+      "tendencia/normal": {
+       "operaciones": 14,
+       "r_bruto_medio": 0.47040046711463834,
+       "r_neto_medio": 0.3507857112012669
+      },
+      "rango/expansion": {
+       "operaciones": 2,
+       "r_bruto_medio": 1.2502731277104693,
+       "r_neto_medio": 1.158575814131751
+      },
+      "rango/compresion": {
+       "operaciones": 10,
+       "r_bruto_medio": -0.057659394733238334,
+       "r_neto_medio": -0.19607141433403372
+      },
+      "rango/normal": {
+       "operaciones": 15,
+       "r_bruto_medio": -0.3230670130151146,
+       "r_neto_medio": -0.44315812053989934
+      },
+      "transicion/expansion": {
+       "operaciones": 5,
+       "r_bruto_medio": -0.41481639128555836,
+       "r_neto_medio": -0.503337016441547
+      },
+      "transicion/compresion": {
+       "operaciones": 4,
+       "r_bruto_medio": -0.8151774193810981,
+       "r_neto_medio": -0.9176280375163524
+      },
+      "transicion/normal": {
+       "operaciones": 14,
+       "r_bruto_medio": 0.5764921713844744,
+       "r_neto_medio": 0.47247304709086063
+      }
+     }
+    },
+    "salidas": {
+     "stop": 85,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 0
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 10024425,
+      "solo_rest": 10024425
+     },
+     "resultados": {
+      "minutos": 10134025,
+      "solo_rest": 10134025
+     }
+    },
+    "horas_medias": 21.976470588235294,
+    "minutos_sin_mark": 0
+   },
+   "tramo 4": {
+    "recuentos": {
+     "senales": {
+      "largos": 40,
+      "cortos": 185
+     },
+     "decisiones": 104,
+     "ejecutadas": 85,
+     "operaciones": 85,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 0,
+      "caduca_sin_disparo": 121
+     },
+     "no_ejecutadas": {
+      "ocupado": 19,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 85,
+      "positivas": 32,
+      "media": 0.2990080368078712,
+      "mediana": -0.6050427292423974,
+      "suma": 25.415683128669052,
+      "peor": -1.0,
+      "mejor": 6.851192019107615,
+      "caida_maxima": 14.3577198490497
+     },
+     "neto": {
+      "operaciones": 85,
+      "positivas": 30,
+      "media": 0.19675868790797996,
+      "mediana": -0.7455985878052448,
+      "suma": 16.724488472178297,
+      "peor": -1.2639227046445691,
+      "mejor": 6.779270336051288,
+      "caida_maxima": 16.877784629374602
+     },
+     "neto_costes_dobles": {
+      "operaciones": 85,
+      "positivas": 28,
+      "media": 0.09450948851210192,
+      "mediana": -0.8089380977480588,
+      "suma": 8.033306523528664,
+      "peor": -1.52784590928918,
+      "mejor": 6.707352078590952,
+      "caida_maxima": 21.442501728902204
+     },
+     "escenario_adverso": {
+      "operaciones": 85,
+      "positivas": 28,
+      "media": 0.08004248816842396,
+      "mediana": -0.8024248575330736,
+      "suma": 6.803611494316037,
+      "peor": -1.5254369786207311,
+      "mejor": 6.71694518737758,
+      "caida_maxima": 22.359195779516362
+     },
+     "financiacion_supuesta": {
+      "operaciones": 85,
+      "positivas": 30,
+      "media": 0.18102173065420663,
+      "mediana": -0.7595779440298251,
+      "suma": 15.386847105607563,
+      "peor": -1.2738622639897659,
+      "mejor": 6.739410640757909,
+      "caida_maxima": 17.41592995417092
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 12,
+       "r_bruto_medio": 0.021696670016215138,
+       "r_neto_medio": -0.07522140927540406
+      },
+      "tendencia/compresion": {
+       "operaciones": 19,
+       "r_bruto_medio": 0.9072339383489304,
+       "r_neto_medio": 0.8069541131577311
+      },
+      "tendencia/normal": {
+       "operaciones": 54,
+       "r_bruto_medio": 0.14662737518231095,
+       "r_neto_medio": 0.042500319138634356
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 7,
+       "r_bruto_medio": -0.41325501107667345,
+       "r_neto_medio": -0.5074537275989011
+      },
+      "tendencia/compresion": {
+       "operaciones": 7,
+       "r_bruto_medio": 0.10452039864200523,
+       "r_neto_medio": 0.015732806747358313
+      },
+      "tendencia/normal": {
+       "operaciones": 6,
+       "r_bruto_medio": 0.092283882652427,
+       "r_neto_medio": -0.06153118088077623
+      },
+      "rango/expansion": {
+       "operaciones": 4,
+       "r_bruto_medio": -0.6035671685676787,
+       "r_neto_medio": -0.6858758041724164
+      },
+      "rango/compresion": {
+       "operaciones": 17,
+       "r_bruto_medio": 0.3944948971565152,
+       "r_neto_medio": 0.2965023829963168
+      },
+      "rango/normal": {
+       "operaciones": 25,
+       "r_bruto_medio": 0.7705240879624848,
+       "r_neto_medio": 0.6750588904121657
+      },
+      "transicion/expansion": {
+       "operaciones": 3,
+       "r_bruto_medio": -0.41225465898259833,
+       "r_neto_medio": -0.4811717436605159
+      },
+      "transicion/compresion": {
+       "operaciones": 7,
+       "r_bruto_medio": 0.08309803722714222,
+       "r_neto_medio": -0.03380351626074055
+      },
+      "transicion/normal": {
+       "operaciones": 9,
+       "r_bruto_medio": 0.4581058955225336,
+       "r_neto_medio": 0.33803914374206906
+      }
+     }
+    },
+    "salidas": {
+     "stop": 84,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 1
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 9518580,
+      "solo_rest": 9518580
+     },
+     "resultados": {
+      "minutos": 9649691,
+      "solo_rest": 9649691
+     }
+    },
+    "horas_medias": 26.152941176470588,
+    "minutos_sin_mark": 0
+   }
+  }
+ },
+ "todos": {
+  "total": {
+   "recuentos": {
+    "senales": {
+     "largos": 818,
+     "cortos": 1142
+    },
+    "decisiones": 915,
+    "ejecutadas": 778,
+    "operaciones": 778,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 6,
+     "caduca_sin_disparo": 1039
+    },
+    "no_ejecutadas": {
+     "ocupado": 137,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 778,
+     "positivas": 210,
+     "media": -0.10009942588923268,
+     "mediana": -0.9046720609584809,
+     "suma": -77.87735334182302,
+     "peor": -1.0,
+     "mejor": 15.478569448157465,
+     "caida_maxima": 153.44927159149583
+    },
+    "neto": {
+     "operaciones": 778,
+     "positivas": 195,
+     "media": -0.18496037588794847,
+     "mediana": -0.9832694080824969,
+     "suma": -143.89917244082392,
+     "peor": -1.3306941779776091,
+     "mejor": 15.341963886298815,
+     "caida_maxima": 182.49542072582125
+    },
+    "neto_costes_dobles": {
+     "operaciones": 778,
+     "positivas": 180,
+     "media": -0.2698213759363818,
+     "mediana": -1.0482982908591796,
+     "suma": -209.92103047850503,
+     "peor": -1.6613888559552408,
+     "mejor": 15.205366063724863,
+     "caida_maxima": 245.66596193835332
+    },
+    "escenario_adverso": {
+     "operaciones": 778,
+     "positivas": 175,
+     "media": -0.3429541207644898,
+     "mediana": -1.0588630616366235,
+     "suma": -266.81830595477305,
+     "peor": -4.031468437029858,
+     "mejor": 15.109211829588906,
+     "caida_maxima": 299.4668648978499
+    },
+    "financiacion_supuesta": {
+     "operaciones": 778,
+     "positivas": 193,
+     "media": -0.19500805658165238,
+     "mediana": -0.9906674883272185,
+     "suma": -151.71626802052555,
+     "peor": -1.347170632028291,
+     "mejor": 15.274508580402827,
+     "caida_maxima": 189.8217587924267
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 207,
+      "r_bruto_medio": -0.12198926226617553,
+      "r_neto_medio": -0.184154053568999
+     },
+     "tendencia/compresion": {
+      "operaciones": 145,
+      "r_bruto_medio": 0.15962790549846775,
+      "r_neto_medio": 0.05614877290182303
+     },
+     "tendencia/normal": {
+      "operaciones": 396,
+      "r_bruto_medio": -0.19120428237533138,
+      "r_neto_medio": -0.2836003404483488
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 30,
+      "r_bruto_medio": -0.001824217645709932,
+      "r_neto_medio": -0.05383735350864487
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 82,
+      "r_bruto_medio": -0.34753152074648624,
+      "r_neto_medio": -0.4216111458768185
+     },
+     "tendencia/compresion": {
+      "operaciones": 52,
+      "r_bruto_medio": 0.02691669352118769,
+      "r_neto_medio": -0.05493907416649305
+     },
+     "tendencia/normal": {
+      "operaciones": 97,
+      "r_bruto_medio": -0.07880469657655961,
+      "r_neto_medio": -0.16769187465564725
+     },
+     "rango/expansion": {
+      "operaciones": 40,
+      "r_bruto_medio": -0.05628745043785786,
+      "r_neto_medio": -0.1260051680931059
+     },
+     "rango/compresion": {
+      "operaciones": 174,
+      "r_bruto_medio": -0.064409125518317,
+      "r_neto_medio": -0.16134771555602234
+     },
+     "rango/normal": {
+      "operaciones": 175,
+      "r_bruto_medio": -0.0567645754705014,
+      "r_neto_medio": -0.14241756712223752
+     },
+     "transicion/expansion": {
+      "operaciones": 37,
+      "r_bruto_medio": -0.4300260136771142,
+      "r_neto_medio": -0.49584672227945314
+     },
+     "transicion/compresion": {
+      "operaciones": 39,
+      "r_bruto_medio": -0.13974867093054763,
+      "r_neto_medio": -0.22939000313147714
+     },
+     "transicion/normal": {
+      "operaciones": 82,
+      "r_bruto_medio": 0.019734952458502056,
+      "r_neto_medio": -0.05943649338217445
+     }
+    }
+   },
+   "salidas": {
+    "stop": 772,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 6
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 85430175,
+     "solo_rest": 85430175
+    },
+    "resultados": {
+     "minutos": 86352919,
+     "solo_rest": 86352919
+    }
+   },
+   "horas_medias": 20.24293059125964,
+   "minutos_sin_mark": 0
+  },
+  "por_tramo": {
+   "tramo 1": {
+    "recuentos": {
+     "senales": {
+      "largos": 144,
+      "cortos": 282
+     },
+     "decisiones": 209,
+     "ejecutadas": 175,
+     "operaciones": 175,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 2,
+      "caduca_sin_disparo": 215
+     },
+     "no_ejecutadas": {
+      "ocupado": 34,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 175,
+      "positivas": 40,
+      "media": -0.36408521313357967,
+      "mediana": -0.9862605951231709,
+      "suma": -63.71491229837644,
+      "peor": -1.0,
+      "mejor": 7.756138179426565,
+      "caida_maxima": 69.65397142483846
+     },
+     "neto": {
+      "operaciones": 175,
+      "positivas": 35,
+      "media": -0.4355188372608365,
+      "mediana": -1.0287478314061267,
+      "suma": -76.21579652064639,
+      "peor": -1.2329149196890261,
+      "mejor": 7.686050265453108,
+      "caida_maxima": 80.48983667992754
+     },
+     "neto_costes_dobles": {
+      "operaciones": 175,
+      "positivas": 33,
+      "media": -0.5069526434307038,
+      "mediana": -1.0593680342385414,
+      "suma": -88.71671260037316,
+      "peor": -1.4743931874209375,
+      "mejor": 7.61596622954874,
+      "caida_maxima": 92.22702640226971
+     },
+     "escenario_adverso": {
+      "operaciones": 175,
+      "positivas": 32,
+      "media": -0.5923322731780374,
+      "mediana": -1.0711772600717262,
+      "suma": -103.65814780615655,
+      "peor": -2.462950631612041,
+      "mejor": 7.421324965929981,
+      "caida_maxima": 105.54426722252583
+     },
+     "financiacion_supuesta": {
+      "operaciones": 175,
+      "positivas": 34,
+      "media": -0.44282599787507826,
+      "mediana": -1.0302221075474658,
+      "suma": -77.4945496281387,
+      "peor": -1.2372611455456672,
+      "mejor": 7.650064496414384,
+      "caida_maxima": 81.66299037736785
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 55,
+       "r_bruto_medio": -0.5065322661384226,
+       "r_neto_medio": -0.5555939962773079
+      },
+      "tendencia/compresion": {
+       "operaciones": 33,
+       "r_bruto_medio": -0.3265772528255537,
+       "r_neto_medio": -0.43957721181325266
+      },
+      "tendencia/normal": {
+       "operaciones": 58,
+       "r_bruto_medio": -0.448687272209459,
+       "r_neto_medio": -0.5270623327507666
+      },
+      "tendencia/sin_etiqueta": {
+       "operaciones": 29,
+       "r_bruto_medio": 0.032595636918231106,
+       "r_neto_medio": -0.02008494606940179
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 15,
+       "r_bruto_medio": -0.5147114293119842,
+       "r_neto_medio": -0.5683143856941376
+      },
+      "tendencia/compresion": {
+       "operaciones": 5,
+       "r_bruto_medio": 0.3059883334498609,
+       "r_neto_medio": 0.2416916474958244
+      },
+      "tendencia/normal": {
+       "operaciones": 19,
+       "r_bruto_medio": -0.45182287918091685,
+       "r_neto_medio": -0.5116307409591053
+      },
+      "rango/expansion": {
+       "operaciones": 7,
+       "r_bruto_medio": 1.0401509314111395,
+       "r_neto_medio": 0.9734038523766941
+      },
+      "rango/compresion": {
+       "operaciones": 56,
+       "r_bruto_medio": -0.5684509845972715,
+       "r_neto_medio": -0.6582927752306731
+      },
+      "rango/normal": {
+       "operaciones": 41,
+       "r_bruto_medio": -0.2929283483288541,
+       "r_neto_medio": -0.36897914243793994
+      },
+      "transicion/expansion": {
+       "operaciones": 7,
+       "r_bruto_medio": -0.4323963701068556,
+       "r_neto_medio": -0.47985923564049054
+      },
+      "transicion/compresion": {
+       "operaciones": 10,
+       "r_bruto_medio": -0.6840093989268303,
+       "r_neto_medio": -0.7493817265952998
+      },
+      "transicion/normal": {
+       "operaciones": 15,
+       "r_bruto_medio": -0.16736122282933436,
+       "r_neto_medio": -0.20980064618784294
+      }
+     }
+    },
+    "salidas": {
+     "stop": 174,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 1
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 13319355,
+      "solo_rest": 13319355
+     },
+     "resultados": {
+      "minutos": 13519985,
+      "solo_rest": 13519985
+     }
+    },
+    "horas_medias": 19.605714285714285,
+    "minutos_sin_mark": 0
+   },
+   "tramo 2": {
+    "recuentos": {
+     "senales": {
+      "largos": 202,
+      "cortos": 313
+     },
+     "decisiones": 245,
+     "ejecutadas": 215,
+     "operaciones": 215,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 0,
+      "caduca_sin_disparo": 269
+     },
+     "no_ejecutadas": {
+      "ocupado": 30,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 215,
+      "positivas": 47,
+      "media": -0.2814277596008437,
+      "mediana": -1.0,
+      "suma": -60.50696831418139,
+      "peor": -1.0,
+      "mejor": 9.737491292198586,
+      "caida_maxima": 84.74366245594891
+     },
+     "neto": {
+      "operaciones": 215,
+      "positivas": 44,
+      "media": -0.36584321601212394,
+      "mediana": -1.047144651221234,
+      "suma": -78.65629144260664,
+      "peor": -1.270283322626939,
+      "mejor": 9.605513550522911,
+      "caida_maxima": 101.89304047860259
+     },
+     "neto_costes_dobles": {
+      "operaciones": 215,
+      "positivas": 38,
+      "media": -0.45025881313728844,
+      "mediana": -1.096734777475422,
+      "suma": -96.80564482451702,
+      "peor": -1.540567145253899,
+      "mejor": 9.473540677592883,
+      "caida_maxima": 119.17657520763642
+     },
+     "escenario_adverso": {
+      "operaciones": 215,
+      "positivas": 36,
+      "media": -0.5388526339313094,
+      "mediana": -1.0975082344458282,
+      "suma": -115.85331629523152,
+      "peor": -4.031468437029858,
+      "mejor": 9.474031423769103,
+      "caida_maxima": 138.146831728336
+     },
+     "financiacion_supuesta": {
+      "operaciones": 215,
+      "positivas": 44,
+      "media": -0.374942999920905,
+      "mediana": -1.0485859427531286,
+      "suma": -80.61274498299458,
+      "peor": -1.2753724235175001,
+      "mejor": 9.581610651587349,
+      "caida_maxima": 103.57713898128411
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 42,
+       "r_bruto_medio": -0.2529584169943929,
+       "r_neto_medio": -0.31000771082952433
+      },
+      "tendencia/compresion": {
+       "operaciones": 39,
+       "r_bruto_medio": -0.0533990950556654,
+       "r_neto_medio": -0.159534953178238
+      },
+      "tendencia/normal": {
+       "operaciones": 134,
+       "r_bruto_medio": -0.35671753800929806,
+       "r_neto_medio": -0.4433888389090697
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 22,
+       "r_bruto_medio": -0.6114653146400685,
+       "r_neto_medio": -0.6872604801692854
+      },
+      "tendencia/compresion": {
+       "operaciones": 18,
+       "r_bruto_medio": -0.5589326769841375,
+       "r_neto_medio": -0.6490271076350296
+      },
+      "tendencia/normal": {
+       "operaciones": 29,
+       "r_bruto_medio": -0.22692080187211158,
+       "r_neto_medio": -0.31055155441015947
+      },
+      "rango/expansion": {
+       "operaciones": 10,
+       "r_bruto_medio": -0.04102544733013158,
+       "r_neto_medio": -0.10403474536604085
+      },
+      "rango/compresion": {
+       "operaciones": 43,
+       "r_bruto_medio": 0.02087446373623151,
+       "r_neto_medio": -0.08225994532694213
+      },
+      "rango/normal": {
+       "operaciones": 48,
+       "r_bruto_medio": -0.39922376192770287,
+       "r_neto_medio": -0.47637087278520146
+      },
+      "transicion/expansion": {
+       "operaciones": 14,
+       "r_bruto_medio": -0.2809090862216094,
+       "r_neto_medio": -0.3536710665284792
+      },
+      "transicion/compresion": {
+       "operaciones": 10,
+       "r_bruto_medio": 0.37210545062000405,
+       "r_neto_medio": 0.26418809298797685
+      },
+      "transicion/normal": {
+       "operaciones": 21,
+       "r_bruto_medio": -0.5488654355246945,
+       "r_neto_medio": -0.6235827078871279
+      }
+     }
+    },
+    "salidas": {
+     "stop": 215,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 0
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 25931790,
+      "solo_rest": 25931790
+     },
+     "resultados": {
+      "minutos": 26158054,
+      "solo_rest": 26158054
+     }
+    },
+    "horas_medias": 18.027906976744188,
+    "minutos_sin_mark": 0
+   },
+   "tramo 3": {
+    "recuentos": {
+     "senales": {
+      "largos": 318,
+      "cortos": 155
+     },
+     "decisiones": 227,
+     "ejecutadas": 189,
+     "operaciones": 189,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 3,
+      "caduca_sin_disparo": 244
+     },
+     "no_ejecutadas": {
+      "ocupado": 38,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 189,
+      "positivas": 56,
+      "media": 0.030920933041523303,
+      "mediana": -0.7772582084364419,
+      "suma": 5.844056344847904,
+      "peor": -1.0,
+      "mejor": 13.944622096624965,
+      "caida_maxima": 43.252797954546594
+     },
+     "neto": {
+      "operaciones": 189,
+      "positivas": 54,
+      "media": -0.06613095290515053,
+      "mediana": -0.8538024590071821,
+      "suma": -12.49875009907345,
+      "peor": -1.3306941779776091,
+      "mejor": 13.857481585265129,
+      "caida_maxima": 57.6325799133915
+     },
+     "neto_costes_dobles": {
+      "operaciones": 189,
+      "positivas": 52,
+      "media": -0.16318282339136328,
+      "mediana": -0.9239875272792438,
+      "suma": -30.841553620967662,
+      "peor": -1.6613888559552408,
+      "mejor": 13.770348046216327,
+      "caida_maxima": 72.01238349863607
+     },
+     "escenario_adverso": {
+      "operaciones": 189,
+      "positivas": 52,
+      "media": -0.20345928096816143,
+      "mediana": -0.9642371028363932,
+      "suma": -38.45380410298251,
+      "peor": -2.3250920525424936,
+      "mejor": 13.834725325271338,
+      "caida_maxima": 78.98882605413918
+     },
+     "financiacion_supuesta": {
+      "operaciones": 189,
+      "positivas": 53,
+      "media": -0.07774639685026626,
+      "mediana": -0.8648113702956063,
+      "suma": -14.694069004700323,
+      "peor": -1.347170632028291,
+      "mejor": 13.79843508033555,
+      "caida_maxima": 59.14123865061484
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 69,
+       "r_bruto_medio": 0.21151459112315904,
+       "r_neto_medio": 0.1374134326897556
+      },
+      "tendencia/compresion": {
+       "operaciones": 23,
+       "r_bruto_medio": -0.4887870666441443,
+       "r_neto_medio": -0.6032353758291034
+      },
+      "tendencia/normal": {
+       "operaciones": 96,
+       "r_bruto_medio": 0.036371375939221344,
+       "r_neto_medio": -0.07367923063906787
+      },
+      "tendencia/sin_etiqueta": {
+       "operaciones": 1,
+       "r_bruto_medio": -1.0,
+       "r_neto_medio": -1.0326571692466942
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 24,
+       "r_bruto_medio": 0.05058988983151769,
+       "r_neto_medio": -0.04372972871345899
+      },
+      "tendencia/compresion": {
+       "operaciones": 13,
+       "r_bruto_medio": 0.3278782491821163,
+       "r_neto_medio": 0.24902772681960716
+      },
+      "tendencia/normal": {
+       "operaciones": 35,
+       "r_bruto_medio": 0.0877211523047186,
+       "r_neto_medio": -0.012782973565146096
+      },
+      "rango/expansion": {
+       "operaciones": 10,
+       "r_bruto_medio": -0.07821467179428707,
+       "r_neto_medio": -0.14688960216824495
+      },
+      "rango/compresion": {
+       "operaciones": 32,
+       "r_bruto_medio": 0.23391791789190075,
+       "r_neto_medio": 0.1290742694523668
+      },
+      "rango/normal": {
+       "operaciones": 33,
+       "r_bruto_medio": -0.16626802949590977,
+       "r_neto_medio": -0.2800251782352277
+      },
+      "transicion/expansion": {
+       "operaciones": 9,
+       "r_bruto_medio": -0.6476044232594786,
+       "r_neto_medio": -0.7155835657964534
+      },
+      "transicion/compresion": {
+       "operaciones": 5,
+       "r_bruto_medio": -0.8521419355048785,
+       "r_neto_medio": -0.9388306047931317
+      },
+      "transicion/normal": {
+       "operaciones": 28,
+       "r_bruto_medio": 0.2203574723030566,
+       "r_neto_medio": 0.12409151475991971
+      }
+     }
+    },
+    "salidas": {
+     "stop": 188,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 1
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 22668315,
+      "solo_rest": 22668315
+     },
+     "resultados": {
+      "minutos": 22898846,
+      "solo_rest": 22898846
+     }
+    },
+    "horas_medias": 20.77777777777778,
+    "minutos_sin_mark": 0
+   },
+   "tramo 4": {
+    "recuentos": {
+     "senales": {
+      "largos": 154,
+      "cortos": 392
+     },
+     "decisiones": 234,
+     "ejecutadas": 199,
+     "operaciones": 199,
+     "caducadas": {
+      "caduca_vela_no_utilizable": 0,
+      "caduca_contexto": 1,
+      "caduca_sin_disparo": 311
+     },
+     "no_ejecutadas": {
+      "ocupado": 35,
+      "opuestas": 0,
+      "fin_de_ventana": 0,
+      "posicion_tomada": 0,
+      "caduca_sin_minuto": 0,
+      "no_entra": 0
+     }
+    },
+    "resultados": {
+     "bruto": {
+      "operaciones": 199,
+      "positivas": 67,
+      "media": 0.2035199544014417,
+      "mediana": -0.7127435053607791,
+      "suma": 40.500470925886894,
+      "peor": -1.0,
+      "mejor": 15.478569448157465,
+      "caida_maxima": 30.37969360926375
+     },
+     "neto": {
+      "operaciones": 199,
+      "positivas": 62,
+      "media": 0.11794806844976168,
+      "mediana": -0.7570458304543863,
+      "suma": 23.471665621502574,
+      "peor": -1.2639227046445691,
+      "mejor": 15.341963886298815,
+      "caida_maxima": 38.09814176825273
+     },
+     "neto_costes_dobles": {
+      "operaciones": 199,
+      "positivas": 57,
+      "media": 0.032376284258054264,
+      "mediana": -0.8861547488894567,
+      "suma": 6.442880567352798,
+      "peor": -1.52784590928918,
+      "mejor": 15.205366063724863,
+      "caida_maxima": 45.838511510719826
+     },
+     "escenario_adverso": {
+      "operaciones": 199,
+      "positivas": 55,
+      "media": -0.04448762688644455,
+      "mediana": -0.9621668213412278,
+      "suma": -8.853037750402466,
+      "peor": -2.4248155666148086,
+      "mejor": 15.109211829588906,
+      "caida_maxima": 57.01778262746098
+     },
+     "financiacion_supuesta": {
+      "operaciones": 199,
+      "positivas": 62,
+      "media": 0.10595525424777913,
+      "mediana": -0.773574725653373,
+      "suma": 21.085095595308047,
+      "peor": -1.2738622639897659,
+      "mejor": 15.274508580402827,
+      "caida_maxima": 38.90291629994079
+     }
+    },
+    "regimen": {
+     "contexto": {
+      "tendencia/expansion": {
+       "operaciones": 41,
+       "r_bruto_medio": -0.03323794939557468,
+       "r_neto_medio": -0.0981322510800967
+      },
+      "tendencia/compresion": {
+       "operaciones": 50,
+       "r_bruto_medio": 0.9449552576101473,
+       "r_neto_medio": 0.8548779375724468
+      },
+      "tendencia/normal": {
+       "operaciones": 108,
+       "r_bruto_medio": -0.04985681508705473,
+       "r_neto_medio": -0.14119267558181295
+      }
+     },
+     "senal": {
+      "tendencia/expansion": {
+       "operaciones": 21,
+       "r_bruto_medio": -0.40661112835271573,
+       "r_neto_medio": -0.47038829160189344
+      },
+      "tendencia/compresion": {
+       "operaciones": 16,
+       "r_bruto_medio": 0.3542560838874637,
+       "r_neto_medio": 0.2737398371649299
+      },
+      "tendencia/normal": {
+       "operaciones": 14,
+       "r_bruto_medio": 0.3179315757240873,
+       "r_neto_medio": 0.20773367066428258
+      },
+      "rango/expansion": {
+       "operaciones": 13,
+       "r_bruto_medio": -0.641550257396008,
+       "r_neto_medio": -0.7188300165398644
+      },
+      "rango/compresion": {
+       "operaciones": 43,
+       "r_bruto_medio": 0.2847230693967737,
+       "r_neto_medio": 0.19062078913378094
+      },
+      "rango/normal": {
+       "operaciones": 53,
+       "r_bruto_medio": 0.5042612664158498,
+       "r_neto_medio": 0.4209755352644557
+      },
+      "transicion/expansion": {
+       "operaciones": 7,
+       "r_bruto_medio": -0.446145842695342,
+       "r_neto_medio": -0.5136667216127921
+      },
+      "transicion/compresion": {
+       "operaciones": 14,
+       "r_bruto_medio": 0.1378250710215212,
+       "r_neto_medio": 0.0428485169936628
+      },
+      "transicion/normal": {
+       "operaciones": 18,
+       "r_bruto_medio": 0.5269360758650101,
+       "r_neto_medio": 0.4385495382128484
+      }
+     }
+    },
+    "salidas": {
+     "stop": 195,
+     "objetivo": 0,
+     "invalidacion": 0,
+     "tiempo": 0,
+     "liquidacion_fin_de_ventana": 4
+    },
+    "solo_rest": {
+     "decisiones": {
+      "minutos": 23510715,
+      "solo_rest": 23510715
+     },
+     "resultados": {
+      "minutos": 23776034,
+      "solo_rest": 23776034
+     }
+    },
+    "horas_medias": 22.688442211055275,
+    "minutos_sin_mark": 0
+   }
+  }
+ },
+ "por_contrato": {
+  "PFADAUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 30,
+     "cortos": 75
+    },
+    "decisiones": 55,
+    "ejecutadas": 40,
+    "operaciones": 40,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 1,
+     "caduca_sin_disparo": 49
+    },
+    "no_ejecutadas": {
+     "ocupado": 15,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 40,
+     "positivas": 13,
+     "media": 0.16576845525205464,
+     "mediana": -0.5146488685074728,
+     "suma": 6.6307382100821854,
+     "peor": -1.0,
+     "mejor": 7.96792297195628,
+     "caida_maxima": 4.767404201751028
+    },
+    "neto": {
+     "operaciones": 40,
+     "positivas": 12,
+     "media": 0.0837342954728764,
+     "mediana": -0.6043772617559551,
+     "suma": 3.3493718189150563,
+     "peor": -1.10950799074475,
+     "mejor": 7.859146026669345,
+     "caida_maxima": 5.612204781060672
+    },
+    "neto_costes_dobles": {
+     "operaciones": 40,
+     "positivas": 11,
+     "media": 0.0017002185779223466,
+     "mediana": -0.6941059123288675,
+     "suma": 0.06800874311689387,
+     "peor": -1.2190164814895095,
+     "mejor": 7.7503730653438865,
+     "caida_maxima": 6.989877181547847
+    },
+    "escenario_adverso": {
+     "operaciones": 40,
+     "positivas": 11,
+     "media": -0.048935907126900484,
+     "mediana": -0.7810779281619268,
+     "suma": -1.9574362850760194,
+     "peor": -1.4103201915038797,
+     "mejor": 6.907422149543335,
+     "caida_maxima": 7.551843410920757
+    },
+    "financiacion_supuesta": {
+     "operaciones": 40,
+     "positivas": 11,
+     "media": 0.07053225718190032,
+     "mediana": -0.6089133315332456,
+     "suma": 2.8212902872760126,
+     "peor": -1.1156084993814344,
+     "mejor": 7.832891117137203,
+     "caida_maxima": 5.729421733720461
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 7,
+      "r_bruto_medio": -0.11259124795953608,
+      "r_neto_medio": -0.16670695721742096
+     },
+     "tendencia/compresion": {
+      "operaciones": 10,
+      "r_bruto_medio": 0.556262644594548,
+      "r_neto_medio": 0.4691547984087621
+     },
+     "tendencia/normal": {
+      "operaciones": 23,
+      "r_bruto_medio": 0.08070654347188948,
+      "r_neto_medio": -0.007618585419592087
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.9822102505728977,
+      "r_neto_medio": -1.050535553952932
+     },
+     "tendencia/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.8315480166674635,
+      "r_neto_medio": -0.918965368729592
+     },
+     "tendencia/normal": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.6889283671662717,
+      "r_neto_medio": 0.6352402237135917
+     },
+     "rango/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.6012081747284563,
+      "r_neto_medio": -0.6687423492301112
+     },
+     "rango/compresion": {
+      "operaciones": 9,
+      "r_bruto_medio": 0.827473616683069,
+      "r_neto_medio": 0.7384556300621093
+     },
+     "rango/normal": {
+      "operaciones": 9,
+      "r_bruto_medio": 0.005982664890228451,
+      "r_neto_medio": -0.07836368958077139
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.6408821518185739,
+      "r_neto_medio": -0.7156049272586644
+     },
+     "transicion/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": 2.6820258915819197,
+      "r_neto_medio": 2.5504446094170845
+     },
+     "transicion/normal": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.02182338852774622,
+      "r_neto_medio": -0.10835163903842635
+     }
+    }
+   },
+   "salidas": {
+    "stop": 40,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4561995,
+     "solo_rest": 4561995
+    },
+    "resultados": {
+     "minutos": 4624573,
+     "solo_rest": 4624573
+    }
+   },
+   "horas_medias": 26.5,
+   "minutos_sin_mark": 0
+  },
+  "PFALGOUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 34,
+     "cortos": 59
+    },
+    "decisiones": 47,
+    "ejecutadas": 45,
+    "operaciones": 45,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 46
+    },
+    "no_ejecutadas": {
+     "ocupado": 2,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 45,
+     "positivas": 10,
+     "media": -0.1331531505938881,
+     "mediana": -0.9377060597866349,
+     "suma": -5.991891776724965,
+     "peor": -1.0,
+     "mejor": 13.944622096624965,
+     "caida_maxima": 17.354874984247573
+    },
+    "neto": {
+     "operaciones": 45,
+     "positivas": 8,
+     "media": -0.22646938884857007,
+     "mediana": -1.002105271639372,
+     "suma": -10.191122498185653,
+     "peor": -1.2112179810078945,
+     "mejor": 13.857481585265129,
+     "caida_maxima": 19.739371946907358
+    },
+    "neto_costes_dobles": {
+     "operaciones": 45,
+     "positivas": 8,
+     "media": -0.31978569367983106,
+     "mediana": -1.052536538987205,
+     "suma": -14.390356215592398,
+     "peor": -1.4224364620158028,
+     "mejor": 13.770348046216327,
+     "caida_maxima": 22.12387758700471
+    },
+    "escenario_adverso": {
+     "operaciones": 45,
+     "positivas": 8,
+     "media": -0.4353692856077761,
+     "mediana": -1.1080239167409793,
+     "suma": -19.591617852349923,
+     "peor": -2.100961304705086,
+     "mejor": 13.834725325271338,
+     "caida_maxima": 25.417507763431086
+    },
+    "financiacion_supuesta": {
+     "operaciones": 45,
+     "positivas": 8,
+     "media": -0.23453655575316681,
+     "mediana": -1.0097369540335444,
+     "suma": -10.554145008892506,
+     "peor": -1.2151575926730644,
+     "mejor": 13.79843508033555,
+     "caida_maxima": 19.895692542397427
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 6,
+      "r_bruto_medio": 1.7224554948617277,
+      "r_neto_medio": 1.6466643615442298
+     },
+     "tendencia/compresion": {
+      "operaciones": 12,
+      "r_bruto_medio": -0.6016506622510814,
+      "r_neto_medio": -0.7028778792676623
+     },
+     "tendencia/normal": {
+      "operaciones": 26,
+      "r_bruto_medio": -0.3118006461108598,
+      "r_neto_medio": -0.4075648086851586
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0398890904249611
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 6,
+      "r_bruto_medio": 0.34179252233523033,
+      "r_neto_medio": 0.2590321058002551
+     },
+     "tendencia/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.1201447478534639
+     },
+     "tendencia/normal": {
+      "operaciones": 8,
+      "r_bruto_medio": -0.6044040267209607,
+      "r_neto_medio": -0.6849004857316099
+     },
+     "rango/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.9385487158910675,
+      "r_neto_medio": -1.0428095897253207
+     },
+     "rango/compresion": {
+      "operaciones": 11,
+      "r_bruto_medio": 0.5647541490040869,
+      "r_neto_medio": 0.4566729303978247
+     },
+     "rango/normal": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.4473871959473179,
+      "r_neto_medio": -0.5401538674245678
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": 0.7438542240671546,
+      "r_neto_medio": 0.6608246969425482
+     },
+     "transicion/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.30027383510676875,
+      "r_neto_medio": -0.37012003839408686
+     },
+     "transicion/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.9853005742263589,
+      "r_neto_medio": -1.0878733990191718
+     }
+    }
+   },
+   "salidas": {
+    "stop": 45,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 5186430,
+     "solo_rest": 5186430
+    },
+    "resultados": {
+     "minutos": 5226449,
+     "solo_rest": 5226449
+    }
+   },
+   "horas_medias": 15.333333333333334,
+   "minutos_sin_mark": 0
+  },
+  "PFDOGEUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 33,
+     "cortos": 66
+    },
+    "decisiones": 48,
+    "ejecutadas": 41,
+    "operaciones": 41,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 51
+    },
+    "no_ejecutadas": {
+     "ocupado": 7,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 41,
+     "positivas": 16,
+     "media": 0.30976295279586674,
+     "mediana": -0.5630530274979634,
+     "suma": 12.700281064630536,
+     "peor": -1.0,
+     "mejor": 5.135569760792348,
+     "caida_maxima": 5.683682866824125
+    },
+    "neto": {
+     "operaciones": 41,
+     "positivas": 16,
+     "media": 0.23600832321281845,
+     "mediana": -0.6302597886579469,
+     "suma": 9.676341251725557,
+     "peor": -1.095509439897911,
+     "mejor": 5.02631405333892,
+     "caida_maxima": 6.40258458897151
+    },
+    "neto_costes_dobles": {
+     "operaciones": 41,
+     "positivas": 16,
+     "media": 0.16225384851124192,
+     "mediana": -0.6734427460280543,
+     "suma": 6.652407788960919,
+     "peor": -1.1910193797958295,
+     "mejor": 4.917060913670373,
+     "caida_maxima": 7.121489152960381
+    },
+    "escenario_adverso": {
+     "operaciones": 41,
+     "positivas": 16,
+     "media": 0.13598754724972584,
+     "mediana": -0.6774310579782007,
+     "suma": 5.575489437238759,
+     "peor": -1.360604164712133,
+     "mejor": 4.755032576225255,
+     "caida_maxima": 7.369521723266443
+    },
+    "financiacion_supuesta": {
+     "operaciones": 41,
+     "positivas": 16,
+     "media": 0.2235423545328629,
+     "mediana": -0.6358476448239896,
+     "suma": 9.165236535847379,
+     "peor": -1.098466808474801,
+     "mejor": 4.99375984012146,
+     "caida_maxima": 6.487752164099226
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.5828891140204149,
+      "r_neto_medio": -0.6327080452969797
+     },
+     "tendencia/compresion": {
+      "operaciones": 6,
+      "r_bruto_medio": 2.1010997840275114,
+      "r_neto_medio": 1.9928735061587057
+     },
+     "tendencia/normal": {
+      "operaciones": 25,
+      "r_bruto_medio": 0.23690294002678466,
+      "r_neto_medio": 0.1618472267097247
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.21456482484926057,
+      "r_neto_medio": -0.2627058280012795
+     },
+     "tendencia/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": 3.6823509769958798,
+      "r_neto_medio": 3.5848546614200925
+     },
+     "tendencia/normal": {
+      "operaciones": 7,
+      "r_bruto_medio": 0.6821939308882008,
+      "r_neto_medio": 0.5997120428046276
+     },
+     "rango/compresion": {
+      "operaciones": 10,
+      "r_bruto_medio": 0.03892746105192346,
+      "r_neto_medio": -0.043892155600893004
+     },
+     "rango/normal": {
+      "operaciones": 8,
+      "r_bruto_medio": 0.442286144407619,
+      "r_neto_medio": 0.3647236015204472
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.22816664974926265,
+      "r_neto_medio": -0.29422743882133673
+     },
+     "transicion/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.026113070194323296,
+      "r_neto_medio": -0.07821406019819754
+     },
+     "transicion/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": 0.38450108799297233,
+      "r_neto_medio": 0.3102522465524172
+     }
+    }
+   },
+   "salidas": {
+    "stop": 41,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4460670,
+     "solo_rest": 4460670
+    },
+    "resultados": {
+     "minutos": 4519696,
+     "solo_rest": 4519696
+    }
+   },
+   "horas_medias": 24.414634146341463,
+   "minutos_sin_mark": 0
+  },
+  "PFDOTUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 45,
+     "cortos": 75
+    },
+    "decisiones": 56,
+    "ejecutadas": 47,
+    "operaciones": 47,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 1,
+     "caduca_sin_disparo": 63
+    },
+    "no_ejecutadas": {
+     "ocupado": 9,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 47,
+     "positivas": 10,
+     "media": -0.3709241133243526,
+     "mediana": -0.8206045896756775,
+     "suma": -17.43343332624457,
+     "peor": -1.0,
+     "mejor": 2.798278156374893,
+     "caida_maxima": 19.57682056249353
+    },
+    "neto": {
+     "operaciones": 47,
+     "positivas": 10,
+     "media": -0.4576530517819243,
+     "mediana": -0.9212203520253937,
+     "suma": -21.509693433750442,
+     "peor": -1.194449957056358,
+     "mejor": 2.714154423834764,
+     "caida_maxima": 23.559047254662577
+    },
+    "neto_costes_dobles": {
+     "operaciones": 47,
+     "positivas": 9,
+     "media": -0.5443821757015553,
+     "mediana": -0.9910380184772021,
+     "suma": -25.5859622579731,
+     "peor": -1.3889004141127015,
+     "mejor": 2.6551348869860814,
+     "caida_maxima": 27.541283735242015
+    },
+    "escenario_adverso": {
+     "operaciones": 47,
+     "positivas": 9,
+     "media": -0.5750208952813441,
+     "mediana": -0.9751681369576537,
+     "suma": -27.025982078223176,
+     "peor": -1.5395389955845065,
+     "mejor": 2.5358184481965327,
+     "caida_maxima": 28.975138145919534
+    },
+    "financiacion_supuesta": {
+     "operaciones": 47,
+     "positivas": 10,
+     "media": -0.4681113831103048,
+     "mediana": -0.9442863960248062,
+     "suma": -22.001235006184327,
+     "peor": -1.1956584131951258,
+     "mejor": 2.6825004278105355,
+     "caida_maxima": 24.018036227390517
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.5744910090058774,
+      "r_neto_medio": -0.6341987456407719
+     },
+     "tendencia/compresion": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.45903318637973867,
+      "r_neto_medio": -0.5523721088935538
+     },
+     "tendencia/normal": {
+      "operaciones": 25,
+      "r_bruto_medio": -0.35264278470573,
+      "r_neto_medio": -0.45170311789013345
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 3,
+      "r_bruto_medio": 0.3811290787496537,
+      "r_neto_medio": 0.3381314377351268
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.6341056565263979,
+      "r_neto_medio": -0.7059988905226775
+     },
+     "tendencia/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.1191978194289227
+     },
+     "tendencia/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": 0.4905157864354841,
+      "r_neto_medio": 0.39665221669133754
+     },
+     "rango/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.3044848311730156,
+      "r_neto_medio": -0.3760767501547416
+     },
+     "rango/compresion": {
+      "operaciones": 12,
+      "r_bruto_medio": -0.8052630140491835,
+      "r_neto_medio": -0.9090588801639173
+     },
+     "rango/normal": {
+      "operaciones": 13,
+      "r_bruto_medio": -0.18906671806856343,
+      "r_neto_medio": -0.26750999594961905
+     },
+     "transicion/expansion": {
+      "operaciones": 4,
+      "r_bruto_medio": -0.3063964372282562,
+      "r_neto_medio": -0.3748044755391823
+     },
+     "transicion/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.053246780541706284,
+      "r_neto_medio": -0.1421144729591426
+     },
+     "transicion/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.6227920108256997,
+      "r_neto_medio": -0.6908369587085178
+     }
+    }
+   },
+   "salidas": {
+    "stop": 47,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 5250660,
+     "solo_rest": 5250660
+    },
+    "resultados": {
+     "minutos": 5309095,
+     "solo_rest": 5309095
+    }
+   },
+   "horas_medias": 21.23404255319149,
+   "minutos_sin_mark": 0
+  },
+  "PFENAUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 59,
+     "cortos": 62
+    },
+    "decisiones": 57,
+    "ejecutadas": 50,
+    "operaciones": 50,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 1,
+     "caduca_sin_disparo": 63
+    },
+    "no_ejecutadas": {
+     "ocupado": 7,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 50,
+     "positivas": 11,
+     "media": -0.1006442934368741,
+     "mediana": -0.9997723045302721,
+     "suma": -5.032214671843705,
+     "peor": -1.0,
+     "mejor": 5.252884783005678,
+     "caida_maxima": 12.581089139007904
+    },
+    "neto": {
+     "operaciones": 50,
+     "positivas": 10,
+     "media": -0.16343297165919488,
+     "mediana": -1.0383743709396558,
+     "suma": -8.171648582959744,
+     "peor": -1.1158702364941055,
+     "mejor": 5.1721914901065436,
+     "caida_maxima": 15.338624016270426
+    },
+    "neto_costes_dobles": {
+     "operaciones": 50,
+     "positivas": 10,
+     "media": -0.22622170020366617,
+     "mediana": -1.0815342837640938,
+     "suma": -11.311085010183309,
+     "peor": -1.2317409729882243,
+     "mejor": 5.091500823649793,
+     "caida_maxima": 18.0961651840777
+    },
+    "escenario_adverso": {
+     "operaciones": 50,
+     "positivas": 10,
+     "media": -0.3588883991943523,
+     "mediana": -1.1112714992886703,
+     "suma": -17.944419959717614,
+     "peor": -1.6213735514707481,
+     "mejor": 4.843239080887544,
+     "caida_maxima": 24.012073580222275
+    },
+    "financiacion_supuesta": {
+     "operaciones": 50,
+     "positivas": 10,
+     "media": -0.17039438168857232,
+     "mediana": -1.0399759997052818,
+     "suma": -8.519719084428615,
+     "peor": -1.1202550522998815,
+     "mejor": 5.138903489707861,
+     "caida_maxima": 15.62044359851497
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 11,
+      "r_bruto_medio": -0.6516605527072609,
+      "r_neto_medio": -0.7051307962641672
+     },
+     "tendencia/compresion": {
+      "operaciones": 10,
+      "r_bruto_medio": 0.725115517931488,
+      "r_neto_medio": 0.6556847242212396
+     },
+     "tendencia/normal": {
+      "operaciones": 24,
+      "r_bruto_medio": -0.40692951999537347,
+      "r_neto_medio": -0.47335634325643605
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 5,
+      "r_bruto_medio": 0.9302409417020497,
+      "r_neto_medio": 0.877699034377633
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.9327407321083467,
+      "r_neto_medio": -0.9872365717061529
+     },
+     "tendencia/compresion": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.9132694323112929,
+      "r_neto_medio": -0.9701398452549311
+     },
+     "tendencia/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": 0.35179069073333846,
+      "r_neto_medio": 0.2752088298495285
+     },
+     "rango/expansion": {
+      "operaciones": 4,
+      "r_bruto_medio": -0.8771869255131257,
+      "r_neto_medio": -0.9251666459045661
+     },
+     "rango/compresion": {
+      "operaciones": 16,
+      "r_bruto_medio": -0.10532595214707814,
+      "r_neto_medio": -0.1710264308772156
+     },
+     "rango/normal": {
+      "operaciones": 7,
+      "r_bruto_medio": 0.3261090610285829,
+      "r_neto_medio": 0.2588133204216389
+     },
+     "transicion/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.17858734168905208,
+      "r_neto_medio": -0.23261157357454873
+     },
+     "transicion/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": 2.236419901241585,
+      "r_neto_medio": 2.143391110790187
+     },
+     "transicion/normal": {
+      "operaciones": 2,
+      "r_bruto_medio": 1.1728725802429034,
+      "r_neto_medio": 1.1314373290748498
+     }
+    }
+   },
+   "salidas": {
+    "stop": 50,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 5362530,
+     "solo_rest": 5362530
+    },
+    "resultados": {
+     "minutos": 5414326,
+     "solo_rest": 5414326
+    }
+   },
+   "horas_medias": 17.78,
+   "minutos_sin_mark": 0
+  },
+  "PFETHUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 46,
+     "cortos": 71
+    },
+    "decisiones": 57,
+    "ejecutadas": 48,
+    "operaciones": 48,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 60
+    },
+    "no_ejecutadas": {
+     "ocupado": 9,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 48,
+     "positivas": 11,
+     "media": 0.046604656806756795,
+     "mediana": -1.0,
+     "suma": 2.237023526724326,
+     "peor": -1.0,
+     "mejor": 9.292603141632181,
+     "caida_maxima": 14.462072857057088
+    },
+    "neto": {
+     "operaciones": 48,
+     "positivas": 11,
+     "media": -0.05437539770278249,
+     "mediana": -1.0553857542023324,
+     "suma": -2.6100190897335596,
+     "peor": -1.2023129037093325,
+     "mejor": 9.16955946438885,
+     "caida_maxima": 15.96144253939452
+    },
+    "neto_costes_dobles": {
+     "operaciones": 48,
+     "positivas": 10,
+     "media": -0.15535542890999962,
+     "mediana": -1.1107720084046662,
+     "suma": -7.457060587679982,
+     "peor": -1.4046263074186935,
+     "mejor": 9.046520433447084,
+     "caida_maxima": 17.460819452768483
+    },
+    "escenario_adverso": {
+     "operaciones": 48,
+     "positivas": 9,
+     "media": -0.18459770403251555,
+     "mediana": -1.1250786692015444,
+     "suma": -8.860689793560747,
+     "peor": -1.5266345891951203,
+     "mejor": 8.925413441817797,
+     "caida_maxima": 17.993186144743756
+    },
+    "financiacion_supuesta": {
+     "operaciones": 48,
+     "positivas": 11,
+     "media": -0.06832953224147036,
+     "mediana": -1.058424989761329,
+     "suma": -3.2798175475905773,
+     "peor": -1.2073982614602377,
+     "mejor": 9.128224328690731,
+     "caida_maxima": 16.12694327963168
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 19,
+      "r_bruto_medio": 0.6261243963011199,
+      "r_neto_medio": 0.5427223336581747
+     },
+     "tendencia/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": 1.6722007416575826,
+      "r_neto_medio": 1.5573623693924816
+     },
+     "tendencia/normal": {
+      "operaciones": 25,
+      "r_bruto_medio": -0.5839990420653606,
+      "r_neto_medio": -0.6962323951891033
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 1,
+      "r_bruto_medio": -0.07596617633568822,
+      "r_neto_medio": -0.18802065768874027
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.08135446247670104,
+      "r_neto_medio": -0.018312693953516097
+     },
+     "tendencia/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.9961247787426599,
+      "r_neto_medio": -1.1113187526865485
+     },
+     "tendencia/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0859668893641932
+     },
+     "rango/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": 3.4173983688539096,
+      "r_neto_medio": 3.3209872217948826
+     },
+     "rango/compresion": {
+      "operaciones": 14,
+      "r_bruto_medio": 0.3755627699013021,
+      "r_neto_medio": 0.2639049250324296
+     },
+     "rango/normal": {
+      "operaciones": 12,
+      "r_bruto_medio": -0.06129072544063663,
+      "r_neto_medio": -0.14730201433521425
+     },
+     "transicion/compresion": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.8958964500575413,
+      "r_neto_medio": -0.9889942898371785
+     },
+     "transicion/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": 1.0887098084812097,
+      "r_neto_medio": 0.9625286174468268
+     }
+    }
+   },
+   "salidas": {
+    "stop": 48,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4941585,
+     "solo_rest": 4941585
+    },
+    "resultados": {
+     "minutos": 5006147,
+     "solo_rest": 5006147
+    }
+   },
+   "horas_medias": 22.895833333333332,
+   "minutos_sin_mark": 0
+  },
+  "PFHYPEUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 41,
+     "cortos": 36
+    },
+    "decisiones": 44,
+    "ejecutadas": 37,
+    "operaciones": 37,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 33
+    },
+    "no_ejecutadas": {
+     "ocupado": 7,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 37,
+     "positivas": 8,
+     "media": -0.4766932565306996,
+     "mediana": -1.0,
+     "suma": -17.637650491635885,
+     "peor": -1.0,
+     "mejor": 1.4643588225733135,
+     "caida_maxima": 17.63765049163588
+    },
+    "neto": {
+     "operaciones": 37,
+     "positivas": 8,
+     "media": -0.5306135011298526,
+     "mediana": -1.0369582624736626,
+     "suma": -19.632699541804545,
+     "peor": -1.080860511331648,
+     "mejor": 1.4206301941982729,
+     "caida_maxima": 19.63269954180454
+    },
+    "neto_costes_dobles": {
+     "operaciones": 37,
+     "positivas": 8,
+     "media": -0.5845339840756367,
+     "mediana": -1.0739170249473318,
+     "suma": -21.62775741079856,
+     "peor": -1.161721522663303,
+     "mejor": 1.3769022980026373,
+     "caida_maxima": 21.62775741079856
+    },
+    "escenario_adverso": {
+     "operaciones": 37,
+     "positivas": 7,
+     "media": -0.6571739654125925,
+     "mediana": -1.0511206351150428,
+     "suma": -24.315436720265925,
+     "peor": -1.4624467546177609,
+     "mejor": 1.3576739998765655,
+     "caida_maxima": 24.315436720265932
+    },
+    "financiacion_supuesta": {
+     "operaciones": 37,
+     "positivas": 8,
+     "media": -0.5364699985221112,
+     "mediana": -1.0398783901928912,
+     "suma": -19.849389945318112,
+     "peor": -1.0931098618997832,
+     "mejor": 1.3991740848082,
+     "caida_maxima": 19.849389945318116
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 14,
+      "r_bruto_medio": -0.5098685323092533,
+      "r_neto_medio": -0.5568803527516474
+     },
+     "tendencia/compresion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.7074188795813171,
+      "r_neto_medio": -0.7627439872269185
+     },
+     "tendencia/normal": {
+      "operaciones": 17,
+      "r_bruto_medio": -0.36793986834226095,
+      "r_neto_medio": -0.42705356940705697
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.8912210455663269,
+      "r_neto_medio": -0.9498518699688465
+     },
+     "tendencia/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.38186360883140874,
+      "r_neto_medio": -0.44231023510974427
+     },
+     "tendencia/normal": {
+      "operaciones": 4,
+      "r_bruto_medio": -0.4657737186328246,
+      "r_neto_medio": -0.5219082366842089
+     },
+     "rango/expansion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.5361267716720711,
+      "r_neto_medio": -0.5839205862387004
+     },
+     "rango/compresion": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.6428688831387821,
+      "r_neto_medio": -0.7017953794207109
+     },
+     "rango/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.25287255192514435,
+      "r_neto_medio": -0.3064765889295367
+     },
+     "transicion/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.7063753487185206,
+      "r_neto_medio": -0.7456025111083644
+     },
+     "transicion/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": 0.2531525934736479,
+      "r_neto_medio": 0.1989399670169911
+     },
+     "transicion/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": 0.05920504555924089,
+      "r_neto_medio": 0.007117387780816405
+     }
+    }
+   },
+   "salidas": {
+    "stop": 36,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 1
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4049505,
+     "solo_rest": 4049505
+    },
+    "resultados": {
+     "minutos": 4090676,
+     "solo_rest": 4090676
+    }
+   },
+   "horas_medias": 19.027027027027028,
+   "minutos_sin_mark": 0
+  },
+  "PFLINKUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 51,
+     "cortos": 65
+    },
+    "decisiones": 53,
+    "ejecutadas": 43,
+    "operaciones": 43,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 1,
+     "caduca_sin_disparo": 62
+    },
+    "no_ejecutadas": {
+     "ocupado": 10,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 43,
+     "positivas": 15,
+     "media": 0.038221977676410786,
+     "mediana": -0.5443174826632825,
+     "suma": 1.6435450400856637,
+     "peor": -1.0,
+     "mejor": 4.235086179681095,
+     "caida_maxima": 9.753844800367625
+    },
+    "neto": {
+     "operaciones": 43,
+     "positivas": 15,
+     "media": -0.032728432285579374,
+     "mediana": -0.6547769009015706,
+     "suma": -1.4073225882799132,
+     "peor": -1.113855178825604,
+     "mejor": 4.140025023106749,
+     "caida_maxima": 11.121600233740985
+    },
+    "neto_costes_dobles": {
+     "operaciones": 43,
+     "positivas": 13,
+     "media": -0.10367882313658336,
+     "mediana": -0.7677576358566827,
+     "suma": -4.458189394873084,
+     "peor": -1.2277108576512075,
+     "mejor": 4.044965984075498,
+     "caida_maxima": 12.489360544036794
+    },
+    "escenario_adverso": {
+     "operaciones": 43,
+     "positivas": 12,
+     "media": -0.14853935599015833,
+     "mediana": -0.9537827784450164,
+     "suma": -6.387192307576808,
+     "peor": -1.3508040193037705,
+     "mejor": 3.8577446569588876,
+     "caida_maxima": 13.830039593676698
+    },
+    "financiacion_supuesta": {
+     "operaciones": 43,
+     "positivas": 15,
+     "media": -0.0424679095366535,
+     "mediana": -0.667419911103368,
+     "suma": -1.8261201100761004,
+     "peor": -1.1173801319931413,
+     "mejor": 4.12185051456059,
+     "caida_maxima": 11.27757541025912
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 15,
+      "r_bruto_medio": -0.06126833792049593,
+      "r_neto_medio": -0.11636853251049932
+     },
+     "tendencia/compresion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.6899699781340122,
+      "r_neto_medio": -0.7741172463861878
+     },
+     "tendencia/normal": {
+      "operaciones": 17,
+      "r_bruto_medio": 0.5261796973571067,
+      "r_neto_medio": 0.43958729360970533
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.44853297547472765,
+      "r_neto_medio": -0.4980150227340573
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": 0.31495435108468345,
+      "r_neto_medio": 0.25615696038593644
+     },
+     "tendencia/compresion": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.6540599462391197,
+      "r_neto_medio": 0.5823555237000146
+     },
+     "tendencia/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": 0.8108412401443621,
+      "r_neto_medio": 0.7281912127210248
+     },
+     "rango/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": 4.235086179681095,
+      "r_neto_medio": 4.140025023106749
+     },
+     "rango/compresion": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.4345106923885229,
+      "r_neto_medio": -0.5174824414013683
+     },
+     "rango/normal": {
+      "operaciones": 12,
+      "r_bruto_medio": -0.6977842046621259,
+      "r_neto_medio": -0.7636791644256943
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.9424581747152099,
+      "r_neto_medio": -0.9828029214224434
+     },
+     "transicion/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": 2.88683010690995,
+      "r_neto_medio": 2.801008054910719
+     },
+     "transicion/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.36231747109500684,
+      "r_neto_medio": -0.42022299444111155
+     }
+    }
+   },
+   "salidas": {
+    "stop": 43,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 3761625,
+     "solo_rest": 3761625
+    },
+    "resultados": {
+     "minutos": 3814948,
+     "solo_rest": 3814948
+    }
+   },
+   "horas_medias": 21.232558139534884,
+   "minutos_sin_mark": 0
+  },
+  "PFLTCUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 42,
+     "cortos": 53
+    },
+    "decisiones": 40,
+    "ejecutadas": 37,
+    "operaciones": 37,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 55
+    },
+    "no_ejecutadas": {
+     "ocupado": 3,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 37,
+     "positivas": 7,
+     "media": -0.5505074681165023,
+     "mediana": -1.0,
+     "suma": -20.368776320310584,
+     "peor": -1.0,
+     "mejor": 3.2993973117492543,
+     "caida_maxima": 23.66817363205984
+    },
+    "neto": {
+     "operaciones": 37,
+     "positivas": 6,
+     "media": -0.6322175552022881,
+     "mediana": -1.0468651177182637,
+     "suma": -23.39204954248466,
+     "peor": -1.179367063407839,
+     "mejor": 3.2033724148374896,
+     "caida_maxima": 26.595421957322152
+    },
+    "neto_costes_dobles": {
+     "operaciones": 37,
+     "positivas": 5,
+     "media": -0.7139279175418141,
+     "mediana": -1.1025026384033192,
+     "suma": -26.41533294904712,
+     "peor": -1.3587346268156777,
+     "mejor": 3.1073491676243696,
+     "caida_maxima": 29.522682116671486
+    },
+    "escenario_adverso": {
+     "operaciones": 37,
+     "positivas": 4,
+     "media": -0.7426085627839449,
+     "mediana": -1.084030904127601,
+     "suma": -27.476516823005962,
+     "peor": -1.6039525890150474,
+     "mejor": 3.190870582800722,
+     "caida_maxima": 30.667387405806686
+    },
+    "financiacion_supuesta": {
+     "operaciones": 37,
+     "positivas": 6,
+     "media": -0.6392489581045934,
+     "mediana": -1.0513819541020017,
+     "suma": -23.652211449869956,
+     "peor": -1.1827506320981118,
+     "mejor": 3.19282439758295,
+     "caida_maxima": 26.84503584745291
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 11,
+      "r_bruto_medio": -0.7130182237517793,
+      "r_neto_medio": -0.778200263889323
+     },
+     "tendencia/compresion": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.5207611216143048,
+      "r_neto_medio": -0.624520365546952
+     },
+     "tendencia/normal": {
+      "operaciones": 18,
+      "r_bruto_medio": -0.44016368657276805,
+      "r_neto_medio": -0.5329748215699882
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.6662746308865545,
+      "r_neto_medio": -0.7052326745691867
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.5981831078215324,
+      "r_neto_medio": -0.6446090928697666
+     },
+     "tendencia/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.5942840507599153,
+      "r_neto_medio": -0.6584688880892314
+     },
+     "tendencia/normal": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.07484932793731358,
+      "r_neto_medio": -0.009745679736855362
+     },
+     "rango/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.6915346697333229,
+      "r_neto_medio": -0.7910708848565869
+     },
+     "rango/compresion": {
+      "operaciones": 8,
+      "r_bruto_medio": -0.4523736653649676,
+      "r_neto_medio": -0.5634229309512067
+     },
+     "rango/normal": {
+      "operaciones": 8,
+      "r_bruto_medio": -0.5753286875913984,
+      "r_neto_medio": -0.6474464361288514
+     },
+     "transicion/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.1148834293111298
+     },
+     "transicion/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0868672144289995
+     },
+     "transicion/normal": {
+      "operaciones": 2,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0806100763357955
+     }
+    }
+   },
+   "salidas": {
+    "stop": 36,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 1
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 3961665,
+     "solo_rest": 3961665
+    },
+    "resultados": {
+     "minutos": 3993944,
+     "solo_rest": 3993944
+    }
+   },
+   "horas_medias": 15.027027027027026,
+   "minutos_sin_mark": 0
+  },
+  "PFNEARUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 37,
+     "cortos": 59
+    },
+    "decisiones": 50,
+    "ejecutadas": 42,
+    "operaciones": 42,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 1,
+     "caduca_sin_disparo": 45
+    },
+    "no_ejecutadas": {
+     "ocupado": 8,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 42,
+     "positivas": 9,
+     "media": -0.45077963428901785,
+     "mediana": -0.9316742796800761,
+     "suma": -18.93274464013875,
+     "peor": -1.0,
+     "mejor": 2.673252986586571,
+     "caida_maxima": 18.932744640138747
+    },
+    "neto": {
+     "operaciones": 42,
+     "positivas": 8,
+     "media": -0.5239881832778921,
+     "mediana": -0.9857473874878245,
+     "suma": -22.007503697671467,
+     "peor": -1.115255060743093,
+     "mejor": 2.5942202748556507,
+     "caida_maxima": 22.007503697671467
+    },
+    "neto_costes_dobles": {
+     "operaciones": 42,
+     "positivas": 7,
+     "media": -0.5971969576565884,
+     "mediana": -1.0398209611327207,
+     "suma": -25.082272221576712,
+     "peor": -1.2305106214861865,
+     "mejor": 2.5151888997512164,
+     "caida_maxima": 25.082272221576712
+    },
+    "escenario_adverso": {
+     "operaciones": 42,
+     "positivas": 7,
+     "media": -0.6448627672754975,
+     "mediana": -1.069855846763025,
+     "suma": -27.084236225570898,
+     "peor": -1.579384366287699,
+     "mejor": 2.5125419950944834,
+     "caida_maxima": 27.084236225570905
+    },
+    "financiacion_supuesta": {
+     "operaciones": 42,
+     "positivas": 8,
+     "media": -0.5319863757426039,
+     "mediana": -0.9926085037193915,
+     "suma": -22.343427781189362,
+     "peor": -1.1195374738682577,
+     "mejor": 2.575120698075372,
+     "caida_maxima": 22.34342778118937
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 16,
+      "r_bruto_medio": -0.4806797919571826,
+      "r_neto_medio": -0.5324507636816371
+     },
+     "tendencia/compresion": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.4900956535097164,
+      "r_neto_medio": -0.5859045052541706
+     },
+     "tendencia/normal": {
+      "operaciones": 21,
+      "r_bruto_medio": -0.41863760482263085,
+      "r_neto_medio": -0.5027985215473534
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.5579618680784879,
+      "r_neto_medio": -0.6146869512645439
+     },
+     "tendencia/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": 0.1935468063600206,
+      "r_neto_medio": 0.060870446947377484
+     },
+     "tendencia/normal": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.34159608196121355,
+      "r_neto_medio": -0.41243979861901003
+     },
+     "rango/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.7022115748869188,
+      "r_neto_medio": -0.7752009563929093
+     },
+     "rango/compresion": {
+      "operaciones": 8,
+      "r_bruto_medio": -0.6268754252942754,
+      "r_neto_medio": -0.7096125151588593
+     },
+     "rango/normal": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.5531070316584652,
+      "r_neto_medio": -0.6287470248578096
+     },
+     "transicion/expansion": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.3393315417775582,
+      "r_neto_medio": 0.26402983619754683
+     },
+     "transicion/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0551138176523227
+     },
+     "transicion/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.4778538232570611,
+      "r_neto_medio": -0.5388819778092296
+     }
+    }
+   },
+   "salidas": {
+    "stop": 42,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4864560,
+     "solo_rest": 4864560
+    },
+    "resultados": {
+     "minutos": 4909301,
+     "solo_rest": 4909301
+    }
+   },
+   "horas_medias": 18.166666666666668,
+   "minutos_sin_mark": 0
+  },
+  "PFPUMPUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 47,
+     "cortos": 29
+    },
+    "decisiones": 30,
+    "ejecutadas": 25,
+    "operaciones": 25,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 46
+    },
+    "no_ejecutadas": {
+     "ocupado": 5,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 25,
+     "positivas": 6,
+     "media": 0.05825897190690966,
+     "mediana": -0.916607221404975,
+     "suma": 1.4564742976727414,
+     "peor": -1.0,
+     "mejor": 4.914875502574381,
+     "caida_maxima": 5.066596707456193
+    },
+    "neto": {
+     "operaciones": 25,
+     "positivas": 6,
+     "media": 0.007562721097063862,
+     "mediana": -0.9427982755895624,
+     "suma": 0.18906802742659654,
+     "peor": -1.1040147508103828,
+     "mejor": 4.877002672335791,
+     "caida_maxima": 5.333000761370943
+    },
+    "neto_costes_dobles": {
+     "operaciones": 25,
+     "positivas": 5,
+     "media": -0.043133500583299185,
+     "mediana": -0.968989788077762,
+     "suma": -1.0783375145824796,
+     "peor": -1.2080300016207772,
+     "mejor": 4.839132299534949,
+     "caida_maxima": 5.623501768480393
+    },
+    "escenario_adverso": {
+     "operaciones": 25,
+     "positivas": 5,
+     "media": -0.24601237743002205,
+     "mediana": -1.02883970496973,
+     "suma": -6.150309435750551,
+     "peor": -2.4248155666148086,
+     "mejor": 4.859616264283878,
+     "caida_maxima": 6.564790952912687
+    },
+    "financiacion_supuesta": {
+     "operaciones": 25,
+     "positivas": 6,
+     "media": 0.0018758228928370873,
+     "mediana": -0.9475444481343677,
+     "suma": 0.046895572320927184,
+     "peor": -1.1072323443591323,
+     "mejor": 4.861751428176729,
+     "caida_maxima": 5.348650236895275
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.04955780061493636,
+      "r_neto_medio": -0.08795211148709169
+     },
+     "tendencia/compresion": {
+      "operaciones": 5,
+      "r_bruto_medio": 1.550791659489508,
+      "r_neto_medio": 1.492714770930412
+     },
+     "tendencia/normal": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.48514637942403704,
+      "r_neto_medio": -0.5450279654594945
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0326571692466942
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": 2.137283094509247,
+      "r_neto_medio": 2.097061832590572
+     },
+     "tendencia/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": 0.007538377144623021,
+      "r_neto_medio": -0.03601660943766183
+     },
+     "tendencia/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.7652061812682631,
+      "r_neto_medio": -0.8065064894837422
+     },
+     "rango/compresion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.006763396582985665,
+      "r_neto_medio": -0.06511244652077235
+     },
+     "rango/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": 0.43006483734076745,
+      "r_neto_medio": 0.36661703503755216
+     },
+     "transicion/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": -0.916607221404975,
+      "r_neto_medio": -0.9427982755895624
+     },
+     "transicion/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.7735939564280809,
+      "r_neto_medio": -0.8220354006984267
+     }
+    }
+   },
+   "salidas": {
+    "stop": 24,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 1
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 2468580,
+     "solo_rest": 2468580
+    },
+    "resultados": {
+     "minutos": 2496441,
+     "solo_rest": 2496441
+    }
+   },
+   "horas_medias": 19.0,
+   "minutos_sin_mark": 0
+  },
+  "PFRIVERUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 0,
+     "cortos": 0
+    },
+    "decisiones": 0,
+    "ejecutadas": 0,
+    "operaciones": 0,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 0
+    },
+    "no_ejecutadas": {
+     "ocupado": 0,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 0,
+     "positivas": 0,
+     "media": null,
+     "mediana": null,
+     "suma": 0.0,
+     "peor": null,
+     "mejor": null,
+     "caida_maxima": 0.0
+    },
+    "neto": {
+     "operaciones": 0,
+     "positivas": 0,
+     "media": null,
+     "mediana": null,
+     "suma": 0.0,
+     "peor": null,
+     "mejor": null,
+     "caida_maxima": 0.0
+    },
+    "neto_costes_dobles": {
+     "operaciones": 0,
+     "positivas": 0,
+     "media": null,
+     "mediana": null,
+     "suma": 0.0,
+     "peor": null,
+     "mejor": null,
+     "caida_maxima": 0.0
+    },
+    "escenario_adverso": {
+     "operaciones": 0,
+     "positivas": 0,
+     "media": null,
+     "mediana": null,
+     "suma": 0.0,
+     "peor": null,
+     "mejor": null,
+     "caida_maxima": 0.0
+    },
+    "financiacion_supuesta": {
+     "operaciones": 0,
+     "positivas": 0,
+     "media": null,
+     "mediana": null,
+     "suma": 0.0,
+     "peor": null,
+     "mejor": null,
+     "caida_maxima": 0.0
+    }
+   },
+   "regimen": {
+    "contexto": {},
+    "senal": {}
+   },
+   "salidas": {
+    "stop": 0,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 0,
+     "solo_rest": 0
+    },
+    "resultados": {
+     "minutos": 0,
+     "solo_rest": 0
+    }
+   },
+   "horas_medias": null,
+   "minutos_sin_mark": 0
+  },
+  "PFSOLUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 46,
+     "cortos": 60
+    },
+    "decisiones": 56,
+    "ejecutadas": 50,
+    "operaciones": 50,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 50
+    },
+    "no_ejecutadas": {
+     "ocupado": 6,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 50,
+     "positivas": 13,
+     "media": -0.3058368007974078,
+     "mediana": -0.9090894334893148,
+     "suma": -15.29184003987039,
+     "peor": -1.0,
+     "mejor": 3.2722999452582737,
+     "caida_maxima": 17.894030709810806
+    },
+    "neto": {
+     "operaciones": 50,
+     "positivas": 9,
+     "media": -0.39380882119335664,
+     "mediana": -1.0040976942003625,
+     "suma": -19.690441059667833,
+     "peor": -1.128709539834831,
+     "mejor": 3.160659006035619,
+     "caida_maxima": 21.56058871984751
+    },
+    "neto_costes_dobles": {
+     "operaciones": 50,
+     "positivas": 8,
+     "media": -0.481780994507709,
+     "mediana": -1.064507021584456,
+     "suma": -24.08904972538545,
+     "peor": -1.2574195796696621,
+     "mejor": 3.0490197029629367,
+     "caida_maxima": 25.34209133554954
+    },
+    "escenario_adverso": {
+     "operaciones": 50,
+     "positivas": 8,
+     "media": -0.5203389814642365,
+     "mediana": -1.0465989694351103,
+     "suma": -26.016949073211826,
+     "peor": -1.8905892016960772,
+     "mejor": 3.0815830597094487,
+     "caida_maxima": 26.590575226067124
+    },
+    "financiacion_supuesta": {
+     "operaciones": 50,
+     "positivas": 8,
+     "media": -0.4041908747403971,
+     "mediana": -1.0124445073984085,
+     "suma": -20.209543737019857,
+     "peor": -1.13429402762439,
+     "mejor": 3.1104092434418695,
+     "caida_maxima": 22.017755739129708
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 14,
+      "r_bruto_medio": -0.6315877852158897,
+      "r_neto_medio": -0.6935499831592146
+     },
+     "tendencia/compresion": {
+      "operaciones": 11,
+      "r_bruto_medio": 0.2936068273741411,
+      "r_neto_medio": 0.1874625087785142
+     },
+     "tendencia/normal": {
+      "operaciones": 25,
+      "r_bruto_medio": -0.38717144591853947,
+      "r_neto_medio": -0.4817131556800994
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 8,
+      "r_bruto_medio": -0.7677261359348695,
+      "r_neto_medio": -0.8356684555768358
+     },
+     "tendencia/compresion": {
+      "operaciones": 4,
+      "r_bruto_medio": -0.6165227906239407,
+      "r_neto_medio": -0.7063100854900554
+     },
+     "tendencia/normal": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.5713275250394941,
+      "r_neto_medio": -0.6602084773428332
+     },
+     "rango/expansion": {
+      "operaciones": 5,
+      "r_bruto_medio": 0.009018479262890811,
+      "r_neto_medio": -0.07345476178252665
+     },
+     "rango/compresion": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.1653862029092974,
+      "r_neto_medio": -0.27930613612981736
+     },
+     "rango/normal": {
+      "operaciones": 10,
+      "r_bruto_medio": 0.35185869750678067,
+      "r_neto_medio": 0.26590886109101686
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.9796749527951548,
+      "r_neto_medio": -1.054301707402006
+     },
+     "transicion/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.7549330889717086,
+      "r_neto_medio": -0.8118257446562221
+     },
+     "transicion/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.16190486756845457,
+      "r_neto_medio": -0.28020119884788397
+     }
+    }
+   },
+   "salidas": {
+    "stop": 50,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 5591415,
+     "solo_rest": 5591415
+    },
+    "resultados": {
+     "minutos": 5647612,
+     "solo_rest": 5647612
+    }
+   },
+   "horas_medias": 19.2,
+   "minutos_sin_mark": 0
+  },
+  "PFSTRKUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 40,
+     "cortos": 71
+    },
+    "decisiones": 43,
+    "ejecutadas": 38,
+    "operaciones": 38,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 68
+    },
+    "no_ejecutadas": {
+     "ocupado": 5,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 38,
+     "positivas": 11,
+     "media": 0.28994311704300474,
+     "mediana": -1.0,
+     "suma": 11.01783844763418,
+     "peor": -1.0,
+     "mejor": 15.478569448157465,
+     "caida_maxima": 19.755490421111894
+    },
+    "neto": {
+     "operaciones": 38,
+     "positivas": 10,
+     "media": 0.16875378449489137,
+     "mediana": -1.0526195581701865,
+     "suma": 6.412643810805872,
+     "peor": -1.320011868990442,
+     "mejor": 15.341963886298815,
+     "caida_maxima": 23.563788028778948
+    },
+    "neto_costes_dobles": {
+     "operaciones": 38,
+     "positivas": 10,
+     "media": 0.047564596918329906,
+     "mediana": -1.1052396163403793,
+     "suma": 1.8074546828965365,
+     "peor": -1.6400242379809247,
+     "mejor": 15.205366063724863,
+     "caida_maxima": 27.37209551419138
+    },
+    "escenario_adverso": {
+     "operaciones": 38,
+     "positivas": 9,
+     "media": -0.27875305326688826,
+     "mediana": -1.2758938375479842,
+     "suma": -10.592616024141753,
+     "peor": -4.031468437029858,
+     "mejor": 15.109211829588906,
+     "caida_maxima": 38.61661663091541
+    },
+    "financiacion_supuesta": {
+     "operaciones": 38,
+     "positivas": 10,
+     "media": 0.15970679804328877,
+     "mediana": -1.054836762268569,
+     "suma": 6.068858325644974,
+     "peor": -1.3259903461125853,
+     "mejor": 15.274508580402827,
+     "caida_maxima": 23.702868890712036
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 12,
+      "r_bruto_medio": -0.1974386581397466,
+      "r_neto_medio": -0.267581122884977
+     },
+     "tendencia/compresion": {
+      "operaciones": 8,
+      "r_bruto_medio": 2.307422103634143,
+      "r_neto_medio": 2.1191606017898863
+     },
+     "tendencia/normal": {
+      "operaciones": 17,
+      "r_bruto_medio": -0.2677569242121327,
+      "r_neto_medio": -0.39727861910865664
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 1,
+      "r_bruto_medio": -0.5204067721557475,
+      "r_neto_medio": -0.5759310040463329
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.009496727457421993,
+      "r_neto_medio": -0.05570284322045182
+     },
+     "tendencia/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.04271130928374308,
+      "r_neto_medio": -0.19425818046497811
+     },
+     "tendencia/normal": {
+      "operaciones": 7,
+      "r_bruto_medio": -0.690886733509233,
+      "r_neto_medio": -0.8153639890083537
+     },
+     "rango/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": 3.3780690897132826,
+      "r_neto_medio": 3.3083515511214645
+     },
+     "rango/compresion": {
+      "operaciones": 7,
+      "r_bruto_medio": 1.7216952825419856,
+      "r_neto_medio": 1.5458897597092058
+     },
+     "rango/normal": {
+      "operaciones": 8,
+      "r_bruto_medio": 0.016097093463669304,
+      "r_neto_medio": -0.10973995296787627
+     },
+     "transicion/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": -0.26631616328450824,
+      "r_neto_medio": -0.3400399438111842
+     },
+     "transicion/normal": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.4543788569041598,
+      "r_neto_medio": -0.549032367418681
+     }
+    }
+   },
+   "salidas": {
+    "stop": 37,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 1
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4431480,
+     "solo_rest": 4431480
+    },
+    "resultados": {
+     "minutos": 4465543,
+     "solo_rest": 4465543
+    }
+   },
+   "horas_medias": 15.394736842105264,
+   "minutos_sin_mark": 0
+  },
+  "PFSUIUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 31,
+     "cortos": 64
+    },
+    "decisiones": 38,
+    "ejecutadas": 30,
+    "operaciones": 30,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 57
+    },
+    "no_ejecutadas": {
+     "ocupado": 8,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 30,
+     "positivas": 11,
+     "media": 0.5285484566831516,
+     "mediana": -0.545952309734028,
+     "suma": 15.85645370049455,
+     "peor": -1.0,
+     "mejor": 6.851192019107615,
+     "caida_maxima": 8.741384393852647
+    },
+    "neto": {
+     "operaciones": 30,
+     "positivas": 10,
+     "media": 0.45809051145809737,
+     "mediana": -0.6036157673943028,
+     "suma": 13.74271534374292,
+     "peor": -1.1027816269074597,
+     "mejor": 6.779270336051288,
+     "caida_maxima": 9.428529348898458
+    },
+    "neto_costes_dobles": {
+     "operaciones": 30,
+     "positivas": 10,
+     "media": 0.3876328305072666,
+     "mediana": -0.6612794980307353,
+     "suma": 11.628984915217998,
+     "peor": -1.205563753814911,
+     "mejor": 6.707352078590952,
+     "caida_maxima": 10.115678674636492
+    },
+    "escenario_adverso": {
+     "operaciones": 30,
+     "positivas": 10,
+     "media": 0.3325397181157845,
+     "mediana": -0.818589609535006,
+     "suma": 9.976191543473535,
+     "peor": -1.4288068500784925,
+     "mejor": 6.71694518737758,
+     "caida_maxima": 10.579584881153892
+    },
+    "financiacion_supuesta": {
+     "operaciones": 30,
+     "positivas": 10,
+     "media": 0.4449494168136484,
+     "mediana": -0.6104129954482108,
+     "suma": 13.348482504409452,
+     "peor": -1.1053248890629348,
+     "mejor": 6.739410640757909,
+     "caida_maxima": 9.498585120796319
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.819739773134947,
+      "r_neto_medio": 0.747881720177853
+     },
+     "tendencia/compresion": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.32610976313341383,
+      "r_neto_medio": -0.39783273325468876
+     },
+     "tendencia/normal": {
+      "operaciones": 20,
+      "r_bruto_medio": 0.7604021711810915,
+      "r_neto_medio": 0.6896062714597726
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0517732998905016
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0620595572258247
+     },
+     "tendencia/compresion": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.8486847059572409,
+      "r_neto_medio": 0.7741919267449902
+     },
+     "tendencia/normal": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.32469252274268867,
+      "r_neto_medio": -0.37947161925437334
+     },
+     "rango/compresion": {
+      "operaciones": 8,
+      "r_bruto_medio": -0.3236565398101798,
+      "r_neto_medio": -0.39128955751709943
+     },
+     "rango/normal": {
+      "operaciones": 8,
+      "r_bruto_medio": 1.4707872826404373,
+      "r_neto_medio": 1.3991292299457825
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.2698265596573749,
+      "r_neto_medio": -0.3345030387368193
+     },
+     "transicion/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": 0.7419831562951005,
+      "r_neto_medio": 0.6448873580103265
+     },
+     "transicion/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": 1.3299135954111505,
+      "r_neto_medio": 1.2611548048403507
+     }
+    }
+   },
+   "salidas": {
+    "stop": 29,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 1
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 3463305,
+     "solo_rest": 3463305
+    },
+    "resultados": {
+     "minutos": 3515908,
+     "solo_rest": 3515908
+    }
+   },
+   "horas_medias": 29.7,
+   "minutos_sin_mark": 0
+  },
+  "PFTAOUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 40,
+     "cortos": 68
+    },
+    "decisiones": 57,
+    "ejecutadas": 46,
+    "operaciones": 46,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 51
+    },
+    "no_ejecutadas": {
+     "ocupado": 11,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 46,
+     "positivas": 13,
+     "media": -0.1979399285217302,
+     "mediana": -0.8860684949074262,
+     "suma": -9.10523671199959,
+     "peor": -1.0,
+     "mejor": 9.737491292198586,
+     "caida_maxima": 11.580222414016786
+    },
+    "neto": {
+     "operaciones": 46,
+     "positivas": 13,
+     "media": -0.27104589277684205,
+     "mediana": -0.9590192470973579,
+     "suma": -12.468111067734734,
+     "peor": -1.1252253974942572,
+     "mejor": 9.605513550522911,
+     "caida_maxima": 14.349202361036463
+    },
+    "neto_costes_dobles": {
+     "operaciones": 46,
+     "positivas": 11,
+     "media": -0.3441519560019236,
+     "mediana": -1.0056175953674158,
+     "suma": -15.830989976088485,
+     "peor": -1.2504512949885382,
+     "mejor": 9.473540677592883,
+     "caida_maxima": 17.139953254111727
+    },
+    "escenario_adverso": {
+     "operaciones": 46,
+     "positivas": 10,
+     "media": -0.4112077922061731,
+     "mediana": -1.0536728099967003,
+     "suma": -18.915558441483963,
+     "peor": -1.585183732981003,
+     "mejor": 9.474031423769103,
+     "caida_maxima": 20.08627333674424
+    },
+    "financiacion_supuesta": {
+     "operaciones": 46,
+     "positivas": 13,
+     "media": -0.2791827780007014,
+     "mediana": -0.9650852504538018,
+     "suma": -12.842407788032265,
+     "peor": -1.1283294733672702,
+     "mejor": 9.581610651587349,
+     "caida_maxima": 14.646165874281495
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.4688068534511185,
+      "r_neto_medio": -0.525445505862173
+     },
+     "tendencia/compresion": {
+      "operaciones": 14,
+      "r_bruto_medio": -0.29003048269213855,
+      "r_neto_medio": -0.3692660749471874
+     },
+     "tendencia/normal": {
+      "operaciones": 21,
+      "r_bruto_medio": -0.03599909484337095,
+      "r_neto_medio": -0.11291645978539307
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 1,
+      "r_bruto_medio": 0.3992395719123251,
+      "r_neto_medio": 0.32731469564087307
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.46146220606680577,
+      "r_neto_medio": -0.528729937173933
+     },
+     "tendencia/compresion": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.44364531588152667,
+      "r_neto_medio": 0.3708594659485841
+     },
+     "tendencia/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.8292533779461673,
+      "r_neto_medio": -0.9056665491562074
+     },
+     "rango/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": 0.5485198888898678,
+      "r_neto_medio": 0.49079181591513943
+     },
+     "rango/compresion": {
+      "operaciones": 8,
+      "r_bruto_medio": 1.0114108131383341,
+      "r_neto_medio": 0.9166216291838978
+     },
+     "rango/normal": {
+      "operaciones": 11,
+      "r_bruto_medio": -0.7150041429215024,
+      "r_neto_medio": -0.7885418737795423
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0519963886812276
+     },
+     "transicion/compresion": {
+      "operaciones": 4,
+      "r_bruto_medio": -0.5932243544756318,
+      "r_neto_medio": -0.6669964336522755
+     },
+     "transicion/normal": {
+      "operaciones": 7,
+      "r_bruto_medio": -0.4727899793426388,
+      "r_neto_medio": -0.5321665241528925
+     }
+    }
+   },
+   "salidas": {
+    "stop": 46,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 5451540,
+     "solo_rest": 5451540
+    },
+    "resultados": {
+     "minutos": 5503241,
+     "solo_rest": 5503241
+    }
+   },
+   "horas_medias": 19.217391304347824,
+   "minutos_sin_mark": 0
+  },
+  "PFUNIUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 39,
+     "cortos": 62
+    },
+    "decisiones": 44,
+    "ejecutadas": 39,
+    "operaciones": 39,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 57
+    },
+    "no_ejecutadas": {
+     "ocupado": 5,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 39,
+     "positivas": 12,
+     "media": 0.33588868986481113,
+     "mediana": -0.7530028485894715,
+     "suma": 13.099658904727633,
+     "peor": -1.0,
+     "mejor": 10.424771534252335,
+     "caida_maxima": 13.029012726274203
+    },
+    "neto": {
+     "operaciones": 39,
+     "positivas": 10,
+     "media": 0.26032047901583133,
+     "mediana": -0.8235413526899404,
+     "suma": 10.152498681617422,
+     "peor": -1.1352797008921898,
+     "mejor": 10.351866914712394,
+     "caida_maxima": 14.060347313594084
+    },
+    "neto_costes_dobles": {
+     "operaciones": 39,
+     "positivas": 10,
+     "media": 0.18475243611119258,
+     "mediana": -0.9115607384431358,
+     "suma": 7.2053450083365105,
+     "peor": -1.2705599017843914,
+     "mejor": 10.278967507558214,
+     "caida_maxima": 15.09168841542038
+    },
+    "escenario_adverso": {
+     "operaciones": 39,
+     "positivas": 10,
+     "media": 0.07004515363263357,
+     "mediana": -0.9426460175235212,
+     "suma": 2.7317609916727092,
+     "peor": -1.957007723789149,
+     "mejor": 10.172354359284126,
+     "caida_maxima": 16.58282694971407
+    },
+    "financiacion_supuesta": {
+     "operaciones": 39,
+     "positivas": 10,
+     "media": 0.24706911495660414,
+     "mediana": -0.8275534944350612,
+     "suma": 9.635695483307561,
+     "peor": -1.1386883906576308,
+     "mejor": 10.335066359066744,
+     "caida_maxima": 14.124961957370008
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 11,
+      "r_bruto_medio": 0.3000924236528347,
+      "r_neto_medio": 0.24478011882304368
+     },
+     "tendencia/compresion": {
+      "operaciones": 6,
+      "r_bruto_medio": 0.5642201023943572,
+      "r_neto_medio": 0.47398521313233893
+     },
+     "tendencia/normal": {
+      "operaciones": 18,
+      "r_bruto_medio": 0.2906571954390016,
+      "r_neto_medio": 0.20264961611707397
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.2953730280695701,
+      "r_neto_medio": 0.24207825141564415
+     }
+    },
+    "senal": {
+     "tendencia/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.8246701032089745,
+      "r_neto_medio": -0.9145100108402276
+     },
+     "tendencia/normal": {
+      "operaciones": 6,
+      "r_bruto_medio": 1.48168173165179,
+      "r_neto_medio": 1.3923385319305777
+     },
+     "rango/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.32443924705490795,
+      "r_neto_medio": -0.3951995771455076
+     },
+     "rango/compresion": {
+      "operaciones": 9,
+      "r_bruto_medio": -0.803293015885475,
+      "r_neto_medio": -0.8890684556525638
+     },
+     "rango/normal": {
+      "operaciones": 9,
+      "r_bruto_medio": 1.0895716187727187,
+      "r_neto_medio": 1.0160331424767501
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0628594213611469
+     },
+     "transicion/compresion": {
+      "operaciones": 2,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.061199653170866
+     },
+     "transicion/normal": {
+      "operaciones": 6,
+      "r_bruto_medio": 1.4593249820947396,
+      "r_neto_medio": 1.4063054407486666
+     }
+    }
+   },
+   "salidas": {
+    "stop": 39,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 3606645,
+     "solo_rest": 3606645
+    },
+    "resultados": {
+     "minutos": 3665990,
+     "solo_rest": 3665990
+    }
+   },
+   "horas_medias": 25.794871794871796,
+   "minutos_sin_mark": 0
+  },
+  "PFXBTUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 45,
+     "cortos": 65
+    },
+    "decisiones": 48,
+    "ejecutadas": 41,
+    "operaciones": 41,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 1,
+     "caduca_sin_disparo": 61
+    },
+    "no_ejecutadas": {
+     "ocupado": 7,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 41,
+     "positivas": 8,
+     "media": -0.4176836644835332,
+     "mediana": -1.0,
+     "suma": -17.125030243824863,
+     "peor": -1.0,
+     "mejor": 3.4936990570668374,
+     "caida_maxima": 17.571094752010712
+    },
+    "neto": {
+     "operaciones": 41,
+     "positivas": 8,
+     "media": -0.6013937854166481,
+     "mediana": -1.1213324897261059,
+     "suma": -24.657145202082575,
+     "peor": -1.3306941779776091,
+     "mejor": 3.3658968090639063,
+     "caida_maxima": 24.76102234316683
+    },
+    "neto_costes_dobles": {
+     "operaciones": 41,
+     "positivas": 6,
+     "media": -0.7851041151916073,
+     "mediana": -1.2788709776030862,
+     "suma": -32.1892687228559,
+     "peor": -1.6613888559552408,
+     "mejor": 3.2380963079105136,
+     "caida_maxima": 32.1892687228559
+    },
+    "escenario_adverso": {
+     "operaciones": 41,
+     "positivas": 7,
+     "media": -0.6973172984095629,
+     "mediana": -1.1804228375047003,
+     "suma": -28.59000923479208,
+     "peor": -1.5535741969457713,
+     "mejor": 3.1345698164468936,
+     "caida_maxima": 28.616982271073663
+    },
+    "financiacion_supuesta": {
+     "operaciones": 41,
+     "positivas": 8,
+     "media": -0.6195759419370087,
+     "mediana": -1.1354275907297557,
+     "suma": -25.402613619417355,
+     "peor": -1.347170632028291,
+     "mejor": 3.3166851195359617,
+     "caida_maxima": 25.443614091360317
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 9,
+      "r_bruto_medio": 0.21794666382294578,
+      "r_neto_medio": 0.0751342759885995
+     },
+     "tendencia/compresion": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.7785305044141164,
+      "r_neto_medio": -0.9949279107360919
+     },
+     "tendencia/normal": {
+      "operaciones": 22,
+      "r_bruto_medio": -0.513692962458646,
+      "r_neto_medio": -0.6992761172099569
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.5687250096646509,
+      "r_neto_medio": -0.7123315471776488
+     },
+     "tendencia/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.1213324897261059
+     },
+     "tendencia/normal": {
+      "operaciones": 5,
+      "r_bruto_medio": -0.2886995882419259,
+      "r_neto_medio": -0.5006929081774311
+     },
+     "rango/compresion": {
+      "operaciones": 7,
+      "r_bruto_medio": -0.440450921830433,
+      "r_neto_medio": -0.6799846390056
+     },
+     "rango/normal": {
+      "operaciones": 11,
+      "r_bruto_medio": -0.15473956161325567,
+      "r_neto_medio": -0.33146308302036975
+     },
+     "transicion/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": 0.2671676925011534,
+      "r_neto_medio": 0.09380903596580811
+     },
+     "transicion/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.906405326174449,
+      "r_neto_medio": -1.113987518318877
+     },
+     "transicion/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.5856474297958965,
+      "r_neto_medio": -0.7516309314795785
+     }
+    }
+   },
+   "salidas": {
+    "stop": 41,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 5106255,
+     "solo_rest": 5106255
+    },
+    "resultados": {
+     "minutos": 5149992,
+     "solo_rest": 5149992
+    }
+   },
+   "horas_medias": 18.195121951219512,
+   "minutos_sin_mark": 0
+  },
+  "PFXRPUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 45,
+     "cortos": 57
+    },
+    "decisiones": 50,
+    "ejecutadas": 39,
+    "operaciones": 39,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 52
+    },
+    "no_ejecutadas": {
+     "ocupado": 11,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 39,
+     "positivas": 13,
+     "media": -0.15213801505257618,
+     "mediana": -0.7812274272366866,
+     "suma": -5.933382587050471,
+     "peor": -1.0,
+     "mejor": 5.077563109765749,
+     "caida_maxima": 11.261378090205085
+    },
+    "neto": {
+     "operaciones": 39,
+     "positivas": 13,
+     "media": -0.2394346326641364,
+     "mediana": -0.8538024590071821,
+     "suma": -9.33795067390132,
+     "peor": -1.1515106111121327,
+     "mejor": 5.0116962344900315,
+     "caida_maxima": 14.390091955964015
+    },
+    "neto_costes_dobles": {
+     "operaciones": 39,
+     "positivas": 12,
+     "media": -0.3267313263447074,
+     "mediana": -0.9263778813913965,
+     "suma": -12.74252172744359,
+     "peor": -1.3030217222242775,
+     "mejor": 4.9458318979958635,
+     "caida_maxima": 17.518811452412102
+    },
+    "escenario_adverso": {
+     "operaciones": 39,
+     "positivas": 13,
+     "media": -0.35192788415193366,
+     "mediana": -0.9642371028363932,
+     "suma": -13.725187481925413,
+     "peor": -1.328163595580012,
+     "mejor": 4.973157841827205,
+     "caida_maxima": 18.258863169544416
+    },
+    "financiacion_supuesta": {
+     "operaciones": 39,
+     "positivas": 13,
+     "media": -0.2496343840714183,
+     "mediana": -0.8648113702956063,
+     "suma": -9.735740978785314,
+     "peor": -1.1571519275845672,
+     "mejor": 4.987367843751027,
+     "caida_maxima": 14.74140727690807
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 8,
+      "r_bruto_medio": 0.628904858013499,
+      "r_neto_medio": 0.5694758182169166
+     },
+     "tendencia/compresion": {
+      "operaciones": 7,
+      "r_bruto_medio": -0.5173878206063358,
+      "r_neto_medio": -0.6150521475696024
+     },
+     "tendencia/normal": {
+      "operaciones": 22,
+      "r_bruto_medio": -0.4068163772905027,
+      "r_neto_medio": -0.5056704166866115
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 2,
+      "r_bruto_medio": 0.8035267967384725,
+      "r_neto_medio": 0.768178490228008
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 6,
+      "r_bruto_medio": -0.27583749337586666,
+      "r_neto_medio": -0.3567273841001855
+     },
+     "tendencia/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": 1.5321509338153831,
+      "r_neto_medio": 1.436970331833998
+     },
+     "tendencia/normal": {
+      "operaciones": 4,
+      "r_bruto_medio": 0.20738537331229343,
+      "r_neto_medio": 0.12553761875306407
+     },
+     "rango/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0999556634094803
+     },
+     "rango/compresion": {
+      "operaciones": 8,
+      "r_bruto_medio": -0.2956709823229058,
+      "r_neto_medio": -0.3843554924188958
+     },
+     "rango/normal": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.6882508557070357,
+      "r_neto_medio": -0.7767562579516504
+     },
+     "transicion/expansion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.1067683833428408
+     },
+     "transicion/compresion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.7319179777205246,
+      "r_neto_medio": -0.8398274716358608
+     },
+     "transicion/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": 1.2464261424415277,
+      "r_neto_medio": 1.1859883802377056
+     }
+    }
+   },
+   "salidas": {
+    "stop": 39,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 0
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4095885,
+     "solo_rest": 4095885
+    },
+    "resultados": {
+     "minutos": 4145421,
+     "solo_rest": 4145421
+    }
+   },
+   "horas_medias": 21.666666666666668,
+   "minutos_sin_mark": 0
+  },
+  "PFZECUSD": {
+   "recuentos": {
+    "senales": {
+     "largos": 67,
+     "cortos": 45
+    },
+    "decisiones": 42,
+    "ejecutadas": 40,
+    "operaciones": 40,
+    "caducadas": {
+     "caduca_vela_no_utilizable": 0,
+     "caduca_contexto": 0,
+     "caduca_sin_disparo": 70
+    },
+    "no_ejecutadas": {
+     "ocupado": 2,
+     "opuestas": 0,
+     "fin_de_ventana": 0,
+     "posicion_tomada": 0,
+     "caduca_sin_minuto": 0,
+     "no_entra": 0
+    }
+   },
+   "resultados": {
+    "bruto": {
+     "operaciones": 40,
+     "positivas": 13,
+     "media": -0.24167914310577662,
+     "mediana": -0.9325436393658073,
+     "suma": -9.667165724231065,
+     "peor": -1.0,
+     "mejor": 3.487413219563743,
+     "caida_maxima": 13.4551925524584
+    },
+    "neto": {
+     "operaciones": 40,
+     "positivas": 12,
+     "media": -0.3086526099200223,
+     "mediana": -0.9857763738862579,
+     "suma": -12.346104396800893,
+     "peor": -1.1308207142186084,
+     "mejor": 3.436738238338993,
+     "caida_maxima": 15.733597175147093
+    },
+    "neto_costes_dobles": {
+     "operaciones": 40,
+     "positivas": 11,
+     "media": -0.3756261975738428,
+     "mediana": -1.0390095746785284,
+     "suma": -15.025047902953713,
+     "peor": -1.2616419284372051,
+     "mejor": 3.3860650008208486,
+     "caida_maxima": 18.012008525432172
+    },
+    "escenario_adverso": {
+     "operaciones": 40,
+     "positivas": 10,
+     "media": -0.5116897547626346,
+     "mediana": -1.0546793763632476,
+     "suma": -20.467590190505383,
+     "peor": -2.0523837149446846,
+     "mejor": 3.364512637187082,
+     "caida_maxima": 22.57621909140646
+    },
+    "financiacion_supuesta": {
+     "operaciones": 40,
+     "positivas": 12,
+     "media": -0.31465886681318767,
+     "mediana": -0.9886648341186226,
+     "suma": -12.586354672527508,
+     "peor": -1.1349421634201933,
+     "mejor": 3.422869703328456,
+     "caida_maxima": 15.9186352039173
+    }
+   },
+   "regimen": {
+    "contexto": {
+     "tendencia/expansion": {
+      "operaciones": 12,
+      "r_bruto_medio": -0.18025417150044024,
+      "r_neto_medio": -0.22345840358858285
+     },
+     "tendencia/compresion": {
+      "operaciones": 6,
+      "r_bruto_medio": 0.37124751589037364,
+      "r_neto_medio": 0.2643452344532903
+     },
+     "tendencia/normal": {
+      "operaciones": 20,
+      "r_bruto_medio": -0.42661793641473517,
+      "r_neto_medio": -0.49473622735101797
+     },
+     "tendencia/sin_etiqueta": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.5996210166366605,
+      "r_neto_medio": -0.6779752067186403
+     }
+    },
+    "senal": {
+     "tendencia/expansion": {
+      "operaciones": 4,
+      "r_bruto_medio": -0.6787273488766974,
+      "r_neto_medio": -0.7400014374846786
+     },
+     "tendencia/compresion": {
+      "operaciones": 4,
+      "r_bruto_medio": 1.3362629957058787,
+      "r_neto_medio": 1.298490055947746
+     },
+     "tendencia/normal": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.399689158022297,
+      "r_neto_medio": -0.49717433204847333
+     },
+     "rango/expansion": {
+      "operaciones": 3,
+      "r_bruto_medio": -0.7022212682731306,
+      "r_neto_medio": -0.7514686296605948
+     },
+     "rango/compresion": {
+      "operaciones": 10,
+      "r_bruto_medio": -0.48433474265632387,
+      "r_neto_medio": -0.5597166412107992
+     },
+     "rango/normal": {
+      "operaciones": 9,
+      "r_bruto_medio": 0.07884025845801229,
+      "r_neto_medio": -9.831402198358114e-05
+     },
+     "transicion/expansion": {
+      "operaciones": 2,
+      "r_bruto_medio": -0.9188753157512706,
+      "r_neto_medio": -0.9434823116766925
+     },
+     "transicion/compresion": {
+      "operaciones": 1,
+      "r_bruto_medio": -1.0,
+      "r_neto_medio": -1.0236408739002494
+     },
+     "transicion/normal": {
+      "operaciones": 4,
+      "r_bruto_medio": -0.5050103251794595,
+      "r_neto_medio": -0.5813683124916198
+     }
+    }
+   },
+   "salidas": {
+    "stop": 39,
+    "objetivo": 0,
+    "invalidacion": 0,
+    "tiempo": 0,
+    "liquidacion_fin_de_ventana": 1
+   },
+   "solo_rest": {
+    "decisiones": {
+     "minutos": 4813845,
+     "solo_rest": 4813845
+    },
+    "resultados": {
+     "minutos": 4853616,
+     "solo_rest": 4853616
+    }
+   },
+   "horas_medias": 17.1,
+   "minutos_sin_mark": 0
+  }
+ }
+}

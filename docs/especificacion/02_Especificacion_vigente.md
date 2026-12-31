@@ -8929,6 +8929,23 @@ Por familia, sobre los contratos con mercado y el desarrollo entero, con el resu
 - **Un histórico sintético completo** en una carpeta temporal, con dos contratos: el informe sale con todos sus apartados; pedir otra partición, dar una captura sin un contrato o tener el árbol sucio lo detienen.
 - **Mutantes** de cada regla, con la herramienta de siempre.
 
+#### 12.7.9 El resultado, 31 dic 2026
+
+**Las tres familias quedan descartadas tal como están en Kraken:** su media neta no es positiva. Se corrieron una sola vez, con `00dd1ca`, después de aprobar la herramienta y con las reglas de §12.7.5 sin tocar. Los informes están en `docs/informes/exploratorio/kraken_*_00dd1ca_*`, y los registros, fuera del repositorio.
+
+Contratos con mercado: ADA, DOGE, ETH, LINK, SOL, SUI, XBT y XRP. Medias en $R$ por operación:
+
+| Familia | Operaciones | Antes de costes | Neta, base | Escenario adverso | Costes dobles | Tramos positivos |
+|---|---|---|---|---|---|---|
+| Tendencia | 332 | 0,002 | −0,093 | −0,211 | −0,189 | 1 de 4 |
+| Breakout | 279 | 0,011 | −0,102 | −0,212 | −0,215 | 1 de 4 |
+| Reversión a la media | 516 | 0,070 | −0,188 | −0,374 | −0,446 | 0 de 4 |
+
+- **Antes de costes, tendencia y breakout quedan casi en cero.** En esta muestra, ni quitar la comisión entera volvería positivas esas medias, con el deslizamiento fijado: serían −0,046 $R$ las dos [cálculo del revisor, con los precios guardados]. La de reversión es algo mayor, y sus costes la superan.
+- **No se buscan parámetros con estos datos.** Los tramos positivos sueltos, el último de tendencia y el primero de breakout, no cambian la lectura: se ven después de mirar.
+- **La validación y la prueba siguen sin leerse,** y ninguna de las tres gana el derecho a consultarlas.
+- **El simulado no depende de esto:** sirve para probar el programa entero con datos en vivo. Estas fichas han perdido en esta evaluación y no han acreditado una ventaja rentable; esta prueba no determina el resultado que tendrá el simulado.
+
 ## 13. Infraestructura, monitorización y alertas
 
 | Componente | RAM | Prioridad |
@@ -11662,3 +11679,6 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **La instalación del grabador de Kraken (`v0.3.0-kraken`) se paró en el paso 9** (§7.11.10). El grabador quedó en marcha, y KuCoin, intacto. **F5K1-13:** la copia no admitía el último tramo de margen, que Kraken deja sin techo. Ningún ensayo tenía un tramo así en su base; ahora lo tienen el de la huella y el de la copia restaurada entera | Instalación |
 | 31 dic 2026 | **Primera revisión de F5-K1d (`7e6813c`): APROBADO, condicionado a la CI,** sin hallazgos nuevos. Acepta `G = 2026-12-31T00:00:00Z` para la ventana de §7.12.6: [31 dic 2026, 14 ene 2027). La CI falló en dos trabajos por causas ajenas a la corrección, ya resueltas en la rama principal y traídas aquí: los permisos por defecto que algunas máquinas ponen en `/home`, y un mutante de la misma longitud que seguía corriendo desde su bytecode. No cambian `src`, las migraciones ni el despliegue | Revisor |
 | 31 dic 2026 | **Segunda revisión de F5-K1d (`964ffe0`): APROBADO, con la misma condición de la CI,** sin hallazgos nuevos. La etiqueta `v0.3.1-kraken` va sobre `964ffe0`. Integrado en la rama principal | Revisor |
+| 31 dic 2026 | **Resultado de F5-K3 (§12.7.9): tendencia, breakout y reversión a la media, descartadas tal como están en Kraken.** Medias netas de −0,093, −0,102 y −0,188 $R$ por operación en los 8 contratos con mercado. La validación y la prueba no se han leído | Informes de `00dd1ca` |
+| 31 dic 2026 | **Primera revisión del resultado de F5-K3 (`b89aa44`): APROBABLE CON CORRECCIONES.** Las cifras y el descarte de las tres familias, conformes. Un hallazgo BAJO, corregido. **F5K3-04:** §12.7.9 daba por esperable que el simulado pierda, y esta evaluación no lo mide. De paso, la frase sobre las comisiones dice su alcance: esta muestra, con el deslizamiento fijado | Revisor |
+| 31 dic 2026 | **Segunda revisión del resultado de F5-K3 (`f0076c9`): APROBADO,** sin hallazgos nuevos. Integrado en la rama principal | Revisor |

@@ -286,6 +286,17 @@ def test_the_commands_of_the_server(tmp_path: Path) -> None:
     check("CT5", ends(unas, b"--version\0")[0] == 2, "a name is an option")
     nowhere = ordenes((tmp_path / "no").as_posix())[0]
     check("CT6", ends(nowhere) == (90, {}), f"a list that fails: {ends(nowhere)}")
+    half = ends(f"find() {{ echo {DIA}/indice.jsonl; return 1; }}; {todos}")
+    check("CT6", half == (90, {}), f"a list cut short: {half}")
+    (tmp_path / "indice.jsonl").write_bytes(b"outside")
+    for listed in ("safe\\n../indice.jsonl", f"{DIA}/indice.jsonl\\n../indice.jsonl", "\\n/x"):
+        two = ends(f"find() {{ printf '{listed}\\n'; }}; {todos}")
+        check("CT6", two == (90, {}), f"a name of two lines: {listed}: {two}")
+    if os.name == "posix":
+        odd = raiz / "safe\n.."
+        odd.mkdir()
+        (odd / "indice.jsonl").write_bytes(b"{}\n")
+        check("CT6", ends(todos) == (90, {}), f"a folder of two lines: {ends(todos)}")
+        shutil.rmtree(odd)
     (day / "indice.jsonl").unlink()
-    code, there = ends(todos)
-    check("CT6", code == 2 or not there, f"without indexes: {code}, {there}")
+    check("CT6", ends(todos) == (90, {}), f"without indexes: {ends(todos)}")

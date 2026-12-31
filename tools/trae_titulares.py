@@ -45,6 +45,7 @@ INDICE: Final = re.compile(r"\d{4}-\d{2}-\d{2}/indice\.jsonl")
 RESPUESTA: Final = re.compile(r"[a-z][a-z0-9_]{0,30}_([0-9a-f]{64})(-\d{1,3})?\.gz")
 
 CERROJO: Final = ".copia.lock"
+UNA_LINEA: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}/indice\.jsonl"  # INDICE, for grep
 SIN_LISTA: Final = 90  # what the remote command ends with when the indexes cannot be listed
 
 # Given the names wanted, those that are there with their bytes; without names, every index. It
@@ -54,11 +55,15 @@ Trae = Callable[[Sequence[str]], Mapping[str, bytes]]
 
 def ordenes(raiz: str) -> tuple[str, str]:
     """The two commands of the server, which only read: every index, and the answers whose names
-    come by the input, never in the command. If ``find`` fails, ``tar`` does not run."""
+    come by the input, never in the command. If ``find`` fails, ``tar`` does not run. Nor if a
+    line of the list is not an index (F6T-07): a folder with a line feed in its name gives one
+    line without a bar at least, and ``tar`` would read others as paths."""
     tar = f"sudo tar -C {raiz} -cf -"
     lista = f"sudo find {raiz} -mindepth 2 -maxdepth 2 -name indice.jsonl -printf '%P\\n'"
     todos = (
         f"n=$({lista}) || exit {SIN_LISTA}; "
+        f"printf '%s\\n' \"$n\" | LC_ALL=C grep -Eqvx '{UNA_LINEA}'; "
+        f"[ $? -eq 1 ] || exit {SIN_LISTA}; "
         f"printf '%s\\n' \"$n\" | {tar} --verbatim-files-from -T -"
     )
     return todos, f"{tar} --null -T -"

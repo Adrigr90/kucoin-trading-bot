@@ -307,6 +307,28 @@ def test_a_json_with_decimals_has_its_fingerprint(connect: Connect) -> None:
         assert fingerprint(form % long) != fingerprint(form % (long[:-1] + "1"))
 
 
+def test_a_tier_without_ceiling_has_its_fingerprint(connect: Connect) -> None:
+    """F5K1-13: the first copy of Kraken's base stopped here. It is read back from PostgreSQL as
+    ``Infinity``, and it is not the highest number that would do in its place."""
+
+    def fingerprint(ceiling: str) -> str:
+        with connect("postgres", autocommit=False) as conn:
+            conn.execute(
+                "INSERT INTO market.risk_tiers (market, symbol, observed_at, level,"
+                " min_risk_limit, max_risk_limit, max_leverage, initial_margin, maintain_margin)"
+                " VALUES ('FUTURES', 'PFSINTECHOUSD', '2015-01-01T00:00Z', 1, 0, %s::numeric,"
+                " 10, 0.1, 0.05)",
+                (ceiling,),
+            )
+            found = local._relation_fingerprint(conn, "market", "risk_tiers")
+            conn.rollback()
+        return found.hexdigest()
+
+    assert fingerprint("Infinity") != fingerprint("1000000000000")
+    with pytest.raises(ValueError, match="not a finite number"):
+        fingerprint("NaN")
+
+
 def test_fingerprints_see_a_changed_value_and_a_moved_partition_bound(
     connect: Connect,
 ) -> None:

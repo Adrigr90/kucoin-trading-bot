@@ -34,6 +34,9 @@ def decimal_text(value: Decimal) -> str:
     return "0" if text in ("-0", "") else text
 
 
+ENDLESS = Decimal("Infinity")
+
+
 def canonical_value(value: Any) -> Any:
     if value is None or isinstance(value, bool | str):
         return value
@@ -58,13 +61,21 @@ def json_text(value: Any) -> str:
 
 
 class Fingerprint:
-    """Running fingerprint of the rows of one table, fed in primary key order."""
+    """Running fingerprint of the rows of one table, fed in primary key order.
 
-    def __init__(self, columns: Sequence[str]) -> None:
+    ``endless`` takes a ``numeric`` that is ``Infinity`` as that word, which is the text of no
+    other number: the last margin tier of Kraken has no ceiling (F5K1-13). It is of the copies of
+    the base, that keep what the base has. The archive goes on refusing it, and ``NaN`` and the
+    negative one are always refused."""
+
+    def __init__(self, columns: Sequence[str], *, endless: bool = False) -> None:
         self._hash = hashlib.sha256(canonicalize(list(columns)))
+        self._endless = endless
         self.rows = 0
 
     def add(self, row: Sequence[Any]) -> None:
+        if self._endless:
+            row = ["Infinity" if isinstance(v, Decimal) and v == ENDLESS else v for v in row]
         self._hash.update(hashlib.sha256(canonicalize([canonical_value(v) for v in row])).digest())
         self.rows += 1
 

@@ -28,6 +28,8 @@ INSTANCIA, UNIDADES = "src/kbot/core/instancia.py", "deploy/systemd/"
 GUION = "deploy/install/11_kraken.sh"
 AJENO = "tests/unit/ops/test_cluster_ajeno.py::test_"
 PASO = "tests/ci/test_paso9_kraken.py::test_"
+CANON = "src/kbot/archive/canonical.py"
+TECHO = ("tests/unit/archive/test_canonical.py::test_only_the_copies_take_a_tier_without_ceiling",)
 MIRA = "        check_cluster(connection.connection.driver_connection)\n"
 
 MUTANTES = (
@@ -512,6 +514,23 @@ MUTANTES = (
         "    sys.exit(3)\n",
         "    sys.exit(0)\n",
         (G + "the_upload_is_waited_for_and_its_deferral_is_not_a_success",),
+    ),
+    # --- F5K1-13: the copy of a base that has a margin tier without ceiling
+    M(
+        "el archivo admite un número sin fin",
+        "F5K1-13",
+        CANON,
+        "        if self._endless:\n",
+        "        if True:\n",
+        TECHO,
+    ),
+    M(
+        "un infinito negativo pasa por el techo",
+        "F5K1-13",
+        CANON,
+        "isinstance(v, Decimal) and v == ENDLESS",
+        "isinstance(v, Decimal) and v.is_infinite()",
+        TECHO,
     ),
     # --- KI8: a unit is KuCoin's but for the table
     M(

@@ -332,7 +332,7 @@ def _relation_fingerprint(conn: psycopg.Connection, schema: str, name: str) -> F
         relation=sql.Identifier(schema, name),
         order=sql.SQL(", ").join(sql.Identifier(column) for column in order),
     )
-    fingerprint = Fingerprint([column for column, _ in columns])
+    fingerprint = Fingerprint([column for column, _ in columns], endless=True)
     with conn.cursor(name="kbot_backup_fingerprint") as cursor:
         cursor.execute(query)
         while batch := cursor.fetchmany(BATCH):

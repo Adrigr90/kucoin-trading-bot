@@ -71,12 +71,24 @@ def _extraction(folder: Path) -> None:
             ]
             published = _pg(t + timedelta(seconds=49))
             slot = _pg(t + timedelta(seconds=50))
-            books.append(["FUTURES", symbol, "5", _pg(t), slot, str(i), published, *sides])
+            given = ["FUTURES", symbol, "5", _pg(t), slot, str(i), published]
+            if symbol == WHOLE:  # its 50 levels; in 2 % of the minutes the first 5 are not enough
+                deep = [json.loads(side) for side in sides]
+                for s, levels in zip((-1, 1), deep, strict=True):
+                    if i % 50 == 0:
+                        levels[:] = [[price, "1"] for price, _ in levels]
+                    levels.append([str(p + s * Decimal("0.30")), "3000"])
+                sides = [json.dumps(levels[:5]) for levels in deep]
+                whole = [json.dumps(levels) for levels in deep]
+                books.append([*given[:2], "50", *given[3:], *whole])
+            books.append([*given, *sides])
     for n in range(DAYS):
         rows = [
             ["FUTURES", s, "5", str(6 * min(max(KEPT[s] - n * 1440, 0), 1440))] for s in CONTRACTS
         ]
-        rows.append(["FUTURES", WHOLE, "50", str(6 * 1440)])  # its books of 5 are the ones used
+        rows.append(["FUTURES", WHOLE, "50", str(6 * 1440)])
+        # one of 50 in less than 80 % of the window is not used
+        rows.append(["FUTURES", BLIND, "50", str(6 * 1440 * 4 // 5 - (n == 0))])
         channels[G + timedelta(days=n)] = rows
     _gz(folder / "velas_last" / "todo.csv.gz", LAST, last)
     _gz(folder / "velas_mark" / "todo.csv.gz", "market,symbol,open_time,close,state", mark)
@@ -296,11 +308,13 @@ def test_exactly_the_80_percent_is_enough_and_one_minute_less_is_not(hecho: Hech
     assert whole["b_d largo", "desarrollo", None]["poblacion"] == 2 * 1440
 
 
-def test_the_books_are_those_of_5_levels_and_each_day_is_of_the_given_window(hecho: Hecho) -> None:
+def test_the_books_are_those_of_50_levels_if_there_are_and_if_not_those_of_5(hecho: Hecho) -> None:
     rows = _rows(hecho.salida)
-    whole, holes = rows[WHOLE]["canal"], rows[HOLES]["canal"]
-    assert whole["niveles"] == 5 and whole["dias_por_debajo_del_80"] == []
-    assert rows[WHOLE]["libros"]["muestras"] == MINUTES
+    whole, blind, holes = (rows[s]["canal"] for s in (WHOLE, BLIND, HOLES))
+    assert (whole["niveles"], blind["niveles"], holes["niveles"]) == (50, 5, 5)
+    # those of 5 of the same minutes are not counted, nor is one that they do not cover
+    assert rows[WHOLE]["libros"] == {"muestras": MINUTES, "censurados": 0}
+    assert whole["dias_por_debajo_del_80"] == []
     assert holes["dias_por_debajo_del_80"] == ["2027-01-20", "2027-01-21", "2027-01-22"]
 
 
@@ -395,6 +409,7 @@ def test_the_simulated_takes_what_it_writes(
     monkeypatch.setattr(parametros, "INSTANCE", INSTANCES["kraken"])
     made = root / "config" / "riesgo" / "parametros_k1.json"
     record = root / "docs" / "informes" / "calibracion" / "registro_k1.json"
+    assert made.exists()  # with too few instruments there is no set
     approved = {
         "version": "k1",
         "huella": RiskParameters.model_validate_json(made.read_bytes()).fingerprint(),

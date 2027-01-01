@@ -897,8 +897,8 @@ KRAKEN = (
         DE_KRAKEN,
         "K10 vale una captura del mismo instante del corte",
         CAPTURE,
-        'instant(row["received_at"]) >= corte',
-        'instant(row["received_at"]) > corte',
+        'instant(row["received_at"]) >= ventana.fin',
+        'instant(row["received_at"]) > ventana.fin',
     ),
     _one(
         DE_KRAKEN,
@@ -984,6 +984,41 @@ KRAKEN = (
         "test_a_capture_without_its_contracts_writes_nothing",
         "if (r.market, r.symbol) not in fee.identidades]:",
         "if (r.market, r.symbol) in [(None, None)]]:",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K23 la captura a mano quita la del grabador",
+        "test_a_capture_by_hand_does_not_replace_that_of_the_recorder",
+        '        if found:\n            raise captura.CapturaNoValida("el',
+        '        if False:\n            raise captura.CapturaNoValida("el',
+    ),
+    _one(
+        DE_KRAKEN,
+        "K24 la captura a mano puede ser de cualquier día",
+        "test_each_answer_by_hand_is_of_the_window",
+        "if not ventana.contiene(r.recibido)]",
+        "if r.recibido.tzinfo is None]",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K25 basta con que una respuesta a mano sea de la ventana",
+        "test_each_answer_by_hand_is_of_the_window",
+        "    if outside:\n",
+        "    if len(outside) == len(read.respuestas):\n",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K26 el registro no dice que la captura es a mano",
+        "test_a_capture_by_hand_is_the_one_of_the_recorder_and_says_what_it_is",
+        "    return replace(read, a_mano=True)\n",
+        "    return read\n",
+    ),
+    _one(
+        DE_KRAKEN,
+        "K27 una captura a mano mal escrita rompe el programa",
+        "test_a_capture_by_hand_that_is_not_whole_writes_nothing",
+        "    except (OSError, ValueError, KeyError, TypeError) as error:\n",
+        "    except OSError as error:\n",
     ),
 )
 

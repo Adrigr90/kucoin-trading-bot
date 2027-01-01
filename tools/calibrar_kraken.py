@@ -16,7 +16,8 @@ and never over an existing version. What changes:
 * **There is no Spot,** so its table of fees is empty.
 
 Use: ``python -m tools.calibrar_kraken --version k1 --desde 2027-01-08 --extraccion <carpeta>
---historico <carpeta> --commit-extraccion <commit>``, from a clean checkout.
+--historico <carpeta> --commit-extraccion <commit> --captura <carpeta nueva>``, from a clean
+checkout. ``--comisiones <carpeta>`` gives the fees when the recorder kept none.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import json
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -78,6 +79,7 @@ class Entradas:
     commit: str
     codigo: str
     commit_extraccion: str
+    comisiones: Path | None = None  # a capture by hand, only if the recorder kept none
 
     @property
     def ventana(self) -> Ventana:
@@ -149,8 +151,9 @@ class Comision:
     tomador: Decimal
     respuestas: Mapping[str, captura.Respuesta]
     archivos: Mapping[str, bytes]  # the answers as they came, and their index
-    huella: str  # of its row
+    huella: str  # of its row, or of the texts of the one by hand
     identidades: Mapping[captura.Par, str]  # as the F5 reads them when it adopts the set
+    a_mano: bool = False
 
     @property
     def tabla(self) -> captura.Respuesta:
@@ -166,17 +169,22 @@ class Comision:
                 for name, r in sorted(self.respuestas.items())
             },
             "fila": self.huella,
-        }
+        } | ({"origen": "a mano"} if self.a_mano else {})
 
 
-def comision(folder: Path, corte: datetime) -> Comision:
-    """The last daily capture of the recorder before the cut, read as the F5 reads it."""
+def comision(folder: Path, ventana: Ventana, a_mano: Path | None = None) -> Comision:
+    """The last daily capture of the recorder before the cut, read as the F5 reads it; or the one
+    made by hand (``kbot.kraken.comisiones_publicas``), only when the recorder kept none."""
     csv.field_size_limit(1 << 26)  # its answers are long: all the contracts of Kraken
     found = list(grabador.rows(folder / "comisiones.csv.gz"))
+    if a_mano is not None:
+        if found:
+            raise captura.CapturaNoValida("el grabador trae su captura: la de a mano sobra")
+        return _a_mano(a_mano, ventana)
     if len(found) != 1:
         raise captura.CapturaNoValida(f"la extracción trae {len(found)} capturas, y no una")
     (row,) = found
-    if grabador.instant(row["received_at"]) >= corte:
+    if grabador.instant(row["received_at"]) >= ventana.fin:
         raise captura.CapturaNoValida("la captura no es anterior al corte")
     if hashlib.sha256(row["body"].encode()).hexdigest() != row["body_sha256"]:
         raise captura.CapturaNoValida("la captura no es la que se guardó")
@@ -186,7 +194,25 @@ def comision(folder: Path, corte: datetime) -> Comision:
         raise captura.CapturaNoValida(f"la captura no se lee: {error}") from error
     if not isinstance(said, dict) or not all(isinstance(t, str) for t in said.values()):
         raise captura.CapturaNoValida("la captura no es de textos con su nombre")
-    files = {name: text.encode() for name, text in said.items()}
+    return _leida({name: text.encode() for name, text in said.items()}, row["body_sha256"])
+
+
+def _a_mano(folder: Path, ventana: Ventana) -> Comision:
+    """Each answer received within the window of the recorder: none is of after the cut, nor of
+    before the prices that go with it."""
+    try:
+        files = {p.name: p.read_bytes() for p in sorted(folder.iterdir())}
+        texts = {name: body.decode() for name, body in files.items()}
+        read = _leida(files, hashlib.sha256(canonicalize(texts)).hexdigest())
+        outside = [n for n, r in read.respuestas.items() if not ventana.contiene(r.recibido)]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise captura.CapturaNoValida(f"la captura a mano no se lee: {error!r}") from error
+    if outside:
+        raise captura.CapturaNoValida(f"no se recibió dentro de la ventana: {sorted(outside)}")
+    return replace(read, a_mano=True)
+
+
+def _leida(files: Mapping[str, bytes], huella: str) -> Comision:
     if wrong := sorted(name for name in files if not ARCHIVO.fullmatch(name)):
         raise captura.CapturaNoValida(f"no son nombres de archivo: {wrong}")
     answers = captura.index(files)
@@ -196,7 +222,7 @@ def comision(folder: Path, corte: datetime) -> Comision:
         raise captura.CapturaNoValida(f"falta en la captura: {captura.KRAKEN_FEES}")
     known = captura.identidades(files)  # what the adoption will read, or it is not a capture
     rate = captura.kraken_taker_rate(files[captura.KRAKEN_FEES])
-    return Comision(rate, answers, files, row["body_sha256"], known)
+    return Comision(rate, answers, files, huella, known)
 
 
 def horizontes(
@@ -288,7 +314,7 @@ def measure(e: Entradas, inner: Reader = read_minutes) -> Medido:
     asked: dict[str, list[desarrollo.Request]] = {"last": [], "mark": []}
     readers = {serie: desarrollo.recording(inner, noted) for serie, noted in asked.items()}
     extraction = base.extraction_files(e.extraccion)
-    fee = comision(e.extraccion, corte)
+    fee = comision(e.extraccion, e.ventana, e.comisiones)
     members = universo(e.extraccion, corte)
     meta = metadatos(e.extraccion, members)
     evidence = {key: base.evidence_of(key, meta.opened, corte) for key in members}
@@ -488,6 +514,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--historico", type=Path, required=True)
     parser.add_argument("--commit-extraccion", required=True)
     parser.add_argument("--captura", type=Path, required=True, help="carpeta nueva, sus comisiones")
+    parser.add_argument(
+        "--comisiones", type=Path, help="captura a mano, si el grabador no guardó ninguna"
+    )
     parser.add_argument("--repositorio", type=Path, default=Path())
     given = parser.parse_args(argv)
     try:
@@ -505,6 +534,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         commit,
         codigo,
         given.commit_extraccion,
+        given.comisiones,
     )
     try:
         out, written = run(entradas, given.repositorio, given.captura)

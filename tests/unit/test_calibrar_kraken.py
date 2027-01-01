@@ -21,7 +21,9 @@ import pytest
 from kbot.capa import parametros
 from kbot.capa.captura import INDEX, KRAKEN_CONTRACTS, KRAKEN_FEES, CapturaNoValida
 from kbot.core.instancia import INSTANCES
+from kbot.core.jcs import canonicalize
 from kbot.ingest.comisiones import Recibida, observacion
+from kbot.kraken.comisiones_publicas import guarda
 from kbot.market.last_candles import Ohlcv
 from kbot.risk.params import RiskParameters
 from tests.unit.backtest.history import write_days
@@ -40,6 +42,7 @@ G = date(2027, 1, 9)
 START = datetime.combine(G, time(), UTC)
 CUT = START + timedelta(days=14)
 CAPTURED = CUT - timedelta(days=2)
+VENTANA = Ventana(START, CUT)
 DAYS, MINUTES = 14, 14 * 1440
 WHOLE, HOLES, BLIND = "PFWHOLEUSD", "PFHOLESUSD", "PFBLINDUSD"
 CONTRACTS = (BLIND, HOLES, WHOLE)
@@ -435,33 +438,119 @@ def test_two_openings_or_one_without_its_zone_stop_it(mundo: Mundo, tmp_path: Pa
 
 def test_only_a_whole_capture_of_before_the_cut_gives_the_fee(tmp_path: Path) -> None:
     _fees(tmp_path)
-    fee = calibrar_kraken.comision(tmp_path, CUT)
+    fee = calibrar_kraken.comision(tmp_path, VENTANA)
     assert fee.tomador == Decimal("0.0005") and set(fee.respuestas) == {
         KRAKEN_FEES,
         KRAKEN_CONTRACTS,
     }
     with pytest.raises(CapturaNoValida, match="corte"):
-        calibrar_kraken.comision(tmp_path, CAPTURED)
+        calibrar_kraken.comision(tmp_path, Ventana(START, CAPTURED))
     _fees(tmp_path, body_sha256="0" * 64)
     with pytest.raises(CapturaNoValida, match="guardó"):
-        calibrar_kraken.comision(tmp_path, CUT)
+        calibrar_kraken.comision(tmp_path, VENTANA)
     _gz(tmp_path / "comisiones.csv.gz", "received_at,body_sha256,body", [])
     with pytest.raises(CapturaNoValida, match="0 capturas"):
-        calibrar_kraken.comision(tmp_path, CUT)
+        calibrar_kraken.comision(tmp_path, VENTANA)
 
 
 @pytest.mark.parametrize("name", ["../nota", "a/b", "a\\b", "C:x", ".x", ".."])
 def test_a_capture_that_names_a_path_is_refused(tmp_path: Path, name: str) -> None:
     """Though its own index has it, with its sum."""
     _fees(tmp_path, more={"nota.txt": b"x"})
-    assert "nota.txt" in calibrar_kraken.comision(tmp_path, CUT).respuestas
+    assert "nota.txt" in calibrar_kraken.comision(tmp_path, VENTANA).respuestas
     _fees(tmp_path, more={name: b"x"})
     with pytest.raises(CapturaNoValida, match="nombres de archivo"):
-        calibrar_kraken.comision(tmp_path, CUT)
+        calibrar_kraken.comision(tmp_path, VENTANA)
+
+
+def _by_hand(folder: Path, *at: datetime) -> Path:
+    """What ``kbot.kraken.comisiones_publicas`` leaves, and an extraction without a capture."""
+    named = contratos("PF_WHOLEUSD", "PF_AUSD", "PF_BUSD", "PF_CUSD")
+    contents = {KRAKEN_FEES: tablas(), KRAKEN_CONTRACTS: named}
+    times = at if len(at) == 2 else at * 2
+    answers = zip(contents.items(), times, strict=True)
+    made = folder / f"a_mano_{len(list(folder.iterdir()))}"
+    guarda(made, [Recibida(n, f"https://k/{n}", t, c) for (n, c), t in answers])
+    _gz(folder / "comisiones.csv.gz", "received_at,body_sha256,body", [])
+    return made
+
+
+def test_a_capture_by_hand_is_the_one_of_the_recorder_and_says_what_it_is(tmp_path: Path) -> None:
+    made = _by_hand(tmp_path, START, CUT - timedelta(microseconds=1))
+    fee = calibrar_kraken.comision(tmp_path, VENTANA, made)
+    assert fee.tomador == Decimal("0.0005") and fee.identidades["FUTURES", WHOLE]
+    assert fee.archivos == {p.name: p.read_bytes() for p in made.iterdir()}
+    assert fee.registro().get("origen") == "a mano"
+    texts = {name: body.decode() for name, body in fee.archivos.items()}
+    assert fee.registro()["fila"] == hashlib.sha256(canonicalize(texts)).hexdigest()
+    _fees(tmp_path)
+    assert "origen" not in calibrar_kraken.comision(tmp_path, VENTANA).registro()
+
+
+def test_a_capture_by_hand_does_not_replace_that_of_the_recorder(tmp_path: Path) -> None:
+    made = _by_hand(tmp_path, CAPTURED)
+    _fees(tmp_path)
+    with pytest.raises(CapturaNoValida, match="sobra"):
+        calibrar_kraken.comision(tmp_path, VENTANA, made)
+
+
+@pytest.mark.parametrize(
+    "at",
+    [(START - timedelta(microseconds=1), CAPTURED), (CAPTURED, CUT), (CUT, CAPTURED),
+     (CAPTURED, START - timedelta(days=9))],
+    ids=["before", "at the cut", "the first at the cut", "long before"],
+)  # fmt: skip
+def test_each_answer_by_hand_is_of_the_window(tmp_path: Path, at: tuple[datetime, ...]) -> None:
+    with pytest.raises(CapturaNoValida, match="ventana"):
+        calibrar_kraken.comision(tmp_path, VENTANA, _by_hand(tmp_path, *at))
+
+
+@pytest.mark.parametrize("name", [INDEX, KRAKEN_FEES, KRAKEN_CONTRACTS])
+@pytest.mark.parametrize("body", [None, b"", b"{}", b"\xff", b"{", b"[7]"])
+def test_a_capture_by_hand_that_is_not_whole_writes_nothing(
+    hecho: Hecho,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    body: bytes | None,
+) -> None:
+    (tmp_path / "extraccion").mkdir()
+    made = _by_hand(tmp_path / "extraccion", CAPTURED)
+
+    def measured(e: calibrar_kraken.Entradas, _inner: object) -> calibrar_kraken.Medido:
+        fee = calibrar_kraken.comision(e.extraccion, e.ventana, e.comisiones)
+        return replace(hecho.medido, comision=fee)
+
+    good = (made / name).read_bytes()
+    if body is None:
+        (made / name).unlink()
+    else:
+        (made / name).write_bytes(body)
+    asked = f"--comisiones={made}"
+    said: object
+    try:
+        said = _ordered(tmp_path, monkeypatch, measured, "k1", asked)
+    except (ValueError, KeyError, TypeError) as error:
+        said = error
+    assert said == (4, []), f"{name} with {body!r}: {said!r}"
+    (made / name).write_bytes(good)
+    (made / "nota.txt").write_bytes(b"x")
+    assert _ordered(tmp_path, monkeypatch, measured, "k1", asked) == (4, [])
+    (made / "nota.txt").unlink()
+    (made / "nota").mkdir()
+    assert _ordered(tmp_path, monkeypatch, measured, "k1", asked) == (4, [])
+    (made / "nota").rmdir()
+    assert _ordered(tmp_path, monkeypatch, measured, "k1", f"{asked}_no_esta") == (4, [])
+    ended, left = _ordered(tmp_path, monkeypatch, measured, "k1", asked)
+    assert ended in (0, 3) and {INDEX, KRAKEN_FEES, KRAKEN_CONTRACTS} <= set(left)
 
 
 def _ordered(
-    folder: Path, monkeypatch: pytest.MonkeyPatch, measured: Callable[..., Any], version: str = "k1"
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    measured: Callable[..., Any],
+    version: str = "k1",
+    *more: str,
 ) -> tuple[int, list[str]]:
     """The order over the extraction of the folder: how it ended, and all that it left."""
     monkeypatch.setattr(calibrar_kraken, "repository_commit", lambda _: "a" * 40)
@@ -471,7 +560,7 @@ def _ordered(
     ended = calibrar_kraken.main(
         [f"--version={version}", f"--desde={G}", f"--extraccion={folder / 'extraccion'}",
          "--historico=x", "--commit-extraccion=" + "b" * 40, f"--captura={root / 'captura'}",
-         f"--repositorio={root}"]
+         f"--repositorio={root}", *more]
     )  # fmt: skip
     return ended, sorted(p.name for p in root.rglob("*"))
 
@@ -492,7 +581,9 @@ def test_a_capture_with_something_else_writes_nothing(
     _fees(tmp_path / "extraccion", body=body, body_sha256=hashlib.sha256(body.encode()).hexdigest())
 
     def measured(e: calibrar_kraken.Entradas, _inner: object) -> calibrar_kraken.Medido:
-        return replace(hecho.medido, comision=calibrar_kraken.comision(e.extraccion, e.ventana.fin))
+        return replace(
+            hecho.medido, comision=calibrar_kraken.comision(e.extraccion, e.ventana, e.comisiones)
+        )
 
     assert _ordered(tmp_path, monkeypatch, measured) == (4, [])
 
@@ -516,7 +607,7 @@ def test_a_capture_without_its_contracts_writes_nothing(
     twins += [replace(twins[0], symbol=name) for name in GEMELOS[:2]]
 
     def measured(e: calibrar_kraken.Entradas, _inner: object) -> calibrar_kraken.Medido:
-        fee = calibrar_kraken.comision(e.extraccion, e.ventana.fin)
+        fee = calibrar_kraken.comision(e.extraccion, e.ventana, e.comisiones)
         return replace(hecho.medido, comision=fee, resultados=twins)
 
     _fees(tmp_path / "extraccion")

@@ -480,7 +480,7 @@ def test_a_capture_by_hand_is_the_one_of_the_recorder_and_says_what_it_is(tmp_pa
     fee = calibrar_kraken.comision(tmp_path, VENTANA, made)
     assert fee.tomador == Decimal("0.0005") and fee.identidades["FUTURES", WHOLE]
     assert fee.archivos == {p.name: p.read_bytes() for p in made.iterdir()}
-    assert fee.registro()["origen"] == "a mano"
+    assert fee.registro().get("origen") == "a mano"
     texts = {name: body.decode() for name, body in fee.archivos.items()}
     assert fee.registro()["fila"] == hashlib.sha256(canonicalize(texts)).hexdigest()
     _fees(tmp_path)
@@ -527,7 +527,12 @@ def test_a_capture_by_hand_that_is_not_whole_writes_nothing(
     else:
         (made / name).write_bytes(body)
     asked = f"--comisiones={made}"
-    assert _ordered(tmp_path, monkeypatch, measured, "k1", asked) == (4, [])
+    said: object
+    try:
+        said = _ordered(tmp_path, monkeypatch, measured, "k1", asked)
+    except (ValueError, KeyError, TypeError) as error:
+        said = error
+    assert said == (4, []), f"{name} with {body!r}: {said!r}"
     (made / name).write_bytes(good)
     (made / "nota.txt").write_bytes(b"x")
     assert _ordered(tmp_path, monkeypatch, measured, "k1", asked) == (4, [])

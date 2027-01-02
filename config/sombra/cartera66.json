@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "capital": "10000",
+  "revisiones": ["2027-03-29", "2027-06-28", "2027-09-27"],
+  "ultimo_cierre": "2027-10-01",
+  "sin_parejas_desde": "2027-09-24",
+  "contratos": {
+    "clases": [
+      "AI", "Community", "DEX", "DeFi", "DePIN", "Gaming", "Infrastructure", "Layer 1", "Layer 2",
+      "Meme", "Privacy", "Real-world assets", "Utility", "Web3"
+    ],
+    "fuera": ["PF_PAXGUSD", "PF_XAUTUSD"],
+    "con_vela_de_ayer": "0.95"
+  },
+  "ejecucion": {
+    "limite": "0.01",
+    "comision_futuros": "0.0005",
+    "comision_contado": [["0", "0.0080"], ["2500", "0.0060"], ["10000", "0.0038"]],
+    "dias_de_volumen": 30,
+    "banda_a": "0.2",
+    "parte_c": "0.125",
+    "parte_p": "0.45",
+    "umbral_p": "0.03",
+    "contado_al_decidir": "0.0080",
+    "dias_por_delante": 30,
+    "segundos_entre_libros": 10
+  },
+  "cuenta": {
+    "cargo_hora": "0.000025",
+    "conversion": "0.002",
+    "monedas_en_garantia": "0.99",
+    "garantia_sin_tabla": ["0.5", "0.25"],
+    "castigo_retirado": "0.10"
+  },
+  "estudio": {
+    "perpetuo": "0.0010",
+    "contado": "0.0080",
+    "futuro": "0.0013",
+    "entrega": "0.0005",
+    "financiacion": "0.11"
+  },
+  "paradas": {
+    "valor": "0.9",
+    "hecho": "0.95",
+    "coste_perpetuo": "0.0020",
+    "coste_futuro": "0.0020",
+    "coste_contado": "0.0090",
+    "exceso": "2.1"
+  },
+  "cobertura": {
+    "horas": "0.98",
+    "horas_seguidas": 24,
+    "financiacion": "0.98",
+    "decision": "0.95",
+    "ejecucion": "0.95"
+  }
+}

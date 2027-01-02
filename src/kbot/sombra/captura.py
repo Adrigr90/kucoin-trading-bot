@@ -11,8 +11,8 @@ arrived whole, and its bytes. It is written at the end, and its line in the inde
 it: either it is whole, or it is not there. A process that is killed leaves nothing.
 
 **The recorder of prices lives behind the same address** and stops all its questions after a 429
-(§7.10.8). So here there are 3 a second at most, and a refusal ends the toma: one is lost before
-the recorder is disturbed."""
+(§7.10.8). So there are 3 a second at most where they arrive, never two tomas at once, and a
+refusal ends the toma as soon as its code is known: one is lost before the recorder is disturbed."""
 
 from __future__ import annotations
 
@@ -20,10 +20,13 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import re
 import shutil
+import sys
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -44,15 +47,19 @@ AGENTE: Final = "kbot-sombra/1"
 VERSION: Final = 1  # of the format of the toma
 
 TOPE: Final = 8 * 1024 * 1024  # bytes of an answer: the biggest is under 1 MB today
-# Seconds between two questions. There are 3 a second at most where they arrive, and the first one
-# arrives later than it is asked, because its connection is made then.
+# The seconds before a question are counted from the end of the one before, which had arrived by
+# then: so there are never four in a second where they arrive, whatever a connection takes to be
+# made (SOMB-11). One that failed may still be on its way: after it, and after a 5xx, the next one
+# waits longer, be it the same or another.
 SEPARACION: Final = 0.4
+OTRA_VEZ: Final = 5.0
+PRIMERA: Final = 1.0  # before the first one: the last of the toma before may have just arrived
 UNA: Final = 10.0  # seconds for a whole question
-OTRA_VEZ: Final = 5.0  # seconds before asking again what failed
 PLAZO: Final[Mapping[str, float]] = {"horaria": 60.0, "diaria": 480.0}  # of a whole toma
 ESPERA: Final = 60.0  # seconds from the last candle to the first book, in the daily one
 LIBRE: Final = 5 * 1024**3  # bytes the disk keeps free: below, nothing is stored
 DIAS: Final = 30  # daily candles of each contract, besides the one that is being made
+TURNO: Final = ".turno"  # in the folder: who has its lock is the one that asks
 
 # What the study left out. A class that is new comes in here: who decides leaves it out.
 FUERA: Final = frozenset(
@@ -138,8 +145,9 @@ class Toma:
     _siguiente: float = field(init=False)
 
     def __post_init__(self) -> None:
-        self._siguiente = self.mono()
-        self._hasta = self._siguiente + self.plazo
+        empieza = self.mono()
+        self._siguiente = empieza + PRIMERA
+        self._hasta = empieza + self.plazo
 
     def apunta(self, linea: Mapping[str, Any]) -> None:
         self.lineas.append((json.dumps(linea, ensure_ascii=False) + "\n").encode())
@@ -152,44 +160,47 @@ class Toma:
             await self.duerme(segundos)
 
     async def pide(self, url: str) -> Any:
-        """What an answer says, or None if it is not good. What fails on the way, or because of
-        them, is asked once more; a refusal ends the toma, and so does a second 5xx."""
-        codigo, dicho = await self._una(url)
-        if codigo is None or codigo >= 500:
-            await self.espera(OTRA_VEZ)
-            codigo, dicho = await self._una(url)
-            if codigo is not None and codigo >= 500:
+        """What an answer says, or None if it is not good. What is cut on the way, and a 5xx, are
+        asked once more; a refusal ends the toma, and so does a second 5xx."""
+        codigo, dicho, cortada = await self._una(url)
+        if cortada or codigo >= 500:
+            codigo, dicho, _ = await self._una(url)
+            if codigo >= 500:
                 raise Basta("5xx")
         if codigo != 200 or dicho is None:
             return None
         self.buenas += 1
         return dicho
 
-    async def _una(self, url: str) -> tuple[int | None, Any]:
+    async def _una(self, url: str) -> tuple[int, Any, bool]:
+        """The code of an answer, or 0 if none came; what it says; and if it was cut on the way."""
         await self.espera(max(0.0, self._siguiente - self.mono()))
-        self._siguiente = self.mono() + SEPARACION
         self.hechas += 1
         linea: dict[str, Any] = {"url": url, "pedida": to_rfc3339(self.ahora())}
-        codigo, dicho = None, None
+        codigo, dicho, cortada = 0, None, False
         try:
             async with (
                 asyncio.timeout(min(UNA, self._hasta - self.mono())),
                 self.cliente.stream("GET", url, follow_redirects=False) as r,
             ):
+                # Before its body: whatever comes of that one, this has been said (SOMB-10).
+                codigo = r.status_code
+                linea |= {"codigo": codigo, "fecha": r.headers.get("date")}
                 cuerpo = await _entero(r)
             linea["recibida"] = to_rfc3339(self.ahora())
-            codigo = r.status_code
-            linea |= {"codigo": codigo, "fecha": r.headers.get("date")}
             linea["cuerpo"] = cuerpo.decode()
         except (httpx.HTTPError, TimeoutError, ValueError) as error:
             linea.setdefault("recibida", to_rfc3339(self.ahora()))
             linea["fallo"] = type(error).__name__
+            cortada = not isinstance(error, ValueError)
+        mal = "fallo" in linea or codigo >= 500
+        self._siguiente = self.mono() + (OTRA_VEZ if mal else SEPARACION)
         self.apunta(linea)
         if "cuerpo" in linea:
             dicho = _json(linea["cuerpo"])
-        if codigo is not None and se_niega(codigo, dicho):
+        if se_niega(codigo, dicho):
             raise Basta("se_niega")
-        return codigo, dicho
+        return codigo, dicho, cortada
 
 
 async def _entero(r: httpx.Response) -> bytes:
@@ -264,6 +275,29 @@ HACE: Final[Mapping[str, Callable[[Toma], Awaitable[None]]]] = {
 }
 
 
+@contextmanager
+def una_sola(raiz: Path) -> Iterator[None]:
+    """One toma at a time on a folder, of whatever class, or OSError: the questions of two would be
+    six a second. The system lets the turn go when the process ends, however it ends. Nothing is
+    written in the file: who may only read the folder can wait for its turn too."""
+    turno = os.open(raiz / TURNO, os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(turno, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(turno, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise OSError("otra toma está preguntando: esta no pregunta nada") from error
+        yield
+    finally:
+        os.close(turno)
+
+
 async def captura(
     raiz: Path,
     clase: Clase,
@@ -278,28 +312,29 @@ async def captura(
     """One toma, kept. Returns its line of the index."""
     if libre(raiz) < LIBRE:
         raise OSError(f"menos de {LIBRE} bytes libres: no se guarda nada")
-    empezada = ahora()
-    toma = Toma(cliente, PLAZO[clase], ahora, mono, duerme)
-    toma.apunta({"toma": clase, "version": VERSION, "empezada": to_rfc3339(empezada)})
-    fin = "entera"
-    try:
-        await HACE[clase](toma)
-    except Basta as porque:
-        fin = str(porque)
-    acabada = to_rfc3339(ahora())
-    toma.apunta({"acabada": acabada, "fin": fin})
-    carpeta = raiz / f"{empezada:%Y-%m-%d}"
-    if not carpeta.is_dir():
-        carpeta.mkdir()
-        ops.fsync_directory(raiz)
-    cuerpo = b"".join(toma.lineas)
-    archivo = guarda(carpeta, clase, cuerpo, ops)
-    linea = {
-        "fuente": clase, "empezada": to_rfc3339(empezada), "acabada": acabada, "fin": fin,
-        "peticiones": toma.hechas, "buenas": toma.buenas, "bytes": len(cuerpo),
-        "sha256": hashlib.sha256(cuerpo).hexdigest(), "archivo": archivo,
-    }  # fmt: skip
-    anota(carpeta, linea, ops)
+    with una_sola(raiz):
+        empezada = ahora()
+        toma = Toma(cliente, PLAZO[clase], ahora, mono, duerme)
+        toma.apunta({"toma": clase, "version": VERSION, "empezada": to_rfc3339(empezada)})
+        fin = "entera"
+        try:
+            await HACE[clase](toma)
+        except Basta as porque:
+            fin = str(porque)
+        acabada = to_rfc3339(ahora())
+        toma.apunta({"acabada": acabada, "fin": fin})
+        carpeta = raiz / f"{empezada:%Y-%m-%d}"
+        if not carpeta.is_dir():
+            carpeta.mkdir()
+            ops.fsync_directory(raiz)
+        cuerpo = b"".join(toma.lineas)
+        archivo = guarda(carpeta, clase, cuerpo, ops)
+        linea = {
+            "fuente": clase, "empezada": to_rfc3339(empezada), "acabada": acabada, "fin": fin,
+            "peticiones": toma.hechas, "buenas": toma.buenas, "bytes": len(cuerpo),
+            "sha256": hashlib.sha256(cuerpo).hexdigest(), "archivo": archivo,
+        }  # fmt: skip
+        anota(carpeta, linea, ops)
     return linea
 
 

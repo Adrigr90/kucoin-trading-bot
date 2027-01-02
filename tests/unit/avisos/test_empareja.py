@@ -13,7 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kbot.avisos import empareja
-from kbot.avisos.empareja import ESPERA_S, INTENTOS, SinPareja
+from kbot.avisos.empareja import INTENTOS, SinPareja
 from kbot.avisos.telegram import RITMO
 from kbot.avisos.temas import MARCAS
 from kbot.avisos.textos import sin_enlaces
@@ -21,6 +21,7 @@ from kbot.avisos.textos import sin_enlaces
 from .apoyo import CHAT, CLAVE, Reloj, TelegramFalso, bien, espera, mal
 
 NUMERO = "042713"
+LIMITE = 600.0  # the ten minutes of §13.3.6: not what the program says that they are
 
 
 def mensaje(n: int, text: object, chat: int = CHAT, kind: str = "private", bot: bool = False):
@@ -132,7 +133,7 @@ class Puntual(Bandeja):
 
     @property
     def acaba(self) -> float:
-        return self.empieza + ESPERA_S
+        return self.empieza + LIMITE
 
     def empareja(self, number: str = NUMERO) -> int:
         def ensena(line: str) -> None:
@@ -207,7 +208,7 @@ def test_it_waits_ten_minutes_and_no_more():
     box = Bandeja()
     with pytest.raises(SinPareja, match="No ha llegado el número en 10 minutos"):
         box.empareja()
-    assert ESPERA_S <= box.reloj.segundos - Reloj().segundos < ESPERA_S + 3
+    assert LIMITE <= box.reloj.segundos - Reloj().segundos < LIMITE + 3
 
 
 def test_what_fails_in_between_does_not_stop_it():

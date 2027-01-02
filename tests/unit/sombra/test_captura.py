@@ -305,6 +305,13 @@ def test_an_answer_that_is_huge_compressed_or_not_text_is_not_kept(tmp_path, mal
     assert (linea["fin"], linea["buenas"]) == ("entera", 10)
 
 
+@pytest.mark.parametrize("rara", [b"[" * 200_000, b"{", b"", b'{"a": NaN'])
+def test_an_answer_that_cannot_be_read_is_kept_as_it_came_and_it_is_not_good(tmp_path, rara):
+    linea, _ = corre(tmp_path, "horaria", Kraken({HORARIA[1]: (200, rara)}))
+    assert lee(tmp_path, linea)[2]["cuerpo"].encode() == rara
+    assert (linea["fin"], linea["buenas"]) == ("entera", 10)
+
+
 def test_an_answer_that_never_ends_costs_its_time_and_no_more(tmp_path):
     kraken = Kraken(tarda=lambda url: 1e6 if url == HORARIA[1] else 0.05)
     linea, tardo = corre(tmp_path, "horaria", kraken)

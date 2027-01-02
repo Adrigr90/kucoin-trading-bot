@@ -207,7 +207,7 @@ async def _entero(r: httpx.Response) -> bytes:
 def _json(texto: str) -> Any:
     try:
         return json.loads(texto)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 

@@ -12,7 +12,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kbot.avisos import empareja
-from kbot.avisos.empareja import ESPERA_S, INTENTOS, SinPareja
+from kbot.avisos.empareja import INTENTOS, SinPareja
 from kbot.avisos.telegram import RITMO
 from kbot.avisos.temas import MARCAS
 from kbot.avisos.textos import sin_enlaces
@@ -76,7 +76,7 @@ def test_the_spaces_do_not_matter(text):
     assert Bandeja(llegan=([mensaje(1, text)],)).empareja() == CHAT
 
 
-@settings(deadline=None)
+@settings(deadline=None, report_multiple_bugs=False)
 @given(before=st.lists(st.sampled_from([NUMERO, "1", "999999", "hola", "/start"]), max_size=130))
 def test_nothing_that_was_there_before_counts(before):
     """Neither as the number nor as an attempt (§13.3.6)."""
@@ -119,7 +119,7 @@ def test_it_waits_ten_minutes_and_no_more():
     box = Bandeja()
     with pytest.raises(SinPareja, match="No ha llegado el número en 10 minutos"):
         box.empareja()
-    assert ESPERA_S <= box.reloj.segundos - Reloj().segundos < ESPERA_S + 30
+    assert 600 <= box.reloj.segundos - Reloj().segundos < 630
 
 
 def test_what_fails_in_between_does_not_stop_it():

@@ -257,7 +257,7 @@ def hora(at: datetime) -> str:
     return textos.hora(at, T0)
 
 
-@settings(deadline=None)
+@settings(deadline=None, report_multiple_bugs=False)
 @given(
     clave=TEXTOS, motivo=TEXTOS, error=TEXTOS, simbolo=TEXTOS, servicio=TEXTOS, bloqueo=TEXTOS,
     unidad=TEXTOS, repite=st.integers(1, 60),
@@ -294,7 +294,7 @@ def test_nothing_that_is_told_has_a_link_or_is_too_long(
         assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e]", one.texto)
 
 
-@settings(deadline=None)
+@settings(deadline=None, report_multiple_bugs=False)
 @given(TEXTOS)
 def test_what_is_cleaned_stays_clean_and_keeps_the_rest(text):
     once = textos.limpio(text, 10_000)
@@ -316,7 +316,7 @@ def test_what_is_not_written_here_is_cut():
     assert textos.limpio("a" * (LARGO + 1)) == "a" * (LARGO - 1) + "…"
 
 
-@settings(deadline=None)
+@settings(deadline=None, report_multiple_bugs=False)
 @given(st.text(max_size=300), st.integers(len(SIGUE), 400))
 def test_a_notice_that_does_not_fit_is_cut_and_says_it(text, most):
     done = textos.cabe(text, most)

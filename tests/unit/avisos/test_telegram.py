@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 
 import httpx
@@ -188,6 +189,38 @@ def test_the_library_writes_the_address_when_nobody_silences_it(caplog):
     with caplog.at_level(logging.DEBUG):
         uno(mal(400))
     assert SECRETO not in caplog.text
+
+
+class Contesta(BaseHTTPRequestHandler):
+    """What Telegram would say, from this machine."""
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["content-length"]))
+        said = b'{"ok": true, "result": {"id": 1}}'
+        self.send_response(200)
+        self.send_header("content-length", str(len(said)))
+        self.end_headers()
+        self.wfile.write(said)
+
+    def log_message(self, *said: object) -> None:
+        """It would write the address, which is not what is looked at here."""
+
+
+def test_the_client_that_goes_out_writes_no_address_from_the_first_request(caplog, capfd):
+    """Nobody has to remember to silence the library: whoever opens the client does it."""
+    for name in ("httpx", "httpcore"):
+        loud = logging.getLogger(name)
+        loud.setLevel(logging.NOTSET)
+        loud.propagate = True
+    with ThreadingHTTPServer(("127.0.0.1", 0), Contesta) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        client = Telegram(CLAVE, api=direccion(f"http://127.0.0.1:{server.server_port}"))
+        with caplog.at_level(logging.DEBUG):
+            assert client.pide("getMe").resultado == {"id": 1}
+        client._http.close()
+        server.shutdown()
+    out, err = capfd.readouterr()
+    assert SECRETO not in out + err + caplog.text
 
 
 def test_the_client_does_not_say_its_key_when_it_is_printed():

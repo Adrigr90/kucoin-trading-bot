@@ -9,7 +9,6 @@ from itertools import pairwise
 import httpx
 import pytest
 
-from kbot.avisos import envio
 from kbot.avisos.buzon import Aviso
 from kbot.avisos.envio import ENTRE, MENSAJE, largo
 from kbot.avisos.telegram import RITMO
@@ -58,10 +57,20 @@ def test_only_a_critical_one_sounds_and_nothing_brings_a_preview(mundo):
     assert all(p["chat_id"] == 987654321 and "parse_mode" not in p for p in asked)
 
 
-def test_up_to_ten_go_one_by_one_and_ten_at_most_in_a_pass(mundo):
+def test_up_to_ten_go_one_by_one(mundo):
     told = pon(mundo, 10)
     mundo.envia()
     assert [p.texto for p in mundo.telegram.peticiones] == told
+
+
+def test_ten_requests_at_most_in_a_pass(mundo):
+    """Of those that do not fit together in a message. The rest waits for the next one."""
+    told = pon(mundo, 12, texto="Ha pasado algo, {}. " + "x" * 3000)
+    assert mundo.envia()
+    assert len(mundo.telegram.peticiones) == 10 and len(mundo.en("pendientes")) == 2
+    mundo.reloj.pasa(60)
+    assert mundo.envia()
+    assert mundo.telegram.avisos() == told and mundo.en("pendientes") == {}
 
 
 def test_more_than_ten_go_together_whole_and_none_twice(mundo):
@@ -110,13 +119,28 @@ def test_too_many_is_waited_for_and_saved(mundo, seconds):
     mundo.telegram.responde = lambda asked: (answers.pop(0) if answers else None) or bien(asked)
     assert mundo.envia()
     asked = mundo.telegram.peticiones[-1].at
-    while mundo.en("pendientes"):
+    for _ in range(seconds // 25 + 4):
         mundo.reloj.pasa(25)
         late(mundo)
         mundo.envia()
-    assert mundo.telegram.avisos() == told
+    assert mundo.telegram.avisos() == told and not mundo.en("pendientes")
     after = mundo.telegram.peticiones[2].at
     assert seconds <= after - asked - mundo.telegram.tarda < seconds + 30
+
+
+@pytest.mark.parametrize("seconds", [1, 30, 3600])
+def test_the_wait_is_counted_from_the_answer(mundo, seconds):
+    """Not from when the pass began: by then it may have lasted half a minute."""
+    told = pon(mundo, 9)
+    mundo.telegram.tarda = 3.0
+    answers = [None, None, None, None, espera(seconds)]
+    mundo.telegram.responde = lambda asked: (answers.pop(0) if answers else None) or bien(asked)
+    assert mundo.envia() and len(mundo.telegram.peticiones) == 5
+    mundo.reloj.pasa(seconds - 0.5)
+    late(mundo)
+    assert mundo.envia() and len(mundo.telegram.peticiones) == 5
+    mundo.reloj.pasa(1)
+    assert mundo.envia() and mundo.telegram.avisos() == told
 
 
 @pytest.mark.parametrize("nothing", [httpx.ReadTimeout("x"), mal(500), mal(502), OSError("x")])
@@ -234,9 +258,17 @@ def test_no_request_begins_after_thirty_five_seconds(mundo, lasts):
     begins = mundo.reloj.segundos
     assert mundo.envia()
     starts = [p.at - begins for p in mundo.telegram.peticiones]
-    assert max(starts) < envio.HASTA_S and len(starts) <= envio.POR_PASADA
-    assert mundo.reloj.segundos - begins <= envio.HASTA_S + lasts + RITMO
+    assert max(starts) < 35 and len(starts) <= 10
+    assert mundo.reloj.segundos - begins <= 35 + lasts + RITMO
     assert all(b - a >= RITMO for a, b in pairwise(starts))
+
+
+def test_the_time_is_looked_at_after_the_wait_for_the_turn(mundo):
+    """The fourth one ends at 34.5 s. The fifth could only begin at 35.6: it does not."""
+    told = pon(mundo, 9)
+    mundo.telegram.tarda = 7.8
+    assert mundo.envia()
+    assert mundo.telegram.avisos() == told[:4] and len(mundo.en("pendientes")) == 5
 
 
 # -- the one that looks ----------------------------------------------------------------------------

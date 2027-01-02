@@ -42,7 +42,7 @@ class Lector:
         return json.loads(self.guardado)["piso"]
 
 
-@settings(max_examples=600, deadline=None)
+@settings(max_examples=600, deadline=None, report_multiple_bugs=False)
 @given(
     suerte=st.integers(0, 2**32),
     pagina=st.sampled_from([1, 2, 5, 500]),
@@ -142,6 +142,29 @@ def test_the_floor_does_not_go_up_if_it_ends_after_who_was_writing_was_asked():
     assert lector.piso == 2 and len(lector.contadas) == 2
 
 
+def test_who_begins_while_the_pass_asks_is_not_left_below():
+    """Why the last number is asked before who is writing: whoever has one below it is still among
+    those who write."""
+    base = BaseFalsa()
+    base.escribe("una", T0)
+    lector, asked = Lector(base), []
+
+    def meanwhile(query):
+        if query in (fuentes.HASTA, fuentes.ESCRIBEN):
+            asked.append(query)
+            if len(asked) == 2:
+                base.escribe("tarde", T0, "3/7")
+                base.escribe("pronto", T0)
+
+    base.antes = meanwhile
+    lector.pasada()
+    lector.pasada()
+    assert lector.contadas == ["una", "pronto"]
+    base.acaba("3/7")
+    lector.pasada()
+    assert lector.contadas == ["una", "pronto", "tarde"]
+
+
 def test_with_a_page_that_is_full_the_floor_waits(monkeypatch):
     monkeypatch.setattr(fuentes, "DE_UNA", 500)
     base = BaseFalsa()
@@ -210,18 +233,21 @@ def test_one_that_was_being_written_at_the_first_reading_is_not_left_below():
 
 
 def test_another_base_is_read_from_a_day_back():
+    """A restored one is behind the one that was lost: its new alerts take numbers below where
+    the other was."""
     base = BaseFalsa()
-    base.escribe("una", T0)
+    for n in range(7):
+        base.escribe(f"{n}", T0)
     lector = Lector(base)
     lector.pasada()
-    assert lector.contadas == ["una"] and lector.piso == 1
-    other = BaseFalsa(base="7312345:99999")  # restored: the same cluster, another database
+    assert len(lector.contadas) == 7 and lector.piso == 7
+    other = BaseFalsa(base="7312345:99999")  # the same cluster, another database
     other.escribe("de anteayer", T0 - timedelta(days=2))
-    other.escribe("una", T0)
+    other.escribe("0", T0)
     other.escribe("de la otra", T0 + timedelta(minutes=5))
     lector.base, lector.ahora = other, T0 + timedelta(minutes=6)
     lector.pasada()
-    assert lector.contadas == ["una", "una", "de la otra"]  # the mailbox knows the one it told
+    assert lector.contadas[7:] == ["0", "de la otra"]  # the mailbox knows the one it told
     assert lector.piso == 3
 
 

@@ -73,7 +73,7 @@ lecturas = st.lists(
 plazos = st.sampled_from([timedelta(0), DOS_LECTURAS, timedelta(minutes=2), timedelta(minutes=15)])
 
 
-@settings(max_examples=400, deadline=None)
+@settings(max_examples=400, deadline=None, report_multiple_bugs=False)
 @given(lecturas, plazos)
 def test_it_is_told_when_the_rule_says_and_no_other_time(pasos, plazo):
     at, estado, done, read, names = T0, Estado(), [], [], set()
@@ -136,7 +136,7 @@ def test_every_critical_fact_is_told_at_once():
     assert all(a.nivel == "critica" for a in told)
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=200, deadline=None, report_multiple_bugs=False)
 @given(
     st.lists(
         st.lists(st.sampled_from(["reinicio", "arranque", "supuesto"]), max_size=6), max_size=90

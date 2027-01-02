@@ -122,6 +122,7 @@ def test_the_installation_starts_nothing_without_the_key_and_the_timers_go_last(
         "\nelse\n",
         '[[ "$(running)" == "$before" ]]',
     ]
+    assert [step for step in steps if step not in INSTALA] == []
     places = [INSTALA.index(step) for step in steps]
     assert places == sorted(places)
     verbs = r"^\s*(?:if ! )?systemctl (?:stop|start|restart|enable|disable|reload)\b(.*)$"

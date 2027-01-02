@@ -31,7 +31,7 @@ def buzon(tmp_path: Path) -> Buzon:
     return Buzon(tmp_path / "buzon", tmp_path / "estado", Pasos())
 
 
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100, deadline=None, report_multiple_bugs=False)
 @given(
     st.text(max_size=80), st.sampled_from(["critica", "aviso", "informativa"]), textos,
     st.timedeltas(timedelta(days=-400), timedelta(days=400)),

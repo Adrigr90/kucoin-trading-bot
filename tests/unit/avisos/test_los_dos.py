@@ -165,7 +165,7 @@ def comprueba(world: Mundo) -> list[int]:
     return times
 
 
-@settings(max_examples=VECES, deadline=None)
+@settings(max_examples=VECES, deadline=None, report_multiple_bugs=False)
 @given(suerte=st.integers(0, 2**32))
 def test_what_had_to_be_told_is_told_whatever_goes_wrong(suerte, tmp_path_factory):
     world = Mundo(tmp_path_factory.mktemp("mundo"))
@@ -173,7 +173,7 @@ def test_what_had_to_be_told_is_told_whatever_goes_wrong(suerte, tmp_path_factor
     assert all(n >= 1 for n in comprueba(world))
 
 
-@settings(max_examples=VECES, deadline=None)
+@settings(max_examples=VECES, deadline=None, report_multiple_bugs=False)
 @given(suerte=st.integers(0, 2**32))
 def test_without_cuts_or_lost_answers_nothing_arrives_twice(suerte, tmp_path_factory):
     """AV2. Also with the two at once, and with refusals and waits."""

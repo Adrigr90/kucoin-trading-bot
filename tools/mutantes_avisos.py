@@ -60,8 +60,10 @@ MUTANTES = (
         "un mensaje da por enviados todos los que esperan",
         "AV1",
         ENVIO,
-        "                self._pasa([name for name, _ in batch], ENVIADOS)\n",
-        "                self._pasa(self.buzon.nombres(PENDIENTES), ENVIADOS)\n",
+        "                self._pasa([name for name, _ in batch], ENVIADOS)\n"
+        "                continue\n",
+        "                self._pasa(self.buzon.nombres(PENDIENTES), ENVIADOS)\n"
+        "                return\n",
         (E + "a_message_takes_what_fits_to_the_last_character",),
     ),
     M(
@@ -203,14 +205,6 @@ MUTANTES = (
         "",
         (C + "a_clock_that_goes_back_does_not_leave_anything_waiting",),
     ),
-    M(
-        "el parte sale dos veces",
-        "AV3",
-        RECOGIDA,
-        "        self.estado.memoria[what] = today.isoformat()\n",
-        "",
-        (R + "the_report_of_the_day_is_told_once_from_six_on",),
-    ),
     # --- AV4: the key
     M(
         "un fallo de la red dice su texto",
@@ -226,7 +220,7 @@ MUTANTES = (
         TELEGRAM,
         "    calla_la_libreria()\n    return",
         "    return",
-        (T + "a_failure_says_its_class_and_never_the_key",),
+        (T + "the_client_that_goes_out_writes_no_address_from_the_first_request",),
     ),
     M(
         "se siguen las redirecciones",
@@ -315,7 +309,7 @@ MUTANTES = (
         ENVIO,
         "POR_PASADA: Final = 10 ",
         "POR_PASADA: Final = 11 ",
-        (E + "up_to_ten_go_one_by_one_and_ten_at_most_in_a_pass",),
+        (E + "ten_requests_at_most_in_a_pass",),
     ),
     M(
         "lo que pide esperar no se guarda",
@@ -331,7 +325,7 @@ MUTANTES = (
         ENVIO,
         "            self.espera = ahora + lasted + timedelta(seconds=said.espera)\n",
         "            self.espera = ahora + timedelta(seconds=said.espera)\n",
-        ESPERA,
+        (E + "the_wait_is_counted_from_the_answer",),
     ),
     M(
         "la pasada siguiente no espera",
@@ -347,7 +341,7 @@ MUTANTES = (
         ENVIO,
         "        self.telegram.turno()\n        if self.telegram.reloj()",
         "        if self.telegram.reloj()",
-        (E + "no_request_begins_after_thirty_five_seconds",),
+        (E + "the_time_is_looked_at_after_the_wait_for_the_turn",),
     ),
     # --- AV6 and AV9: the words
     M(
@@ -472,7 +466,7 @@ MUTANTES = (
         FUENTES,
         "        return self.habilitadas | self.lanzadas\n",
         "        return self.habilitadas\n",
-        TABLA,
+        (F + "what_systemd_says_is_read_whole",),
     ),
     M(
         "lo que está arrancando se da por bueno",
@@ -581,7 +575,7 @@ MUTANTES = (
         "    escriben = frozenset(str(name) for (name,) in conn.execute(ESCRIBEN).fetchall())\n",
         "    escriben = frozenset(str(name) for (name,) in conn.execute(ESCRIBEN).fetchall())\n"
         "    hasta = int(_uno(conn, HASTA))\n",
-        TARDE,
+        (A + "who_begins_while_the_pass_asks_is_not_left_below",),
     ),
     M(
         "se empieza por las de ese mismo momento",

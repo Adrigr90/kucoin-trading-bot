@@ -9,6 +9,7 @@ import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -174,6 +175,31 @@ def test_a_freeze_without_its_tag_is_none(raiz):
     ruta.write_text(json.dumps(dicho), encoding="utf-8")
     with pytest.raises(SinCongelar):
         congelado.lee(raiz)
+
+
+@pytest.mark.parametrize(
+    ("nombre", "de", "bien"),
+    [
+        ("kbot.sombra.toma", "src/kbot/sombra/toma.py", True),
+        ("kbotica", "src/kbotica.py", True),  # it is not of the bot
+        ("json", None, True),
+        ("kbot.market.depth", "src/kbot/market/depth.py", False),
+        ("kbot.sombra.toma", "../otra/src/kbot/sombra/toma.py", False),
+        ("kbot.sin_fichero", None, False),
+    ],
+)
+def test_nothing_else_of_the_bot_is_loaded(raiz, monkeypatch, nombre, de, bien):
+    """Neither a module that is not frozen, nor one that is, but of another tree."""
+    cargados = {
+        "kbot": SimpleNamespace(__file__=str(raiz / "src/kbot/__init__.py")),
+        nombre: SimpleNamespace(__file__=None if de is None else str(raiz / de)),
+    }
+    monkeypatch.setattr(congelado, "sys", SimpleNamespace(modules=cargados))
+    if bien:
+        congelado.solo_lo_congelado(raiz)
+    else:
+        with pytest.raises(SinCongelar, match=nombre):
+            congelado.solo_lo_congelado(raiz)
 
 
 # Who writes it.

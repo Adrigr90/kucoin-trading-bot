@@ -42,6 +42,7 @@ class Mundo:
         self.minutos: dict[str, dict[datetime, tuple[Any, Any]]] = {}  # lowest and highest
         self.calla: set[str] = set()  # what is not answered: a piece of the address
         self.entre: timedelta = timedelta(seconds=0.4)  # from one question to the next
+        self.por_pagina = 10**9  # daily candles in an answer
         self.tomas: list[dict[str, Any]] = []
 
     # What there is.
@@ -114,17 +115,15 @@ class Mundo:
                 (a_las_cero(d), {"open": str(a), "close": str(c), "volume": str(v)})
                 for d, (a, c, v) in sorted(self.velas.get(simbolo, {}).items())
             ]
+            tope = self.por_pagina
         else:
+            tope = 10**9
             velas = [
                 (t, {"low": str(a), "high": str(b)})
                 for t, (a, b) in sorted(self.minutos.get(simbolo[3:6], {}).items())
             ]
-        return 200, {
-            "candles": [
-                {"time": int(t.timestamp()) * 1000} | v for t, v in velas if desde <= t <= hasta
-            ],
-            "more_candles": False,
-        }
+        suyas = [{"time": int(t.timestamp()) * 1000} | v for t, v in velas if desde <= t <= hasta]
+        return 200, {"candles": suyas[:tope], "more_candles": len(suyas) > tope}
 
     # What the capture keeps.
 

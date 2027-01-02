@@ -87,10 +87,13 @@ def _cifra(dicho: Any) -> Decimal:
 
 
 def _contratos(dicho: Any) -> tuple[str, ...]:
+    """By their names and once each: in any other order, it would say something else of them."""
     if not isinstance(dicho, list) or not all(
         isinstance(x, str) and PERPETUO.fullmatch(x) for x in dicho
     ):
         raise NoSonDecisiones("un contrato que no es un perpetuo")
+    if dicho != sorted(set(dicho)):
+        raise NoSonDecisiones("los contratos no van por su nombre, o hay uno repetido")
     return tuple(dicho)
 
 

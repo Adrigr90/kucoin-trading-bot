@@ -298,6 +298,7 @@ def main() -> int:
         opciones.error("--hasta necesita su zona: 2027-03-29T01:00:00Z")
     try:
         version = congelado.lee()
+        congelado.solo_lo_congelado()
     except congelado.SinCongelar as error:
         print(error, file=sys.stderr)
         return 1

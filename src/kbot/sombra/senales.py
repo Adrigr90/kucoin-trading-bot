@@ -39,7 +39,7 @@ CASTIGO: Final = 0.10
 Serie = Sequence[float | None]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Dia:
     abre: float
     cierra: float

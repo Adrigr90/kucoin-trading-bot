@@ -32,7 +32,7 @@ TODO = Decisiones(
         LUNES: (TOMA, {"PF_SOLUSD": D("0.012345678901234567"), "PF_XBTUSD": D(1)}),
         MARTES: (OTRA, {}),
     },
-    {LUNES: Semana(TOMA, ("PF_XRPUSD",), ("PF_SOLUSD", "PF_ADAUSD"), D("0.5"), D(0))},
+    {LUNES: Semana(TOMA, ("PF_XRPUSD",), ("PF_ADAUSD", "PF_SOLUSD"), D("0.5"), D(0))},
 )
 
 
@@ -76,6 +76,10 @@ CABEZA, DIA_, SEMANA = 0, 1, 3
         (DIA_, {"pesos": {"FF_XBTUSD_270326": "0.1"}}), (DIA_, {"pesos": {"cerró a 3": "0.1"}}),
         (SEMANA, {"compra": "PF_SOLUSD"}), (SEMANA, {"vende": [3]}), (SEMANA, {"kA": "2"}),
         (SEMANA, {"kC": 1}), (SEMANA, {"kC": None}),
+        # In another order, it would be saying something else of them.
+        (SEMANA, {"vende": ["PF_SOLUSD", "PF_ADAUSD"]}),
+        (SEMANA, {"vende": ["PF_ADAUSD", "PF_ADAUSD"]}),
+        (DIA_, {"pesos": {"PF_XBTUSD": "0.1", "PF_SOLUSD": "0.1"}}),
     ],
 )  # fmt: skip
 def test_what_is_not_as_it_should_be_is_refused(cual, cambia):

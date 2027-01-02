@@ -297,11 +297,14 @@ def test_without_the_freeze_nothing_is_done(g, tmp_path, monkeypatch, capsys):
     def no_hay() -> Any:
         raise congelado.SinCongelar("el protocolo no está congelado")
 
-    monkeypatch.setattr(congelado, "lee", no_hay)
     donde = ("--capturas", str(g.m.raiz), "--decisiones", str(tmp_path / "dec"))
-    assert ordena(monkeypatch, *donde, "--salida", str(tmp_path / "sal")) == 1
-    assert "no está congelado" in capsys.readouterr().err
-    assert not (tmp_path / "sal").exists()
+    for falla in ("lee", "solo_lo_congelado"):
+        with monkeypatch.context() as m:
+            m.setattr(congelado, "lee", lambda: congelado.Congelado(VERSION, ARRANQUE))
+            m.setattr(congelado, falla, no_hay)
+            assert ordena(m, *donde, "--salida", str(tmp_path / "sal")) == 1
+        assert "no está congelado" in capsys.readouterr().err
+        assert not (tmp_path / "sal").exists()
 
 
 def test_the_command_writes_what_is_made_and_nothing_over_it(g, tmp_path, monkeypatch, capsys):
@@ -310,11 +313,14 @@ def test_the_command_writes_what_is_made_and_nothing_over_it(g, tmp_path, monkey
     g.decide(tmp_path / "dec")
     version = congelado.Congelado(VERSION, ARRANQUE)
     monkeypatch.setattr(congelado, "lee", lambda: version)
+    miradas = []
+    monkeypatch.setattr(congelado, "solo_lo_congelado", lambda: miradas.append(1))
     donde = [
         "--capturas", str(g.m.raiz), "--decisiones", str(tmp_path / "dec"),
         "--salida", str(tmp_path / "salidas" / "una"),
     ]  # fmt: skip
     assert ordena(monkeypatch, *donde) == 0
+    assert miradas == [1]
     hay = lee(tmp_path / "salidas" / "una")
     assert hay == rehace.archivos(corre(g))
     dicho = capsys.readouterr().out.splitlines()

@@ -59,7 +59,8 @@ class Marcha:
         linea = self.m.diaria(dia, **mas)
         lunes = dia - timedelta(days=dia.weekday())
         if dia >= self.arranque:
-            suya = Semana(linea["sha256"], tuple(compra), tuple(vende), D(ka), D(kc))
+            compra, vende = tuple(sorted(compra)), tuple(sorted(vende))
+            suya = Semana(linea["sha256"], compra, vende, D(ka), D(kc))
             self.semanas.setdefault(lunes, suya)
             self.dias[dia] = (linea["sha256"], {s: D(str(w)) for s, w in (pesos or {}).items()})
         return linea

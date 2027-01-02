@@ -88,7 +88,20 @@ class Vela:
     volumen: Decimal
 
 
-def _velas(dicho: Any) -> Iterator[tuple[datetime, Mapping[str, Any]]]:
+def dias_de(dicho: Any) -> dict[date, Vela]:
+    """Those of an answer with daily candles."""
+    return {
+        instante.date(): Vela(abre, cierra, volumen)
+        for instante, vela in velas_de(dicho)
+        if (abre := _precio(vela.get("open"))) is not None
+        and (cierra := _precio(vela.get("close"))) is not None
+        and (volumen := numero(vela.get("volume"))) is not None
+        and volumen >= 0
+    }
+
+
+def velas_de(dicho: Any) -> Iterator[tuple[datetime, Mapping[str, Any]]]:
+    """Those of an answer, each with its instant, whatever they say."""
     lista = dicho.get("candles") if isinstance(dicho, dict) else None
     for vela in lista if isinstance(lista, list) else []:
         instante = vela.get("time") if isinstance(vela, dict) else None
@@ -119,11 +132,11 @@ class Toma:
 
     @cached_property
     def tickers(self) -> Mapping[str, Mapping[str, Any]]:
-        return _por_nombre(self._de(f"{FUTUROS}/derivatives/api/v3/tickers"), "tickers")
+        return por_nombre(self._de(f"{FUTUROS}/derivatives/api/v3/tickers"), "tickers")
 
     @cached_property
     def instruments(self) -> Mapping[str, Mapping[str, Any]]:
-        return _por_nombre(self._de(f"{FUTUROS}/derivatives/api/v3/instruments"), "instruments")
+        return por_nombre(self._de(f"{FUTUROS}/derivatives/api/v3/instruments"), "instruments")
 
     def marca(self, simbolo: str) -> Decimal | None:
         return _precio(self.tickers.get(simbolo, {}).get("markPrice"))
@@ -176,15 +189,7 @@ class Toma:
     def dias(self) -> Mapping[str, Mapping[date, Vela]]:
         """The daily candles of each contract, also the one that is being made."""
         return {
-            simbolo: {
-                instante.date(): Vela(abre, cierra, volumen)
-                for instante, vela in _velas(respuesta.dicho)
-                if (abre := _precio(vela.get("open"))) is not None
-                and (cierra := _precio(vela.get("close"))) is not None
-                and (volumen := numero(vela.get("volume"))) is not None
-                and volumen >= 0
-            }
-            for simbolo, respuesta in self._series("trade", "1d")
+            simbolo: dias_de(respuesta.dicho) for simbolo, respuesta in self._series("trade", "1d")
         }
 
     def minutos(self, moneda: str) -> Mapping[datetime, tuple[Decimal, Decimal]]:
@@ -194,7 +199,7 @@ class Toma:
         for simbolo, respuesta in self._series("spot", "1m"):
             if not simbolo.startswith(f"FF_{moneda}USD_"):
                 continue
-            for instante, vela in _velas(respuesta.dicho):
+            for instante, vela in velas_de(respuesta.dicho):
                 menor, mayor = _precio(vela.get("low")), _precio(vela.get("high"))
                 if menor is not None and mayor is not None and menor <= mayor:
                     salida.setdefault(instante, (menor, mayor))
@@ -213,7 +218,7 @@ def _precio(dicho: Any) -> Decimal | None:
     return valor if valor is not None and valor > 0 else None
 
 
-def _por_nombre(dicho: Any, campo: str) -> Mapping[str, Mapping[str, Any]]:
+def por_nombre(dicho: Any, campo: str) -> Mapping[str, Mapping[str, Any]]:
     lista = dicho.get(campo) if isinstance(dicho, dict) else None
     return {
         x["symbol"]: x
@@ -240,7 +245,7 @@ def _constante(nombre: str) -> Any:
     raise ValueError(nombre)
 
 
-def _buena(linea: Mapping[str, Any]) -> Any:
+def buena(linea: Mapping[str, Any]) -> Any:
     """What an answer says, or None. Kraken writes its errors with a 200 too."""
     if linea.get("codigo") != 200 or "cuerpo" not in linea:
         return None
@@ -261,7 +266,7 @@ def lee(cuerpo: bytes) -> Toma | None:
         respuestas = {
             linea["url"]: Respuesta(dicho, _instante(linea["pedida"]), _instante(linea["recibida"]))
             for linea in lineas
-            if (dicho := _buena(linea)) is not None
+            if (dicho := buena(linea)) is not None
         }
     except (ValueError, KeyError, TypeError) as error:
         raise NoEsUnaToma(type(error).__name__) from None

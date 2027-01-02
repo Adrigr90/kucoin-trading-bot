@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -79,6 +80,17 @@ def lee(raiz: Path = RAIZ) -> Congelado:
     if (cambian := distintos(suyas, huellas(raiz))) or not etiqueta:
         raise SinCongelar(f"no es la versión {etiqueta!r}: {', '.join(cambian)}")
     return congelado
+
+
+def solo_lo_congelado(raiz: Path = RAIZ) -> None:
+    """Everything of the bot that this program has loaded is of this tree, and is frozen."""
+    suyos = {(raiz / x).resolve() for x in huellas(raiz)}
+    for nombre, modulo in sorted(sys.modules.items()):
+        ruta = getattr(modulo, "__file__", None)
+        if nombre.partition(".")[0] == "kbot" and (
+            ruta is None or Path(ruta).resolve() not in suyos
+        ):
+            raise SinCongelar(f"ha cargado {nombre}, que no está en la versión")
 
 
 def distintos(unas: Mapping[str, str], otras: Mapping[str, str]) -> list[str]:

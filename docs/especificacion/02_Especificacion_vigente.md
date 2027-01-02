@@ -11027,7 +11027,7 @@ Por qué basta: todo número hasta $M_0$ lo cogió una transacción que, o estab
 
 Las que no son de E1 (operaciones y bloqueos) no se cuentan, pero cuentan como miradas: ni ocupan la página para siempre ni retienen el suelo.
 
-**Por dónde empieza:** la primera vez que hay cuenta, por las que se registren desde ese momento. Después de una parada, por donde iba, sea cuanto sea: lo que se emitió mientras tanto se cuenta. Si se ha perdido el estado, o la base es otra, por las del último día: las ya contadas conservan su nombre, y el buzón las reconoce. Restaurar como lo hace kbot (§13.1) crea una base nueva, con otro `oid`. Una copia física del disco no se distinguiría: si un día se usa, hay que borrar a mano el estado de la recogida.
+**Por dónde empieza:** la primera vez que hay cuenta, por las registradas desde 10 min antes: si fuera desde ese mismo momento, una que se estuviera escribiendo podría quedar por debajo del primer suelo. Después de una parada, por donde iba, sea cuanto sea: lo que se emitió mientras tanto se cuenta. Si se ha perdido el estado, o la base es otra, por las del último día: las ya contadas conservan su nombre, y el buzón las reconoce. Restaurar como lo hace kbot (§13.1) crea una base nueva, con otro `oid`. Una copia física del disco no se distinguiría: si un día se usa, hay que borrar a mano el estado de la recogida.
 
 **La cola `ops.telegram_outbox` no se usa.** Leer los eventos hace que una alerta salga aunque `svc-watchdog` esté parado, y no necesita permisos nuevos. La cola queda como el registro de lo que él tomó.
 

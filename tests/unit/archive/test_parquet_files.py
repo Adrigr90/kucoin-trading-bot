@@ -215,7 +215,7 @@ def test_an_error_syncing_a_directory_is_raised(
     def eio(descriptor: int) -> None:
         raise OSError(errno.EIO, "input/output error")
 
-    monkeypatch.setattr(parquet.os, "fsync", eio)
+    monkeypatch.setattr(os, "fsync", eio)
     with pytest.raises(OSError):
         parquet.sync(tmp_path)
 

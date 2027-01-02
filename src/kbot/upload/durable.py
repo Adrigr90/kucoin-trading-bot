@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from kbot.archive import parquet
+from kbot.core.disco import sync
 
 
 class PersistenceError(Exception):
@@ -35,13 +35,13 @@ class FileOps:
             handle.write(data)
 
     def fsync_file(self, path: Path) -> None:
-        parquet.sync(path)
+        sync(path)
 
     def rename(self, source: Path, target: Path) -> None:
         source.replace(target)
 
     def fsync_directory(self, directory: Path) -> None:
-        parquet.sync(directory)
+        sync(directory)
 
 
 REAL = FileOps()

@@ -294,6 +294,7 @@ def test_a_second_5xx_ends_the_toma_and_a_second_failure_on_the_way_does_not(tmp
     [
         (200, b"x" * (captura.TOPE + 1)),
         (200, gzip.compress(b"{}"), {"content-encoding": "gzip"}),
+        (200, b"{}", {"content-encoding": "br"}),  # it can be read, and it is not what it says
         (200, b"\xff\xfe"),
     ],
 )

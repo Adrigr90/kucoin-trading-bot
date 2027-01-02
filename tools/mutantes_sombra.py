@@ -264,7 +264,10 @@ MUTANTES = (
         "SB4",
         CAPTURA,
         "    archivo = guarda(carpeta, clase, cuerpo, ops)\n",
-        '    archivo = f"{clase}_{hashlib.sha256(cuerpo).hexdigest()}.gz"\n',
+        '    archivo = f"{clase}_{hashlib.sha256(cuerpo).hexdigest()}.gz"\n'
+        '    antes = {"empezada": to_rfc3339(empezada), "archivo": archivo}\n'
+        "    anota(carpeta, antes, ops)\n"
+        "    guarda(carpeta, clase, cuerpo, ops)\n",
         CORTE,
     ),
     M(

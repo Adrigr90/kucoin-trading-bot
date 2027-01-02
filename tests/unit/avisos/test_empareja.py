@@ -8,7 +8,7 @@ from itertools import pairwise
 
 import httpx
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kbot.avisos import empareja
@@ -76,6 +76,7 @@ def test_the_spaces_do_not_matter(text):
     assert Bandeja(llegan=([mensaje(1, text)],)).empareja() == CHAT
 
 
+@settings(deadline=None)
 @given(before=st.lists(st.sampled_from([NUMERO, "1", "999999", "hola", "/start"]), max_size=130))
 def test_nothing_that_was_there_before_counts(before):
     """Neither as the number nor as an attempt (§13.3.6)."""

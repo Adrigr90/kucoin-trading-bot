@@ -113,8 +113,12 @@ def base(path):
 for port in (5432, 5434):
     for folder in ("/run/postgresql", "/var/run/postgresql"):
         falla(f"ver la base {folder} {port}", lambda: base(f"{folder}/.s.PGSQL.{port}"))
-for folder in ("/etc/kbot", "/srv/kbot", "/var/lib/private", "/root", "/home/ubuntu"):
+for folder in ("/etc/kbot", "/srv/kbot", "/root", "/home/ubuntu"):
     falla(f"mirar {folder}", lambda: os.listdir(folder))
+# systemd opens this one to a user of its own, with nothing but its folder in it.
+if (ve := os.listdir("/var/lib/private")) != ["kbot-sombra"]:
+    sys.exit(f"ve las carpetas de otros: {ve}")
+print("ok: no ve la carpeta de ningún otro", flush=True)
 falla("cambiar su propio código", lambda: open("/opt/kbot-sombra/x", "w"))
 falla("escribir al lado de su carpeta", lambda: open("/var/lib/x", "w"))
 falla("ver los metadatos", lambda: socket.create_connection(("169.254.169.254", 80), 3))

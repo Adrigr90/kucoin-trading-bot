@@ -1,5 +1,5 @@
 """One look at everything (``02`` §13.3.3): each source by itself (AV8), a cut at any step (AV11),
-a full mailbox (AV13) and the report of the day."""
+a full mailbox (AV13) and the report of the day (AV15)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from kbot.avisos import buzon as modulo_buzon
 from kbot.avisos import recogida
 from kbot.avisos.buzon import Aviso
 from kbot.avisos.textos import CABE, SIGUE
+from kbot.core import instancia
+from kbot.upload import durable, state, vigila
 
 from .apoyo import (
     GIB,
@@ -302,10 +304,8 @@ def test_with_the_mailbox_full_what_begins_and_ends_is_told_and_the_alerts_wait(
 
 
 def test_the_report_of_the_day_is_told_once_from_six_on(mundo):
-    upload = replace(
-        TAREA, nombre="kbot-upload-kraken.service", acabo=LAS_SEIS - timedelta(hours=2)
-    )
-    mundo.systemd = servidor(caida(SIEMPRE), RELOJ, TAREA, upload)
+    look = replace(TAREA, nombre=recogida.COPIA, acabo_bien=LAS_SEIS - timedelta(minutes=45))
+    mundo.systemd = servidor(caida(SIEMPRE), RELOJ, TAREA, look)
     mundo.reloj.ahora = LAS_SEIS - timedelta(minutes=3)
     for _ in range(3):
         mundo.recoge()
@@ -320,8 +320,8 @@ def test_the_report_of_the_day_is_told_once_from_six_on(mundo):
         "Piezas vigiladas en el servidor: 3.",
         "Cosas que están mal: 1.",
         "  · Ha dejado de funcionar: el grabador de precios de Kraken.",
-        "Avisos enviados en el último día: 1.",
-        "Última copia de Kraken en la nube: 05:00 (hora de España).",
+        "Avisos del último día ya enviados: 1.",
+        "Copia de Kraken en la nube: al día a las 06:15 (hora de España).",
         "Sitio en el disco del sistema: 40,0 GB.",
         "Sitio en el disco de los datos: 40,0 GB.",
         "Memoria libre: 3,0 GB.", "",
@@ -332,6 +332,80 @@ def test_the_report_of_the_day_is_told_once_from_six_on(mundo):
     assert [line for line in dicho(mundo) if "Parte" in line] == [
         "🔵 Parte del 2 ene", "🔵 Parte del 3 ene",
     ]  # fmt: skip
+
+
+SIN_COMPROBAR = "Copia de Kraken en la nube: no se ha podido comprobar que esté al día."
+
+
+def copia(world: Mundo) -> str:
+    """What the report of this day says of the copies."""
+    world.recoge()
+    (report,) = (text for text in world.en("pendientes").values() if "Parte del" in text)
+    return next(line for line in report.splitlines() if "nube" in line)
+
+
+@pytest.mark.parametrize(
+    ("known", "line"),
+    [
+        # A real upload, and the ones after it end well too but have nothing to send.
+        ({"ultima_subida_completa": "2027-01-02T00:10:06+00:00"}, "al día a las 06:15"),
+        ({"ultima_subida_completa": "2027-01-01T16:15:00+00:00"}, "al día a las 06:15"),
+        ({"ultima_subida_completa": "2027-01-01T16:14:59+00:00"}, "no se ha podido comprobar"),
+        # They are put off one after the other.
+        ({"ultima_subida_completa": "2027-01-01T12:10:06+00:00",
+          "aplazada": {"motivo": "el turno", "hora": "2027-01-02T00:25:00+00:00"}},
+         "no se ha podido comprobar"),
+        ({"ultima_subida_completa": None}, "no se ha podido comprobar"),  # none yet
+        ({"formato": "otro"}, "no se ha podido comprobar"),  # it cannot be read
+        (None, "no se ha podido comprobar"),
+    ],
+)  # fmt: skip
+def test_the_end_of_an_upload_is_no_copy(mundo, tmp_path, known, line):
+    """F7E1-07. The uploads end well every time; what the report says is what the check of every
+    hour saw in the state that they leave."""
+    ours, other = (
+        replace(instancia.INSTANCES[name], data=tmp_path / name)
+        for name in (instancia.KRAKEN, instancia.KUCOIN)
+    )
+    for who, more in ((ours, known), (other, {})):
+        path = who.data / "subidas" / state.STATE
+        path.parent.mkdir(parents=True)
+        if more is not None:
+            durable.write_json(path, state.empty() | {"ocupado": 1} | more)
+    checked = LAS_SEIS.replace(hour=5, minute=15, second=0)
+    well = not vigila.problems(checked, ours, (other,))
+    look = replace(TAREA, nombre="kbot-vigila-kraken.service", acabo_bien=checked if well else None)
+    uploads = [
+        replace(TAREA, nombre=name, acabo_bien=LAS_SEIS - timedelta(minutes=5))
+        for name in ("kbot-upload-kraken.service", "kbot-upload.service")
+    ]
+    mundo.systemd = servidor(SIEMPRE, look if well else caida(look), *uploads)
+    mundo.reloj.ahora = LAS_SEIS
+    assert copia(mundo).startswith(f"Copia de Kraken en la nube: {line}")
+
+
+@pytest.mark.parametrize(
+    ("looked", "line"),
+    [
+        (timedelta(hours=2), "Copia de Kraken en la nube: al día a las 05:00 (hora de España)."),
+        (timedelta(hours=2, seconds=1), SIN_COMPROBAR),
+        (timedelta(days=1), SIN_COMPROBAR), (None, SIN_COMPROBAR),
+    ],
+)  # fmt: skip
+def test_a_check_that_is_old_or_at_work_says_nothing(mundo, looked, line):
+    at = None if looked is None else LAS_SEIS - looked
+    mundo.systemd = servidor(SIEMPRE, replace(TAREA, nombre=recogida.COPIA, acabo_bien=at))
+    mundo.reloj.ahora = LAS_SEIS
+    assert copia(mundo) == line
+
+
+def test_without_its_check_or_without_systemd_the_copy_is_not_known(mundo):
+    mundo.reloj.ahora = LAS_SEIS
+    mundo.systemd = servidor()
+    assert copia(mundo) == SIN_COMPROBAR
+    mundo.systemd, mundo.reloj.ahora = OSError("no"), LAS_SEIS + timedelta(days=1)
+    assert mundo.recoge().fallos
+    assert all(SIN_COMPROBAR in text for text in mundo.en("pendientes").values() if "Parte" in text)
 
 
 def test_the_report_comes_also_if_nothing_can_be_looked_at(mundo):

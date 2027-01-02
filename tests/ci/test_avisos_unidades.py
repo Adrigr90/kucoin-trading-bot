@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from kbot.avisos import recogida
 from tools import pon_telegram
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -58,8 +59,7 @@ def test_who_has_the_network_does_not_see_the_base_and_who_sees_the_base_has_no_
 
 def test_only_the_sender_gets_the_key_and_never_by_the_environment() -> None:
     assert [line for line in ENVIA if "redential" in line] == [
-        "LoadCredential=telegram:/etc/kbot/credenciales/telegram",
-        "LoadCredential=telegram-chat:/etc/kbot/credenciales/telegram-chat",
+        "LoadCredential=telegram:/etc/kbot/credenciales/telegram",  # with its chat (F7E1-08)
     ]
     assert not any(line.startswith("EnvironmentFile") for line in ENVIA)
 
@@ -115,7 +115,7 @@ def test_the_installation_starts_nothing_without_the_key_and_the_timers_go_last(
         'cmp "$kraken/uv.lock"',
         "systemd-tmpfiles --create",
         "systemd-analyze verify",
-        'if [[ -s "$keys/telegram" && -s "$keys/telegram-chat" ]]; then',
+        'if [[ -s "$keys/telegram" ]]; then',
         "systemctl start kbot-avisos.service",
         "systemctl start kbot-telegram.service",
         "systemctl enable --now kbot-avisos.timer kbot-telegram.timer",
@@ -135,11 +135,18 @@ def test_the_script_of_the_key_neither_names_it_nor_shows_it() -> None:
     """It goes from the input to a file that only root reads; what has it is never a word."""
     assert "head -c 200 | tr -d '[:space:]' >\"$new\"" in EMPAREJA
     assert "trap 'rm -f \"$new\"' EXIT" in EMPAREJA
-    assert not re.search(
-        r"\b(cat|echo|printf|read|set -x)\b[^\n]*(\$new|telegram\.nueva)", EMPAREJA
-    )
-    assert "$(<" not in EMPAREJA
-    assert '--property="LoadCredential=telegram:$new"' in EMPAREJA
+    # All that is done with its file, and to begin with that is not to show it.
+    assert [line.strip() for line in EMPAREJA.splitlines() if "$new" in line] == [
+        "trap 'rm -f \"$new\"' EXIT",
+        'rm -f "$new"',
+        "(umask 077 && head -c 200 | tr -d '[:space:]' >\"$new\")",
+        '--property="LoadCredential=clave:$new" --working-directory="$repo"',
+        'printf \'\\n%s\\n\' "$chat" >>"$new"',
+        'sync "$new"',
+        'mv "$new" "$keys/telegram"',
+    ]
+    assert EMPAREJA.count("telegram.nueva") == 1 and EMPAREJA.count("$keys") == 4
+    assert "$(<" not in EMPAREJA and "set -x" not in EMPAREJA
     # Until the new key has found its chat, the one that there was goes on.
     assert EMPAREJA.index("empareja </dev/null") < EMPAREJA.index('mv "$new" "$keys/telegram"')
 
@@ -179,6 +186,14 @@ def test_the_one_that_asks_for_the_chat_has_the_isolation_of_the_one_that_sends(
     assert set(aislamiento("kbot-telegram.service")) <= wanted
     assert "InaccessiblePaths=/srv/kbot -/etc/kbot -/var/run/postgresql" in wanted
     assert not any("redential" in line or "Exec" in line for line in wanted)
+
+
+def test_what_says_that_the_copy_is_recent_is_the_check_of_every_hour() -> None:
+    """Not an upload, that ends well also when it has nothing to send (F7E1-07)."""
+    assert recogida.COPIA == "kbot-vigila-kraken.service"
+    (starts,) = (line for line in lineas(recogida.COPIA) if line.startswith("ExecStart="))
+    assert starts.endswith(" -m kbot.upload vigila")
+    assert "OnCalendar=*-*-* *:15:00" in lineas(recogida.COPIA.replace(".service", ".timer"))
 
 
 def test_the_tool_of_the_owner_runs_that_script() -> None:

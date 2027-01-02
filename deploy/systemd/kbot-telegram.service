@@ -14,8 +14,8 @@ DynamicUser=yes
 SupplementaryGroups=kbot_avisos
 WorkingDirectory=/opt/kbot-avisos
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/kbot-avisos/src
+# The key and the chat, in one file: both are always of the same pairing.
 LoadCredential=telegram:/etc/kbot/credenciales/telegram
-LoadCredential=telegram-chat:/etc/kbot/credenciales/telegram-chat
 # What it remembers from one round to the next: until when Telegram asked it to wait.
 RuntimeDirectory=kbot-telegram
 RuntimeDirectoryMode=0700

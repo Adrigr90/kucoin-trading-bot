@@ -60,6 +60,7 @@ RemainAfterExit=no
 Result=exit-code
 NRestarts=0
 ExecMainExitTimestamp=@1767310000
+ExecMainStatus=1
 Id=kbot-backup-kraken.service
 Names=kbot-backup-kraken.service kbot-copia.service
 LoadState=loaded
@@ -105,10 +106,10 @@ def test_what_systemd_says_is_read_whole(boot):
         nombre="svc-ingest-kraken.service", carga="loaded", archivo="enabled", una_vez=False,
         activo="active", detalle="running", resultado="success", reinicios=2,
         vuelta="0123456789abcdef0123456789abcdef", lanza=(),
-        desde=datetime(2026, 1, 1, 20, 40, tzinfo=UTC), acabo=None,
+        desde=datetime(2026, 1, 1, 20, 40, tzinfo=UTC), acabo_bien=None,
     )  # fmt: skip
     assert timer.lanza == ("kbot-backup-kraken.service",) and not timer.una_vez
-    assert copy.una_vez and copy.acabo == datetime(2026, 1, 1, 23, 26, 40, tzinfo=UTC)
+    assert copy.una_vez and copy.acabo_bien is None  # it ended, and badly
     assert seen.habilitadas == {timer.nombre, mount.nombre, recorder.nombre}
     assert seen.vigiladas == seen.habilitadas | {copy.nombre}
     # By their names those that are enabled, without the templates; by pattern those in memory.
@@ -118,6 +119,24 @@ def test_what_systemd_says_is_read_whole(boot):
         "kbot-backup-kraken.timer", "svc-ingest-kraken.service", *fuentes.PATRONES,
     )  # fmt: skip
     assert started[3:] == ("kbot-backup-kraken.service",)
+
+
+@pytest.mark.parametrize(
+    ("result", "status", "well"),
+    [
+        ("success", "0", True), ("exit-code", "1", False), ("timeout", "0", False),
+        # After «systemctl reset-failed» the result is good again: what its program said stays.
+        ("success", "1", False), ("success", "", False),
+    ],
+)  # fmt: skip
+def test_when_it_ended_well_is_only_known_if_it_did(result, status, well):
+    said = LANZADA.replace("Result=exit-code", f"Result={result}")
+    said = said.replace("ExecMainStatus=1", f"ExecMainStatus={status}")
+    ((copy,), _) = fuentes.unidades_de(said)
+    at = datetime(2026, 1, 1, 23, 26, 40, tzinfo=UTC)
+    assert copy.acabo_bien == (at if well else None)
+    ((copy,), _) = fuentes.unidades_de(said.replace("@1767310000", ""))  # it is at work now
+    assert copy.acabo_bien is None
 
 
 def test_what_the_timers_start_is_not_asked_again_if_it_was_there(boot):

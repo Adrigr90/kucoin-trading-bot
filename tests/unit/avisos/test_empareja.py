@@ -1,5 +1,6 @@
 """Which chat is the owner's (``02`` §13.3.6): the one where the number that the server shows
-arrives. Nothing that was there before counts, and nobody gets more than five attempts."""
+arrives. Nothing that was there before counts, nor what is read from the second 600 on, and nobody
+gets more than five attempts."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kbot.avisos import empareja
-from kbot.avisos.empareja import INTENTOS, SinPareja
+from kbot.avisos.empareja import ESPERA_S, INTENTOS, SinPareja
 from kbot.avisos.telegram import RITMO
 from kbot.avisos.temas import MARCAS
 from kbot.avisos.textos import sin_enlaces
@@ -115,11 +116,98 @@ def test_at_the_fifth_number_that_is_not_it_stops():
     assert box.empareja() == CHAT
 
 
+class Puntual(Bandeja):
+    """The number is there from an exact second on, counting from when it was shown, and a question
+    that is open ends at exact seconds too, with ``cortes``. What is in between is slow: an answer
+    may come later than Telegram was asked for."""
+
+    LENTO = 10
+
+    def __init__(self, llega: float, cortes: dict[float, httpx.Response]) -> None:
+        super().__init__()
+        self.telegram.tarda = 0.0
+        self.cuando = [(llega, mensaje(7, NUMERO)), *cortes.items()]
+        self.empieza = 0.0
+        self.leido: float | None = None  # when the number was given
+
+    @property
+    def acaba(self) -> float:
+        return self.empieza + ESPERA_S
+
+    def empareja(self, number: str = NUMERO) -> int:
+        def ensena(line: str) -> None:
+            self.empieza = self.empieza or self.reloj.segundos
+
+        return empareja.empareja(self.telegram.cliente(), ensena, number)
+
+    def responde(self, asked):
+        if asked.metodo != "getUpdates" or asked.campos["offset"] < 0 or "limit" in asked.campos:
+            return super().responde(asked)
+        now = self.reloj.segundos
+        for second, what in sorted(self.cuando, key=lambda one: one[0]):
+            at = self.empieza + second
+            waits = isinstance(what, dict)  # the number, until somebody reads it
+            if (waits or at >= now) and at <= now + asked.campos["timeout"] + self.LENTO:
+                self.reloj.segundos = max(at, now)
+                if not waits:
+                    return what
+                self.leido = self.reloj.segundos
+                return httpx.Response(200, json={"ok": True, "result": [what]})
+        self.reloj.pasa(asked.campos["timeout"])
+        return httpx.Response(200, json={"ok": True, "result": []})
+
+    def a_tiempo(self) -> bool:
+        return self.leido is not None and self.leido < self.acaba
+
+
+@pytest.mark.parametrize(
+    ("arrives", "cuts", "counts"),
+    [
+        (0.5, {}, True), (599.9, {}, True), (600.0, {}, False), (600.1, {}, False),
+        # The wait for the turn: an answer ends and there are 1,1 s until the next question.
+        (598.0, {597.5: mal(502)}, True), (599.6, {599.5: mal(502)}, False),
+        # What Telegram asks to wait.
+        (590.0, {589.0: espera(10)}, True), (590.0, {589.0: espera(11)}, False),
+        (590.0, {589.0: espera(3000)}, False),
+    ],
+)  # fmt: skip
+def test_the_number_counts_if_it_is_read_before_the_second_600(arrives, cuts, counts):
+    """F7E1-09: the same number, right before the limit, at it and right after."""
+    box = Puntual(arrives, cuts)
+    if counts:
+        assert box.empareja() == CHAT
+    else:
+        with pytest.raises(SinPareja, match="No ha llegado el número en 10 minutos"):
+            box.empareja()
+        assert box.acaba <= box.reloj.segundos <= box.acaba + 2 * RITMO
+    assert box.a_tiempo() == counts
+
+
+@settings(deadline=None, report_multiple_bugs=False)
+@given(
+    arrives=st.floats(0, 700),
+    cuts=st.dictionaries(
+        st.floats(0, 620), st.sampled_from([mal(502), espera(0), espera(25), espera(400)]),
+        max_size=6,
+    ),
+)  # fmt: skip
+def test_nothing_is_asked_nor_waited_for_after_the_ten_minutes(arrives, cuts):
+    box = Puntual(arrives, cuts)
+    try:
+        assert box.empareja() == CHAT
+        assert box.a_tiempo()
+    except SinPareja:
+        assert not box.a_tiempo() and box.reloj.segundos >= box.acaba
+    for asked in box.telegram.peticiones:
+        if "allowed_updates" in asked.campos:
+            assert asked.at < box.acaba and asked.at + asked.plazo <= box.acaba + 1e-6
+
+
 def test_it_waits_ten_minutes_and_no_more():
     box = Bandeja()
     with pytest.raises(SinPareja, match="No ha llegado el número en 10 minutos"):
         box.empareja()
-    assert 600 <= box.reloj.segundos - Reloj().segundos < 630
+    assert ESPERA_S <= box.reloj.segundos - Reloj().segundos < ESPERA_S + 3
 
 
 def test_what_fails_in_between_does_not_stop_it():

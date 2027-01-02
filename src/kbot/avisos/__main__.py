@@ -51,10 +51,11 @@ def envia(dir_: Path, memoria: Path) -> int:
     from kbot.avisos.envio import Envio
     from kbot.avisos.telegram import CHAT
 
-    chat = _secreto("telegram-chat")
+    # Of one file, so they are always of the same pairing (F7E1-08).
+    key, _, chat = _secreto("telegram").partition("\n")
     if not CHAT.fullmatch(chat):
         raise MalConfigurado("el chat no es un número")
-    done = Envio(Buzon(dir_ / "buzon"), _telegram(), int(chat), memoria)
+    done = Envio(Buzon(dir_ / "buzon"), _telegram(key), int(chat), memoria)
     return 0 if done.pasada(datetime.now(UTC)) else 1
 
 
@@ -62,7 +63,7 @@ def empareja_el_chat() -> int:
     """The chat goes to the output, alone; what the owner has to read, to the other one."""
     from kbot.avisos.empareja import SinPareja, empareja, saluda
 
-    telegram = _telegram()
+    telegram = _telegram(_secreto("clave"))
     try:
         chat = empareja(telegram, lambda line: print(line, file=sys.stderr, flush=True))
         saluda(telegram, chat)
@@ -78,10 +79,10 @@ def _secreto(name: str) -> str:
     return (Path(os.environ["CREDENTIALS_DIRECTORY"]) / name).read_text("utf-8").strip()
 
 
-def _telegram() -> Telegram:
+def _telegram(key: str) -> Telegram:
     from kbot.avisos.telegram import Telegram, direccion
 
-    return Telegram(_secreto("telegram"), api=direccion(os.environ.get(PRUEBA)))
+    return Telegram(key, api=direccion(os.environ.get(PRUEBA)))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

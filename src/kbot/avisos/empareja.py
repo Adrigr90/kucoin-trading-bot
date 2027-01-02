@@ -15,7 +15,7 @@ from typing import Any, Final
 from kbot.avisos.telegram import CHAT, PLAZO, Dicho, Telegram
 
 CIFRAS: Final = 6
-ESPERA_S: Final = 600.0
+ESPERA_S: Final = 600.0  # from showing the number: what is read at this second is late
 INTENTOS: Final = 5  # numbers that are not it
 SONDEO_S: Final = 20  # that Telegram keeps a question open when there is nothing new
 
@@ -41,20 +41,27 @@ def empareja(telegram: Telegram, ensena: Callable[[str], None], clave: str | Non
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]{4,40}", name):
         raise SinPareja("Telegram no dice cómo se llama el bot.")
     after = _ultimo(telegram)
-    number, wrong, begins = clave or numero(), 0, telegram.reloj()
+    number, wrong, ends = clave or numero(), 0, telegram.reloj() + ESPERA_S
     ensena(f"Abre Telegram, busca @{name}, pulsa Iniciar y escríbele este número: {number}")
     ensena("Espero 10 minutos.")
-    while telegram.reloj() - begins < ESPERA_S:
+    while True:
+        telegram.turno()  # the wait for the turn counts too
+        left = ends - telegram.reloj()
+        if left <= 0:
+            raise SinPareja("No ha llegado el número en 10 minutos. Empieza otra vez.")
+        open_s = int(min(left, SONDEO_S))
         said = telegram.pide(
-            "getUpdates", plazo=SONDEO_S + PLAZO, offset=after, timeout=SONDEO_S,
+            "getUpdates", plazo=min(left, open_s + PLAZO), offset=after, timeout=open_s,
             allowed_updates=["message"],
         )  # fmt: skip
         if said.espera is not None:
-            telegram.duerme(said.espera)
+            telegram.duerme(min(said.espera, max(ends - telegram.reloj(), 0)))
             continue
         if said.nada:
             continue
         for update in _seguro(telegram, said) or []:
+            if telegram.reloj() >= ends:
+                break  # late: what is read from then on does not count (F7E1-09)
             after = max(after, int(update["update_id"]) + 1)
             chat, text = _mensaje(update)
             if chat is None or not re.search(r"[0-9]", text):
@@ -66,7 +73,6 @@ def empareja(telegram: Telegram, ensena: Callable[[str], None], clave: str | Non
             ensena(f"Ha llegado un número que no es ({wrong} de {INTENTOS}).")
             if wrong >= INTENTOS:
                 raise SinPareja("Demasiados números que no son. Empieza otra vez.")
-    raise SinPareja("No ha llegado el número en 10 minutos. Empieza otra vez.")
 
 
 def saluda(telegram: Telegram, chat: int) -> None:

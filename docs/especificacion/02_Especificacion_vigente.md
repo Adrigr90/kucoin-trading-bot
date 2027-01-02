@@ -10970,7 +10970,7 @@ Las copias retenidas de D25 que fijan una copia de día la mantienen hasta que s
 3. **Primero se guarda y después se deja.** Lo que se ha visto en la pasada y los avisos que da van al estado en un solo guardado. Después cada aviso se escribe aparte, se asegura en el disco, se pasa a `pendientes` con su nombre y se asegura la carpeta.
 4. **Un corte no pierde, no repite y no cambia ningún nombre.** Antes de guardar, es como si la pasada no hubiera existido. Después, la siguiente empieza por dejar los que falten, que están en el estado tal como eran.
 5. **Un aviso que ya está en una de las tres carpetas no se escribe otra vez.**
-6. **El envío lo pasa a `enviados` cuando Telegram lo acepta.** Se guardan 30 días.
+6. **El envío lo pasa a `enviados` cuando Telegram lo acepta.** Se guardan 30 días desde que se dejaron en el buzón.
 7. **Con 1.000 pendientes no se leen más alertas de la base** (F7E1-04): allí siguen, y se leerán cuando haya sitio. **Todo lo demás se sigue mirando, guardando y dejando,** así que una avería que empieza y acaba con Telegram caído también se cuenta. No hace falta otro tope: su ritmo ya lo tiene, porque una misma cosa se cuenta como mucho cada 30 min (§13.3.3).
 
 #### 13.3.3 Qué se cuenta
@@ -11036,7 +11036,9 @@ Las que no son de E1 (operaciones y bloqueos) no se cuentan, pero cuentan como m
 
 **La cola `ops.telegram_outbox` no se usa.** Leer los eventos hace que una alerta salga aunque `svc-watchdog` esté parado, y no necesita permisos nuevos. La cola queda como el registro de lo que él tomó.
 
-**El parte de cada día,** en la primera pasada desde las 06:00 UTC: cuántas unidades se vigilan, qué sigue mal, cuántos avisos salieron en el último día, la última copia que subió, los discos y la memoria. Con cuenta, va detrás el resumen de §7.7.9. **Es también la prueba de que los avisos funcionan: un día sin parte es un fallo.**
+**El parte de cada día,** en la primera pasada desde las 06:00 UTC: cuántas unidades se vigilan, qué sigue mal, cuántos avisos del último día han salido ya, si la copia de Kraken en la nube está al día, los discos y la memoria. Con cuenta, va detrás el resumen de §7.7.9. **Es también la prueba de que los avisos funcionan: un día sin parte es un fallo.**
+
+**La copia en la nube** (F7E1-07). Lo dice `kbot-vigila-kraken`, que cada hora mira la fecha de la última copia verificada en el cubo y falla si pasa de 13 h (§7.11.5). Aquí solo se lee cuándo acabó bien la última vez. Si fue hace más de 2 h, si falló o si no se sabe, el parte dice que no se ha podido comprobar. **Que una subida acabe bien no cuenta como copia:** acaba bien también cuando no tiene nada que subir o la aplazan. El parte no da la hora de la copia: está en un archivo que la recogida no puede leer, y no hace falta darle ese permiso. De las copias de KuCoin no dice nada, porque no tienen esa comprobación; si su subida falla, se avisa como de cualquier otra tarea.
 
 **Cada fuente va por separado.** Una que falla no quita las demás, y su fallo es una condición más. Las condiciones de una fuente que no contesta se quedan como estaban: no saber no es estar bien.
 
@@ -11072,12 +11074,13 @@ Las que no son de E1 (operaciones y bloqueos) no se cuentan, pero cuentan como m
 #### 13.3.6 La clave y el chat
 
 - **En Telegram la clave va dentro de la dirección** [H]. Por eso de un fallo solo se escribe su clase y su código, nunca la dirección, y los registros de la librería de red están apagados. Ni se siguen redirecciones ni se usan los proxies del entorno.
-- **En el servidor:** `/etc/kbot/credenciales/telegram` y `telegram-chat`, solo de root. El programa los recibe por `LoadCredential=`.
+- **En el servidor:** los dos en un solo archivo, `/etc/kbot/credenciales/telegram`, solo de root. El programa lo recibe por `LoadCredential=`. **Al cambiarlos, el archivo nuevo se escribe aparte, se asegura en el disco y ocupa el sitio del otro de una vez** (F7E1-08): se corte donde se corte, el envío carga la pareja de antes o la nueva, nunca la clave de una con el chat de otra. Un corte puede dejar al lado `telegram.nueva`, también solo de root; repetir la instalación la quita.
 - **La pone el propietario desde su PC** con `tools/pon_telegram.py`: la pide sin enseñarla y la manda por SSH por la entrada. No queda en un argumento, ni en una variable, ni en un archivo del PC. **Quien desarrolla el bot no la ve.** La recibe `deploy/install/15_telegram.sh`, que busca el chat con el aislamiento del envío. Hasta que lo encuentra, sigue la clave que hubiera.
 - **El chat no se escribe, se demuestra.** El servidor enseña un número de 6 cifras al azar y espera 10 min a que llegue al bot. El chat privado que lo manda es el del propietario. Es la única vez que se leen mensajes.
   - Empieza detrás del último mensaje que hubiera: los anteriores ni valen ni cuentan como intento.
   - Un número y una sola cuenta de fallos en cada emparejamiento. A los cinco se para.
   - Solo cuentan los chats privados con una persona.
+  - **Los 10 min se cuentan desde que se enseña el número, con un reloj que nadie puede cambiar** (F7E1-09). Vale si se lee antes del segundo 600. Lo que se lee en el 600 o después no vale, aunque se escribiera antes. Las esperas cuentan: la del ritmo y la que pida Telegram.
 - **Si alguien roba la clave,** puede escribir al propietario haciéndose pasar por el bot. No puede mandar nada a kbot, que no escucha. Se cambia con `/token` en BotFather [H] y se vuelve a poner.
 
 #### 13.3.7 La instalación
@@ -11106,6 +11109,8 @@ Las que no son de E1 (operaciones y bloqueos) no se cuentan, pero cuentan como m
 | AV11 | Desde que la pasada se guarda, un corte en cualquier paso da los mismos avisos, con los mismos nombres, que sin él. Antes, la pasada no ha existido: nada suyo se ha dejado | Un corte en cada paso, y seguir |
 | AV12 | Una alerta que se confirma tarde se recoge, y una sola vez | En PostgreSQL: dos conexiones, la primera retenida mientras pasan pasadas y la segunda confirmada antes; una de ellas, el archivador. La confirmación, entre cada dos consultas de una pasada. Con más de 500 por leer, y con un corte antes de guardar el suelo |
 | AV13 | Una avería que empieza y acaba con 1.000 avisos esperando se cuenta cuando hay sitio, también si la recogida se reinicia en medio | Buzón lleno, y el modelo de AV3 |
+| AV14 | Lo que se manda va siempre con la clave y el chat de un mismo emparejamiento, se corte donde se corte al cambiarlos. Fuera de los 10 min no se acepta ningún chat | El guion de verdad, cortado antes y después de cada programa que usa, con un Telegram que acepta cualquier pareja; y en la CI, con systemd. El mismo número justo antes del segundo 600, en él y justo después, también con esperas que lo cruzan |
+| AV15 | El parte no dice que la copia está al día si no lo ha dicho la comprobación de cada hora | Los estados que dejan las subidas: una copia y después varias pasadas sin nada que subir, aplazadas, ninguna copia y un estado ilegible. La tarea, con systemd de verdad: bien, mal y mal pero olvidada con `reset-failed` |
 
 #### 13.3.9 Lo que no cubre
 
@@ -11983,6 +11988,6 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 1 ene 2027 | **La calibración de Kraken, con las comisiones capturadas a mano** (§7.12.6). Ensayando la extracción con el 30 de diciembre, que queda fuera de la ventana, salió vacía la de comisiones: el grabador instalado no las guarda. Sin esto, `k1` no podría calcularse el 14 de enero. Revisado y aprobado el mismo día | `tools/calibrar_kraken.py` |
 | 1 ene 2027 | **La calibración de Kraken con las comisiones capturadas a mano (F5-K2e, §7.12.6), APROBADO en `b0441f2`** a la primera, sin hallazgos, y con su CI en verde (77 de 77). Siguiente identificador libre: F5K2-18 | `dictamen_f5k2e_r1.md` |
 | 2 ene 2027 | **Los avisos por Telegram (F7-E1, §13.3): el diseño.** Hoy, si cae el grabador de Kraken o falla una copia, nadie lo recibe. Dos programas: uno mira sin red y otro manda sin la base. Cambia §1.1, §7.7.6, §9 y §13. Corregido tras las dos primeras rondas (F7E1-01 a 06): una alerta que se confirma tarde no se pierde, las copias que lanza un reloj se vigilan, y lo que espera se manda entero. **APROBADO en `15d4c1f`** a la tercera. Siguiente identificador libre: F7E1-07 | §13.3, `dictamen_f7e1_diseno_r1.md` a `r3` |
-| 2 ene 2027 | **Los avisos por Telegram (F7-E1, §13.3): el código,** con sus unidades, sus dos instaladores y la herramienta con que el propietario pone la clave. Lo que sus pruebas han cambiado del diseño: la primera vez se empieza por las alertas de diez minutos antes, y no desde ese mismo momento. Pendiente de su revisión | `src/kbot/avisos/`, `deploy/install/14_avisos.sh`, `ci/avisos.sh` |
+| 2 ene 2027 | **Los avisos por Telegram (F7-E1, §13.3): el código,** con sus unidades, sus dos instaladores y la herramienta con que el propietario pone la clave. Lo que sus pruebas han cambiado del diseño: la primera vez se empieza por las alertas de diez minutos antes, y no desde ese mismo momento. Corregido tras la primera ronda (F7E1-07 a 09): el parte dice si la copia está al día por la comprobación de cada hora y no porque una subida acabe bien, la clave y el chat van en un solo archivo, y los diez minutos del emparejamiento son exactos. Pendiente de su revisión | `src/kbot/avisos/`, `deploy/install/14_avisos.sh`, `ci/avisos.sh` |
 | 2 ene 2027 | **La calibración de Kraken mide el coste con el libro de 50 niveles donde lo hay** (§7.12.6), como la de KuCoin (regla D de §6.11). En el ensayo del 30 de diciembre, con 5 niveles, bitcoin y otros doce contratos no cubrían 10.000 USD en algún minuto, y podían quedar menos de tres. Se decide antes de leer ningún libro de la ventana. La ejecución sigue con 5 niveles. Revisado y aprobado el mismo día | `tools/calibracion/grabador.py` |
 | 2 ene 2027 | **La calibración de Kraken con los libros de 50 niveles (F5-K2f, §7.12.6), APROBADA en `d387bad`,** y la espera de las pruebas antes de la medianoche UTC en `e1a41ac`, con su CI en verde (77 de 77). Condiciones del revisor: antes de aprobar el conjunto real, repetir SK1 para los contratos que entren, y decir en cuáles hacen falta niveles por debajo del décimo; no añadir después ningún filtro de liquidez. Siguiente identificador libre: F5K2-18 | `dictamen_f5k2f_r1.md`, `dictamen_f5k2f_r2.md` |

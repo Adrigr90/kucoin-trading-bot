@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CI only: the notices by Telegram on a machine with systemd where ci/dos_instalaciones.sh has just
-# installed Kraken's (02 §13.3.8: AV4, AV5, AV7 and AV10, with the real units and their timers).
+# installed Kraken's (02 §13.3.8: AV4, AV5, AV7, AV10, AV14 and AV15, with the real units).
 # The two installers run as on the server; Telegram is ci/telegram_falso.py, in this machine.
 #
 #   bash ci/avisos.sh <tag of this commit>
@@ -118,11 +118,12 @@ wait "$pairing" || {
 }
 cat "$fake/pareja.txt"
 grep -q "^Hecho" "$fake/pareja.txt" || stop "it does not say that it is done"
-[[ "$(sudo cat "$keys/telegram-chat")" == "$chat" ]] || stop "it is not the chat of the owner"
-sudo cmp "$fake/clave" "$keys/telegram" || stop "the key is not what was given"
-[[ "$(sudo find "$keys" -printf '%M %u:%g %f\n' | sort)" == "-rw------- root:root telegram
--rw------- root:root telegram-chat
+only_the_pair() { # <file of the key> <chat>: it is there, and nothing else
+  printf '\n%s\n' "$2" | cat "$1" - | sudo cmp - "$keys/telegram" || stop "it is not what was given"
+  [[ "$(sudo find "$keys" -printf '%M %u:%g %f\n' | sort)" == "-rw------- root:root telegram
 drwx------ root:root credenciales" ]] || stop "$(sudo ls -la "$keys")"
+}
+only_the_pair "$fake/clave" "$chat"
 wait_for 1 "the first message" sent_at "Listo. A partir de ahora te aviso aquí" >/dev/null
 systemctl is-active kbot-avisos.timer kbot-telegram.timer
 systemctl is-enabled kbot-avisos.timer kbot-telegram.timer
@@ -241,6 +242,22 @@ rounds="$(sudo journalctl --no-pager -o cat -u kbot-telegram.service --since "@$
 echo "rounds that waited: $rounds"
 ((rounds >= 1)) || stop "no round remembered it"
 
+say "AV15: when something ended well is known only if it did"
+ended() { # what the one that looks understands of the job of the trial
+  sudo -u kbot_watchdog env PYTHONPATH=/opt/kbot-avisos/src PYTHONDONTWRITEBYTECODE=1 \
+    /opt/kbot-kraken/.venv/bin/python -c 'from kbot.avisos import fuentes
+print(*(u.acabo_bien for u in fuentes.lee_systemd().unidades
+  if u.nombre == "kbot-prueba-tarea.service"))'
+}
+[[ "$(ended)" == 20*+00:00 ]] || stop "it ended well: $(ended)"
+sudo rm /run/prueba-tarea
+if sudo systemctl start kbot-prueba-tarea.service 2>/dev/null; then stop "it did not fail"; fi
+[[ "$(ended)" == None ]] || stop "it failed: $(ended)"
+sudo systemctl reset-failed kbot-prueba-tarea.service
+[[ "$(systemctl show -P Result kbot-prueba-tarea.service) $(ended)" == "success None" ]] ||
+  stop "forgotten, it is still one that failed: $(ended)"
+sudo touch /run/prueba-tarea
+
 say "14_avisos.sh, over the one that is on"
 (cd / && sudo bash /root/14_avisos.sh "$tag") | tee "$fake/instala.txt"
 grep -q ", and on$" "$fake/instala.txt" || stop "it does not say that it is on"
@@ -255,6 +272,62 @@ found="$(sudo grep -rlaFf "$fake/clave" /etc /home /opt /root /run /srv /tmp /va
 echo "$found"
 [[ "$(sort <<<"$found")" == "$keys/telegram
 $fake/clave" ]] || stop "the key is somewhere else"
+
+say "AV14: cut where the key and its chat are changed, the unit loads one pair or the other, whole"
+sudo systemctl stop kbot-avisos.timer kbot-telegram.timer
+while [[ "$(systemctl is-active kbot-telegram.service || true)" == *ing ]]; do sleep 1; done
+(umask 077 && printf '222222222:AA%s' \
+  "$(head -c 24 /dev/urandom | base64 | tr '+/' '-_')" >"$fake/clave2")
+sudo install -d /opt/prueba/bin
+sudo tee /opt/prueba/bin/mv >/dev/null <<'M'
+#!/usr/bin/env bash
+# The machine goes off where the installer puts the pair: before it, or once it is done.
+[[ "$CORTE" == antes ]] || /usr/bin/mv "$@"
+[[ "$CORTE" == nunca ]] || kill -KILL "$PPID"
+M
+sudo chmod 0755 /opt/prueba/bin/mv
+written=100
+changes() { # <file of the key> <chat> <when it is cut>: the owner sends the number, and it ends
+  local running number
+  : >"$fake/pareja.txt"
+  (cd / && sudo env KBOT_TELEGRAM_API="$api" CORTE="$3" PATH="/opt/prueba/bin:$PATH" \
+    bash /opt/kbot-avisos/deploy/install/15_telegram.sh) <"$1" >"$fake/pareja.txt" 2>&1 &
+  running=$!
+  number="$(wait_for 60 "the number" \
+    sed -n 's/^Abre Telegram.*: \([0-9]\{6\}\)$/\1/p' "$fake/pareja.txt")"
+  tell escribe "{\"numero\": $((++written)), \"chat\": $2, \"texto\": \"$number\"}"
+  if wait "$running"; then [[ "$3" == nunca ]]; else [[ "$3" != nunca ]]; fi ||
+    stop "$(cat "$fake/pareja.txt")"
+}
+goes_with() { # <words>: the bot and the chat with which the unit sends a notice that says them
+  sudo -u kbot_watchdog env PYTHONPATH=/opt/kbot-avisos/src PYTHONDONTWRITEBYTECODE=1 \
+    /opt/kbot-kraken/.venv/bin/python - "$1" <<'P'
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+from kbot.avisos.buzon import Aviso, Buzon
+
+box = Path("/var/lib/kbot-avisos")
+one = Aviso(f"prueba:{sys.argv[1]}", "informativa", datetime.now(UTC), sys.argv[1])
+Buzon(box / "buzon", box / "estado").deja([one])
+P
+  for _ in 1 2 3; do # one that had begun before does not see it
+    sudo systemctl start kbot-telegram.service
+    if grep -qF "$1" "$fake/peticiones.jsonl"; then break; fi
+  done
+  jq -r --arg said "$1" 'select(.metodo == "sendMessage" and (.campos.text | contains($said)))
+    | "\(.bot) \(.campos.chat_id)"' "$fake/peticiones.jsonl"
+}
+other=123123123
+changes "$fake/clave2" "$other" antes
+[[ "$(goes_with "cortado antes")" == "123456789 $chat" ]] || stop "cut before, it is not the old pair"
+changes "$fake/clave2" "$other" despues
+[[ "$(goes_with "cortado después")" == "222222222 $other" ]] || stop "cut after, it is not the new one"
+changes "$fake/clave" "$chat" antes
+changes "$fake/clave" "$chat" nunca
+[[ "$(goes_with "repetido")" == "123456789 $chat" ]] || stop "repeated, it is not the last pair"
+only_the_pair "$fake/clave" "$chat"
 
 say "the way back"
 sudo systemctl disable --now kbot-avisos.timer kbot-telegram.timer

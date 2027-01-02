@@ -87,6 +87,7 @@ class Peticion:
     at: float  # seconds of the clock when it began
     metodo: str
     campos: dict[str, Any]
+    plazo: float  # seconds after which whoever asks stops waiting
     codigo: int | None = None  # None: whoever asked got no answer
     recibida: bool = True  # the message reached the chat
 
@@ -107,8 +108,9 @@ class TelegramFalso:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path.startswith(f"/bot{CLAVE}/")
         asked = Peticion(
-            self.reloj.segundos, request.url.path.rpartition("/")[2], json.loads(request.content)
-        )
+            self.reloj.segundos, request.url.path.rpartition("/")[2], json.loads(request.content),
+            request.extensions["timeout"]["read"],
+        )  # fmt: skip
         self.peticiones.append(asked)
         said = bien(asked) if self.responde is None else self.responde(asked)
         self.reloj.pasa(self.tarda)
@@ -153,7 +155,7 @@ def espera(seconds: int) -> httpx.Response:
 SIEMPRE = fuentes.Unidad(
     nombre="svc-ingest-kraken.service", carga="loaded", archivo="enabled", una_vez=False,
     activo="active", detalle="running", resultado="success", reinicios=0, vuelta="a" * 32,
-    lanza=(), desde=T0 - timedelta(days=3), acabo=None,
+    lanza=(), desde=T0 - timedelta(days=3), acabo_bien=None,
 )  # fmt: skip
 RELOJ = replace(
     SIEMPRE, nombre="kbot-backup-kraken.timer", una_vez=False, detalle="waiting",
@@ -161,7 +163,7 @@ RELOJ = replace(
 )  # fmt: skip
 TAREA = replace(
     SIEMPRE, nombre="kbot-backup-kraken.service", archivo="static", una_vez=True,
-    activo="inactive", detalle="dead", acabo=T0 - timedelta(hours=9),
+    activo="inactive", detalle="dead", acabo_bien=T0 - timedelta(hours=9),
 )  # fmt: skip
 
 

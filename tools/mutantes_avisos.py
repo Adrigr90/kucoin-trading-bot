@@ -35,6 +35,7 @@ ESPERA = (E + "too_many_is_waited_for_and_saved",)
 NO_CONTESTA = (E + "no_answer_ends_the_pass_and_the_next_one_goes_on",)
 LLENO = (R + "with_the_mailbox_full_what_begins_and_ends_is_told_and_the_alerts_wait",)
 TABLA = (F + "when_a_unit_is_wrong_with_every_state_that_there_is",)
+EN_PUNTO = (P + "the_number_counts_if_it_is_read_before_the_second_600",)
 
 MUTANTES = (
     # --- AV1 and AV2: what was given is what Telegram took, whole
@@ -282,13 +283,72 @@ MUTANTES = (
         "se espera al número más de diez minutos",
         "AV4",
         EMPAREJA,
-        "ESPERA_S: Final = 600.0\n",
-        "ESPERA_S: Final = 900.0\n",
+        "ESPERA_S: Final = 600.0 ",
+        "ESPERA_S: Final = 900.0 ",
         (P + "it_waits_ten_minutes_and_no_more",),
+    ),
+    # --- AV14: one pairing, whole and in time
+    M(
+        "vale un número que se lee tarde",
+        "AV14",
+        EMPAREJA,
+        "            if telegram.reloj() >= ends:\n",
+        "            if telegram.reloj() >= ends + 30:\n",
+        EN_PUNTO,
+    ),
+    M(
+        "en el segundo 600 todavía vale",
+        "AV14",
+        EMPAREJA,
+        "            if telegram.reloj() >= ends:\n",
+        "            if telegram.reloj() > ends:\n",
+        EN_PUNTO,
+    ),
+    M(
+        "los diez minutos se miran antes de esperar el turno",
+        "AV14",
+        EMPAREJA,
+        "        telegram.turno()  # the wait for the turn counts too\n"
+        "        left = ends - telegram.reloj()\n",
+        "        left = ends - telegram.reloj()\n        telegram.turno()\n",
+        (P + "nothing_is_asked_nor_waited_for_after_the_ten_minutes",),
+    ),
+    M(
+        "una pregunta espera más allá de los diez minutos",
+        "AV14",
+        EMPAREJA,
+        "plazo=min(left, open_s + PLAZO)",
+        "plazo=open_s + PLAZO",
+        (P + "nothing_is_asked_nor_waited_for_after_the_ten_minutes",),
+    ),
+    M(
+        "lo que Telegram pide esperar se espera entero",
+        "AV14",
+        EMPAREJA,
+        "telegram.duerme(min(said.espera, max(ends - telegram.reloj(), 0)))",
+        "telegram.duerme(said.espera)",
+        EN_PUNTO,
+    ),
+    M(
+        "la clave se pone antes que su chat",
+        "AV14",
+        "deploy/install/15_telegram.sh",
+        'printf \'\\n%s\\n\' "$chat" >>"$new"\nsync "$new"\nmv "$new" "$keys/telegram"\n',
+        'mv "$new" "$keys/telegram"\nsync "$keys/telegram"\n'
+        'printf \'\\n%s\\n\' "$chat" >>"$keys/telegram"\n',
+        (MAIN + "wherever_the_key_is_changed_and_cut_what_is_sent_goes_with_one_pair",),
+    ),
+    M(
+        "vale una clave sin su chat",
+        "AV14",
+        "src/kbot/avisos/__main__.py",
+        "    if not CHAT.fullmatch(chat):\n",
+        "    if chat and not CHAT.fullmatch(chat):\n",
+        (MAIN + "half_of_what_it_needs_sends_nothing",),
     ),
     M(
         "la clave nueva quita la de antes sin haber encontrado su chat",
-        "AV4",
+        "AV14",
         "deploy/install/15_telegram.sh",
         "umask 077 && head -c 200 | tr -d '[:space:]' >\"$new\")\n",
         'umask 077 && head -c 200 | tr -d \'[:space:]\' >"$new")\nmv "$new" "$keys/telegram"\n',
@@ -413,9 +473,42 @@ MUTANTES = (
         "se arranca sin la clave",
         "AV7",
         "deploy/install/14_avisos.sh",
-        'if [[ -s "$keys/telegram" && -s "$keys/telegram-chat" ]]; then\n',
+        'if [[ -s "$keys/telegram" ]]; then\n',
         'if [[ -d "$keys" ]]; then\n',
         (U + "the_installation_starts_nothing_without_the_key_and_the_timers_go_last",),
+    ),
+    # --- AV15: what the report says of the copy
+    M(
+        "la copia está al día porque la subida acabó bien",
+        "AV15",
+        RECOGIDA,
+        'COPIA: Final = "kbot-vigila-kraken.service"',
+        'COPIA: Final = "kbot-upload-kraken.service"',
+        (R + "the_end_of_an_upload_is_no_copy",),
+    ),
+    M(
+        "una comprobación de ayer vale hoy",
+        "AV15",
+        RECOGIDA,
+        "        if looked is None or ahora - looked > COPIA_MIRADA:\n",
+        "        if looked is None:\n",
+        (R + "a_check_that_is_old_or_at_work_says_nothing",),
+    ),
+    M(
+        "acabar mal es acabar",
+        "AV15",
+        FUENTES,
+        "if well else None,\n",
+        "if well or True else None,\n",
+        (F + "when_it_ended_well_is_only_known_if_it_did",),
+    ),
+    M(
+        "después de «reset-failed» acabó bien",
+        "AV15",
+        FUENTES,
+        ' and said.get("ExecMainStatus") == "0"\n',
+        "\n",
+        (F + "when_it_ended_well_is_only_known_if_it_did",),
     ),
     # --- AV8: a source that fails
     M(

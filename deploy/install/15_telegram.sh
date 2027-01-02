@@ -32,7 +32,7 @@ mapfile -t isolation < <(sed -n '/^NoNewPrivileges=/,$p' "$unit" | grep -E '^[A-
   awk -F= '/^IPAddress/ { n = split($2, net, " "); while (n) print $1 "=" net[n--]; next } 1')
 asks=(systemd-run --quiet --pipe --wait --collect --unit=kbot-empareja
   --property=DynamicUser=yes --property=RuntimeMaxSec=15min
-  --property="LoadCredential=telegram:$new" --working-directory="$repo"
+  --property="LoadCredential=clave:$new" --working-directory="$repo"
   --setenv=PYTHONPATH="$repo/src" --setenv=PYTHONUNBUFFERED=1 --setenv=PYTHONDONTWRITEBYTECODE=1
   "${isolation[@]/#/--property=}")
 if [[ -n "${KBOT_TELEGRAM_API:-}" ]]; then # the CI: the program only takes one of its machine
@@ -41,9 +41,11 @@ fi
 chat="$("${asks[@]}" /opt/kbot-kraken/.venv/bin/python -m kbot.avisos empareja </dev/null)" || exit 1
 [[ "$chat" =~ ^[0-9]{1,19}$ ]] || stop "No se ha entendido cuál es tu chat. Díselo a Claude."
 
-(umask 077 && printf '%s\n' "$chat" >"$keys/telegram-chat.nuevo")
+# The chat goes behind its key, in the same file, and the file takes the place of the other at once:
+# wherever this is cut, the unit loads the pair that there was or this one, whole (F7E1-08).
+printf '\n%s\n' "$chat" >>"$new"
+sync "$new"
 mv "$new" "$keys/telegram"
-mv "$keys/telegram-chat.nuevo" "$keys/telegram-chat"
 sync -f "$keys"
 if ! systemctl start kbot-avisos.service || ! systemctl start kbot-telegram.service; then
   stop "La clave ya está guardada, pero la primera pasada ha fallado. Díselo a Claude."

@@ -29,7 +29,7 @@ PATRONES: Final = ("kbot*", "svc-*", "srv-kbot*", "postgresql@*")
 CAMPOS: Final = (
     "Id", "Names", "LoadState", "UnitFileState", "Type", "RemainAfterExit", "ActiveState",
     "SubState", "Result", "NRestarts", "InvocationID", "Triggers", "StateChangeTimestamp",
-    "ExecMainExitTimestamp",
+    "ExecMainExitTimestamp", "ExecMainStatus",
 )  # fmt: skip
 AL_ARRANCAR: Final = ("enabled", "enabled-runtime", "generated")  # of UnitFileState
 DE_CAMINO: Final = ("activating", "deactivating", "reloading", "refreshing", "maintenance")
@@ -59,7 +59,7 @@ class Unidad:
     vuelta: str  # its InvocationID
     lanza: tuple[str, ...]  # what a timer, or a path, starts
     desde: datetime | None
-    acabo: datetime | None  # the last time that its program ended
+    acabo_bien: datetime | None  # when its program ended the last time, if it was well
 
     @property
     def habilitada(self) -> bool:
@@ -124,6 +124,8 @@ def unidades_de(dicho: str) -> tuple[tuple[Unidad, ...], frozenset[str]]:
         if not said:
             continue
         names.update((said["Id"], *said.get("Names", "").split()))
+        # By its own code too: «reset-failed» takes the failure away from the result.
+        well = said.get("Result") == "success" and said.get("ExecMainStatus") == "0"
         found[said["Id"]] = Unidad(
             nombre=said["Id"],
             carga=said["LoadState"],
@@ -136,7 +138,7 @@ def unidades_de(dicho: str) -> tuple[tuple[Unidad, ...], frozenset[str]]:
             vuelta=said.get("InvocationID", ""),
             lanza=tuple(said.get("Triggers", "").split()),
             desde=_instante(said.get("StateChangeTimestamp", "")),
-            acabo=_instante(said.get("ExecMainExitTimestamp", "")),
+            acabo_bien=_instante(said.get("ExecMainExitTimestamp", "")) if well else None,
         )
     return tuple(found[name] for name in sorted(found)), frozenset(names)
 

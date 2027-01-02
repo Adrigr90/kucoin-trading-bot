@@ -277,7 +277,7 @@ def test_nothing_that_is_told_has_a_link_or_is_too_long(
     memory = {"reinicios": {unidad: 0}, "habilitadas": [unidad * repite], "arranque": "b0"}
     unit = fuentes.Unidad(
         nombre=unidad, carga=motivo, archivo="enabled", una_vez=False, activo="failed",
-        detalle="", resultado=error, reinicios=3, vuelta="", lanza=(), desde=None, acabo=None,
+        detalle="", resultado=error, reinicios=3, vuelta="", lanza=(), desde=None, acabo_bien=None,
     )  # fmt: skip
     state = Estado()
     views = [

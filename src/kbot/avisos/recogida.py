@@ -33,10 +33,9 @@ ESTADO: Final = "estado.json"
 DIA: Final = timedelta(days=1)
 PLAZO_S: Final = 10.0  # for the reading of each of the four sources
 PARTE: Final = time(6)  # UTC; the summary of the simulated is made at 00:20
-SUBIDAS: Final[Mapping[str, str]] = {
-    "kbot-upload-kraken.service": "Kraken",
-    "kbot-upload.service": "KuCoin",
-}
+# Every hour it looks at how old the last copy is that was verified in the cloud (``02`` §7.11.5).
+COPIA: Final = "kbot-vigila-kraken.service"
+COPIA_MIRADA: Final = timedelta(hours=2)  # since when that is not known, if it does not look again
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,11 +185,11 @@ class Recogida:
         lines += [f"  · {what}" for what in wrong]
         since = f"{(ahora - DIA).astimezone(UTC):%Y%m%dT%H%M%S%f}Z"
         sent = sum(name >= since for name in self.buzon.nombres(ENVIADOS))
-        lines.append(f"Avisos enviados en el último día: {sent}.")
+        lines.append(f"Avisos del último día ya enviados: {sent}.")
         waiting = len(self.buzon.nombres(PENDIENTES))
         if waiting:
             lines.append(f"Avisos sin salir todavía: {waiting}.")
-        lines += self._subidas(ahora)
+        lines.append(f"Copia de Kraken en la nube: {self._copia(ahora)}.")
         for path, disk in sorted(self.discos.items()):
             lines.append(f"Sitio en {fuentes.DISCOS.get(path, path)}: {textos.gigas(disk.libre)}.")
         free = self.ojos.memoria()
@@ -200,14 +199,14 @@ class Recogida:
             [*lines, "", "Si un día no te llega este parte antes de las 9, díselo a Claude."]
         )
 
-    def _subidas(self, ahora: datetime) -> list[str]:
-        units = {} if self.systemd is None else {u.nombre: u for u in self.systemd.unidades}
-        out = []
-        for name, whose in SUBIDAS.items():
-            unit = units.get(name)
-            if unit is not None and unit.acabo is not None and unit.resultado == "success":
-                out.append(f"Última copia de {whose} en la nube: {textos.hora(unit.acabo, ahora)}.")
-        return out
+    def _copia(self, ahora: datetime) -> str:
+        """What the check of the copies says, and never that an upload ended well, which may have
+        sent nothing (F7E1-07)."""
+        units = () if self.systemd is None else self.systemd.unidades
+        looked = next((u.acabo_bien for u in units if u.nombre == COPIA), None)
+        if looked is None or ahora - looked > COPIA_MIRADA:
+            return "no se ha podido comprobar que esté al día"
+        return f"al día a las {textos.hora(looked, ahora)}"
 
 
 def _hora_utc(at: datetime) -> time:

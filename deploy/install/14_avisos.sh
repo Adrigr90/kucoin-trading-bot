@@ -67,7 +67,7 @@ install -o root -g root -m 0644 "${units[@]/#/$repo/deploy/systemd/}" /etc/syste
 systemd-analyze verify "${units[@]/#//etc/systemd/system/}"
 systemctl daemon-reload
 
-if [[ -s "$keys/telegram" && -s "$keys/telegram-chat" ]]; then
+if [[ -s "$keys/telegram" ]]; then
   systemctl start kbot-avisos.service
   systemctl start kbot-telegram.service
   systemctl enable --now kbot-avisos.timer kbot-telegram.timer

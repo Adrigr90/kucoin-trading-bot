@@ -118,7 +118,7 @@ ALLOWED = {
     ("ops/consumo.py", "/srv/kbot"): 1,  # the volume, of the whole server
     # the notices look at the whole server, and say which of the two installations each thing is of
     ("avisos/fuentes.py", "/srv/kbot"): 1,
-    ("avisos/recogida.py", "kbot-upload-kraken.service"): 1,
+    ("avisos/recogida.py", "kbot-vigila-kraken.service"): 1,
     ("avisos/textos.py", "-kraken"): 2,
 }
 CONNECT = {

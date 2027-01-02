@@ -25,4 +25,4 @@ def test_each_mutant_names_tests_that_exist() -> None:
 
 
 def test_every_rule_has_a_mutant() -> None:
-    assert {m.regla for m in MUTANTES} == {f"AV{n}" for n in range(1, 14)}
+    assert {m.regla for m in MUTANTES} == {f"AV{n}" for n in range(1, 16)}

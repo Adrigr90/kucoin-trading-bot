@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 from kbot.capa.cuenta import CuentaOcupada, en_cuenta
 from kbot.capa.parametros import Irrecuperable, vigente
+from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_alimento import in_thread
 from tests.db.test_resultados import accepted, check
 from tests.db.test_riesgo_db import RECORD, Risk, locked, opened, state_text

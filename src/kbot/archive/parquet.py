@@ -25,7 +25,6 @@ reading, which takes the types of its first file (DC-02): ``check_duckdb`` refus
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -37,6 +36,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from kbot.archive.canonical import Fingerprint
+from kbot.core.disco import sync
 
 FORMAT_VERSION = "3"
 COMPRESSION = "zstd"
@@ -275,19 +275,3 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: file.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def sync(path: Path) -> None:
-    """Flushes a file, or the entries of a directory, to the disk. Every error of the system
-    is raised (review of E3b, E3b-02): a generation is published only after all its syncs.
-    The one exception is a directory on Windows, which cannot be opened to sync it; the
-    archive runs on the Linux server, and Windows is only the owner's PC for tests."""
-    if path.is_dir() and os.name == "nt":
-        return
-    # A file is opened for writing too: Windows refuses to sync a read-only descriptor.
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) if path.is_dir() else os.O_RDWR
-    descriptor = os.open(path, flags)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)

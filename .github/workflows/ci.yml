@@ -478,6 +478,9 @@ jobs:
               && bash ci/base_kraken.sh
               && KBOT_INSTANCIA=kraken KBOT_TEST_BASE=kbot_kraken
               uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql --grupo kraken
+          # 02 §13.3.8: the notices by Telegram (no database)
+          - nombre: los avisos por Telegram
+            orden: uv run python -m tools.mutantes_avisos
     env:
       KBOT_CI: "1"
     steps:

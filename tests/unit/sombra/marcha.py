@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from kbot.sombra.cuenta import CONTEXTO
-from kbot.sombra.sigue import Decisiones, Declarado, Seguidor, Semana, a_las, minutos_de
+from kbot.sombra.decisiones import FUENTE, Decisiones, Lectura, Semana
+from kbot.sombra.decisiones import escribe as en_bytes
+from kbot.sombra.sigue import Declarado, Seguidor, a_las, minutos_de
 from kbot.sombra.toma import hora_de, tomas
 from tests.unit.sombra.apoyo import DIA, HORA, MINUTO, Mundo, escribe
 
@@ -20,6 +22,7 @@ D = Decimal
 ARRANQUE = date(2027, 1, 18)
 MARZO, JUNIO = date(2027, 3, 26), date(2027, 6, 25)
 SEPTIEMBRE, DICIEMBRE = date(2027, 9, 24), date(2027, 12, 31)
+VERSION = "v0.5.0-sombra"
 
 
 class Marcha:
@@ -65,6 +68,18 @@ class Marcha:
         """What is known when it starts: the contracts and their steps."""
         self.diaria(self.arranque - DIA)
         self.horas(self.arranque - DIA, 21, 22, 23)
+
+    def decide(self, raiz: Path, version: str = VERSION) -> list[dict[str, Any]]:
+        """What the reader would have left: a file for each day."""
+        lineas = []
+        for dia, suyo in sorted(self.dias.items()):
+            lunes = dia - timedelta(days=dia.weekday())
+            suya = self.semanas[lunes]
+            de_la_semana = {lunes: suya} if suya.toma == suyo[0] else {}
+            lectura = Lectura(version, a_las(dia, 0, 15), date(2022, 1, 1), dia - DIA, 9, "0" * 64)
+            cuerpo = en_bytes(lectura, Decisiones({dia: suyo}, de_la_semana))
+            lineas.append(escribe(raiz, FUENTE, lectura.cuando, cuerpo))
+        return lineas
 
     def sigue(self, hasta=None, declarado: Declarado | None = None) -> Seguidor:
         with localcontext(CONTEXTO):

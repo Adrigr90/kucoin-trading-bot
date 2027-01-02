@@ -315,7 +315,10 @@ class Cuenta:
 
     def monedas(self, moneda: str) -> Decimal:
         """Those of the purse that has more: while there are some, there is something to sell."""
-        return max(b.monedas[moneda] for b in self.bolsas.values())
+        return max(self._tiene_cada_una(moneda).values())
+
+    def _tiene_cada_una(self, moneda: str) -> dict[str, Decimal]:
+        return {x: b.monedas[moneda] for x, b in self.bolsas.items()}
 
     def libre(self, moneda: str) -> bool:
         """Whether the account that is judged has no pair of it, nor anything left of one."""
@@ -410,6 +413,8 @@ class Cuenta:
     def vence(self, t: datetime, moneda: str, entrega: Entrega) -> None:
         """The future is settled, and the coins are left uncovered."""
         pareja = self.parejas[moneda]
+        if not entrega.cubierta:
+            self._duda(t, f"{pareja.contrato}: su entrega no tiene cota")
         futuro = self.futuros.pop(pareja.contrato)
         q = futuro.neta
         for nombre, b in self.bolsas.items():
@@ -422,8 +427,6 @@ class Cuenta:
             entrega=[entrega.centro, entrega.menor, entrega.mayor],
             cubierta=entrega.cubierta, oficial=entrega.oficial,
         )  # fmt: skip
-        if not entrega.cubierta:
-            self._duda(t, f"{pareja.contrato}: su entrega no tiene cota")
 
     def retira(self, t: datetime, contrato: str) -> None:
         """One that Kraken does not list any more: closed at the last mark, with a punishment for
@@ -457,24 +460,28 @@ class Cuenta:
         adds to the net position is only done if the guarantees reach afterwards; what only
         reduces it, always. ``decidido`` is the position that is due, before it is rounded."""
         hecho, dinero = oferta.pide(pide)
-        if not hecho:
-            return CERO
         neta = self.futuros[contrato].neta if contrato in self.futuros else CERO
-
-        def hace() -> dict[str, Any]:
-            return self._negocia(t, pieza, contrato, hecho, dinero, oferta.medio)
-
         solo_reduce = neta * hecho < 0 and abs(hecho) <= abs(neta)
-        apunte = hace() if solo_reduce else self._si_llega(t, contrato, hace)
+
+        def hace() -> tuple[dict[str, Any], dict[str, bool]]:
+            apunte = self._negocia(t, pieza, contrato, hecho, dinero, oferta.medio)
+            return apunte, self._llegan(siempre=solo_reduce)
+
+        suyo = {
+            "pieza": pieza, "contrato": contrato, "tocaba": tocaba, "decidido": decidido,
+            "pide": pide, "pedido": oferta.libro.pedido, "recibido": oferta.libro.recibido,
+            "medio": oferta.medio,
+        }  # fmt: skip
+        porque = f"{contrato}: la garantía no llega en todas las cuentas"
+        apunte = self._si_pueden(t, hace, porque) if hecho else None
         if apunte is None:
+            self._apunta(t, "rechaza", accion="orden", **suyo)
             return CERO
         oferta.quita(hecho)
         coste = Coste.de(hecho, dinero, oferta.medio, EJECUCION.comision_futuros, ESTUDIO.perpetuo)
         suya = (contrato, hecho, tocaba, oferta.medio)
         self.operaciones.append(Operacion(t, pieza, "perpetuo", coste, suya))
-        self._apunta(t, "orden", pieza=pieza, contrato=contrato, tocaba=tocaba, decidido=decidido,
-                     pide=pide, pedido=oferta.libro.pedido, recibido=oferta.libro.recibido,
-                     medio=oferta.medio, coste=coste, **apunte)  # fmt: skip
+        self._apunta(t, "orden", **suyo, coste=coste, **apunte)
         return hecho
 
     def abre_pareja(
@@ -496,47 +503,55 @@ class Cuenta:
         self, t: datetime, que: str, moneda: str, contrato: str, q: Decimal, contado: Libro,
         futuro: Libro,
     ) -> bool:  # fmt: skip
-        if not cabe(futuro, -q):
+        suyo = {"moneda": moneda, "contrato": contrato, "cantidad": q}
+        suyo |= self._de_los_libros(contado, futuro)
+        anterior, tenian = self.parejas.get(moneda), self._tiene_cada_una(moneda)
+        # What one purse buys, another one may have to sell.
+        faltan = {x: q - tiene for x, tiene in tenian.items()}
+        puesta = None
+        if cabe(futuro, -q) and self._contesta(t, contado, faltan):
+            tanto = self._comision_contado(t)
+            _, cobran = recorre(futuro.compras, q, futuro.medio)
+
+            def hace() -> tuple[Any, dict[str, bool]]:
+                cambian = {x: faltan[x] for x in self.bolsas}
+                coste = self._cambia_monedas(moneda, cambian, contado, tanto)
+                # With dollars that it already has: no coins are converted to buy coins.
+                pagan = {x: b.usd >= 0 or faltan[x] <= 0 for x, b in self.bolsas.items()}
+                self._tras_un_suceso()
+                apunte = self._negocia(t, "P", contrato, -q, cobran, futuro.medio)
+                llegan = self._llegan()
+                return (cambian, coste, apunte), {x: pagan[x] and llegan[x] for x in llegan}
+
+            porque = f"{moneda}: no todas las cuentas podrían dejar sus monedas en {q}"
+            puesta = self._si_pueden(t, hace, porque, cruzan=se_cruzan(faltan))
+        if puesta is None:
+            self._apunta(t, "rechaza", accion=que, **suyo)
             return False
-        anterior = self.parejas.get(moneda)
-        tanto = self._comision_contado(t)
-        cambian = self._contesta(t, contado, {x: q - b.monedas[moneda] for x, b in
-                                              self.bolsas.items()})  # fmt: skip
-        if cambian is None:
-            return False
-        _, cobran = recorre(futuro.compras, q, futuro.medio)
-        antes = copy.deepcopy((self.bolsas, self.futuros, self._horas))
-        tenian = {x: self.bolsas[x].monedas[moneda] for x in cambian}
-        coste = self._cambia_monedas(moneda, cambian, contado, tanto)
-        # With dollars that it already has: no coins are converted to buy coins.
-        pueden = {x: b.usd >= 0 or cambian[x] <= 0 for x, b in self.bolsas.items()}
-        self._tras_un_suceso()
-        apunte = self._negocia(t, "P", contrato, -q, cobran, futuro.medio)
-        exigen = self.exigen(para_abrir=True)
-        pueden = {x: pueden[x] and self._garantia(b) >= exigen for x, b in self.bolsas.items()}
-        if pueden["centro"]:
-            self._del_contado(t, coste)
-            if anterior is not None and anterior.entrega is not None:
-                self._ha_tardado(tenian, anterior.entrega, contado.medio)
-            self.parejas[moneda] = Pareja(contrato)
-            self._apunta(t, que, moneda=moneda, contrato=contrato, cantidad=q, cambia=cambian,
-                         tanto=tanto, **self._de_los_libros(contado, futuro), contado=coste,
-                         futuro=self._del_futuro(t, q, cobran, futuro), **apunte)  # fmt: skip
-        else:
-            self.bolsas, self.futuros, self._horas = antes
-        if self._contestan_distinto(pueden, cruzan=se_cruzan(cambian)):
-            self._duda(t, f"{moneda}: no todas las cuentas podrían dejar sus monedas en {q}")
-        return pueden["centro"]
+        cambian, coste, apunte = puesta
+        self._del_contado(t, coste)
+        if anterior is not None and anterior.entrega is not None:
+            tenian = {x: tenian[x] for x in self.bolsas}
+            self._ha_tardado(tenian, anterior.entrega, contado.medio)
+        self.parejas[moneda] = Pareja(contrato)
+        vendido = self._del_futuro(t, q, cobran, futuro)
+        self._apunta(
+            t, que, **suyo, cambia=cambian, tanto=tanto, contado=coste, futuro=vendido, **apunte
+        )
+        return True
 
     def vende_monedas(self, t: datetime, moneda: str, contado: Libro) -> None:
         """Those that an expiry left, as far as there is an offer. It asks nobody for leave."""
         pareja = self.parejas[moneda]
-        tanto = self._comision_contado(t)
-        cambian = {
-            x: -recorre(contado.compras, b.monedas[moneda], contado.medio)[0]
-            for x, b in self.bolsas.items()
+        venden = {
+            x: recorre(contado.compras, tiene, contado.medio)[0]
+            for x, tiene in self._tiene_cada_una(moneda).items()
         }
-        if any(cambian.values()):
+        if any(venden.values()):
+            # Not before: who sells nothing pays no fee, and not knowing it may leave the centre
+            # alone.
+            tanto = self._comision_contado(t)
+            cambian = {x: -venden[x] for x in self.bolsas}
             coste = self._cambia_monedas(moneda, cambian, contado, tanto)
             self._del_contado(t, coste)
             if pareja.entrega is not None:
@@ -553,23 +568,23 @@ class Cuenta:
         nothing."""
         contrato = self.parejas[moneda].contrato
         q = -self.futuros[contrato].neta
-        if not cabe(futuro, q):
+        suyo = {"moneda": moneda, "contrato": contrato, "cantidad": q}
+        suyo |= self._de_los_libros(contado, futuro)
+        venden = {x: -tiene for x, tiene in self._tiene_cada_una(moneda).items()}
+        if not cabe(futuro, q) or not self._contesta(t, contado, venden):
+            self._apunta(t, "rechaza", accion="cierra", **suyo)
             return False
         tanto = self._comision_contado(t)
-        cambian = self._contesta(
-            t, contado, {x: -b.monedas[moneda] for x, b in self.bolsas.items()}
-        )
-        if cambian is None:
-            return False
+        cambian = {x: venden[x] for x in self.bolsas}
         coste = self._cambia_monedas(moneda, cambian, contado, tanto)
         self._del_contado(t, coste)
         self._tras_un_suceso()
         _, pagan = recorre(futuro.ventas, q, futuro.medio)
         apunte = self._negocia(t, "P", contrato, q, pagan, futuro.medio)
         del self.parejas[moneda]
-        self._apunta(t, "cierra", moneda=moneda, contrato=contrato, cambia=cambian, tanto=tanto,
-                     **self._de_los_libros(contado, futuro), contado=coste,
-                     futuro=self._del_futuro(t, q, pagan, futuro), **apunte)  # fmt: skip
+        comprado = self._del_futuro(t, q, pagan, futuro)
+        self._apunta(t, "cierra", **suyo, cambia=cambian, tanto=tanto, contado=coste,
+                     futuro=comprado, **apunte)  # fmt: skip
         return True
 
     def valora(
@@ -619,13 +634,20 @@ class Cuenta:
         return self.entre(lambda b: (b.k + b.valor * parte) / HORAS_DEL_ANO)
 
     @property
+    def partidas(self) -> dict[str, Entre]:
+        """What there is above what the study counted for the same, by its cause."""
+        return {
+            "ejecucion": suma(x.coste.exceso for x in self.operaciones),
+            # A payment that is received does not cover a dear execution.
+            "financiacion": fija(max(self.financiacion, CERO)),
+            "cargo": self.entre(lambda b: b.cargo) - self.entre(lambda b: b.cargo_estudio),
+            "conversiones": self.entre(lambda b: b.conversion),
+        }
+
+    @property
     def exceso(self) -> Entre:
-        """S: above what the study counted for the same."""
-        ejecucion = suma(x.coste.exceso for x in self.operaciones)
-        cargo = self.entre(lambda b: b.cargo) - self.entre(lambda b: b.cargo_estudio)
-        # A payment that is received does not cover a dear execution.
-        financiacion = fija(max(self.financiacion, CERO))
-        return ejecucion + financiacion + cargo + self.entre(lambda b: b.conversion)
+        """S, the sum of them."""
+        return suma(self.partidas.values())
 
     @property
     def sin_cota(self) -> bool:
@@ -724,19 +746,26 @@ class Cuenta:
         return {"hace": q, "dinero": dinero, "financiacion": devengado, "realizado": realizado,
                 "comision": comision}  # fmt: skip
 
-    def _si_llega(
-        self, t: datetime, contrato: str, hace: Callable[[], dict[str, Any]]
-    ) -> dict[str, Any] | None:
-        """Does it, and undoes it if with that the guarantees do not reach to open."""
+    def _llegan(self, *, siempre: bool = False) -> dict[str, bool]:
+        """Whether the guarantees of each purse cover what is asked for to open."""
+        exigen = CERO if siempre else self.exigen(para_abrir=True)
+        return {x: siempre or self._garantia(b) >= exigen for x, b in self.bolsas.items()}
+
+    def _si_pueden[T](
+        self, t: datetime, hace: Callable[[], tuple[T, dict[str, bool]]], porque: str, *,
+        cruzan: bool = False,
+    ) -> T | None:  # fmt: skip
+        """Does it, and undoes it if that of the centre could not. If not all of them would have
+        been told the same, the two of outside are left first, and then it does it by itself."""
         antes = copy.deepcopy((self.bolsas, self.futuros, self._horas))
-        apunte = hace()
-        exigen = self.exigen(para_abrir=True)
-        pueden = {x: self._garantia(b) >= exigen for x, b in self.bolsas.items()}
-        if not pueden["centro"]:
+        hecho, pueden = hace()
+        distinto = self._contestan_distinto(pueden, cruzan=cruzan)
+        if distinto or not pueden["centro"]:
             self.bolsas, self.futuros, self._horas = antes
-        if self._contestan_distinto(pueden, cruzan=False):
-            self._duda(t, f"{contrato}: la garantía no llega en todas las cuentas")
-        return apunte if pueden["centro"] else None
+        if distinto:
+            self._duda(t, porque)
+            hecho = hace()[0] if pueden["centro"] else hecho
+        return hecho if pueden["centro"] else None
 
     def _contestan_distinto(self, pueden: Mapping[str, bool], *, cruzan: bool) -> bool:
         """The more dollars and coins, the easier: if the lowest can, they all can; if the highest
@@ -745,17 +774,13 @@ class Cuenta:
             return False
         return not pueden["baja"] and (cruzan or pueden["alta"])
 
-    def _contesta(
-        self, t: datetime, contado: Libro, cambian: dict[str, Decimal]
-    ) -> dict[str, Decimal] | None:
-        """The same orders, if that of the centre fits in the book. If not all of them would have
-        been told the same, only that of the centre."""
-        caben = {x: cabe(contado, q) for x, q in cambian.items()}
+    def _contesta(self, t: datetime, contado: Libro, cambian: Mapping[str, Decimal]) -> bool:
+        """Whether the order of the centre fits in the book of spot."""
+        caben = {x: cabe(contado, q) for x, q in cambian.items() if x in self.bolsas}
         fuera = {caben[x] for x in caben if x != "centro"}
         if len(fuera) > 1 or (se_cruzan(cambian) and not all(fuera)):
             self._duda(t, "el libro del contado no contesta a todas lo mismo")
-            cambian = {"centro": cambian["centro"]}
-        return cambian if caben["centro"] else None
+        return caben["centro"]
 
     def _comision_contado(self, t: datetime) -> Decimal:
         """The published one for what was traded in the thirty days before."""

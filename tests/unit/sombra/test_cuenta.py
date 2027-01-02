@@ -332,11 +332,14 @@ def con_pareja(moneda, q, *, usd=10000, **mas):
 
 def test_a_pair_is_whole_or_it_is_not():
     """Without room for one of its two legs, without dollars or without a guarantee, nothing
-    changes: not even what it would have accrued."""
+    changes: not even what it would have accrued. That it was refused is in the book."""
 
     def prueba(c, contado, futuro, q=40):
         antes = json.dumps(c.libro), str(c.bolsas), str(c.futuros), str(c._horas)
         assert not c.abre_pareja(T0, "XBT", FF["XBT"], D(q), contado, futuro)
+        dice = c.libro.pop()
+        assert (dice["que"], dice["accion"], dice["cantidad"]) == ("rechaza", "abre", str(q))
+        assert dice["bolsas"]["centro"][0] == str(c.bolsas["centro"].usd)
         assert (json.dumps(c.libro), str(c.bolsas), str(c.futuros), str(c._horas)) == antes
         assert c.libre("XBT") and not c.operaciones and c.acotan
 
@@ -686,6 +689,20 @@ def test_somb_09_the_fee_of_spot_has_to_be_the_same_for_all():
     assert not c.acotan and "comisión" in c.dudas[0][1]
 
 
+def test_who_sells_no_coins_does_not_ask_for_their_fee():
+    """That not all of them would pay the same is a doubt only if something is paid."""
+    c = con_bolsas(cuenta(10**6), "XBT", centro=(0, 5), baja=(0, 5), alta=(0, 5))
+    c.parejas["XBT"] = Pareja(FF["XBT"])
+    c._del_contado(T0, Coste.entre(
+        {x: Coste.de(D(q), D(q * 100), D(100), D(0), D(0))
+         for x, q in (("centro", 1), ("baja", 0), ("alta", 99))}, cruzan=False))  # fmt: skip
+    antes = len(c.libro)
+    c.vende_monedas(T0, "XBT", libro([(100, 0)], [(100, 1)]))
+    assert c.acotan and len(c.libro) == antes and "XBT" in c.parejas
+    c.vende_monedas(T0, "XBT", exacto(100))
+    assert not c.acotan and [x["que"] for x in c.libro[antes:]] == ["duda", "vende"]
+
+
 def test_a_delivery_without_its_minutes_has_no_bound():
     c = con_pareja("XBT", 40)
     c.vence(T0, "XBT", entrega(100, 0, cubierta=False))
@@ -735,3 +752,15 @@ def test_another_pair_with_coins_of_the_last_one_left_outside_is_in_doubt():
     assert c.libre("XBT") and c.sin_cubrir == ["XBT"] and c.acotan
     assert c.abre_pareja(T0, "XBT", SIGUIENTE["XBT"], D(10), exacto(100), exacto(100))
     assert not c.acotan and c.sin_cubrir == []
+
+
+def test_a_doubt_is_written_before_what_causes_it():
+    """With the three as they were: then it happens to that of the centre, by itself."""
+    c = cuenta()
+    assert c.abre_pareja(T0, "XBT", FF["XBT"], D(40), exacto(100), exacto(100))
+    antes = str(c.bolsas["centro"].usd)
+    c.vence(T0, "XBT", entrega(100, 0, cubierta=False))
+    duda, vence = c.libro[-2:]
+    assert (duda["que"], vence["que"]) == ("duda", "vence") and duda["t"] == vence["t"]
+    assert set(duda["bolsas"]) == set(vence["bolsas"]) == {"centro"}
+    assert duda["bolsas"]["centro"][0] == antes != vence["bolsas"]["centro"][0]

@@ -36,6 +36,7 @@ from kbot.sombra.cuenta import (
     fija,
     recorre,
 )
+from kbot.sombra.decisiones import Decisiones, Semana
 from kbot.sombra.juicio import REVISIONES, Juicio, Mirada
 from kbot.sombra.reglas import CARTERA, es_europeo, se_negocia, se_puede_abrir
 from kbot.sombra.toma import Libro, Toma, numero, tomas
@@ -73,27 +74,6 @@ def vence_el(contrato: str) -> datetime:
 def al_paso(cantidad: Decimal, paso: Decimal) -> Decimal:
     """Towards zero, to what the contract admits."""
     return (cantidad / paso).to_integral_value(ROUND_DOWN) * paso
-
-
-# What others say: the reader, and who writes an official figure.
-
-
-@dataclass(frozen=True)
-class Semana:
-    toma: str
-    compra: tuple[str, ...]
-    vende: tuple[str, ...]
-    ka: Decimal
-    kc: Decimal
-
-
-@dataclass(frozen=True)
-class Decisiones:
-    """What the reader wrote, and with which toma: the weights of A for each day; the contracts of C
-    and the two sizes for each week."""
-
-    dias: Mapping[date, tuple[str, Mapping[str, Decimal]]]
-    semanas: Mapping[date, Semana]
 
 
 @dataclass(frozen=True)
@@ -308,7 +288,7 @@ class Seguidor:
         self.juicio.mira(miradas)
         for c in vivas:
             if c.nombre in cierran:
-                self.finales[c.nombre] = self._balance(c, cierran[c.nombre])
+                self.finales[c.nombre] = self.balance(c, cierran[c.nombre])
         if en_punto and not self.acabado:
             self._mira_la_prima(toma)
             self._revisa_si_toca()
@@ -338,7 +318,7 @@ class Seguidor:
             for c in self.vivas:
                 self._vencen(c)
                 if self.hora == a_las(FINAL) and c.vacia:
-                    self.finales[c.nombre] = self._balance(c, self.hora)
+                    self.finales[c.nombre] = self.balance(c, self.hora)
                 if self.hora == a_las(ULTIMO + DIA):
                     self._se_dan_por_retirados(c)
             if self.declarado.sexta and self.hora >= a_las(self.declarado.sexta[0]):
@@ -506,7 +486,7 @@ class Seguidor:
             if libro is not None and o.pide:
                 oferta = ofertas.setdefault(o.contrato, Oferta(libro))
                 hecho = c.opera(t, o.pieza, o.contrato, oferta, o.pide, o.tocaba, o.decidido)
-            if hecho:
+            if hecho and (o.contrato, o.tocaba) not in self.aperturas:
                 self._sin_apertura.add((o.contrato, o.tocaba))
             dinero = abs(o.pide) * o.medio
             if o.primera:
@@ -532,7 +512,8 @@ class Seguidor:
 
     def _ve_aperturas(self, toma: Toma) -> None:
         """What the delay is measured against: the opening of the day in which each order was due,
-        from the first toma that brings it."""
+        from the first toma that brings it. Another order that was due that same day is measured
+        against the same one, whatever Kraken says of it by then."""
         if toma.clase != "diaria" or not self._sin_apertura:
             return
         for contrato, dia in sorted(self._sin_apertura):
@@ -561,7 +542,7 @@ class Seguidor:
                 dinero = c.bolsas["centro"].monedas[moneda] * c.indices[moneda]
                 self.juicio.ve(c.nombre, "ejecucion P", ULTIMO, dinero, se_ve=False)
                 c.retira_monedas(self.hora, moneda)
-        self.finales[c.nombre] = self._balance(c, self.hora)
+        self.finales[c.nombre] = self.balance(c, self.hora)
 
     # The pairs: each hour.
 
@@ -822,7 +803,8 @@ class Seguidor:
         if self._visto != dia and dia < FINAL:
             self.juicio.ve("cartera", "decision", dia, UNO, se_ve=False)
 
-    def _balance(self, c: Cuenta, hasta: datetime) -> Balance:
+    def balance(self, c: Cuenta, hasta: datetime) -> Balance:
+        """Its figures up to an instant of the hour that is running."""
         return Balance(
             hasta, c.entre(lambda b: b.valor), c.exceso, c.k(hasta), c.demora(self.aperturas),
             c.acotan,
@@ -836,9 +818,7 @@ class Seguidor:
     def _revisa(self, dia: date) -> None:
         """The stops that are only looked at on these days, with all there is since the start."""
         c, w = self.cartera, self.testigo
-        ahora = {
-            x.nombre: self.finales.get(x.nombre) or self._balance(x, self.hora) for x in (c, w)
-        }
+        ahora = {x.nombre: self.finales.get(x.nombre) or self.balance(x, self.hora) for x in (c, w)}
         suyo, t = ahora["cartera"], self.hora
         # The opening of a day may have come after the account was closed.
         suyo = Balance(suyo.hasta, suyo.valor, suyo.exceso, suyo.k, c.demora(self.aperturas),

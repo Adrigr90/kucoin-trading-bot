@@ -9,6 +9,7 @@ from decimal import Decimal
 import pytest
 
 from kbot.sombra import captura
+from kbot.sombra.cuenta import fija
 from kbot.sombra.sigue import (
     Mercado,
     NoCuadra,
@@ -173,6 +174,20 @@ def test_what_does_not_fit_of_c_is_tried_again_until_thursday_with_the_same_quan
     # What was decided counts once, and what was done of it, that of its day.
     assert s.juicio.dinero["C"][1:] == [1250, 400]
     assert all(x["tocaba"] == "2027-01-18" for x in libro_de(s.cartera, "orden"))
+
+
+def test_the_opening_of_a_day_is_the_first_one_that_was_read(g):
+    """Of two orders that were due on Monday, the second one is done on Tuesday, when that candle
+    says something else. Found by the other program."""
+    for i, dia in enumerate((LUNES, MARTES)):
+        g.m.pon(XRP, 2, hondo=800)
+        g.horas(dia, 0)
+        g.m.velas[XRP][LUNES] = (D("1.9") + i, 2, 1000)
+        g.diaria(dia, compra=[XRP])
+    s = g.sigue()
+    assert [q for *_, q in ordenes(s)] == [400, 225]
+    assert s.aperturas == {(XRP, LUNES): D("1.9")}
+    assert s.cartera.demora(s.aperturas) == fija(625 * D("0.1"))
 
 
 def test_on_friday_it_is_late_for_c(g):

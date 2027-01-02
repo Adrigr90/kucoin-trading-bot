@@ -531,7 +531,7 @@ MUTANTES = (
         BUZON,
         '            aparte = self.aparte / "aviso.tmp"\n',
         '            aparte = carpeta / "aviso.tmp"\n',
-        (B + "it_is_written_apart_and_flushed_before_it_has_its_name",),
+        (B + "a_cut_while_leaving_them_is_finished_by_doing_it_again",),
     ),
     M(
         "la carpeta no se asegura si ya estaban",

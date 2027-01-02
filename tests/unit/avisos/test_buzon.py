@@ -125,7 +125,9 @@ def test_a_cut_while_leaving_them_is_finished_by_doing_it_again(buzon, step, hec
     with pytest.raises(Corte):
         cut.deja(notices)
     seen = buzon.nombres("pendientes")
-    assert all(buzon.lee(name) in notices for name in seen)  # none of them is half written
+    assert all(buzon.lee(name) in notices for name in seen)
+    # None of them is half written, nor is there anything else in the folder.
+    assert sorted(os.listdir(buzon.raiz / "pendientes")) == sorted(seen)
     buzon.deja(notices)
     assert [buzon.lee(name) for name in buzon.nombres("pendientes")] == notices
 

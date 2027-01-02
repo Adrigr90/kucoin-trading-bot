@@ -217,13 +217,13 @@ def test_two_written_at_once_with_their_instants_the_other_way_round():
 
 
 def test_one_that_was_being_written_at_the_first_reading_is_not_left_below():
-    """Lower numbers than what is seen: the first floor goes before all of them. Found by the
-    test above with others writing between two queries."""
+    """It took its number, and another one took number and instant before it took its own: with the
+    later instant, it has the lower number. The first floor goes before all of them."""
     base = BaseFalsa()
     base.escribe("de antes", T0 - timedelta(hours=1))
     lector = Lector(base)
     base.escribe("sin acabar", T0 + timedelta(seconds=1), "3/7")
-    base.escribe("acabada", T0 + timedelta(seconds=2))
+    base.escribe("acabada", T0 - timedelta(seconds=1))
     lector.ahora += timedelta(minutes=9)
     lector.pasada()
     assert lector.contadas == ["acabada"]

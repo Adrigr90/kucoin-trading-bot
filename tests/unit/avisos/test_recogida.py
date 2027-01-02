@@ -114,8 +114,9 @@ def test_a_source_that_fails_leaves_the_others_and_what_was_known_of_it(mundo, s
     minutos(mundo, 3)
     assert dicho(mundo) == wrong
     minutos(mundo, 1)
-    (broken,) = set(mundo.deben.values()) - {t for t in mundo.deben.values() if _linea(t) in wrong}
-    assert broken.startswith("🔴 No se puede") and "Detalle: " in broken
+    broken = sorted({text for text in mundo.deben.values() if _linea(text) not in wrong})
+    assert len(broken) == 1
+    assert broken[0].startswith("🔴 No se puede") and "Detalle: " in broken[0]
     # The others go on: what they see now is told.
     mundo.systemd = mundo.systemd if source == "systemd" else servidor()
     mundo.discos = mundo.discos if source == "disco" else discos(20)

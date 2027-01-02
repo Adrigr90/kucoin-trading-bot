@@ -286,26 +286,38 @@ def indice(carpeta: Path) -> list[Mapping[str, Any]]:
         for texto in ruta.read_bytes().splitlines():
             try:
                 linea = json.loads(texto)
-                lineas[linea["sha256"]] = linea | {"ruta": ruta.parent / linea["archivo"]}
+                lineas[linea["sha256"]] = linea | {
+                    "ruta": ruta.parent / linea["archivo"],
+                    "empezada": _instante(linea["empezada"]),
+                }
             except (ValueError, KeyError, TypeError):
                 continue  # one that a crash cut: its toma is written again, or it is missing
     return [lineas[x] for x in sorted(lineas)]
 
 
-def tomas(carpeta: Path, clases: Sequence[str] = ("horaria", "diaria")) -> list[Toma]:
-    """All that count, in the order of their hours. A file that is not what its line says stops
-    everything: it is not a toma that is missing."""
-    todas: dict[tuple[str, datetime], Toma] = {}
-    for linea in indice(carpeta):
-        if linea["fuente"] not in clases:
-            continue
+def tomas(
+    carpeta: Path,
+    clases: Sequence[str] = ("horaria", "diaria"),
+    desde: datetime | None = None,
+    hasta: datetime | None = None,
+) -> Iterator[Toma]:
+    """All that count, by when they began: of those of one hour, the first one. ``desde`` is the
+    hour of the first one, and ``hasta`` an instant: only what began before. Each one is read when
+    its turn comes, because those of a quarter do not fit in the memory. A file that is not what its
+    line says stops everything: it is not a toma that is missing."""
+    unas: dict[tuple[str, datetime], Mapping[str, Any]] = {}
+    for linea in sorted(indice(carpeta), key=lambda x: (x["empezada"], x["fuente"], x["sha256"])):
+        empezada = linea["empezada"]
+        de = hora_de(linea["fuente"], empezada) if linea["fuente"] in clases else None
+        if de is not None and (desde is None or desde <= de):
+            unas.setdefault((linea["fuente"], de), linea)
+    for linea in unas.values():
+        if hasta is not None and linea["empezada"] >= hasta:
+            break
         cuerpo = gzip.decompress(Path(linea["ruta"]).read_bytes())
         if hashlib.sha256(cuerpo).hexdigest() != linea["sha256"]:
             raise NoEsUnaToma(f"{linea['archivo']}: no es lo que dice su línea")
         toma = lee(cuerpo)
-        if toma is None:
-            continue
-        otra = todas.get((toma.clase, toma.de))
-        if otra is None or (toma.empezada, toma.huella) < (otra.empezada, otra.huella):
-            todas[toma.clase, toma.de] = toma
-    return sorted(todas.values(), key=lambda t: (t.empezada, t.clase, t.huella))
+        if toma is None or (toma.clase, toma.empezada) != (linea["fuente"], linea["empezada"]):
+            raise NoEsUnaToma(f"{linea['archivo']}: su línea dice otra hora")
+        yield toma

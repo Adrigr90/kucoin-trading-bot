@@ -288,12 +288,13 @@ class Cuenta:
         self.demoras: list[Entre] = []  # of the coins that an expiry left uncovered
         self.financiacion = CERO  # what it has cost above the study
         self.financiado = {True: CERO, False: CERO}  # money by hours, with its rate and without
+        self.supuesto = CERO  # the dollars of the hours without it, whatever their sign
         self.dudas: list[tuple[datetime, str]] = []
         self.libro: list[dict[str, Any]] = []
         self._horas: dict[str, DeLaHora] = {}
         self._vencio = False
         self._toma = ""  # the last one that was looked at
-        self._ultimo = desde
+        self.ultimo = desde  # when the last event was
         self._apunta(desde, "empieza", capital=capital)
 
     # What it has.
@@ -390,6 +391,7 @@ class Cuenta:
             # What is supposed cannot make it cheaper.
             self.financiacion += exceso if sabida else max(exceso, CERO)
             self.financiado[sabida] += de.dinero
+            self.supuesto += CERO if sabida else abs(de.pagado)
         cargos = {}
         for nombre, b in self.bolsas.items():
             cargos[nombre] = CUENTA.cargo_hora * b.falta
@@ -842,9 +844,9 @@ class Cuenta:
 
     def _apunta(self, t: datetime, que: str, **datos: Any) -> None:
         """What happened, and what every purse was left with."""
-        if t < self._ultimo or not self.hora <= t < self.hora + HORA:
+        if t < self.ultimo or not self.hora <= t < self.hora + HORA:
             raise ValueError(f"{que} a las {to_rfc3339(t)}: no es su hora")
-        self._ultimo = t
+        self.ultimo = t
         bolsas = {x: [b.usd, *b.monedas.values()] for x, b in self.bolsas.items()}
         cabeza = {"t": to_rfc3339(t), "cuenta": self.nombre, "que": que, "toma": self._toma}
         self.libro.append(cabeza | en_texto(datos | {"bolsas": bolsas}))

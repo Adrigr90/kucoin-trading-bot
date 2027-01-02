@@ -71,7 +71,7 @@ def test_what_the_capture_keeps_is_what_these_tests_write(tmp_path):
         captura_de_verdad("horaria", hora + toma.CADA_HORA)
     m.diaria(VIERNES)
     captura_de_verdad("diaria", utc(2027, 3, 26) + toma.DIARIA)
-    nuestras, suyas = toma.tomas(tmp_path / "a"), toma.tomas(tmp_path / "b")
+    nuestras, suyas = (list(toma.tomas(tmp_path / x)) for x in "ab")
     assert [t.de for t in nuestras] == [utc(2027, 3, 26), *horas]
     for n, s in zip(nuestras, suyas, strict=True):
         assert (n.clase, n.de, n.empezada) == (s.clase, s.de, s.empezada)
@@ -250,10 +250,56 @@ def test_a_file_that_is_not_what_its_line_says_stops_everything(tmp_path):
     otra = escribe(tmp_path / "aparte", "horaria", utc(2027, 3, 26, 1), b"otra cosa\n")
     ruta.write_bytes((tmp_path / "aparte" / "2027-03-26" / otra["archivo"]).read_bytes())
     with pytest.raises(toma.NoEsUnaToma, match="no es lo que dice su línea"):
-        toma.tomas(tmp_path)
+        list(toma.tomas(tmp_path))
     ruta.unlink()
     with pytest.raises(FileNotFoundError):
-        toma.tomas(tmp_path)
+        list(toma.tomas(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "miente",
+    [
+        {"fuente": "diaria", "empezada": "2027-03-26T00:03:40Z"},
+        {"empezada": "2027-03-26T01:00:41Z"},
+    ],
+)
+def test_a_line_that_says_another_hour_stops_everything_too(tmp_path, miente):
+    """Its file is good, and its fingerprint is that one: it is the line that lies."""
+    linea = mundo(tmp_path).horaria(utc(2027, 3, 26, 1))
+    indice = tmp_path / "2027-03-26" / "indice.jsonl"
+    indice.write_bytes((json.dumps(linea | miente) + "\n").encode())
+    with pytest.raises(toma.NoEsUnaToma, match="su línea dice otra hora"):
+        list(toma.tomas(tmp_path))
+
+
+def test_from_an_hour_and_until_an_instant(tmp_path):
+    """The hour counts; of the instant, only what began before."""
+    m = mundo(tmp_path)
+    for hora in range(4):
+        m.horaria(utc(2027, 3, 26, hora))
+    empieza = utc(2027, 3, 26, 2, 0, 40)
+
+    def horas(**de):
+        return [t.de.hour for t in toma.tomas(tmp_path, **de)]
+
+    assert horas(desde=utc(2027, 3, 26, 2)) == [2, 3]
+    assert horas(desde=utc(2027, 3, 26, 2, 0, 1)) == [3]
+    assert horas(hasta=empieza) == [0, 1]
+    assert horas(hasta=empieza + timedelta(microseconds=1)) == [0, 1, 2]
+    assert horas(desde=utc(2027, 3, 26, 1), hasta=empieza) == [1]
+
+
+def test_each_one_is_read_when_its_turn_comes(tmp_path):
+    """They are thousands: what is wrong with one is not known before getting to it."""
+    m = mundo(tmp_path)
+    m.horaria(utc(2027, 3, 26, 1))
+    linea = m.horaria(utc(2027, 3, 26, 2))
+    (tmp_path / "2027-03-26" / linea["archivo"]).unlink()
+    todas = toma.tomas(tmp_path)
+    assert next(todas).de.hour == 1
+    with pytest.raises(FileNotFoundError):
+        next(todas)
+    assert len(list(toma.tomas(tmp_path, hasta=utc(2027, 3, 26, 2)))) == 1
 
 
 def test_a_line_that_a_crash_cut_is_no_toma(tmp_path):
@@ -261,7 +307,7 @@ def test_a_line_that_a_crash_cut_is_no_toma(tmp_path):
     m.horaria(utc(2027, 3, 26, 1))
     with (tmp_path / "2027-03-26" / "indice.jsonl").open("ab") as f:
         f.write(b'{"fuente": "horaria", "sha2')
-    assert len(toma.tomas(tmp_path)) == 1
+    assert len(list(toma.tomas(tmp_path))) == 1
 
 
 @pytest.mark.parametrize(

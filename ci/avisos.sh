@@ -268,7 +268,10 @@ say "AV4: the key is in its file, and in no other place"
   "$fake/peticiones.jsonl")" == "[$chat]" ]] || stop "something was sent to another chat"
 sudo journalctl --sync
 if sudo journalctl --no-pager -o export | grep -aFqf "$fake/clave"; then stop "it is in the journal"; fi
-found="$(sudo grep -rlaFf "$fake/clave" /etc /home /opt /root /run /srv /tmp /var 2>/dev/null || true)"
+# Not in the image of the disk, which is looked at where it is mounted: for grep its zeros are one line
+# of many gigabytes, and it keeps each line in memory. The machine was cut, or not (2 Jan 2027).
+found="$(sudo grep -rlaFf "$fake/clave" --exclude=kbot.img \
+  /etc /home /opt /root /run /srv /tmp /var 2>/dev/null || true)"
 echo "$found"
 [[ "$(sort <<<"$found")" == "$keys/telegram
 $fake/clave" ]] || stop "the key is somewhere else"

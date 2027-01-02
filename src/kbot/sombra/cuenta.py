@@ -102,16 +102,17 @@ def recorre(
     lado: Iterable[Sequence[Decimal]], cantidad: Decimal, medio: Decimal | None
 ) -> tuple[Decimal, Decimal]:
     """How much of ``cantidad`` there is from the best price on, and its money. With ``medio``,
-    nothing that is further from it than the limit."""
+    nothing that is further from it than the limit. What is done whole is ``cantidad`` itself, and
+    not a sum that may have lost its last digit: of what is sold whole, nothing is left."""
     hecho, dinero = CERO, CERO
     for precio, hay in lado:
-        if hecho >= cantidad or (
-            medio is not None and abs(precio - medio) > EJECUCION.limite * medio
-        ):
+        falta = cantidad - hecho
+        if falta <= 0 or (medio is not None and abs(precio - medio) > EJECUCION.limite * medio):
             break
-        n = min(hay, cantidad - hecho)
-        hecho += n
-        dinero += n * precio
+        if falta <= hay:
+            return cantidad, dinero + falta * precio
+        hecho += hay
+        dinero += hay * precio
     return hecho, dinero
 
 

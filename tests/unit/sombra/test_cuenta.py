@@ -385,6 +385,20 @@ def test_what_it_is_worth_walks_the_two_books_and_the_guarantee_uses_the_index()
     assert v.mantener == 40 * 110 * D("0.05")
 
 
+def test_what_is_sold_whole_leaves_nothing_whatever_its_digits():
+    """After a conversion the coins have all the digits there are, and a sum of parts could lose
+    the last one: with a rest of 1E-47 there would never be another pair."""
+    hay = [D(379) / 7, D(43) / 997, D(2618) / 997]
+    tiene = D(3504) / 7
+    resto = tiene - hay[0] - hay[1] - hay[2]
+    assert sum([*hay, resto]) != tiene, "the digits that are lost, or this would prove nothing"
+    c = cuenta(monedas={"XBT": tiene})
+    c.parejas["XBT"] = Pareja(FF["XBT"])
+    compras = [*zip((100, "99.9", "99.8"), hay, strict=True), ("99.7", 10**9)]
+    c.vende_monedas(T0 + MINUTO, "XBT", libro(compras, [(101, 1)]))
+    assert c.monedas("XBT") == 0 and c.libre("XBT") and c.vacia and not c.parejas
+
+
 def test_it_is_not_worth_anything_if_something_of_it_was_not_seen():
     c = con_pareja("XBT", 40, perpetuos=[("PF_XUSD", 1, 100)])
     hay, marcas = exacto(100), {"PF_XUSD": D(100), FF["XBT"]: D(100)}

@@ -312,7 +312,7 @@ def test_wherever_the_key_is_changed_and_cut_what_is_sent_goes_with_one_pair(
         try:
             assert programa.envia(casa / "avisos", casa / "run") == 0
         except MalConfigurado as error:
-            pytest.fail(f"what is loaded is not a whole pair: {error}")
+            raise AssertionError("what is loaded is not a whole pair") from error
         asked = zip(telegram.claves, telegram.pedido, strict=True)
         (pair,) = {(key, fields["chat_id"]) for key, (_, fields) in asked}
         return pair

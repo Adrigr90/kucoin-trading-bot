@@ -99,7 +99,8 @@ def test_each_one_is_told_once_however_late_it_ends(suerte, pagina, cortes):
             if not seen:
                 expected.extend(wrote)
             base.acaba(who)
-        for _ in range(3 + 2 * len(expected) // pagina):
+        # The blocks are read too, though they are not told here: each takes its place in a page.
+        for _ in range(3 + sum(f.tipo == "alerta" for f in base.filas) // pagina):
             lector.pasada()
     finally:
         monkey.undo()

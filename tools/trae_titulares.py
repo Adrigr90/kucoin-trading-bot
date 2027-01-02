@@ -1,6 +1,8 @@
-"""The copy of the headlines, out of the server (``02`` §11.1).
+"""The copy of the headlines, out of the server (``02`` §11.1), and that of the captures of Kraken's
+offers (§12.9.4), which are kept in the same way.
 
     python -m tools.trae_titulares C:/kbot_titulares
+    python -m tools.trae_titulares C:/kbot_sombra/capturas --de capturas
 
 It runs on the owner's PC, reads the server by SSH and changes nothing there. It brings the indexes
 first and the answers after them: the recorder writes a line after its answer, so every answer that
@@ -41,6 +43,12 @@ from typing import Final
 SERVIDOR: Final = "ubuntu@92.5.8.202"
 RAIZ: Final = "/var/lib/private/kbot-titulares"
 TOPE: Final = 4 * 1024 * 1024  # bytes of an answer, as in the recorder
+# What can be brought: where it is, and that limit. A toma of the captures has hundreds of answers:
+# thirty times what the biggest one had on 2 Jan 2027.
+DE: Final = {
+    "titulares": (RAIZ, TOPE),
+    "capturas": ("/var/lib/private/kbot-sombra", 64 * 1024 * 1024),
+}
 INDICE: Final = re.compile(r"\d{4}-\d{2}-\d{2}/indice\.jsonl")
 RESPUESTA: Final = re.compile(r"[a-z][a-z0-9_]{0,30}_([0-9a-f]{64})(-\d{1,3})?\.gz")
 
@@ -69,11 +77,11 @@ def ordenes(raiz: str) -> tuple[str, str]:
     return todos, f"{tar} --null -T -"
 
 
-def por_ssh(servidor: str, plazo: float = 600) -> Trae:
+def por_ssh(servidor: str, raiz: str = RAIZ, plazo: float = 600) -> Trae:
     """How ``tar`` ended counts (F6T-04). 1 is that a file changed while it was read: an index
     that was growing, whose whole lines are good. 2 is that one is missing or cannot be read: of
     the answers, ``copia`` misses each one by its name; of the indexes, nobody would."""
-    todos, unas = ordenes(RAIZ)
+    todos, unas = ordenes(raiz)
 
     def trae(nombres: Sequence[str]) -> Mapping[str, bytes]:
         hecho = subprocess.run(
@@ -127,14 +135,14 @@ def desempaqueta(paquete: bytes) -> dict[str, bytes]:
     return salida
 
 
-def huella(comprimido: bytes) -> str | None:
+def huella(comprimido: bytes, tope: int = TOPE) -> str | None:
     """That of the answer inside, or None if it is damaged or passes the limit."""
     lector = zlib.decompressobj(wbits=31)
     try:
-        cuerpo = lector.decompress(comprimido, TOPE + 1)
+        cuerpo = lector.decompress(comprimido, tope + 1)
     except zlib.error:
         return None
-    if len(cuerpo) > TOPE or not lector.eof or lector.unused_data:
+    if len(cuerpo) > tope or not lector.eof or lector.unused_data:
         return None
     return hashlib.sha256(cuerpo).hexdigest()
 
@@ -170,13 +178,13 @@ def _leida(ruta: Path) -> bytes:
     return ruta.read_bytes() if ruta.exists() else b""
 
 
-def copia(destino: Path, trae: Trae) -> tuple[int, int, list[str]]:
+def copia(destino: Path, trae: Trae, tope: int = TOPE) -> tuple[int, int, list[str]]:
     """Returns the answers and the lines that are new, and what went wrong."""
     with a_solas(destino):
-        return _copia(destino, trae)
+        return _copia(destino, trae, tope)
 
 
-def _copia(destino: Path, trae: Trae) -> tuple[int, int, list[str]]:
+def _copia(destino: Path, trae: Trae, tope: int) -> tuple[int, int, list[str]]:
     malos: list[str] = []
     indices: dict[str, bytes] = {}
     del_servidor = trae(())
@@ -201,17 +209,17 @@ def _copia(destino: Path, trae: Trae) -> tuple[int, int, list[str]]:
         respuesta
         for las in pedidas.values()
         for respuesta, sha256 in las.items()
-        if sha256 and huella(_leida(destino / respuesta)) != sha256
+        if sha256 and huella(_leida(destino / respuesta), tope) != sha256
     )
     traidas = trae(faltan) if faltan else {}
     nuevas = lineas = 0
     for nombre, las in pedidas.items():
         for respuesta, sha256 in las.items():
             aqui_esta = destino / respuesta if sha256 else None
-            if aqui_esta is not None and huella(_leida(aqui_esta)) == sha256:
+            if aqui_esta is not None and huella(_leida(aqui_esta), tope) == sha256:
                 continue
             datos = traidas.get(respuesta, b"")
-            if aqui_esta is None or huella(datos) != sha256:
+            if aqui_esta is None or huella(datos, tope) != sha256:
                 malos.append(f"{respuesta}: falta o no tiene su huella")
             elif aqui_esta.exists():
                 malos.append(f"{respuesta}: la de aquí está dañada, y no se toca")
@@ -228,10 +236,12 @@ def _copia(destino: Path, trae: Trae) -> tuple[int, int, list[str]]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("destino", type=Path)
+    parser.add_argument("--de", choices=sorted(DE), default="titulares")
     parser.add_argument("--servidor", default=SERVIDOR)
     args = parser.parse_args(argv)
+    raiz, tope = DE[args.de]
     try:
-        nuevas, lineas, malos = copia(args.destino, por_ssh(args.servidor))
+        nuevas, lineas, malos = copia(args.destino, por_ssh(args.servidor, raiz), tope)
     except (OSError, tarfile.TarError, subprocess.TimeoutExpired) as error:
         print(f"no se ha podido copiar: {error}", file=sys.stderr)
         return 1

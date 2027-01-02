@@ -1,0 +1,11 @@
+# kbot: the daily toma of the capture (02 §12.9.4). One that is missed is not made up for.
+[Unit]
+Description=kbot: the daily toma of Kraken's public offers
+
+[Timer]
+Unit=kbot-sombra@diaria.service
+OnCalendar=*-*-* 00:03:40 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

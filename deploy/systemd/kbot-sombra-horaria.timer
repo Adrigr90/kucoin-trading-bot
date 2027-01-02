@@ -1,0 +1,13 @@
+# kbot: the hourly toma of the capture, and the one after an expiry (02 §12.9.4). One that is missed
+# is not made up for: a late book is not the book of its hour.
+[Unit]
+Description=kbot: the hourly toma of Kraken's public offers
+
+[Timer]
+Unit=kbot-sombra@horaria.service
+OnCalendar=*-*-* *:00:40 UTC
+OnCalendar=*-*-* 08:20:40 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

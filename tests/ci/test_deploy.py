@@ -32,10 +32,10 @@ INTERPRETER = "/opt/kbot/.venv/bin/python"  # exists only on the server
 
 def interpreter(unit: Path) -> str:
     """The Python of a unit: that of its installation's own clone (02 §7.11.4). The recorder of
-    headlines and the notices have their own clones and borrow Kraken's packages, never its code
-    (02 §11.1 and §13.3.7)."""
+    headlines, the notices and the capture have their own clones and borrow Kraken's packages, never
+    its code (02 §11.1, §13.3.7 and §12.9.4)."""
     kraken = INTERPRETER.replace("/opt/kbot/", "/opt/kbot-kraken/")
-    borrows = ("kbot-titulares.", "kbot-avisos.", "kbot-telegram.")
+    borrows = ("kbot-titulares.", "kbot-avisos.", "kbot-telegram.", "kbot-sombra")
     return kraken if "-kraken" in unit.name or unit.name.startswith(borrows) else INTERPRETER
 
 

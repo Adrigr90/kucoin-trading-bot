@@ -481,6 +481,9 @@ jobs:
           # 02 §13.3.8: the notices by Telegram (no database)
           - nombre: los avisos por Telegram
             orden: uv run python -m tools.mutantes_avisos
+          # 02 §12.9.10: the portfolio that is followed without money (no database)
+          - nombre: la cartera en la sombra
+            orden: uv run python -m tools.mutantes_sombra
     env:
       KBOT_CI: "1"
     steps:
@@ -566,7 +569,7 @@ jobs:
   dos-instalaciones:
     name: Instalar Kraken junto a KuCoin
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Descargar el repositorio con todo su historial
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

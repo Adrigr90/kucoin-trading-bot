@@ -222,6 +222,9 @@ sudo find "$data/kraken/restore/resultados" -name 'ensayo-*.json' -exec \
 say "the notices by Telegram, over Kraken's (02 §13.3)"
 bash ci/avisos.sh "$ours"
 
+say "the capture of Kraken's public offers (02 §12.9.4)"
+bash ci/sombra.sh "$ours"
+
 say "the way back"
 sudo systemctl disable --now postgresql@18-kraken
 sudo systemctl stop '*-kraken.service' '*-kraken.timer'

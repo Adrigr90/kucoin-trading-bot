@@ -53,6 +53,7 @@ class Libro:
 
     compras: tuple[Tramo, ...]  # the best first
     ventas: tuple[Tramo, ...]
+    pedido: datetime
     recibido: datetime
 
     @property
@@ -60,7 +61,7 @@ class Libro:
         return (self.compras[0][0] + self.ventas[0][0]) / 2
 
 
-def _libro(compras: Any, ventas: Any, recibido: datetime) -> Libro | None:
+def _libro(compras: Any, ventas: Any, de: Respuesta) -> Libro | None:
     lados: list[tuple[Tramo, ...]] = []
     for lado, al_reves in ((compras, True), (ventas, False)):
         tramos = []
@@ -75,7 +76,7 @@ def _libro(compras: Any, ventas: Any, recibido: datetime) -> Libro | None:
         lados.append(tuple(sorted(tramos, key=lambda t: t[0], reverse=al_reves)))
     if not all(lados) or lados[0][0][0] >= lados[1][0][0]:
         return None
-    return Libro(lados[0], lados[1], recibido)
+    return Libro(lados[0], lados[1], de.pedida, de.recibida)
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ def _velas(dicho: Any) -> Iterator[tuple[datetime, Mapping[str, Any]]]:
 @dataclass(frozen=True)
 class Respuesta:
     dicho: Any
+    pedida: datetime
     recibida: datetime
 
 
@@ -146,7 +148,7 @@ class Toma:
         dicho = respuesta.dicho.get("orderBook") if respuesta else None
         if respuesta is None or not isinstance(dicho, dict):
             return None
-        return _libro(dicho.get("bids"), dicho.get("asks"), respuesta.recibida)
+        return _libro(dicho.get("bids"), dicho.get("asks"), respuesta)
 
     def contado(self, moneda: str) -> Libro | None:
         url = f"{CONTADO}/0/public/Depth?pair={moneda}USD&count=500"
@@ -155,7 +157,20 @@ class Toma:
         dicho = dicho.get(PARES[moneda]) if isinstance(dicho, dict) else None
         if respuesta is None or not isinstance(dicho, dict):
             return None
-        return _libro(dicho.get("bids"), dicho.get("asks"), respuesta.recibida)
+        return _libro(dicho.get("bids"), dicho.get("asks"), respuesta)
+
+    @cached_property
+    def acabada(self) -> datetime:
+        """When the last answer came."""
+        return max((r.recibida for r in self.respuestas.values()), default=self.empezada)
+
+    @cached_property
+    def decidida(self) -> datetime:
+        """When everything that decides the orders of a day had come: the contracts and their
+        candles. No order looks at a book that was asked for before (SB5)."""
+        suyas = [r for _, r in self._series("trade", "1d")]
+        contratos = self.respuestas.get(f"{FUTUROS}/derivatives/api/v3/instruments")
+        return max((r.recibida for r in [*suyas, contratos] if r), default=self.empezada)
 
     @cached_property
     def dias(self) -> Mapping[str, Mapping[date, Vela]]:
@@ -244,7 +259,7 @@ def lee(cuerpo: bytes) -> Toma | None:
         primera, *lineas, _ultima = (json.loads(x) for x in cuerpo.splitlines())
         clase, empezada = primera["toma"], _instante(primera["empezada"])
         respuestas = {
-            linea["url"]: Respuesta(dicho, _instante(linea["recibida"]))
+            linea["url"]: Respuesta(dicho, _instante(linea["pedida"]), _instante(linea["recibida"]))
             for linea in lineas
             if (dicho := _buena(linea)) is not None
         }

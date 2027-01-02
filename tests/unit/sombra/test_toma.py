@@ -91,6 +91,7 @@ def test_what_an_hourly_one_says(tmp_path):
     assert t.contado("XBT").medio == 50010
     assert t.libro("FF_XBTUSD_270326").medio == 50500
     assert t.libro("PF_XBTUSD") is None, "that one is of the daily toma"
+    assert t.contado("XBT").pedido == utc(2027, 3, 26, 8, 20) + timedelta(seconds=40.4)
     assert t.contado("XBT").recibido == utc(2027, 3, 26, 8, 20) + timedelta(seconds=40.6)
     minutos = t.minutos("XBT")
     assert (min(minutos), max(minutos)) == (utc(2027, 3, 26, 7, 25), utc(2027, 3, 26, 8, 4))
@@ -165,7 +166,12 @@ def test_sb6_a_book_is_good_or_it_is_not_there(tmp_path, compras, ventas, medio)
 def test_sb9_what_is_not_good_is_not_there(codigo, cuerpo):
     lineas = [
         {"toma": "horaria", "version": 1, "empezada": "2027-03-26T08:00:40Z"},
-        {"url": f"{API}/tickers", "recibida": "2027-03-26T08:00:41Z", "codigo": codigo}
+        {
+            "url": f"{API}/tickers",
+            "pedida": "2027-03-26T08:00:40Z",
+            "recibida": "2027-03-26T08:00:41Z",
+            "codigo": codigo,
+        }
         | ({} if cuerpo is None else {"cuerpo": cuerpo}),
         {"acabada": "2027-03-26T08:00:42Z", "fin": "entera"},
     ]
@@ -180,7 +186,8 @@ def test_the_last_answer_of_an_address_is_the_one_that_counts():
     def linea(codigo, precio, s):
         cuerpo = json.dumps({"tickers": [{"symbol": "A", "markPrice": precio}]})
         cuando = f"2027-03-26T08:00:{s}Z"
-        return {"url": f"{API}/tickers", "recibida": cuando, "codigo": codigo, "cuerpo": cuerpo}
+        return {"url": f"{API}/tickers", "pedida": cuando, "recibida": cuando, "codigo": codigo,
+                "cuerpo": cuerpo}  # fmt: skip
 
     cabeza = {"toma": "horaria", "version": 1, "empezada": "2027-03-26T08:00:40Z"}
     lineas = [cabeza, linea(500, 1, 41), linea(200, 2, 46), {"acabada": "", "fin": "entera"}]

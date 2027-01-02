@@ -116,6 +116,10 @@ ALLOWED = {
     ("ingest/comisiones.py", "kbot"): 1,  # the User-Agent
     ("kraken/rest.py", "kbot-kraken-rest.lock"): 1,  # without the variable of its unit
     ("ops/consumo.py", "/srv/kbot"): 1,  # the volume, of the whole server
+    # the notices look at the whole server, and say which of the two installations each thing is of
+    ("avisos/fuentes.py", "/srv/kbot"): 1,
+    ("avisos/recogida.py", "kbot-upload-kraken.service"): 1,
+    ("avisos/textos.py", "-kraken"): 2,
 }
 CONNECT = {
     "db/conexion.py": 1,

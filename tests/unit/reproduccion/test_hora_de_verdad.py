@@ -26,6 +26,9 @@ FUERA = {"archive", "backtest", "backup", "history", "ingest", "kucoin", "ops", 
 FUERA |= {"upload"}
 # Where the product reads the clock of the machine, and why it decides nothing of the chain.
 LISTA = {
+    "avisos/__main__.py envia": "the hour of a round of notices: nobody trades on it",
+    "avisos/__main__.py recoge": "the hour of a round of notices: nobody trades on it",
+    "avisos/telegram.py Telegram": "the wait between two requests to Telegram",
     "core/clock.py SystemClock.now": "the clock of the recorder",
     "core/systemd.py RelojReal.ahora": "the real one: what the harness replaces",
     "core/systemd.py RelojReal.tic": "the real one: what the harness replaces",

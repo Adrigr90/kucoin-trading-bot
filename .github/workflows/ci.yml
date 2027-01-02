@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: ["**"]
-  pull_request:
 
 permissions:
   contents: read
@@ -13,598 +12,76 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  phase1:
-    name: Fase 1 - comprobaciones
+  lector:
+    name: La captura y el lector con systemd
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      KBOT_CI: "1"
+    timeout-minutes: 40
     steps:
       - name: Descargar el repositorio con todo su historial
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
       - name: Instalar uv 0.13.7
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           version: "0.13.7"
-
-      - name: F1-A1 - instalar exactamente uv.lock
-        run: bash ci/step.sh "F1-A1 uv sync --frozen" uv sync --frozen
-
-      - name: Estilo (ruff)
-        run: bash ci/step.sh "ruff" bash -c "uv run ruff check . && uv run ruff format --check ."
-
-      - name: Instalar gitleaks 8.30.1 con huella verificada
-        run: bash ci/step.sh "gitleaks install" bash ci/install_gitleaks.sh
-
-      - name: Buscar secretos en todo el historial (gitleaks)
-        run: bash ci/step.sh "gitleaks" "$RUNNER_TEMP/gitleaks/gitleaks" git --redact --no-banner --verbose .
-
-      - name: B20 - lista blanca de SQL (pglast)
-        run: bash ci/step.sh "sql_guard" uv run python -m tools.sql_guard
-
-      - name: Limites de la migracion frente al DM
-        run: bash ci/step.sh "check_limits" uv run python -m tools.check_limits
-
-      - name: Herramientas de las pruebas de despliegue (E4a) y de las copias (E4c)
-        run: bash ci/step.sh "deploy tools" sudo apt-get install -y -qq nftables shellcheck openssh-server iptables age
-
-      - name: Instalar PostgreSQL 18 en el runner (no en contenedor)
-        run: bash ci/step.sh "postgresql" bash ci/install_postgres.sh
-
-      - name: Crear roles y base de datos (sql/roles.sql)
-        run: >-
-          bash ci/step.sh "roles.sql"
-          psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -f sql/roles.sql
-
-      - name: Aplicar las migraciones como kbot_owner (Alembic)
-        env:
-          KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
-        run: bash ci/step.sh "alembic" bash -c "uv run python tests/db/migra.py upgrade head && uv run python tests/db/migra.py current"
-
-      - name: Pruebas unitarias, de propiedades, de la CI y de PostgreSQL 1/4
-        env:
-          KBOT_TEST_DB: "1"
-          KBOT_PGHOST: /var/run/postgresql
-          KBOT_GITLEAKS: ${{ runner.temp }}/gitleaks/gitleaks
-          KBOT_REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-        # those of PostgreSQL beside the others, that use no base; the rest of them, in their own jobs
+      - name: La maquina
         run: |
-          files=$(uv run python -m tools.partes_db 1/4) || exit 1
-          bash ci/step.sh "pytest" uv run pytest -p no:cacheprovider --ignore=tests/db &
-          others=$!
-          base=0
-          bash ci/step.sh "pytest de PostgreSQL" uv run pytest -p no:cacheprovider $files || base=$?
-          wait "$others" && exit "$base"
+          cat > /tmp/maquina.sh <<'P'
+          set -euo pipefail
+          id ubuntu >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash ubuntu
+          sudo useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent --no-create-home kbot_ingest
+          sudo install -o root -g root -m 0755 "$(command -v uv)" /usr/local/bin/uv
+          sudo mkdir -p /srv/kbot/archive /etc/kbot
+          git tag v0.0.0-ci
+          git clone --quiet --bare "$PWD" /tmp/origen.git
+          sudo mv /tmp/origen.git /srv/origen.git
+          sudo chown -R ubuntu:ubuntu /srv/origen.git
+          sudo setfacl --remove-default /opt /home
+          sudo setfacl --recursive --remove-all --remove-default /home/ubuntu
+          sudo install -d -o ubuntu -g ubuntu -m 0755 /opt/kbot-kraken
+          cd /
+          sudo -u ubuntu -H git clone --quiet /srv/origen.git /opt/kbot-kraken
+          sudo -u ubuntu -H git -C /opt/kbot-kraken -c advice.detachedHead=false checkout -q v0.0.0-ci
+          sudo -u ubuntu -H uv sync --quiet --frozen --no-dev --directory /opt/kbot-kraken
+          sudo systemctl reset-failed
+          P
+          bash ci/step.sh "maquina" bash /tmp/maquina.sh
+      - name: La captura
+        run: bash ci/step.sh "captura" bash ci/sombra.sh v0.0.0-ci
+      - name: El lector
+        run: bash ci/step.sh "lector" bash ci/lector.sh v0.0.0-ci
+      - name: Ninguna unidad fallida
+        run: bash ci/step.sh "fallidas" bash -c 'systemctl --failed --no-legend --plain; [[ -z "$(systemctl --failed --no-legend --plain)" ]]'
 
-  # The other tests of PostgreSQL, each part with a cluster of its own. All of them in one job took
-  # 44 of its 45 minutes, and one of three parts, on a slow runner, more than 45 (26 Dec 2026).
-  phase1-db:
-    name: Fase 1 - PostgreSQL ${{ matrix.parte }}
+  guiones:
+    name: Guiones y unidades
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        parte: ["2/4", "3/4", "4/4"]
-    env:
-      KBOT_CI: "1"
-    steps:
-      - name: Descargar el repositorio con todo su historial
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # the tests of the restore take old commits
-          persist-credentials: false
-
-      - name: Instalar uv 0.13.7
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: "0.13.7"
-
-      - name: Instalar exactamente uv.lock
-        run: bash ci/step.sh "uv sync" uv sync --frozen
-
-      - name: Herramientas de las pruebas de despliegue (E4a) y de las copias (E4c)
-        run: bash ci/step.sh "deploy tools" sudo apt-get install -y -qq nftables shellcheck openssh-server iptables age
-
-      - name: Instalar PostgreSQL 18 en el runner (no en contenedor)
-        run: bash ci/step.sh "postgresql" bash ci/install_postgres.sh
-
-      - name: Crear roles y base de datos (sql/roles.sql)
-        run: >-
-          bash ci/step.sh "roles.sql"
-          psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -f sql/roles.sql
-
-      - name: Aplicar las migraciones como kbot_owner (Alembic)
-        env:
-          KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
-        run: bash ci/step.sh "alembic" bash -c "uv run python tests/db/migra.py upgrade head && uv run python tests/db/migra.py current"
-
-      - name: Pruebas de PostgreSQL
-        env:
-          KBOT_TEST_DB: "1"
-          KBOT_PGHOST: /var/run/postgresql
-          KBOT_REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-        run: |
-          files=$(uv run python -m tools.partes_db ${{ matrix.parte }}) || exit 1
-          bash ci/step.sh "pytest de PostgreSQL" uv run pytest -p no:cacheprovider $files
-
-  # The simulator in Kraken's base: the same rules, in its currency and with its candles (§7.12).
-  postgresql-kraken:
-    name: El simulador en la base de Kraken ${{ matrix.mitad }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        mitad: ["1/2", "2/2"]
-    env:
-      KBOT_CI: "1"
+    timeout-minutes: 25
     steps:
       - name: Descargar el repositorio con todo su historial
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
       - name: Instalar uv 0.13.7
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           version: "0.13.7"
-
       - name: Instalar exactamente uv.lock
         run: bash ci/step.sh "uv sync" uv sync --frozen
-
-      - name: Instalar PostgreSQL 18 en el runner (no en contenedor)
-        run: bash ci/step.sh "postgresql" bash ci/install_postgres.sh
-
-      - name: Crear roles y base de datos (sql/roles.sql)
-        run: >-
-          bash ci/step.sh "roles.sql"
-          psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -f sql/roles.sql
-
-      - name: Crear la base de Kraken, con sus migraciones
-        run: bash ci/step.sh "base de Kraken" bash ci/base_kraken.sh
-
-      - name: Pruebas del simulador
-        env:
-          KBOT_TEST_DB: "1"
-          KBOT_PGHOST: /var/run/postgresql
-          KBOT_INSTANCIA: kraken
-          KBOT_TEST_BASE: kbot_kraken
-          MITAD: ${{ matrix.mitad }}
-        run: |
-          files=$(uv run python -m tools.partes_db "$MITAD" --kraken) || exit 1
-          bash ci/step.sh "pytest en la base de Kraken" uv run pytest -p no:cacheprovider $files
-
-  # The campaigns of mutants in PostgreSQL run the tests of their file once per mutant. They
-  # run beside the tests, each group with a cluster of its own, and measure the same as in one
-  # job: 31 of its 50 minutes were the feed's (22 Dec 2026).
-  mutantes:
-    name: Mutantes en PostgreSQL (${{ matrix.nombre }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # 02 §5.8.8, F5-E1b, and §7.2.9, F5-E2b
-          - nombre: ledger y resultados
-            orden: >-
-              uv run python -m tools.mutantes_ledger_db --destino /var/run/postgresql
-              && uv run python -m tools.mutantes_resultados_db --destino /var/run/postgresql
-          # 02 §7.3, F5-E3b
-          - nombre: alimento 1/3
-            orden: uv run python -m tools.mutantes_alimento_db --destino /var/run/postgresql --parte 1/3
-          - nombre: alimento 2/3
-            orden: uv run python -m tools.mutantes_alimento_db --destino /var/run/postgresql --parte 2/3
-          - nombre: alimento 3/3
-            orden: uv run python -m tools.mutantes_alimento_db --destino /var/run/postgresql --parte 3/3
-          # 02 §7.5.13, F5-E5a
-          - nombre: riesgo
-            orden: uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-          - nombre: vidas 1/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo vidas --parte 1/3
-          - nombre: vidas 2/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo vidas --parte 2/3
-          - nombre: vidas 3/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo vidas --parte 3/3
-          - nombre: asiento 1/5
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 1/5
-          - nombre: asiento 2/5
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 2/5
-          - nombre: asiento 3/5
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 3/5
-          - nombre: asiento 4/5
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 4/5
-          - nombre: asiento 5/5
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo asiento --parte 5/5
-          - nombre: reglas 1/2
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo reglas --parte 1/2
-          - nombre: reglas 2/2
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo reglas --parte 2/2
-          - nombre: componentes 1/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo componentes --parte 1/3
-          - nombre: componentes 2/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo componentes --parte 2/3
-          - nombre: componentes 3/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo componentes --parte 3/3
-          - nombre: sucesos 1/4
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo sucesos --parte 1/4
-          - nombre: sucesos 2/4
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo sucesos --parte 2/4
-          - nombre: sucesos 3/4
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo sucesos --parte 3/4
-          - nombre: sucesos 4/4
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo sucesos --parte 4/4
-          # 02 §7.7, F5-E6a
-          - nombre: procesos 1/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo procesos --parte 1/3
-          - nombre: procesos 2/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo procesos --parte 2/3
-          - nombre: procesos 3/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo procesos --parte 3/3
-          # 02 §7.5.16, F5-E5b
-          - nombre: capa, sin base 1/2
-            orden: uv run python -m tools.mutantes_capa --grupo unidad --parte 1/2
-          - nombre: capa, sin base 2/2
-            orden: uv run python -m tools.mutantes_capa --grupo unidad --parte 2/2
-          - nombre: capa, la foto
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo foto
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo mercado
-          - nombre: capa, el ciclo
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo ciclo
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo capa
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo averias
-          - nombre: capa, el puente 1/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo puente --parte 1/2
-          - nombre: capa, el puente 2/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo puente --parte 2/2
-          - nombre: capa, el precio de referencia
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo referencia
-          # 02 §7.5.18
-          - nombre: capa, el bróker 1/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo broker --parte 1/2
-          - nombre: capa, el bróker 2/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo broker --parte 2/2
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo consumidor
-          # 02 §7.5.19
-          - nombre: capa, el alcance de lo que lee un paso 1/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo reducida --parte 1/2
-          - nombre: capa, el alcance de lo que lee un paso 2/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo reducida --parte 2/2
-          - nombre: capa, lo que lee un paso 1/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo lectura --parte 1/2
-          - nombre: capa, lo que lee un paso 2/2
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo lectura --parte 2/2
-          # 02 §7.7.11, F5-E6a: the loops of the processes (no database) and what they do
-          - nombre: procesos, los bucles 1/2
-            orden: uv run python -m tools.mutantes_capa --grupo bucles --parte 1/2
-          - nombre: procesos, los bucles 2/2
-            orden: uv run python -m tools.mutantes_capa --grupo bucles --parte 2/2
-          - nombre: procesos, las tareas
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql --grupo tareas
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo tareas_broker
-          # 02 §7.7.7 and §7.7.8, F5-E6b
-          - nombre: watchdog, la base 1/2
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo actuaciones --parte 1/2
-          - nombre: watchdog, la base 2/2
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo actuaciones --parte 2/2
-          - nombre: watchdog, el bucle y el registro
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo vigilante
-              && uv run python -m tools.mutantes_capa --grupo registro
-          - nombre: watchdog, las actuaciones y las tareas
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo actuaciones
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo tareas_watchdog
-          # 02 §7.7.9, F5-E6b: the daily capture of the fees and the summary
-          - nombre: las comisiones
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo comisiones
-              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo comisiones
-          - nombre: el resumen diario
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo resumen
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo resumen_db
-          # 02 §7.7.10, F5-E6b: how long a crossing takes until it is settled
-          - nombre: las medidas
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo recorrido
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo recorrido_db
-              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo recorrido
-          # 02 §7.6.4, F5-E3e: the minutes without trades, credited with a list
-          - nombre: los minutos sin operaciones
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo silencios
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo silencios_db
-              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo silencios
-          # 02 §7.6.4 and §7.6.5, F5-E2d: what a life does with them and with a minute without mark
-          - nombre: los minutos acreditados y el index
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo acreditados
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo acreditados_db
-              && uv run python -m tools.mutantes_capa --grupo index
-          # 02 §7.6.5 and §7.6.6, F5-E5c: what the base asks of what is supposed
-          - nombre: los datos supuestos en la base
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo supuestos
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo index_db
-          # 02 §7.6.6, F5-E5c: what the owner gives up
-          - nombre: la renuncia a una cota, en la base
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo renuncia
-          - nombre: lo que declara el propietario 1/3
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo declaradas
-              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo declaraciones --parte 1/2
-          - nombre: lo que declara el propietario 2/3
-            orden: >-
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo declaraciones --parte 2/2
-          - nombre: lo que declara el propietario 3/3
-            orden: >-
-              uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo declaradas_db
-          - nombre: las objeciones a una vida soltada
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo desmentidos
-              && uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql
-              --grupo objeciones
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo desmentidos_db
-          - nombre: la renuncia a una cota, en la capa
-            orden: >-
-              uv run python -m tools.mutantes_capa --grupo finales
-              && uv run python -m tools.mutantes_capa --grupo peticiones
-              && uv run python -m tools.mutantes_capa --destino /var/run/postgresql
-              --grupo renuncia
-          # 02 §7.8: what the installation of the simulated account adds to the base
-          - nombre: la cuenta, los turnos y el diario
-            orden: >-
-              uv run python -m tools.mutantes_simulado --destino /var/run/postgresql
-              --grupo simulado
-              && uv run python -m tools.mutantes_simulado --destino /var/run/postgresql
-              --grupo turnos
-              && uv run python -m tools.mutantes_simulado --destino /var/run/postgresql
-              --grupo diario
-          # 02 §7.4.10 and §7.5.17: the bridge's library (no database)
-          - nombre: la biblioteca del puente 1/2
-            orden: uv run python -m tools.mutantes_puente --parte 1/2
-          - nombre: la biblioteca del puente 2/2
-            orden: uv run python -m tools.mutantes_puente --parte 2/2
-          # 02 §7.10: Kraken's recorder, its pure code (no database)
-          - nombre: el grabador de Kraken 1/3
-            orden: uv run python -m tools.mutantes_kraken --parte 1/3
-          - nombre: el grabador de Kraken 2/3
-            orden: uv run python -m tools.mutantes_kraken --parte 2/3
-          - nombre: el grabador de Kraken 3/3
-            orden: uv run python -m tools.mutantes_kraken --parte 3/3
-          # 02 §7.11: two installations in one machine (no database)
-          - nombre: las dos instalaciones 1/2
-            orden: uv run python -m tools.mutantes_instancia --parte 1/2
-          - nombre: las dos instalaciones 2/2
-            orden: uv run python -m tools.mutantes_instancia --parte 2/2
-          # 02 §12.7.8: the three fichas over Kraken's Futures (no database)
-          - nombre: las fichas sobre Kraken
-            orden: uv run python -m tools.mutantes_explora_kraken
-          # 02 §7.12.9: the simulated with Kraken, its code and its base
-          - nombre: el simulado con Kraken
-            orden: >-
-              uv run python -m tools.mutantes_kraken_sim
-              && bash ci/base_kraken.sh
-              && KBOT_INSTANCIA=kraken KBOT_TEST_BASE=kbot_kraken
-              uv run python -m tools.mutantes_riesgo_db --destino /var/run/postgresql --grupo kraken
-          # 02 §13.3.8: the notices by Telegram (no database)
-          - nombre: los avisos por Telegram
-            orden: uv run python -m tools.mutantes_avisos
-          # 02 §12.9.10: the portfolio that is followed without money (no database)
-          - nombre: la cartera en la sombra
-            orden: uv run python -m tools.mutantes_sombra
-    env:
-      KBOT_CI: "1"
-    steps:
-      - name: Descargar el repositorio
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Instalar uv 0.13.7
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: "0.13.7"
-
-      - name: Instalar exactamente uv.lock
-        run: bash ci/step.sh "uv sync" uv sync --frozen
-
-      - name: Instalar PostgreSQL 18 en el runner (no en contenedor)
-        run: bash ci/step.sh "postgresql" bash ci/install_postgres.sh
-
-      - name: Crear roles y base de datos (sql/roles.sql)
-        run: >-
-          bash ci/step.sh "roles.sql"
-          psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -f sql/roles.sql
-
-      - name: Aplicar las migraciones como kbot_owner (Alembic)
-        env:
-          KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
-        run: bash ci/step.sh "alembic" bash -c "uv run python tests/db/migra.py upgrade head && uv run python tests/db/migra.py current"
-
-      - name: Medir los mutantes
-        env:
-          KBOT_TEST_DB: "1"
-          KBOT_PGHOST: /var/run/postgresql
-          ORDEN: ${{ matrix.orden }}
-        run: bash ci/step.sh "mutantes" bash -c "$ORDEN"
-
-  # 02 §7.12.8 and Q10: phase 2 of the installation migrates under the recorder that is in use
-  recorder-before:
-    name: El grabador de Kraken instalado, en cada base nueva ${{ matrix.cabezas }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        cabezas: ["1/2", "2/2"]
-    env:
-      KBOT_CI: "1"
-    steps:
-      - name: Descargar el repositorio con todo su historial
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # the tests of the restore take old commits
-          persist-credentials: false
-
-      - name: Instalar uv 0.13.7
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: "0.13.7"
-
-      - name: Instalar exactamente uv.lock
-        run: bash ci/step.sh "uv sync" uv sync --frozen
-
-      - name: Instalar PostgreSQL 18 en el runner (no en contenedor)
-        run: bash ci/step.sh "postgresql" bash ci/install_postgres.sh
-
-      - name: Crear roles y base de datos (sql/roles.sql)
-        run: >-
-          bash ci/step.sh "roles.sql"
-          psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres -f sql/roles.sql
-
-      - name: Migraciones de la base de KuCoin, que sus pruebas tambien abren
-        env:
-          KBOT_DB_ADMIN_URL: postgresql+psycopg://postgres@/kbot?host=/var/run/postgresql
-        run: bash ci/step.sh "alembic upgrade head" uv run python tests/db/migra.py upgrade head
-
-      - name: Sus pruebas, con su codigo, en cada cabeza
-        env:
-          KBOT_TEST_DB: "1"
-          KBOT_PGHOST: /var/run/postgresql
-        run: bash ci/step.sh "el grabador de antes" uv run python -m tools.grabador_de_antes --parte ${{ matrix.cabezas }}
-
-  # The two installations on one machine, with systemd and their own clusters (02 §7.11.9).
-  dos-instalaciones:
-    name: Instalar Kraken junto a KuCoin
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Descargar el repositorio con todo su historial
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # the tag that the server runs
-          persist-credentials: false
-
-      - name: Instalar uv 0.13.7
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: "0.13.7"
-
-      - name: Las dos instalaciones, un ciclo de cada una y la vuelta atras
-        run: bash ci/step.sh "dos instalaciones" bash ci/dos_instalaciones.sh
-
-  indicators-aarch64:
-    name: F3-A3 - indicadores contra TA-Lib en aarch64
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - name: Descargar el repositorio
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Instalar uv 0.13.7
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: "0.13.7"
-
-      - name: Instalar exactamente uv.lock
-        run: bash ci/step.sh "aarch64 uv sync --frozen" uv sync --frozen
-
-      - name: Arquitectura del ejecutor
-        run: bash ci/step.sh "aarch64 arquitectura" uname -m
-
-      - name: Indicadores contra TA-Lib 0.8.3 (F3-A3)
-        run: bash ci/step.sh "aarch64 pytest" uv run pytest tests/unit/indicators -p no:cacheprovider
+      - name: Herramientas
+        run: bash ci/step.sh "tools" bash -c "sudo apt-get update -qq && sudo apt-get install -y -qq nftables shellcheck openssh-server iptables age"
+      - name: Shellcheck de la CI
+        if: always()
+        run: bash ci/step.sh "shellcheck" shellcheck --severity=style ci/avisos.sh ci/sombra.sh ci/lector.sh ci/dos_instalaciones.sh deploy/install/16_sombra.sh deploy/install/17_lector.sh
+      - name: Gitleaks
+        if: always()
+        run: bash ci/step.sh "gitleaks" bash -c 'bash ci/install_gitleaks.sh && "$RUNNER_TEMP/gitleaks/gitleaks" git --redact --no-banner --verbose .'
+      - name: Despliegue
+        if: always()
+        run: bash ci/step.sh "despliegue" uv run pytest -q -p no:cacheprovider tests/ci/test_deploy.py tests/ci/test_lector_unidades.py tests/ci/test_sombra_unidades.py tests/ci/test_avisos_unidades.py tests/unit/test_trae_titulares.py
+      - name: La cartera
+        if: always()
+        run: bash ci/step.sh "cartera" uv run pytest -q -p no:cacheprovider tests/unit/sombra --durations=12

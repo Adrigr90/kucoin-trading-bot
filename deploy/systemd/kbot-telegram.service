@@ -1,0 +1,57 @@
+# kbot: sends to the owner, by Telegram, what waits in the mailbox (02 §13.3; stage F7-E1). It has
+# the internet, and nothing of what is behind the notices: a dynamic user, without a role in
+# PostgreSQL, whose only group is that of the mailbox. The key of the bot and the chat come from
+# systemd, and only this program sees them. It reads nothing of what is written to the bot.
+[Unit]
+Description=kbot: one round of the notices by Telegram
+Documentation=file:///opt/kbot-avisos/docs/especificacion/02_Especificacion_vigente.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=kbot_avisos
+WorkingDirectory=/opt/kbot-avisos
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/kbot-avisos/src
+LoadCredential=telegram:/etc/kbot/credenciales/telegram
+LoadCredential=telegram-chat:/etc/kbot/credenciales/telegram-chat
+# What it remembers from one round to the next: until when Telegram asked it to wait.
+RuntimeDirectory=kbot-telegram
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.avisos envia --dir /var/lib/kbot-avisos --memoria /run/kbot-telegram
+# The next one begins at the minute.
+TimeoutStartSec=50s
+TimeoutStopSec=5s
+MemoryMax=192M
+TasksMax=64
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/srv/kbot -/etc/kbot -/var/run/postgresql
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+ReadWritePaths=/var/lib/kbot-avisos/buzon
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# As the recorders: the internet, and nothing of the private network or the metadata.
+IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 multicast
+IPAddressAllow=localhost

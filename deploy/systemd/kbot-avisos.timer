@@ -1,0 +1,10 @@
+# kbot: the look at the server, every minute, away from its start (02 §13.3.1).
+[Unit]
+Description=kbot: the look at the server, every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:15
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

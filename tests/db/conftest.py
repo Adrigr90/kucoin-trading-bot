@@ -8,6 +8,7 @@ project role and as the administrator ``postgres`` (ci/postgres/pg_ident.conf).
 from __future__ import annotations
 
 import os
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -28,11 +29,32 @@ BASE = os.environ.get("KBOT_TEST_BASE", DATABASE)
 # Below every date a fixed test writes (2026-11-07 and later), and below them goes on.
 FIRST_FREE_DAY = datetime(2026, 1, 1, tzinfo=UTC)
 
+# No test of the base starts this close to the cut of the day: most of them take less.
+BEFORE_THE_CUT = timedelta(seconds=30)
+
 # The twelve market tables partitioned by UTC day (02 §3.9). In production their
 # partitions come from market.prepare_partitions(), which only keeps [today - 30, today +
 # 14]; the tests write on days of their own, so they create those days' partitions as
 # kbot_owner, with the same names and bounds as the function.
 PARTITIONED = tuple(name.split(".", 1)[1] for name in PARTITIONED_TABLES)
+
+
+def until_the_cut(now: datetime) -> float:
+    """The seconds to wait for the new UTC day, if it is about to begin; if not, none."""
+    cut = datetime(now.year, now.month, now.day, tzinfo=UTC) + timedelta(days=1)
+    return (cut - now).total_seconds() + 0.1 if cut - now <= BEFORE_THE_CUT else 0.0
+
+
+def past_the_cut() -> None:
+    """The cut of the day takes E_0 away until the next whole valuation (02 §6.10, D08), so an
+    account that crosses it in the middle of a test is given a block, ``e0_pendiente``, that the
+    test did not cause. The base and the tests share the clock."""
+    time.sleep(until_the_cut(datetime.now(UTC)))
+
+
+@pytest.fixture(autouse=True)
+def not_across_the_cut() -> None:
+    past_the_cut()
 
 
 def create_partitions(admin: psycopg.Connection, first: date, last: date) -> None:

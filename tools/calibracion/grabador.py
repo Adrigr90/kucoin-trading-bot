@@ -203,11 +203,9 @@ def _enough(slots: int) -> int:
     return math.ceil(MINIMUM_COVERAGE * slots)
 
 
-def channels(
-    folder: Path, rejilla: Rejilla = REJILLA, *, solo_5: bool = False
-) -> dict[tuple[str, str], Canal]:
+def channels(folder: Path, rejilla: Rejilla = REJILLA) -> dict[tuple[str, str], Canal]:
     """The book channel of each instrument: 50 if it had a state in 80 % of the slots of the
-    window (rule D); Kraken's is always the one of 5 (§7.12.6). It looks at no book."""
+    window (rule D). It looks at no book."""
     counted: dict[tuple[str, str], dict[int, dict[date, int]]] = {}
     slots_of = rejilla.por_dia
     for path in sorted((folder / "canales").glob("*.csv.gz")):
@@ -223,7 +221,7 @@ def channels(
     chosen = {}
     for key, depths in counted.items():
         whole = sum(depths[50].values()) >= _enough(rejilla.intervalos)
-        depth = 50 if whole and not solo_5 else 5
+        depth = 50 if whole else 5
         chosen[key] = Canal(depth, depths[depth], rejilla)
     return chosen
 

@@ -326,7 +326,7 @@ def measure(e: Entradas, inner: Reader = read_minutes) -> Medido:
     t_max, t_max_record = horizontes(e, lector, readers["last"], lived, evidence, fee)
 
     recorded = grabador.load_candles(e.extraccion, lector, evidence, set(members), rejilla)
-    channels = grabador.channels(e.extraccion, rejilla, solo_5=True)
+    channels = grabador.channels(e.extraccion, rejilla)
     chosen = {k: v for k, v in channels.items() if k in set(members)}
     costs = grabador.book_costs(e.extraccion, lector, chosen, meta.observations, capital, rejilla)
 

@@ -248,7 +248,7 @@ RECORDER = (
         GRABADOR,
         "D02 el canal exige el 80 % de cada día",
         CHANNEL,
-        "        depth = 50 if whole and not solo_5 else 5\n",
+        "        depth = 50 if whole else 5\n",
         "        depth = 5 if Canal(50, depths[50]).dias_bajos else 50\n",
     ),
     _one(
@@ -829,7 +829,7 @@ TOOL = (
 )
 
 INSIDE = "test_the_contract_with_everything_is_in_and_the_others_say_why_not"
-BOOKS = "test_the_books_are_those_of_5_levels_and_each_day_is_of_the_given_window"
+BOOKS = "test_the_books_are_those_of_50_levels_if_there_are_and_if_not_those_of_5"
 FEW = "test_with_less_than_three_instruments_there_is_no_set"
 CAPTURE = "test_only_a_whole_capture_of_before_the_cut_gives_the_fee"
 OPENING = "test_two_openings_or_one_without_its_zone_stop_it"
@@ -850,7 +850,13 @@ KRAKEN = (
         "hereda_apertura=True",
         "hereda_apertura=False",
     ),
-    _one(DE_KRAKEN, "K03 los libros son los de 50", BOOKS, "solo_5=True", "solo_5=False"),
+    _one(
+        GRABADOR,
+        "K03 los libros son siempre los de 5",
+        BOOKS,
+        "        depth = 50 if whole else 5\n",
+        "        depth = 5\n",
+    ),
     _one(
         NUCLEO,
         "K04 b_d es el menor de sus fuentes",

@@ -55,8 +55,8 @@ Este documento **sustituye, para leer y auditar**, al Informe V4 y a los anexos 
 | `svc-strategy` | Indicadores, 5 familias, combinador, régimen | **Ninguno** |
 | `svc-risk` | Autorización atómica, estados de riesgo | **Ninguno** |
 | `svc-broker` | Simulador Spot y Futures, ledger, clasificador de resultados | **Ninguno** |
-| `svc-watchdog` | Invariantes, salud, parada de emergencia. **Funciona aunque PostgreSQL esté caído** | Solo Telegram |
-| `svc-telegram` | Notificaciones, consultas, solicitud de pausa | Solo Telegram |
+| `svc-watchdog` | Invariantes, salud, parada de emergencia. **Funciona aunque PostgreSQL esté caído** | **Ninguno** (§13.3) |
+| `kbot-avisos` y `kbot-telegram`, en lugar de `svc-telegram` (§13.3) | Notificaciones; después, consultas y solicitud de pausa. El primero lee la base y el segundo manda | El primero, **ninguno**; el segundo, Telegram, sin la base |
 | `svc-web` | Panel en `127.0.0.1`, acceso por túnel SSH (D06) | Ninguno |
 
 **Temporizadores:** copias de seguridad, prueba de restauración, sellado diario, validación del Parquet, aprendizaje (solo propuestas), informes y barrido de reservas.
@@ -6264,7 +6264,7 @@ Una vida que no avanza, sea por sus datos, por un error o por tiempo, detiene la
 
 #### 7.7.6 Los eventos y las alertas
 
-- **El consumidor `alertas` es `svc-watchdog`,** cada 2 s como mucho entre vueltas. `ops.deliver_alert(evento, intento)` inserta la alerta en `ops.telegram_outbox` (nueva, con el evento como clave única) y termina el evento en la misma transacción. Después va una línea al diario. La F7 entregará la cola.
+- **El consumidor `alertas` es `svc-watchdog`,** cada 2 s como mucho entre vueltas. `ops.deliver_alert(evento, intento)` inserta la alerta en `ops.telegram_outbox` (nueva, con el evento como clave única) y termina el evento en la misma transacción. Después va una línea al diario. La F7 lee los eventos, no la cola (§13.3.3).
 - **Un evento `fallido`** sigue siendo del propietario (`resolve_event`, §7.5.10). Sale en el resumen cada día hasta que se resuelve.
 - **Hoy no hay más consumidores:** la base solo emite alertas.
 - **El límite, declarado (P-F5-5):** hasta la F7 nadie recibe un aviso al instante.
@@ -7547,7 +7547,7 @@ No impide el simulado, y se comprueba con la cuenta o con Kraken: qué tabla de 
 
 **Sistema operativo:**
 - un usuario por servicio;
-- `LoadCredential=` (Anthropic solo para news; Telegram para telegram y watchdog);
+- `LoadCredential=` (Anthropic solo para news; Telegram solo para el envío, §13.3);
 - `IPAddressDeny=any` en strategy, risk, broker y web [P: comprobar que el socket Unix sigue funcionando];
 - SSH solo con clave e **IP restringida en la lista de seguridad de Oracle** [decisión del propietario del 17 nov 2026], **el cortafuegos que trae la imagen de Oracle** (`iptables`, cargado al arrancar por `netfilter-persistent`, con sus reglas IPv4 tal como vienen), no `ufw` [decisión del propietario del 16 nov 2026], `fail2ban` y **0 puertos de entrada** salvo SSH. **Enmienda del propietario del 26 nov 2026, provisional mientras se desarrolla:** la regla admite el bloque de su proveedor, `79.112.0.0/12`, en vez de una sola IP, porque su IP doméstica cambia cada pocos días (79.112…, 79.117… y 79.116… en nueve días). El acceso sigue siendo solo con clave, y `fail2ban` sigue activo.
 
@@ -9063,7 +9063,7 @@ Con las tres fichas de F5-K3, **solo como orden de magnitud**: están descartada
 **Recuperación de instancias inactivas** [H, verificado el 6 de noviembre de 2026; B30]: Oracle puede recuperar una instancia Always Free si, durante 7 días, el percentil 95 de la CPU, la red y la memoria (esta última en A1) están por debajo del 20 %. La documentación no dice si la detiene o la borra, ni si avisa antes, ni cómo calcula el porcentaje de red [P].
 - **Se mide con las métricas de Oracle** del espacio `oci_computeagent`: `CpuUtilization` y `MemoryUtilization`, que es el porcentaje de páginas de memoria usadas [H]. Requieren el plugin Compute Instance Monitoring activo, que se selecciona al crear la instancia [H]. La red se mide con `NetworksBytesIn` y `NetworksBytesOut`, en bytes [H].
 - **Regla:** el uso real de memoria, según la métrica de Oracle, se mantiene al menos en el 25 %. **Nunca se genera carga artificial.** Si el uso real no basta, se aplica D01: detenerse y presentar alternativas.
-- **Hasta la F7 no hay avisos automáticos por Telegram.** El propietario revisa las métricas en la consola de Oracle con un procedimiento guiado [R]. Si una alarma de Oracle con aviso por correo está dentro de lo gratuito [P], se usa además.
+- **Hasta que se instale F7-E1 (§13.3) no hay avisos automáticos por Telegram.** El propietario revisa las métricas en la consola de Oracle con un procedimiento guiado [R]. Si una alarma de Oracle con aviso por correo está dentro de lo gratuito [P], se usa además.
 
 **Supervisión:**
 - antigüedad de los mensajes;
@@ -10935,6 +10935,136 @@ Las copias retenidas de D25 que fijan una copia de día la mantienen hasta que s
 
 **Cuarta revisión del código de E5 (4 dic 2026, `18970ff`): APROBADO.** E5-11, RESUELTO: los errores de lectura y de filtrado impiden publicar el diario, detienen al llamador y conservan uno anterior; sin sucesos sale un diario vacío, que el análisis rechaza. E5-06 a E5-13, resueltos. Quedan la extracción definitiva, el informe y las decisiones, en su propia ronda.
 
+### 13.3 F7-E1: los avisos por Telegram [diseño del 2 ene 2027, rama `fase-7-e1-avisos`]
+
+**Para qué.** Que el propietario se entere en su móvil, en un par de minutos, de lo que hoy solo se ve entrando en el servidor. Hace falta antes que el simulado: si hoy cae el grabador de Kraken o falla una copia, queda escrito en systemd y nadie lo recibe (P-F5-5).
+
+**Alcance.** E1 es solo de salida: **no lee nada de lo que se escriba al bot**. Después, E2: las operaciones del simulado y el resumen semanal. E3: consultar el estado y pedir la pausa desde el chat.
+
+#### 13.3.1 Dos programas que no se mezclan
+
+| | Recogida, `kbot-avisos` | Envío, `kbot-telegram` |
+|---|---|---|
+| Qué hace | Mira systemd, el disco y, si hay cuenta, la base. Deja cada aviso, ya redactado, en un buzón | Manda lo que hay en el buzón |
+| Usuario | `kbot_watchdog`, que ya lee lo que hace falta. Su conexión es de solo lectura | Dinámico: no tiene rol en PostgreSQL |
+| Red | Ninguna (`PrivateNetwork=yes`) | Internet; nunca la red privada ni los metadatos, como el grabador de titulares (§11.1) |
+| La base | Por el socket | No ve el socket, ni `/etc/kbot`, ni `/srv/kbot` |
+| La clave del bot | No la ve | Por `LoadCredential=` |
+
+- **Quien tiene red no ve la base, y quien ve la base no tiene red.** Un fallo en lo que habla con internet no llega a la cuenta. También valdrá para E3: el envío dejará la petición en un archivo y la recogida decidirá.
+- **Los dos son una pasada corta cada minuto** (`kbot-avisos.timer` en el segundo 15 y `kbot-telegram.timer` en el 35), no un servicio que vive siempre: cada pasada empieza de cero, y una que se cuelga acaba a los 50 s.
+- `svc-watchdog` no cambia y sigue sin red.
+- **La recogida necesita un usuario fijo** [H, comprobado en el servidor el 2 ene 2027]: systemd no contesta a un usuario dinámico por D-Bus. Con uno fijo y todo el aislamiento de `svc-watchdog`, sí.
+
+#### 13.3.2 El buzón
+
+`/var/lib/kbot-avisos/buzon`, con `pendientes`, `enviados` y `rechazados`. Es de `kbot_watchdog` y del grupo `kbot_avisos`, el único que tiene el envío.
+
+1. **Cada aviso es un archivo:** `version`, `clave`, `nivel`, `at` (UTC) y `texto`.
+2. **El nombre sale de lo que cuenta:** su instante y la huella de su clave. Lo mismo tiene siempre el mismo nombre, así que mirarlo dos veces no da dos avisos.
+3. **Antes de escribir uno,** la recogida mira que su nombre no esté ya en ninguna de las tres carpetas. Lo escribe aparte, lo asegura en el disco y lo renombra.
+4. **Después guarda su estado.** Un corte en medio repite la cuenta con el estado de antes, y da los mismos nombres.
+5. **El envío lo pasa a `enviados` cuando Telegram lo acepta.** Se guardan 30 días.
+6. **Con 1.000 pendientes no se escribe ninguno más,** ni se guarda el estado: se contarán cuando haya sitio. La unidad acaba en fallo.
+
+#### 13.3.3 Qué se cuenta
+
+**Condiciones: cosas que están bien o mal.** Cada minuto se miran todas.
+
+| Condición | Nivel | Cuándo se cuenta |
+|---|---|---|
+| Una unidad `kbot*` o `svc-*` habilitada no está activa, o la última vez que corrió falló | crítica | a las dos lecturas seguidas (50 s) |
+| No se puede preguntar a systemd, o a la base si hay cuenta | crítica | a los 3 min |
+| Disco ocupado: 80 % / 90 % | aviso / crítica | al verlo; se cierra 2 puntos por debajo |
+| Bloqueo de la cuenta `halt_dd`, `parada_general`, `limite_diario`, `estado_no_fiable` o `limites_alterados` | crítica | al verlo |
+| Bloqueo `stops_sin_supervisar`, `sin_watchdog`, `equity_no_determinable` o `equity_invalida` | crítica | si dura 2 min |
+| Cualquier otro bloqueo de la cuenta | aviso | si dura 15 min |
+| Hay cuenta y a las 06:00 UTC no está el resumen de ayer (§7.7.9) | aviso | al verlo |
+
+- **Lo que dura menos no se cuenta:** cada medianoche la cuenta pasa unos segundos sin $E_0$, y eso no es una noticia. Sigue saliendo en el resumen diario.
+- **Cada «mal» contado tiene su «ya está bien»,** en cuanto lleva bien dos lecturas.
+- **De una misma cosa no se cuenta otro «mal» hasta 30 min después del anterior.** Algo que va y viene no llena el móvil.
+- Los bloqueos se leen de la última evaluación de la cuenta, no de las alertas de que aparecen y desaparecen.
+- **Las unidades no se ponen en una lista a mano:** son las que systemd tiene habilitadas. Si ese conjunto cambia, se dice una vez qué falta o qué hay de más.
+
+**Hechos: cosas que pasan una vez.**
+- **Las alertas de la base** (`ops.events`, consumidor `alertas`), menos las de bloqueos. Con la gravedad que traen; sin ella, aviso.
+- **Una unidad que systemd ha levantado sola** (`NRestarts` sube): aviso.
+- **Las críticas se cuentan todas. De un mismo tipo de aviso, la primera al momento** y las demás juntas cada 30 min: «N más desde las HH:MM».
+
+**Cada alerta se recoge una vez.** Se piden por su número, que tiene índice. El número se da antes de confirmar, así que una alerta puede aparecer por debajo de otra ya leída: se vuelve a mirar todo lo de los últimos 10 min y se descarta lo ya visto. Ninguna transacción de los servicios dura más de 90 s (§9).
+
+**La cola `ops.telegram_outbox` no se usa.** Leer los eventos hace que una alerta salga aunque `svc-watchdog` esté parado, y no necesita permisos nuevos. La cola queda como el registro de lo que él tomó.
+
+**El parte de cada día,** en la primera pasada desde las 06:00 UTC: cuántas unidades están en marcha, qué sigue mal, cuántos avisos salieron ayer, la última copia que subió, el disco y la memoria. Con cuenta, va detrás el resumen de §7.7.9. **Es también la prueba de que los avisos funcionan: un día sin parte es un fallo.**
+
+**Cada fuente va por separado.** Una que falla no quita las demás, y su fallo es una condición más. Las condiciones de una fuente que no contesta se quedan como estaban: no saber no es estar bien.
+
+#### 13.3.4 Los textos
+
+- **En español llano:** qué pasa, desde cuándo (hora de España) y qué hay que hacer. Una tabla del código da el nombre corriente de cada unidad y de cada motivo.
+- **Un motivo o una unidad que no está en la tabla sale con su nombre tal cual.** Nunca se calla por no conocerlo.
+- Lo que viene de un error se corta a 300 caracteres y pierde los de control.
+- **Ningún aviso lleva enlaces ni pide nada.** El primero lo dice, para que uno falso se reconozca.
+
+#### 13.3.5 El envío
+
+- **`sendMessage`** a `api.telegram.org`, por HTTPS, al único chat configurado. Texto sin formato, para que ningún carácter lo cambie, y sin vista previa. **Solo suenan las críticas;** lo demás llega en silencio.
+- **De la más antigua a la más nueva,** con 1,1 s entre una y otra [H: Telegram pide no pasar de una por segundo en un chat] y 10 como mucho en una pasada.
+- **Si esperan más de 10, van juntas** en un mensaje: una línea por aviso, las críticas primero, hasta 4.096 caracteres [H]. Las que no caben se cuentan.
+
+| Telegram contesta | Qué se hace |
+|---|---|
+| Aceptado | A `enviados` |
+| 429 | Se para. No se manda nada hasta que pase su `retry_after` [H], que se guarda |
+| Nada, o 5xx | Se para. La pasada siguiente lo intenta otra vez |
+| 400 | Se manda en su lugar un texto fijo que nombra el aviso. Si ese entra, el aviso va a `rechazados`. Si no, como el 401 |
+| 401, 403, 404 u otro | No se mueve nada y la unidad acaba en fallo: hay que mirar la clave o el chat |
+
+- **Cada aviso llega al menos una vez.** Si se corta después de que Telegram lo acepte y antes de moverlo, se repite. Lleva su hora, así que se reconoce.
+- **La recogida deja una marca al acabar bien.** Si tiene más de 10 min, el envío lo cuenta él mismo, sin pasar por el buzón, y otra vez cada 6 h.
+
+#### 13.3.6 La clave y el chat
+
+- **En Telegram la clave va dentro de la dirección** [H]. Por eso de un fallo solo se escribe su clase y su código, nunca la dirección, y los registros de la librería de red están apagados.
+- **En el servidor:** `/etc/kbot/credenciales/telegram` y `telegram-chat`, solo de root. El programa los recibe por `LoadCredential=`.
+- **La pone el propietario desde su PC** con `tools/pon_telegram.py`: la pide sin enseñarla y la manda por SSH por la entrada. No queda en un argumento, ni en una variable, ni en un archivo del PC. **Quien desarrolla el bot no la ve.**
+- **El chat no se escribe, se demuestra.** El servidor enseña un número de 6 cifras al azar y espera 10 min a que llegue al bot. El chat privado que lo manda es el del propietario. Es la única vez que se leen mensajes, y con cinco números equivocados se para.
+- **Si alguien la roba,** puede escribir al propietario haciéndose pasar por el bot. No puede mandar nada a kbot, que no escucha. Se cambia con `/token` en BotFather [H] y se vuelve a poner.
+
+#### 13.3.7 La instalación
+
+`deploy/install/14_avisos.sh <etiqueta>`, con el permiso del propietario:
+- Su propio clon, `/opt/kbot-avisos`, con los paquetes ya instalados de Kraken, que tienen que ser los mismos (§11.1).
+- Crea `kbot_watchdog` si falta, igual que lo hará `12_simulado_kraken.sh`, el grupo `kbot_avisos` y las carpetas.
+- **No arranca nada hasta que estén la clave y el chat.** Entonces hace una pasada de cada uno y pone los temporizadores.
+- No toca ni reinicia ninguna otra unidad. Se deshace con `systemctl disable --now kbot-avisos.timer kbot-telegram.timer`.
+- **La base se mira solo si existe `/etc/kbot/procesos-kraken.env`,** que deja el simulado. Hoy no lo hay, y el rol no puede ni conectarse. Cuando se instale, empieza sin tocar nada aquí.
+
+#### 13.3.8 Lo que tiene que cumplirse
+
+| | Regla | Cómo se prueba |
+|---|---|---|
+| AV1 | Lo que hay que contar acaba en `enviados`, o en `rechazados` con su sustituto, si Telegram vuelve a contestar | Un Telegram falso con fallos al azar y cortes en cada paso del disco |
+| AV2 | Sin cortes ni respuestas perdidas, nada se manda dos veces | La misma prueba, sin cortes |
+| AV3 | Condiciones: «mal» y «bien» se alternan; entre dos «mal» hay 30 min; nada que dure menos de su plazo; lo que sigue mal acaba contándose | Un modelo aparte y sucesiones al azar |
+| AV4 | La clave no aparece en la salida, los registros, los errores ni los archivos | Con cada fallo y los registros al máximo |
+| AV5 | El ritmo: 1,1 s, 10 por pasada, nada antes del `retry_after` | Reloj simulado |
+| AV6 | Cada alerta que puede dar el código tiene su texto; una desconocida sale tal cual | La lista se saca del código |
+| AV7 | La recogida no abre la red y el envío no ve la base | Con systemd de verdad, en la CI |
+| AV8 | Una fuente que falla no quita las demás, ni da por bueno lo que no se pudo ver | Cada fuente, con cada fallo |
+| AV9 | Ningún mensaje pasa de 4.096, contados como UTF-16 | Textos al azar |
+| AV10 | De una unidad que falla al mensaje pasan menos de 3 min | Con systemd de verdad, en la CI, y en el servidor con el propietario |
+
+#### 13.3.9 Lo que no cubre
+
+- **El servidor apagado o sin internet, o el envío roto:** no hay quien avise. Solo lo dice el parte que no llega.
+- **Un grabador en marcha que no recibe nada:** hasta que esté el simulado, que lo vigila (`sin_lotes`), aquí solo se ve que está en marcha.
+- **Un fallo de menos de un minuto de una unidad que después corre bien,** si no sube `NRestarts`.
+- **Telegram puede leer los mensajes.** Con dinero simulado se acepta. Con dinero real se decide otra vez.
+- **No se limita a las direcciones de Telegram:** su documentación no las da para estas peticiones.
+- No sustituye al registro del watchdog ni al resumen diario, que siguen igual.
+
 ## 14. Fases y pruebas
 
 **Fases del DM:** 1 arquitectura · 2 datos · 3 indicadores y estrategias · 4 riesgo · 5 simulador · 6 noticias e IA · 7 Telegram y panel · 8 integración · 9 despliegue. Cada una con documentación, pruebas y aprobación.
@@ -11799,3 +11929,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 31 dic 2026 | **La copia externa de los titulares (F6-T, §11.1), APROBADA en `86497d5`** a la tercera, sin hallazgos nuevos y con F6T-07 cerrado. Es una herramienta del PC que se lanza a mano; el servidor no cambia. Siguiente identificador libre: F6T-08 | `dictamen_f6t_copia_r3.md` |
 | 1 ene 2027 | **La calibración de Kraken, con las comisiones capturadas a mano** (§7.12.6). Ensayando la extracción con el 30 de diciembre, que queda fuera de la ventana, salió vacía la de comisiones: el grabador instalado no las guarda. Sin esto, `k1` no podría calcularse el 14 de enero. Revisado y aprobado el mismo día | `tools/calibrar_kraken.py` |
 | 1 ene 2027 | **La calibración de Kraken con las comisiones capturadas a mano (F5-K2e, §7.12.6), APROBADO en `b0441f2`** a la primera, sin hallazgos, y con su CI en verde (77 de 77). Siguiente identificador libre: F5K2-18 | `dictamen_f5k2e_r1.md` |
+| 2 ene 2027 | **Los avisos por Telegram (F7-E1, §13.3): el diseño.** Hoy, si cae el grabador de Kraken o falla una copia, nadie lo recibe. Dos programas: uno mira sin red y otro manda sin la base. Cambia §1.1, §7.7.6, §9 y §13. Pendiente de su revisión | §13.3 |

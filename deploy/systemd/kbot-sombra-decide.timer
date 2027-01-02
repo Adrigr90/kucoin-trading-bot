@@ -1,0 +1,14 @@
+# kbot: what the followed portfolio wants today (02 §12.9.3), when the daily toma, that begins at
+# 00:03:40 and ends by 00:11:40, is there. A run that is missed is made up for: what is decided for
+# a day is the same whenever it is decided.
+[Unit]
+Description=kbot: what the followed portfolio wants, every day
+
+[Timer]
+Unit=kbot-sombra-decide.service
+OnCalendar=*-*-* 00:20:00 UTC
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,54 @@
+# kbot: what the followed portfolio needs of the past to decide (02 §12.9.3), asked for once. The
+# installer starts it, and nothing else does. In its folder are days of the closed windows: only
+# its user opens it, and the only other thing that runs as that user is kbot-sombra-decide.
+[Unit]
+Description=kbot: the history of the followed portfolio, asked for once
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=kbot-sombra-lector
+StateDirectory=kbot-sombra-lector
+StateDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+# The captures: to take their turn while it asks, and to see that no day of theirs is missing.
+BindReadOnlyPaths=/var/lib/private/kbot-sombra
+WorkingDirectory=/opt/kbot-lector
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/kbot-lector/src
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.sombra.calienta baja --historia /var/lib/kbot-sombra-lector --capturas /var/lib/kbot-sombra
+# It waits until no toma is due, 23 minutes at most, and then it asks for 10 at most.
+TimeoutStartSec=45min
+MemoryMax=512M
+CPUWeight=20
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/srv/kbot -/etc/kbot -/var/run/postgresql
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# As the recorder of prices: the internet, and nothing of the private network or the metadata.
+IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 multicast
+IPAddressAllow=localhost

@@ -259,8 +259,11 @@ def test_nothing_from_the_server_is_a_failure(monkeypatch: pytest.MonkeyPatch) -
         por_ssh("x")([])
 
 
+@pytest.mark.parametrize(
+    ("what", "where"), [("capturas", "/kbot-sombra "), ("decisiones", "/kbot-sombra-decide ")]
+)
 def test_each_copy_looks_in_its_folder_and_has_its_limit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, what: str, where: str
 ) -> None:
     """A whole toma of the captures, with hundreds of answers, passes the limit of a headline."""
     servidor, asked = Servidor(), []
@@ -273,9 +276,9 @@ def test_each_copy_looks_in_its_folder_and_has_its_limit(
 
     monkeypatch.setattr(herramienta.subprocess, "run", run)
     main = herramienta.main
-    check("CT1", main([str(tmp_path / "a"), "--de", "capturas"]) == 0, "a toma is not brought")
+    check("CT1", main([str(tmp_path / "a"), "--de", what]) == 0, "a toma is not brought")
     check("CT1", en(tmp_path / "a") == servidor.archivos, "it is not what the server has")
-    check("CT1", len(asked) == 2 and all("/kbot-sombra " in x for x in asked), f"{asked}")
+    check("CT1", len(asked) == 2 and all(where in x for x in asked), f"{asked}")
     asked.clear()
     check("CT1", main([str(tmp_path / "b")]) == 1, "over the limit of a headline")
     check("CT1", len(asked) == 2 and all("/kbot-titulares " in x for x in asked), f"{asked}")

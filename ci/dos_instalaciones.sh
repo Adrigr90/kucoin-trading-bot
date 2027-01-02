@@ -225,6 +225,9 @@ bash ci/avisos.sh "$ours"
 say "the capture of Kraken's public offers (02 §12.9.4)"
 bash ci/sombra.sh "$ours"
 
+say "the reader of the portfolio that is followed (02 §12.9.3)"
+bash ci/lector.sh "$ours"
+
 say "the way back"
 sudo systemctl disable --now postgresql@18-kraken
 sudo systemctl stop '*-kraken.service' '*-kraken.timer'

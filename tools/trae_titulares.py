@@ -1,8 +1,10 @@
-"""The copy of the headlines, out of the server (``02`` §11.1), and that of the captures of Kraken's
-offers (§12.9.4), which are kept in the same way.
+"""The copy of the headlines, out of the server (``02`` §11.1), and those of the captures of
+Kraken's offers (§12.9.4) and of what the portfolio that is followed wants each day (§12.9.3),
+which are kept in the same way.
 
     python -m tools.trae_titulares C:/kbot_titulares
     python -m tools.trae_titulares C:/kbot_sombra/capturas --de capturas
+    python -m tools.trae_titulares C:/kbot_sombra/decisiones --de decisiones
 
 It runs on the owner's PC, reads the server by SSH and changes nothing there. It brings the indexes
 first and the answers after them: the recorder writes a line after its answer, so every answer that
@@ -48,6 +50,7 @@ TOPE: Final = 4 * 1024 * 1024  # bytes of an answer, as in the recorder
 DE: Final = {
     "titulares": (RAIZ, TOPE),
     "capturas": ("/var/lib/private/kbot-sombra", 64 * 1024 * 1024),
+    "decisiones": ("/var/lib/private/kbot-sombra-decide", 64 * 1024 * 1024),
 }
 INDICE: Final = re.compile(r"\d{4}-\d{2}-\d{2}/indice\.jsonl")
 RESPUESTA: Final = re.compile(r"[a-z][a-z0-9_]{0,30}_([0-9a-f]{64})(-\d{1,3})?\.gz")

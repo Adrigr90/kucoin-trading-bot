@@ -54,6 +54,8 @@ UNIDADES: Final[Mapping[str, str]] = {
     "kbot-resumen": "el resumen diario",
     "kbot-retirar": "la retirada de los días antiguos",
     "kbot-sombra": "la captura de las ofertas de Kraken",
+    "kbot-sombra-baja": "la bajada única de la historia para la cartera que se sigue",
+    "kbot-sombra-decide": "lo que decide cada día la cartera que se sigue",
     "kbot-sombra-diaria": "la captura diaria de las ofertas de Kraken",
     "kbot-sombra-horaria": "la captura de cada hora de las ofertas de Kraken",
     "kbot-telegram": "el envío de los avisos",

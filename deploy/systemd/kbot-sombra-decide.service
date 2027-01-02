@@ -1,0 +1,51 @@
+# kbot: what the followed portfolio wants today (02 §12.9.3). It reads the history, which only its
+# user opens, and the captures. It has no network, and what it leaves for whoever keeps the account
+# is in another folder: the weights and the contracts of each day, and nothing else.
+[Unit]
+Description=kbot: what the followed portfolio wants today
+After=kbot-sombra@diaria.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=kbot-sombra-lector
+StateDirectory=kbot-sombra-lector kbot-sombra-decide
+StateDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+BindReadOnlyPaths=/var/lib/private/kbot-sombra
+WorkingDirectory=/opt/kbot-lector
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/kbot-lector/src
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.sombra.calienta decide --historia /var/lib/kbot-sombra-lector --capturas /var/lib/kbot-sombra --salida /var/lib/kbot-sombra-decide
+# A day takes seconds. Another version decides all of them again, up to 252.
+TimeoutStartSec=2h
+MemoryMax=512M
+CPUWeight=20
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/srv/kbot -/etc/kbot -/var/run/postgresql
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

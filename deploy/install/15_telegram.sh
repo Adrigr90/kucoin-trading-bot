@@ -25,9 +25,11 @@ trap 'rm -f "$new"' EXIT
 rm -f "$new"
 (umask 077 && head -c 200 | tr -d '[:space:]' >"$new")
 
-# It asks Telegram with the isolation of the unit that sends, taken from it. The number, and what
-# to do with it, go out as they come; the chat, alone, to this variable.
-mapfile -t isolation < <(sed -n '/^NoNewPrivileges=/,$p' "$unit" | grep -E '^[A-Za-z]+=')
+# It asks Telegram with the isolation of the unit that sends, taken from it. The networks go one by
+# one: systemd-run does not take a name, like «multicast», in a list. The number, and what to do with
+# it, go out as they come; the chat, alone, to this variable.
+mapfile -t isolation < <(sed -n '/^NoNewPrivileges=/,$p' "$unit" | grep -E '^[A-Za-z]+=' |
+  awk -F= '/^IPAddress/ { n = split($2, net, " "); while (n) print $1 "=" net[n--]; next } 1')
 asks=(systemd-run --quiet --pipe --wait --collect --unit=kbot-empareja
   --property=DynamicUser=yes --property=RuntimeMaxSec=15min
   --property="LoadCredential=telegram:$new" --working-directory="$repo"

@@ -4,7 +4,11 @@ machine with systemd is tested by ``ci/avisos.sh``."""
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from tools import pon_telegram
 
@@ -139,14 +143,41 @@ def test_the_script_of_the_key_neither_names_it_nor_shows_it() -> None:
     assert EMPAREJA.index("empareja </dev/null") < EMPAREJA.index('mv "$new" "$keys/telegram"')
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_the_one_that_asks_for_the_chat_has_the_isolation_of_the_one_that_sends() -> None:
-    """It is taken from the unit: everything from its first line of isolation on."""
-    taken = re.search(r"sed -n '/\^(\w+=)/,\$p'", EMPAREJA)
-    assert taken is not None
-    first = next(i for i, line in enumerate(ENVIA) if line.startswith(taken[1]))
-    assert set(aislamiento("kbot-telegram.service")) <= set(ENVIA[first:])
-    assert "InaccessiblePaths=/srv/kbot -/etc/kbot -/var/run/postgresql" in ENVIA[first:]
-    assert not any("redential" in line or "Exec" in line for line in ENVIA[first:])
+    """It is taken from the unit: everything from its first line of isolation on. The networks, one
+    by one: systemd-run takes «multicast» only alone (seen in the CI on 2 Jan 2027)."""
+    takes = re.search(r"^mapfile -t isolation .*?\n(?=asks=)", EMPAREJA, re.M | re.S)
+    assert takes is not None
+    unit = (SYSTEMD / "kbot-telegram.service").as_posix()
+    done = subprocess.run(
+        [
+            shutil.which("bash") or "bash",
+            "-c",
+            f"unit='{unit}'\n{takes[0]}printf '%s\\n' \"${{isolation[@]}}\"",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    given = done.stdout.splitlines()
+    nets = [line for line in given if line.startswith("IPAddress")]
+    assert all(len(line.split()) == 1 for line in nets)
+    assert "IPAddressDeny=multicast" in nets
+    assert "IPAddressAllow=localhost" in nets
+    joined: dict[str, list[str]] = {}
+    for line in nets:
+        joined.setdefault(line.partition("=")[0], []).insert(0, line.partition("=")[2])
+    whole = {line for line in given if line not in nets}
+    whole |= {f"{name}={' '.join(words)}" for name, words in joined.items()}
+    first = next(i for i, line in enumerate(ENVIA) if line.startswith("NoNewPrivileges="))
+    wanted = set(ENVIA[first:])
+    assert whole == wanted
+    assert set(aislamiento("kbot-telegram.service")) <= wanted
+    assert "InaccessiblePaths=/srv/kbot -/etc/kbot -/var/run/postgresql" in wanted
+    assert not any("redential" in line or "Exec" in line for line in wanted)
 
 
 def test_the_tool_of_the_owner_runs_that_script() -> None:

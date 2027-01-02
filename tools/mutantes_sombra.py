@@ -30,6 +30,9 @@ DOS_5XX = (C + "a_second_5xx_ends_the_toma_and_a_second_failure_on_the_way_does_
 RARAS = (C + "an_answer_that_is_huge_compressed_or_not_text_is_not_kept",)
 SIN_FIN = (C + "an_answer_that_never_ends_costs_its_time_and_no_more",)
 CORTE = (C + "wherever_it_dies_a_toma_is_whole_or_it_is_not_there",)
+SIN_CUERPO = (C + "a_429_ends_the_toma_whatever_comes_of_its_body",)
+TRAS_UN_FALLO = (C + "after_a_failure_the_next_question_waits_too_even_if_it_is_another",)
+DE_UNA_EN_UNA = (C + "never_two_tomas_at_once_and_one_after_another_keep_the_pace",)
 TRIMESTRE = (C + "what_expires_with_a_quarter",)
 ENTREGA = (C + "the_minutes_of_a_delivery_are_the_last_ones_that_are_over",)
 
@@ -137,12 +140,44 @@ MUTANTES = (
     # --- SB4: how it is asked
     M("cuatro peticiones por segundo", "SB4", CAPTURA, "Final = 0.4\n", "Final = 0.3\n", RITMO),
     M(
-        "la espera entre dos empieza cuando se contesta, y la primera no espera",
+        "la espera se cuenta desde que se pidió la anterior (SOMB-11)",
         "SB4",
         CAPTURA,
-        "        self._siguiente = self.mono() + SEPARACION\n",
-        "        self._siguiente = self.mono()\n",
-        RITMO,
+        "self._siguiente = self.mono() + (OTRA_VEZ if mal else SEPARACION)",
+        "self._siguiente += OTRA_VEZ if mal else SEPARACION",
+        (*RITMO, C + "a_first_connection_that_is_slow_does_not_bring_the_next_ones_together"),
+    ),
+    M(
+        "una toma pregunta nada más acabar la de antes",
+        "SB4",
+        CAPTURA,
+        "self._siguiente = empieza + PRIMERA",
+        "self._siguiente = empieza",
+        DE_UNA_EN_UNA,
+    ),
+    M(
+        "dos tomas preguntan a la vez",
+        "SB4",
+        CAPTURA,
+        "    with una_sola(raiz):\n",
+        "    if True:\n",
+        DE_UNA_EN_UNA,
+    ),
+    M(
+        "después de un fallo se sigue como si nada",
+        "SB4",
+        CAPTURA,
+        '        mal = "fallo" in linea or codigo >= 500\n',
+        "        mal = codigo >= 500\n",
+        TRAS_UN_FALLO,
+    ),
+    M(
+        "lo que llegó comprimido y no se leyó no cuenta como fallo",
+        "SB4",
+        CAPTURA,
+        '        mal = "fallo" in linea or codigo >= 500\n',
+        "        mal = cortada or codigo >= 500\n",
+        TRAS_UN_FALLO,
     ),
     M(
         "la toma no tiene plazo",
@@ -178,6 +213,18 @@ MUTANTES = (
         NEGATIVA,
     ),
     M(
+        "el código solo se sabe si el cuerpo llega entero (SOMB-10)",
+        "SB4",
+        CAPTURA,
+        "                codigo = r.status_code\n"
+        '                linea |= {"codigo": codigo, "fecha": r.headers.get("date")}\n'
+        "                cuerpo = await _entero(r)\n",
+        "                cuerpo = await _entero(r)\n"
+        "                codigo = r.status_code\n"
+        '                linea |= {"codigo": codigo, "fecha": r.headers.get("date")}\n',
+        (*SIN_CUERPO, *DOS_5XX),
+    ),
+    M(
         "una negativa que llega con un 200 pasa por buena",
         "SB4",
         CAPTURA,
@@ -197,17 +244,33 @@ MUTANTES = (
         "lo que falla no se repite",
         "SB4",
         CAPTURA,
-        "        if codigo is None or codigo >= 500:\n            await",
-        "        if codigo is not None and codigo >= 500:\n            await",
+        "        if cortada or codigo >= 500:\n",
+        "        if codigo >= 500:\n",
         OTRA_VEZ,
     ),
     M(
-        "se repite enseguida",
+        "un 5xx no se repite",
         "SB4",
         CAPTURA,
-        "            await self.espera(OTRA_VEZ)\n",
-        "",
+        "        if cortada or codigo >= 500:\n",
+        "        if cortada:\n",
         OTRA_VEZ,
+    ),
+    M(
+        "un 5xx se repite enseguida",
+        "SB4",
+        CAPTURA,
+        '        mal = "fallo" in linea or codigo >= 500\n',
+        '        mal = "fallo" in linea\n',
+        OTRA_VEZ,
+    ),
+    M(
+        "lo que llegó y no vale se pide otra vez",
+        "SB4",
+        CAPTURA,
+        "            cortada = not isinstance(error, ValueError)\n",
+        "            cortada = True\n",
+        RARAS,
     ),
     M(
         "dos 5xx seguidos no acaban la toma",
@@ -255,19 +318,19 @@ MUTANTES = (
         "una toma que no acabó no lo dice",
         "SB4",
         CAPTURA,
-        "        fin = str(porque)\n",
-        "        pass\n",
+        "            fin = str(porque)\n",
+        "            pass\n",
         NEGATIVA,
     ),
     M(
         "la línea va antes que su archivo",
         "SB4",
         CAPTURA,
-        "    archivo = guarda(carpeta, clase, cuerpo, ops)\n",
-        '    archivo = f"{clase}_{hashlib.sha256(cuerpo).hexdigest()}.gz"\n'
-        '    antes = {"empezada": to_rfc3339(empezada), "archivo": archivo}\n'
-        "    anota(carpeta, antes, ops)\n"
-        "    guarda(carpeta, clase, cuerpo, ops)\n",
+        "        archivo = guarda(carpeta, clase, cuerpo, ops)\n",
+        '        archivo = f"{clase}_{hashlib.sha256(cuerpo).hexdigest()}.gz"\n'
+        '        antes = {"empezada": to_rfc3339(empezada), "archivo": archivo}\n'
+        "        anota(carpeta, antes, ops)\n"
+        "        guarda(carpeta, clase, cuerpo, ops)\n",
         CORTE,
     ),
     M(

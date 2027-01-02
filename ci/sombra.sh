@@ -28,6 +28,16 @@ ends() { # it ends with the code it had
   exit "$code"
 }
 asked() { wc -l <"$fake/peticiones.jsonl"; }
+one_hangs() { # an hourly toma, whose first question Kraken does not answer
+  before="$(asked)"
+  touch "$fake/calla"
+  sudo systemctl start --no-block kbot-sombra@horaria.service
+  for _ in {1..100}; do
+    (($(asked) > before)) && break
+    sleep 0.1
+  done
+  (($(asked) == before + 1)) || stop "it did not begin"
+}
 tomas() { sudo python3 ci/mira_sombra.py enteras "$kept"; } # all of them whole; how many, and which
 
 say "16_sombra.sh, twice: it can be repeated"
@@ -69,21 +79,16 @@ tail -n +"$((before + 1))" "$fake/peticiones.jsonl" >"$fake/diaria.jsonl"
 python3 ci/mira_sombra.py diaria "$fake/diaria.jsonl"
 [[ "$(tomas)" == *" diaria" ]] || stop "the daily one is missing"
 
-say "both at once share the folder and its user"
-sudo systemctl start kbot-sombra@horaria.service kbot-sombra@diaria.service
-[[ "$(tomas)" == *" diaria horaria diaria" ]] || stop "one of the two is missing: $(tomas)"
-[[ "$(sudo find "$kept" -printf '%U\n' | sort -u | wc -l)" == 1 ]] || stop "they have two owners"
+say "never two at once: while one asks, the other asks for nothing"
+done="$(tomas)"
+one_hangs
+if sudo systemctl start kbot-sombra@diaria.service; then stop "two tomas were at work"; fi
+sudo journalctl --sync
+why="$(sudo journalctl --no-pager -o cat -n 30 -u kbot-sombra@diaria.service)"
+[[ "$why" == *"esta no pregunta nada"* ]] || stop "the second one failed for something else: $why"
+(($(asked) == before + 1)) || stop "the second one asked"
 
 say "cut in the middle, nothing is left, and the next one is as always"
-done="$(tomas)"
-touch "$fake/calla"
-before="$(asked)"
-sudo systemctl start --no-block kbot-sombra@horaria.service
-for _ in {1..100}; do
-  (($(asked) > before)) && break
-  sleep 0.1
-done
-(($(asked) > before)) || stop "it did not begin"
 sudo systemctl kill --signal=KILL kbot-sombra@horaria.service
 while [[ "$(systemctl is-active kbot-sombra@horaria.service || true)" == *ing ]]; do sleep 0.2; done
 rm "$fake/calla"
@@ -91,6 +96,7 @@ rm "$fake/calla"
 [[ "$(tomas)" == "$done" ]] || stop "what was cut has its line: $(tomas)"
 sudo systemctl start kbot-sombra@horaria.service
 [[ "$(tomas)" == *" diaria horaria" ]] || stop "the next one: $(tomas)"
+[[ "$(sudo find "$kept" -printf '%U\n' | sort -u | wc -l)" == 1 ]] || stop "they have two owners"
 
 say "what it can reach"
 sudo tee /opt/prueba/dentro.py >/dev/null <<'P'

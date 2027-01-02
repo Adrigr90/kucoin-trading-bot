@@ -17,14 +17,15 @@ def stop(why: str) -> None:
 
 
 def enteras(kept: Path) -> None:
-    """Every toma that a line names is there with its fingerprint, and there is nothing else. It
-    ends by saying how many there are, and which."""
+    """Every toma that a line names is there with its fingerprint, and there is nothing else but
+    the turn. It ends by saying how many there are, and which."""
     lines = [
         (index.parent, json.loads(line))
         for index in sorted(kept.glob("*/indice.jsonl"))
         for line in index.read_text(encoding="utf-8").splitlines()
     ]
-    there = {p for p in kept.rglob("*") if p.is_file() and p.name != "indice.jsonl"}
+    there = {p for p in kept.rglob("*") if p.is_file()}
+    there -= {kept / ".turno", *kept.glob("*/indice.jsonl")}
     if there != {day / line["archivo"] for day, line in lines}:
         stop(f"the files are not those of the lines: {sorted(there)}")
     for day, line in lines:

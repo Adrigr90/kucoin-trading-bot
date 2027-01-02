@@ -362,7 +362,8 @@ def test_it_waits_for_its_moment(c, v, llega, empieza):
     kraken = DelMundo(v.m)
     reserva, _ = baja(c, kraken, t0=llega)
     espera = llega + timedelta(seconds=kraken.pedidas[0][0]) - empieza
-    assert timedelta(0) <= espera < timedelta(seconds=12)
+    # It looks every ten seconds; and then, as any toma, it lets five go by before it asks.
+    assert timedelta(seconds=5) <= espera <= timedelta(seconds=15)
     assert reserva["hasta"] == "2027-01-15"
 
 

@@ -11,7 +11,6 @@ shopt -s inherit_errexit
 tag="$1"
 frozen=v0.0.0-ci-congelada
 fake=/tmp/kraken
-captures=/var/lib/private/kbot-sombra
 past=/var/lib/private/kbot-sombra-lector
 decided=/var/lib/private/kbot-sombra-decide
 python=/opt/kbot-kraken/.venv/bin/python
@@ -27,8 +26,8 @@ ends() { # it ends with the code it had
   kill "$server"
   if ((code != 0)); then
     tail -n 5 "$fake/peticiones.jsonl"
-    sudo find "$past" "$decided" -printf '%M %U %s %p\n' | tail -n 20
-    journal | tail -n 25
+    sudo find "$past" "$decided" -printf '%M %U %s %p\n' | tail -n 20 || true
+    journal | tail -n 25 || true
   fi
   exit "$code"
 }
@@ -107,12 +106,12 @@ async def toma():
 line = asyncio.run(toma())
 assert line["fin"] == "entera" and line["buenas"] == line["peticiones"], line
 P
-daily() { # <day>: as the user of the capture, and with its code
-  sudo systemd-run --quiet --wait --collect --unit=prueba-diaria -p DynamicUser=yes \
+daily() { # <day> <--wait or --no-block>: as the user of the capture, and with its code
+  sudo systemd-run --quiet "$2" --collect --unit=prueba-diaria -p DynamicUser=yes \
     -p User=kbot-sombra -p StateDirectory=kbot-sombra -p StateDirectoryMode=0755 \
     -p Environment=PYTHONPATH=/opt/kbot-sombra/src "$python" /opt/prueba/diaria.py "$1"
 }
-daily 2027-01-17
+daily 2027-01-17 --wait
 # Everything of the units, and the same program: only the addresses are those of this machine, and
 # the hour that it is here has no part.
 sudo tee /opt/prueba/lector.py >/dev/null <<'P'
@@ -143,19 +142,20 @@ sudo test ! -e "$past" || stop "its folder is there"
 say "while a toma asks, the reader does not, and leaves nothing"
 touch "$fake/calla"
 before="$(asked)"
-sudo systemctl start --no-block kbot-sombra@horaria.service
+daily 2027-01-18 --no-block
 for _ in {1..300}; do
   (($(asked) > before)) && break
   sleep 0.1
 done
+(($(asked) == before + 1)) || stop "the toma did not begin"
 if instala "$frozen"; then stop "two were asking at once"; fi
 journal | grep -F "otra toma está preguntando" || stop "it failed for something else"
 [[ "$(history_asked)" == 0 ]] || stop "it has asked"
 sudo test ! -e "$past/reserva.json" || stop "it has a reservation"
-sudo systemctl kill --signal=KILL kbot-sombra@horaria.service
-while [[ "$(systemctl is-active kbot-sombra@horaria.service || true)" == *ing ]]; do sleep 0.2; done
+sudo systemctl kill --signal=KILL prueba-diaria.service
+while [[ "$(systemctl is-active prueba-diaria.service || true)" == *ing ]]; do sleep 0.2; done
 rm "$fake/calla"
-sudo systemctl reset-failed kbot-sombra@horaria.service kbot-sombra-baja.service
+sudo systemctl reset-failed kbot-sombra-baja.service
 
 say "17_lector.sh, twice: it can be repeated, and the history is asked for once"
 for _ in 1 2; do
@@ -169,10 +169,10 @@ refused "la historia ya está bajada" kbot-sombra-baja.service
 [[ "$(what_came_out)" == "|" ]] || stop "before the start there is nothing to decide"
 
 say "each day is decided once, and nothing else comes out"
-daily 2027-01-18
+daily 2027-01-18 --wait
 sudo systemctl start kbot-sombra-decide.service
 [[ "$(what_came_out)" == "2027-01-18 | 2027-01-18" ]] || stop "the first day: $(what_came_out)"
-daily 2027-01-19
+daily 2027-01-19 --wait
 for _ in 1 2; do
   sudo systemctl start kbot-sombra-decide.service
   [[ "$(what_came_out)" == "2027-01-18 2027-01-19 | 2027-01-18" ]] ||

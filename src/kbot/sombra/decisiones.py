@@ -130,8 +130,8 @@ def de_los_bytes(cuerpo: bytes) -> tuple[str, Decisiones]:
 
 
 def lee(carpeta: Path, version: str) -> Decisiones:
-    """All that a version has decided. What two runs say of the same day has to be the same; what
-    another version said is not looked at."""
+    """All that a version has decided, day after day. What two runs say of the same one has to be
+    the same; what another version said is not looked at."""
     dias: dict[date, tuple[str, Mapping[str, Decimal]]] = {}
     semanas: dict[date, Semana] = {}
     for linea in indice(carpeta):
@@ -144,7 +144,7 @@ def lee(carpeta: Path, version: str) -> Decisiones:
         if suya == version:
             _junta(dias, dice.dias)
             _junta(semanas, dice.semanas)
-    return Decisiones(dias, semanas)
+    return Decisiones(dict(sorted(dias.items())), dict(sorted(semanas.items())))
 
 
 def _junta[T](todas: dict[date, T], unas: Mapping[date, T]) -> None:

@@ -1,0 +1,55 @@
+# kbot: one look at everything, for the notices (02 §13.3; stage F7-E1). It asks systemd, the disks
+# and, once there is an account, the base; what has to be told is left in the mailbox, in words.
+# It has no network at all: not even the loopback one. It is the other one, kbot-telegram, that
+# sends it, and that one does not see the base.
+# A fixed user and not a dynamic one: systemd does not answer a dynamic one through D-Bus. This one
+# reads in PostgreSQL what has to be told, and it opens it only to read.
+[Unit]
+Description=kbot: one look at the server, for the notices
+Documentation=file:///opt/kbot-avisos/docs/especificacion/02_Especificacion_vigente.md
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=kbot_watchdog
+Group=kbot_watchdog
+WorkingDirectory=/opt/kbot-avisos
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/kbot-avisos/src
+Environment=KBOT_INSTANCIA=kraken
+# KBOT_CUENTA, the paper account: until the simulated is installed there is none, nor a base to ask.
+EnvironmentFile=-/etc/kbot/procesos-kraken.env
+ExecStart=/opt/kbot-kraken/.venv/bin/python -m kbot.avisos recoge --dir /var/lib/kbot-avisos --resumenes /var/lib/kbot-watchdog-kraken/resumen
+# The next one begins at the minute.
+TimeoutStartSec=50s
+TimeoutStopSec=5s
+MemoryMax=256M
+TasksMax=64
+
+# The isolation of svc-watchdog, line by line.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+# The mailbox, whose group is the one that sends: it reads what is left there.
+UMask=0027
+ReadWritePaths=/var/lib/kbot-avisos
+InaccessiblePaths=-/etc/kbot/credenciales

@@ -77,7 +77,7 @@ def por_ssh(servidor: str, plazo: float = 600) -> Trae:
 
     def trae(nombres: Sequence[str]) -> Mapping[str, bytes]:
         hecho = subprocess.run(
-            [_ssh(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", servidor,
+            [ssh(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", servidor,
              unas if nombres else todos],
             input="".join(f"{n}\0" for n in nombres).encode(),
             capture_output=True, timeout=plazo, check=False,
@@ -110,7 +110,7 @@ def a_solas(destino: Path) -> Iterator[None]:
         yield
 
 
-def _ssh() -> str:
+def ssh() -> str:
     """The one of Windows, which talks to its agent of keys, if it is there."""
     windows = Path(os.environ.get("SYSTEMROOT", "/")) / "System32" / "OpenSSH" / "ssh.exe"
     return str(windows) if windows.is_file() else "ssh"

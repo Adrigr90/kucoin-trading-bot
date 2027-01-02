@@ -219,6 +219,9 @@ sudo env KBOT_INSTANCIA=kraken "$new" -m kbot.restore comprobar || {
 sudo find "$data/kraken/restore/resultados" -name 'ensayo-*.json' -exec \
   jq -c '{estado, dias: (.dias // [] | length)}' {} +
 
+say "the notices by Telegram, over Kraken's (02 §13.3)"
+bash ci/avisos.sh "$ours"
+
 say "the way back"
 sudo systemctl disable --now postgresql@18-kraken
 sudo systemctl stop '*-kraken.service' '*-kraken.timer'

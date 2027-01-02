@@ -1,0 +1,10 @@
+# kbot: the round of the notices, every minute, after the look at the server (02 §13.3.1).
+[Unit]
+Description=kbot: the round of the notices, every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:35
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

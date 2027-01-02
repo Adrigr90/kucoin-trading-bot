@@ -8537,6 +8537,7 @@ Son de calendario UTC y tienen **las mismas fechas para todos los instrumentos**
   - Cada informe dice qué particiones consultó y qué decisiones se tomaron con ellas. Un periodo usado para elegir nunca se presenta después como prueba independiente.
 - **Los datos que graba el propio sistema** solo son una muestra temporal independiente desde el **19 nov 2026 a las 22:10 UTC**, el final del histórico fijado (F3E5-04; `08` §3). Los grabados del 17 al 19 nov son los mismos instrumentos y minutos que la prueba, por otro canal: no añaden observaciones nuevas y quedan sellados con ella.
 - **Se fijan antes de ver ningún resultado:** hasta hoy, ningún motor ha corrido sobre el histórico real.
+- **Una sola excepción, de calentamiento (§12.9.3):** para arrancar sus indicadores, el seguidor de la cartera 66 puede leer una vez las velas **de un día** de los perpetuos de Kraken posteriores al 1 feb 2026. No es una consulta de validación ni de prueba: no sale de él ningún precio, rendimiento ni estadística de antes de su arranque, y nada se decide ni se ajusta con ello. Para todo lo demás, las particiones siguen cerradas.
 
 #### 12.5.2 *Walk-forward* en el desarrollo
 
@@ -9051,6 +9052,167 @@ Con las tres fichas de F5-K3, **solo como orden de magnitud**: están descartada
 - **En el simulado de la F5, no apaga.** Las tres fichas están descartadas (§12.7.9) y siguen solo para probar la cadena (§7.8.3); apagarlas quitaría esa prueba. No cambia el código del simulado.
 - **Con dinero real es condición necesaria, no suficiente:** ninguna estrategia se activa sin su seguimiento y su X en la ficha, y sin que el código de los tres estados esté hecho, probado y aprobado. Es de la F8, con D16.
 - Esta sección no decide D12, D16 ni D28.
+
+### 12.9 La cartera 66, seguida en la sombra [diseño del 2 ene 2027, rama `estudio-sombra`]
+
+**Para qué.** De 66 ideas probadas, la única que cumple su examen, y por poco, es una cartera de tres piezas en una sola caja: la tendencia diaria (A), las monedas tranquilas contra las nerviosas (C) y la prima del futuro trimestral (P). Con velas y las comisiones publicadas da un 7,1 % al año entre 2018 y enero de 2026, con una caída del 8,4 % y t = 3,12; con los contratos de Kraken, desde agosto de 2022, un 7,9 %, un 6,8 % y 2,05. El revisor la ha aprobado **como estudio exploratorio**, no como prueba de que gane (`dictamen_estudio66_r3.md`). Un histórico de velas no puede decir si se puede ejecutar ni cuánto cuesta de verdad. El seguidor apunta, hora a hora, lo que la cartera habría hecho contra las ofertas reales de Kraken, sin dinero.
+
+**Qué no es:**
+- **No es una estrategia del bot.** No emite señales, no reserva riesgo y no usa su base de datos. Nada del bot lo importa. No tiene claves ni envía órdenes.
+- **No es una consulta de validación ni de prueba,** y no decide D12, D16 ni D28. La F8 sigue como estaba.
+- **No dirá que la cartera gana.** Con las semanas del estudio, lo que gana al año es 1,1 veces lo que se mueve. Aunque eso siguiera igual, llegar a t = 2 pediría más de tres años, y aquí hay 36 semanas.
+
+#### 12.9.1 Qué queda fijado antes de empezar
+
+- **La versión:** el código que decide, lleva la cuenta y la comprueba, `config/sombra/cartera66.json` y esta sección, en una etiqueta pública del repositorio. La captura puede instalarse antes y tiene su propia etiqueta, porque no decide nada.
+- **El arranque: lunes 18 de enero de 2027, 00:00 UTC.** Antes del viernes 15 a las 18:00 UTC tienen que estar aprobados y etiquetados el diseño y el código, y escritos en un commit la fecha de arranque y la versión. Además, a las 00:00 del lunes la captura tiene que llevar 48 horas sin faltar ninguna toma. Si algo no está, se pasa al lunes siguiente con las mismas condiciones. Si no ha arrancado el 15 de febrero, esta sección vuelve a revisión.
+- **No antes del 14 de enero.** La captura pregunta a Kraken desde la misma dirección que el grabador de precios, que para todas sus peticiones ante un 429 (§7.10.8). Hasta que acabe la ventana de `k1` (§7.12.6) no se pone en el servidor nada que pueda estorbarle.
+- **Las revisiones:** 29 de marzo, 28 de junio y 27 de septiembre de 2027, los lunes después de los vencimientos trimestrales. **Acaba el 27 de septiembre:** se cierra todo en la toma de ese día.
+- **Una sola cuenta de 10.000 USD,** como la del bot.
+
+#### 12.9.2 Las reglas de la cartera
+
+Son las del estudio (`estudio_estrategias/cartera_caja_unica_2027-01-02`). Se repiten aquí porque aquel programa no está en el repositorio; sus funciones van copiadas como referencia en las pruebas (SB1). Un **día** es UTC, y su cierre es el de la vela diaria de operaciones de Kraken. En la toma del día $d$ se conocen los cierres hasta $d-1$.
+
+- **Los contratos:** los perpetuos `PF_` negociables (`tradeable`, sin `suspended` ni `postOnly`) que Kraken permite a clientes europeos (`europa` en `platformsPermitted`) y no son de las clases que el estudio dejó fuera: `Stablecoin`, `Forex`, `Commodities`, `Equities`, `xStocks`, `Pre-IPO`, `Indices`, ni los dos de oro (PAXG y XAUT). Una clase que no existiera el 2 de enero de 2027 queda fuera. Ese día eran 143.
+- **La lista de 20** se elige el día 1 de cada mes, con los días anteriores: los 20 de mayor mediana de dinero negociado (volumen por cierre) en 30 días, entre los que tienen al menos 90 velas y cierre el día antes. Un día sin vela cuenta cero. Los contratos son los de la toma de ese día o, si falta, los de la primera siguiente. Al arrancar vale la del 1 de enero.
+- **A, la tendencia.** Por contrato, con los cierres diarios, y para cada $N$ de 5, 10, 20, 30, 60, 90, 150, 250 y 360 días: entra cuando el cierre es el mayor de los últimos $N$, y sale cuando cierra por debajo de su stop, que es el punto medio entre el mayor y el menor de esos $N$ cierres y mientras está dentro solo sube. Su peso es la parte de las nueve que están dentro × $\min(0{,}25/\text{vol}, 2)/20$, solo si está en la lista. `vol` es la desviación de los 90 últimos rendimientos logarítmicos diarios (al menos 60), por $\sqrt{365}$. Si los pesos suman más de 1, se reparten. Le toca peso × $k_A$ × $E$. **Cada día,** se opera solo si lo que hay se separa más de un 20 % de lo que toca, o si no toca nada.
+- **C, tranquilas contra nerviosas.** Cada lunes, entre los de la lista con cierre ayer y hace ocho días: comprados los 4 de menor `vol` y vendidos los 4 de mayor, con 12,5 % × $k_C$ × $E$ cada uno. Con menos de 12 candidatos no toca nada, y se cierra lo que hubiera. El resto de la semana no se mueve.
+- **$k_A$ y $k_C$,** cada lunes: $\min(1;\ 4\,\%/\text{la volatilidad anual de los 90 días anteriores de esa pieza por separado})$, con al menos 45 días con movimiento; si no, cero. «Por separado» es la cuenta del estudio, con sus costes (0,10 % por lado y 11 % anual a las compras). Solo mide el tamaño: no es la cuenta del seguidor.
+- **P, la prima,** en bitcoin y en ether. Sin pareja abierta, cada día a las 00:00 mira el trimestral más cercano con al menos 30 días por delante. Si $(F/S - 1 - \text{comisiones}) \times 365/\text{días} > 3\,\%$, a la 01:00 compra monedas por el 45 % de $E$ y vende la misma cantidad de ese futuro. No cambia hasta el vencimiento. En la toma de las 07:00 del día en que vence decide si encadena con el siguiente, contando una sola comisión del contado; si falta esa toma, no encadena.
+  - La cantidad es el 45 % de $E$ entre el precio medio del libro del contado en ese momento, redondeada al paso del futuro. $F$ y $S$ son lo que de verdad pagan y piden los libros por ella.
+  - Para decidir se cuenta un 0,80 % del contado en cada lado, como en el estudio, y un 0,05 % del futuro al vender y otro al vencer. El estudio contaba un 0,13 % al vender porque su precio era el de la última operación; aquí esa diferencia ya va en $F$. Al ejecutar se paga la comisión que toque (§12.9.5).
+- **$E$, el capital,** es el valor de la cuenta (§12.9.6) en la toma de las 00:00. Si falta, el de la última de las tres horas anteriores; si tampoco, ese día no se opera.
+
+**Lo que cambia respecto al estudio, porque Kraken es así o porque ahora hay con qué medirlo:**
+
+| | Estudio | Seguidor |
+|---|---|---|
+| Futuro trimestral y contado | Deribit y Bitstamp | `FF_` y contado de Kraken |
+| Precio de A y C | apertura de la vela de las 00:00 | el libro, entre 5 y 7 min después |
+| Precio de P | última operación de la hora | los dos libros, con menos de 10 s entre ellos |
+| Comisiones | una cifra que incluye el deslizamiento | la publicada, y el deslizamiento medido |
+| Financiación | 11 % al año a las compras, nada a las ventas | la de cada hora, a las dos |
+| Entrega | precio de Deribit | media del índice de Kraken entre las 07:30 y las 08:00 UTC |
+| Venta de las monedas al vencer, o encadenar | a las 08:00 | a las 08:20: Kraken puede tardar 15 min en liquidar |
+| Cantidades | cualquiera | las que admite cada contrato |
+| Dólares que faltan | cargo diario aproximado | cada hora, y conversión de monedas si faltan dólares realizados |
+
+#### 12.9.3 La excepción de calentamiento
+
+La tendencia de 360 días, la volatilidad y los tamaños necesitan pasado, y parte de él está en las ventanas cerradas de §12.5.1. Esperar a tener 360 días propios retrasaría el arranque un año. Con las condiciones del revisor:
+
+- **Un solo programa, `kbot.sombra.calienta`, puede leerlas, y una sola vez.** Baja las velas **de un día** de esos perpetuos, desde su principio hasta el día anterior a la descarga, y las deja en `C:\kbot_sombra\calentamiento\`. Nada más: ni minutos, ni financiación, ni contado, ni trimestrales.
+- **Antes de la primera lectura** están escritas en un commit la versión y la fecha de arranque. La descarga crea una reserva como la de §12.5.1, con sus tres estados. Terminada, no se repite. Si falla antes de terminar se puede repetir, porque no sale nada de lo leído.
+- **Lo único que sale de él,** para cada día desde el arranque: los pesos de A que no sean cero, los ocho contratos de C, $k_A$ y $k_C$. Ningún precio, rendimiento, curva, clasificación ni estadística de antes del arranque; tampoco en sus errores, que dicen el contrato y el tipo de fallo.
+- **Nadie más abre esa carpeta.** El programa que lleva la cuenta recibe solo lo anterior. Una prueba comprueba que ningún otro archivo del repositorio la nombra.
+- **Cada acceso queda apuntado:** cuándo, con qué versión, qué fechas, cuántos contratos y la huella de lo leído.
+- **Nada se ajusta con lo que salga.** Si en los primeros días se ve algo raro, se trata como un fallo del programa (§12.9.9) o no se toca.
+- **Las velas desde el arranque vienen de la captura,** que trae las treinta últimas cada día: una toma que falte no deja un hueco en los indicadores.
+- **Se borra** cuando el resultado final esté aprobado.
+
+**Lo que esto deja ver, dicho de antemano:** los pesos del primer día dicen qué monedas venían subiendo, y los tamaños, cuánto se ha movido cada pieza. Ya se ve en cualquier página de precios, y no permite saber cuánto habría ganado la cartera en esas ventanas.
+
+#### 12.9.4 La captura
+
+Un programa en el servidor pregunta a las direcciones públicas de Kraken y guarda las respuestas enteras, como el de titulares (§11.1): sin base de datos, sin claves, con usuario propio, y sin mirar lo que dicen.
+
+| Toma | Cuándo (UTC) | Qué pide |
+|---|---|---|
+| Horaria | cada hora, a los 40 s, y otra a las 08:20:40 | `tickers` de futuros; libro del contado (500 niveles) y de los `FF_` trimestrales, en bitcoin y en ether. La de las 08:20, también las velas de un minuto del índice de los trimestrales, de 07:25 a 08:05 |
+| Diaria | 00:03:40 | primero `instruments`, `feeschedules` y las treinta últimas velas diarias de cada contrato de §12.9.2; después, nunca antes de 60 s de tenerlas todas, `tickers` y el libro de cada uno |
+
+- **Un archivo por toma,** comprimido, con cada respuesta tal como llegó, a qué dirección se pidió y cuándo se pidió y se recibió. Se escribe aparte y se renombra: o está entero o no está. Una respuesta que falle queda apuntada como fallo dentro de la toma.
+- **Como mucho 3 peticiones por segundo.** Ante un 429 la toma acaba ahí y se guarda lo que haya: antes se pierde una toma que se estorba al grabador. Un 5xx o un fallo de red se repite una vez a los 5 s; si vuelve a fallar con un 5xx, también acaba.
+- **Una toma horaria acaba en 60 s y una diaria en 8 min.** Lo que no haya llegado, falta.
+- **Medido el 2 de enero desde el PC:** once velas de cada uno de los 188 perpetuos llegaron en 11 s, y los 143 libros en 8 s, sin ningún error. Calculo, sin haberlo medido, unos 2 MB comprimidos al día.
+- **Se trae al PC** con la misma herramienta que los titulares, que comprueba la huella de cada archivo y nunca reescribe lo que ya está.
+- **Mientras dure el seguimiento, estas capturas no se usan para probar otra idea,** solo para medir costes. Serían los mismos días que juzgan a esta.
+
+#### 12.9.5 Cómo se ejecuta
+
+- **Contra el libro:** se recorre la oferta desde el mejor precio. **Como una orden inmediata con límite:** nada a más de un 1 % del precio medio del libro. Lo que no quepa, no se hace, y se apunta.
+- **Un libro vale** si llegó en su toma, tiene oferta a los dos lados y no está cruzado. Si no, ese contrato no se opera. **Nunca se sustituye por el precio de una vela.**
+- **La cantidad** se redondea hacia abajo al paso del contrato. Con esta cuenta importa: en el estudio, la operación media de A es del 0,18 % del capital (18 USD) y la de C del 0,47 %, y hay contratos con pasos de 5 a 9 USD.
+- **Orden:** primero C y después A, como en el estudio. Si las dos compran el mismo contrato, la segunda se encuentra lo que dejó la primera. Si una compra lo que la otra vende, pagan las dos.
+- **C que no cabe** se reintenta en las tomas diarias siguientes hasta el jueves, con la cantidad del lunes. A se decide otra vez cada día.
+- **P, las dos patas enteras o ninguna,** con los dos libros recibidos a menos de 10 s uno de otro. Si no puede ser a la 01:00, al día siguiente se decide de nuevo.
+- **Comisiones publicadas:** 0,05 % en futuros; en el contado, la del nivel que dé lo negociado en los 30 días anteriores, sin contar la propia orden (0,80 % hasta 2.500 USD, 0,60 % hasta 10.000, 0,38 % después).
+- **Con margen:** si después de la operación la garantía inicial no alcanza, no se hace.
+- **De cada operación queda:** cuándo se pidió y se recibió el libro, lo pedido y lo hecho, el precio medio del libro, lo pagado, la comisión, y **lo que el estudio le habría cobrado**.
+
+#### 12.9.6 La cuenta, hora a hora
+
+En cada toma horaria, en este orden:
+
+1. **Financiación:** cantidad × tasa absoluta de la hora que acaba × la parte de la hora que se tuvo. Es como la cobra Kraken. La tasa es la que decía la toma del principio de esa hora.
+2. **Vencimiento,** en la de las 08:20 de ese día: el futuro se cobra o se paga a la media del índice entre las 07:30 y las 08:00, con su comisión. En los datos abiertos de Kraken no he encontrado la cifra oficial de un contrato ya vencido, así que se reconstruye con las velas de un minuto del índice de los trimestrales, y se dice. Es el mismo para todos los de una moneda (el 2 de enero, los de marzo y junio de bitcoin coincidían en los 120 minutos mirados) y no es el de los perpetuos. Después se venden o se ajustan las monedas; si falta esa toma, en la de las 09:00. Entre tanto están sin cubrir.
+3. **Resultado:** los perpetuos, a su precio de marca. El realizado se apunta en dólares al reducir, con el precio medio de entrada de la posición neta, que es la que ve la plataforma.
+4. **Conversión:** si los dólares realizados quedan en negativo, se convierten monedas al precio del índice, pagando un 0,2 %, hasta dejarlos en cero; primero bitcoin. La pareja no se rehace: lo que quede descubierto se apunta.
+5. **Cargo por pérdidas sin cubrir:** si los dólares más el resultado abierto dan negativo, 0,0025 % por hora sobre lo que falte, contando el mayor de los dos extremos de la hora.
+6. **Garantías,** con la tabla europea de cada contrato. Donde Kraken no da una, 50 % para abrir y 25 % para mantener. Las monedas cuentan al 99 %. Entre el perpetuo y el trimestral de la misma moneda se pide por el lado mayor.
+7. **Valor de la cuenta:** dólares, resultado abierto de los perpetuos y la prima **a lo que quedaría al cerrarla en ese momento**, recorriendo los libros y pagando.
+
+Un contrato que falte de la lista en dos tomas diarias seguidas se da por retirado: se cierra a la última marca vista con un 10 % de castigo, como en el estudio.
+
+**Todo sale de las capturas,** que se guardan solas en el servidor: el PC no tiene que estar encendido. La cuenta entera se rehace desde el arranque con una orden, en decimales exactos, y da los mismos bytes. No hay ningún estado que se pueda perder o retocar.
+
+#### 12.9.7 La pareja testigo
+
+Hoy la prima no se abriría. Hacia las 13:40 UTC del 2 de enero, el contrato de marzo pagaba un 0,83 % en bitcoin y un 0,46 % en ether, para 83 días, y la regla pedía más de un 2,38 %. La cartera puede pasar meses solo con A y C.
+
+Para no acabar sin saber nada de la pieza más cara, **una segunda cuenta de 10.000 USD, aparte,** abre la pareja en las dos monedas a la 01:00 del día de arranque, pague lo que pague, y la encadena siempre. Si no caben las dos patas, lo intenta al día siguiente. Mide lo que cuestan las dos patas, el cargo, la entrega y las conversiones. **Su resultado no se suma a la cartera, no la salva y no autoriza a abrir sin prima.**
+
+#### 12.9.8 Lo que falte, cuándo se para y qué se puede concluir
+
+**Una toma falta** si no hay archivo, si se empezó a pedir más de 5 min tarde o si no trae `tickers`; la diaria, también si no trae `instruments`.
+- Sin la diaria no se operan A ni C. El cambio del lunes pasa a la primera buena hasta el jueves, con la lista y los tamaños del lunes y el capital y los precios de ese día. Si no hay ninguna, se salta la semana.
+- Sin la vela de ayer o sin el libro de un contrato, ese contrato se queda como está.
+- Una hora sin toma, o sin el libro de una pata abierta, no se valora. La financiación de una hora sin toma se calcula con la tasa que anunciaba la toma anterior, o con la última conocida, y se marca.
+
+**Se para para siempre, sin reinicio y sin variantes,** en cuanto pase una de estas. El resultado es **«no viable»:**
+1. el valor de la cuenta baja al 90 % de su mayor valor horario anterior, contando los 10.000 USD del principio;
+2. las garantías no cubren lo que hace falta para mantener, en la cartera o en la pareja testigo;
+3. en una revisión, se ha hecho en su día menos del 95 % del dinero pedido en A y C, ya redondeado al paso de cada contrato;
+4. en una revisión, el coste medio por lado, ponderado por dinero, contra el precio medio del libro y con la comisión, pasa del caso malo del estudio: 0,20 % en los perpetuos y en el trimestral, 0,90 % en el contado. Para el trimestral y el contado cuentan también las patas de la pareja testigo;
+5. en una revisión, lo que la realidad cobra por encima del estudio, desde el arranque, pasa de **2,1 puntos al año**. Son el 7,1 % que daba menos el 5 % que pedía su examen. Entran la ejecución contra el precio medio del libro, las comisiones, la financiación, el cargo y las conversiones, contra lo que el estudio habría cobrado a las mismas operaciones y posiciones. Lo que se movió el precio entre el instante del estudio y el del libro no entra: puede ir a favor o en contra, y con pocas semanas taparía lo demás. Se publica aparte y sí está en el valor de la cuenta;
+6. Kraken retira los perpetuos o los trimestrales a los clientes europeos, o publica comisiones por encima del caso malo.
+
+**«Sin conclusión»:** si en un trimestre falta más del 2 % de las tomas horarias o del 5 % de las diarias, esa revisión no vale; con dos así, se para. También si se para por otro motivo.
+
+**«Viable»** es llegar al 27 de septiembre sin nada de lo anterior. Solo dice que se puede ejecutar a un coste parecido al supuesto. Se dice por piezas: si la prima no ha hecho una vuelta entera en la cartera, su parte es la mecánica de la pareja testigo, y se escribe así. **Lo único que abre es el diseño de un modo de cartera en el bot,** con su propia revisión y su propia validación.
+
+**Las primeras pérdidas no se usan para buscar otra versión.** Cada revisión deja un informe en `docs/informes/`, con el resultado en dinero y su incertidumbre. De ese resultado no sale ninguna decisión aparte de la 1.
+
+#### 12.9.9 Fallos del programa
+
+- **Un fallo es que el programa no haga lo que dice esta sección.** Se corrige con otra versión, aprobada por el revisor, que rehace la cuenta desde el arranque con las mismas capturas. Las dos cuentas y el motivo van en el informe siguiente.
+- **Cambiar lo que dice esta sección no es corregir un fallo:** acaba el seguimiento, «sin conclusión».
+- Si Kraken cambia sus respuestas, se adapta la captura y lo que las lee, y nada más.
+
+#### 12.9.10 Pruebas
+
+- **SB1. El mismo cálculo que el estudio.** Con datos abiertos, hasta el 31 de enero de 2026, y con series inventadas en la CI: los mismos pesos, contratos y tamaños, día a día, que las funciones del estudio.
+- **SB2.** Calentado hasta un día cualquiera y seguido con capturas da lo mismo que de una vez, también con huecos, contratos nuevos y retirados.
+- **SB3. El aislamiento del lector:** solo salen los campos permitidos; ningún error lleva un precio; una segunda descarga se rechaza; nadie más nombra la carpeta.
+- **SB4. La captura** ante fallos de red, 429, 5xx, respuestas enormes, disco lleno, arranque tarde y corte en cada paso: nunca un archivo a medias ni reescrito. En la CI, instalada con systemd.
+- **SB5. Nada se decide con datos posteriores:** ninguna operación usa un libro pedido antes de tener todo lo que la decide.
+- **SB6. El libro:** desordenado, justo, corto, cruzado, vacío, con el límite del 1 %, compartido entre C y A, con cada paso de contrato.
+- **SB7. La prima:** las dos patas o ninguna, 10 s, 30 días, el 3 % justo, encadenar y no encadenar.
+- **SB8. La cuenta:** signo y parte de hora de la financiación, realizado y abierto, conversión, cargo, garantías con lados cruzados, retirados.
+- **SB9. Lo que falta:** cada clase de hueco, y el lunes que pasa al jueves.
+- **SB10. Cada motivo de parada,** en su borde, justo por debajo y justo por encima.
+- **SB11.** Rehacer la cuenta da los mismos bytes, lleguen los archivos en el orden que lleguen.
+- **SB12. Una comprobación aparte,** que no comparte código con la cuenta: rehace precios, comisiones, financiación, cargo, conversiones y valor desde las capturas, y rechaza copias estropeadas.
+- **SB13.** Nada del bot importa `kbot.sombra`, y `kbot.sombra` no importa la base de datos, las claves ni la operativa del bot.
+
+#### 12.9.11 Límites declarados
+
+- Es un solo tramo de 36 semanas, quizá sin una sola prima.
+- El libro es una foto: no dice cómo habrían reaccionado los demás a la orden. Con estos tamaños importa poco en A y C, y algo más en los 4.500 USD de cada pata de P.
+- El precio de entrega es reconstruido, y la financiación y las marcas son de una vez por hora.
+- No está confirmado que la cuenta concreta del propietario pueda operar los `FF_`, ni qué comisión pagaría: Kraken publica también una tabla «Consumer» del 0,25 % en futuros, y aquí se supone la normal. No se cuentan impuestos.
+- Las tres piezas se eligieron después de verlas aguantar en los mismos años. Eso no lo arregla ningún seguimiento; solo lo arreglan años nuevos.
 
 ## 13. Infraestructura, monitorización y alertas
 
@@ -11806,3 +11968,4 @@ $$\Delta Cap=\underbrace{8}_{\text{distancia mark-stop de lo cerrado}}+\underbra
 | 1 ene 2027 | **La calibración de Kraken con las comisiones capturadas a mano (F5-K2e, §7.12.6), APROBADO en `b0441f2`** a la primera, sin hallazgos, y con su CI en verde (77 de 77). Siguiente identificador libre: F5K2-18 | `dictamen_f5k2e_r1.md` |
 | 2 ene 2027 | **La calibración de Kraken mide el coste con el libro de 50 niveles donde lo hay** (§7.12.6), como la de KuCoin (regla D de §6.11). En el ensayo del 30 de diciembre, con 5 niveles, bitcoin y otros doce contratos no cubrían 10.000 USD en algún minuto, y podían quedar menos de tres. Se decide antes de leer ningún libro de la ventana. La ejecución sigue con 5 niveles. Revisado y aprobado el mismo día | `tools/calibracion/grabador.py` |
 | 2 ene 2027 | **La calibración de Kraken con los libros de 50 niveles (F5-K2f, §7.12.6), APROBADA en `d387bad`,** y la espera de las pruebas antes de la medianoche UTC en `e1a41ac`, con su CI en verde (77 de 77). Condiciones del revisor: antes de aprobar el conjunto real, repetir SK1 para los contratos que entren, y decir en cuáles hacen falta niveles por debajo del décimo; no añadir después ningún filtro de liquidez. Siguiente identificador libre: F5K2-18 | `dictamen_f5k2f_r1.md`, `dictamen_f5k2f_r2.md` |
+| 2 ene 2027 | **La cartera 66, seguida en la sombra (§12.9), diseño.** Un seguimiento de 36 semanas, sin dinero y fuera del bot, de la única cartera que ha aguantado los estudios: contra los libros reales de Kraken, con reglas, paradas y fechas fijadas antes de empezar. Lleva una excepción de calentamiento en §12.5.1. Pendiente de su revisión | `dictamen_estudio66_r3.md` |

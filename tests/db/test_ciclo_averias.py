@@ -22,6 +22,7 @@ from kbot.capa import foto as fotos
 from kbot.capa.auditoria import SIGUIENTE, Guardada, auditar, revisar
 from kbot.capa.libro import Seguidor
 from kbot.capa.riesgo import Evaluada, Snapshot
+from tests.db.conftest import past_the_cut
 from tests.db.test_alimento import Connect, after
 from tests.db.test_alimento import feed_partitions as feed_partitions
 from tests.db.test_asiento_db import future_symbol
@@ -722,6 +723,7 @@ def test_whatever_happens_each_pass_leaves_what_the_model_says(
     for case in range(FIRST, LAST + 1):
         root = tmp_path / str(case)
         root.mkdir()
+        past_the_cut()  # the model has no day: no case crosses the cut
         with connect("kbot_risk") as service:
             run = Averias(Mesa(admin, service, root), case, monkeypatch)
             for _ in range(STEPS):

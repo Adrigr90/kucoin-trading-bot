@@ -11036,7 +11036,7 @@ Las que no son de E1 (operaciones y bloqueos) no se cuentan, pero cuentan como m
 
 **La cola `ops.telegram_outbox` no se usa.** Leer los eventos hace que una alerta salga aunque `svc-watchdog` esté parado, y no necesita permisos nuevos. La cola queda como el registro de lo que él tomó.
 
-**El parte de cada día,** en la primera pasada desde las 06:00 UTC: cuántas unidades están en marcha, qué sigue mal, cuántos avisos salieron en el último día, la última copia que subió, los discos y la memoria. Con cuenta, va detrás el resumen de §7.7.9. **Es también la prueba de que los avisos funcionan: un día sin parte es un fallo.**
+**El parte de cada día,** en la primera pasada desde las 06:00 UTC: cuántas unidades se vigilan, qué sigue mal, cuántos avisos salieron en el último día, la última copia que subió, los discos y la memoria. Con cuenta, va detrás el resumen de §7.7.9. **Es también la prueba de que los avisos funcionan: un día sin parte es un fallo.**
 
 **Cada fuente va por separado.** Una que falla no quita las demás, y su fallo es una condición más. Las condiciones de una fuente que no contesta se quedan como estaban: no saber no es estar bien.
 

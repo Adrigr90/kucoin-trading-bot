@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import get_args, get_type_hints
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from kbot.avisos import fuentes, textos
@@ -318,6 +318,9 @@ def test_what_is_not_written_here_is_cut():
 
 @settings(deadline=None, report_multiple_bugs=False)
 @given(st.text(max_size=300), st.integers(len(SIGUE), 400))
+@example("🔴" * 200, 300)  # 200 letters, that Telegram counts as 400
+@example("🔴" * 150, 300)
+@example("a" + "🔴" * 200, 300)  # the cut falls in the middle of one
 def test_a_notice_that_does_not_fit_is_cut_and_says_it(text, most):
     done = textos.cabe(text, most)
     assert largo(done) <= most

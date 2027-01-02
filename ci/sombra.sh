@@ -32,7 +32,7 @@ one_hangs() { # an hourly toma, whose first question Kraken does not answer
   before="$(asked)"
   touch "$fake/calla"
   sudo systemctl start --no-block kbot-sombra@horaria.service
-  for _ in {1..100}; do
+  for _ in {1..300}; do
     (($(asked) > before)) && break
     sleep 0.1
   done
@@ -87,6 +87,7 @@ sudo journalctl --sync
 why="$(sudo journalctl --no-pager -o cat -n 30 -u kbot-sombra@diaria.service)"
 [[ "$why" == *"esta no pregunta nada"* ]] || stop "the second one failed for something else: $why"
 (($(asked) == before + 1)) || stop "the second one asked"
+sudo systemctl reset-failed kbot-sombra@diaria.service # at the end, nothing is to have failed
 
 say "cut in the middle, nothing is left, and the next one is as always"
 sudo systemctl kill --signal=KILL kbot-sombra@horaria.service

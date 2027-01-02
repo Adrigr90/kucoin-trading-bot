@@ -7,6 +7,7 @@ import asyncio
 import gzip
 import json
 import sys
+from contextlib import suppress
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -226,7 +227,7 @@ def test_an_hourly_toma_asks_for_what_the_design_says_and_keeps_every_byte(tmp_p
         )
     assert indices(tmp_path) == [linea]
     assert (linea["peticiones"], linea["buenas"], linea["fin"]) == (11, 11, "entera")
-    assert tardo == pytest.approx(1 + 11 * 0.05 + 10 * 0.4)  # a second, the answers and the pace
+    assert tardo == pytest.approx(5 + 11 * 0.05 + 10 * 0.4)  # before, the answers and the pace
 
 
 def test_a_daily_toma_sees_no_book_until_a_minute_after_it_has_all_that_decides(tmp_path):
@@ -246,7 +247,7 @@ def test_without_the_list_of_contracts_there_are_neither_candles_nor_books(tmp_p
     linea, tardo = corre(tmp_path, "diaria", kraken)
     assert kraken.urls == [f"{API}/instruments", f"{API}/feeschedules", f"{API}/tickers"]
     assert (linea["buenas"], linea["fin"]) == (2, "entera")
-    assert tardo < 5
+    assert tardo < 9
 
 
 COMPRIMIDO = (gzip.compress(b"{}"), {"content-encoding": "gzip"})
@@ -295,7 +296,7 @@ def test_a_first_connection_that_is_slow_does_not_bring_the_next_ones_together(t
     lentas = {HORARIA[0]: 0.7, HORARIA[1]: 0.9}
     kraken = Kraken(tarda=0.01, conecta=lambda url: lentas.pop(url, 0.0))
     corre(tmp_path, "horaria", kraken)
-    assert kraken.llegan[:5] == pytest.approx([1.7, 3.01, 3.42, 3.83, 4.24])
+    assert kraken.llegan[:5] == pytest.approx([5.7, 7.01, 7.42, 7.83, 8.24])
     assert kraken.a_su_paso()
 
 
@@ -321,6 +322,86 @@ def test_never_two_tomas_at_once_and_one_after_another_keep_the_pace(tmp_path):
     assert kraken.a_su_paso()
     assert {x["fin"] for x in hechas} == {"entera"}
     assert len(indices(tmp_path)) == 4
+
+
+@pytest.mark.parametrize("clases", [("horaria", "horaria"), ("horaria", "diaria")])
+def test_what_a_toma_gave_up_does_not_arrive_with_the_next_one(tmp_path, clases):
+    """SOMB-12, the reviewer's trace: four connections that are never made use up the time of a
+    toma, whose last wait does not fit in it; and the next one begins at once."""
+    lentas = iter([30.0] * 4)
+    kraken = Kraken(conecta=lambda _: next(lentas, 0.0), rezaga=3.9)
+
+    async def las_dos(toma):
+        return [await toma(tmp_path, clase) for clase in clases]
+
+    (una, otra), _ = en_virtual(las_dos, kraken)
+    assert (una["fin"], una["buenas"], otra["fin"]) == ("plazo", 0, "entera")
+    assert len(kraken.llegan) == 4 + otra["peticiones"] and kraken.a_su_paso()
+
+
+def test_nor_does_what_was_given_up_by_one_that_ended_or_was_killed(tmp_path):
+    """The last question of a toma, that fails twice; and one whose process is killed while it
+    asks. What is asked before is a second away from it, and what comes after."""
+    for muere in (None, 5.1, 16.0):
+        ultima = HORARIA[-1] if muere is None else HORARIA[0]
+        lentas = iter([30.0] * 2)
+        kraken = Kraken(
+            conecta=lambda url, suya=ultima, hay=lentas: next(hay, 0.0) if url == suya else 0.0,
+            rezaga=3.9,
+        )
+        raiz = tmp_path / str(muere)
+        raiz.mkdir()
+
+        async def las_dos(toma, raiz=raiz, muere=muere):
+            with suppress(TimeoutError):
+                await asyncio.wait_for(toma(raiz, "horaria"), muere)
+            return await toma(raiz, "horaria")
+
+        linea, _ = en_virtual(las_dos, kraken)
+        assert linea["fin"] == "entera" and len(indices(raiz)) == (2 if muere is None else 1)
+        assert kraken.a_su_paso()
+
+
+@settings(deadline=None, max_examples=150)
+@given(
+    conecta=st.lists(st.sampled_from([0.0, 0.0, 0.0, 30.0]), min_size=3, max_size=9),
+    dice=st.lists(
+        st.sampled_from([*[None] * 9, (503, b""), (200, *CORTADO)]), min_size=1, max_size=5
+    ),
+    rezaga=st.sampled_from([1.6, 2.7, 3.9]),
+    seguidas=st.lists(
+        st.tuples(
+            st.sampled_from(["horaria", "diaria"]),
+            st.none() | st.floats(0, 30),  # when its process is killed
+            st.sampled_from([0.0, 0.0, 0.0, 0.6]),  # until the next one
+        ),
+        min_size=2, max_size=5,
+    ),
+)  # fmt: skip
+def test_however_a_toma_ends_the_next_one_keeps_the_pace(
+    tmp_path_factory, conecta, dice, rezaga, seguidas
+):
+    """All that arrives, of one toma after another, whatever became of each."""
+    veces = iter(range(10**6))
+    kraken = Kraken(
+        {"*": lambda: dice[next(veces) % len(dice)]},
+        conecta=lambda _: conecta[len(kraken.pedidas) % len(conecta)],
+        rezaga=rezaga,
+    )
+    raiz = tmp_path_factory.mktemp("toma")
+
+    async def todas(toma):
+        enteras = 0
+        for clase, muere, despues in seguidas:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(toma(raiz, clase), muere)
+                enteras += 1
+            await asyncio.sleep(despues)
+        return enteras
+
+    enteras, _ = en_virtual(todas, kraken)
+    assert kraken.a_su_paso()
+    assert len(indices(raiz)) == enteras
 
 
 def test_who_dies_lets_its_turn_go(tmp_path):
@@ -390,13 +471,13 @@ def test_a_429_whose_body_uses_up_the_time_of_the_toma_is_still_a_refusal():
     async def una(_):
         async with httpx.AsyncClient(transport=kraken) as cliente:
             loop = asyncio.get_running_loop()
-            toma = captura.Toma(cliente, 3.0, lambda: T0, loop.time)
+            toma = captura.Toma(cliente, 8.0, lambda: T0, loop.time)
             with pytest.raises(captura.Basta, match="se_niega"):
                 await toma.pide(HORARIA[0])
             return json.loads(toma.lineas[-1])
 
     linea, tardo = en_virtual(una, kraken)
-    assert (linea["codigo"], linea["fallo"], tardo) == (429, "TimeoutError", 3.0)
+    assert (linea["codigo"], linea["fallo"], tardo) == (429, "TimeoutError", 8.0)
 
 
 def test_an_error_that_is_not_a_refusal_is_written_and_the_rest_goes_on(tmp_path):
@@ -486,7 +567,7 @@ def test_an_answer_that_cannot_be_read_is_kept_as_it_came_and_it_is_not_good(tmp
 def test_an_answer_that_never_ends_costs_its_time_and_no_more(tmp_path):
     kraken = Kraken(tarda=lambda url: 1e6 if url == HORARIA[1] else 0.05)
     linea, tardo = corre(tmp_path, "horaria", kraken)
-    assert 30 <= tardo < 37  # ten seconds, five of waiting, and as much again
+    assert 34 <= tardo < 41  # ten seconds, five of waiting, and as much again
     assert (linea["fin"], linea["buenas"]) == ("entera", 10)
     kraken = Kraken(tarda=1e6)
     linea, tardo = corre(tmp_path, "horaria", kraken, t0=T0 + timedelta(hours=1))

@@ -50,10 +50,11 @@ TOPE: Final = 8 * 1024 * 1024  # bytes of an answer: the biggest is under 1 MB t
 # The seconds before a question are counted from the end of the one before, which had arrived by
 # then: so there are never four in a second where they arrive, whatever a connection takes to be
 # made (SOMB-11). One that failed may still be on its way: after it, and after a 5xx, the next one
-# waits longer, be it the same or another.
+# waits longer, be it the same or another. And so does the first one of every toma, which does not
+# know how the last one of the toma before ended, nor whether its process was killed (SOMB-12).
+# It is enough if one that was given up arrives in less than four seconds.
 SEPARACION: Final = 0.4
 OTRA_VEZ: Final = 5.0
-PRIMERA: Final = 1.0  # before the first one: the last of the toma before may have just arrived
 UNA: Final = 10.0  # seconds for a whole question
 PLAZO: Final[Mapping[str, float]] = {"horaria": 60.0, "diaria": 480.0}  # of a whole toma
 ESPERA: Final = 60.0  # seconds from the last candle to the first book, in the daily one
@@ -146,7 +147,7 @@ class Toma:
 
     def __post_init__(self) -> None:
         empieza = self.mono()
-        self._siguiente = empieza + PRIMERA
+        self._siguiente = empieza + OTRA_VEZ
         self._hasta = empieza + self.plazo
 
     def apunta(self, linea: Mapping[str, Any]) -> None:

@@ -33,6 +33,11 @@ CORTE = (C + "wherever_it_dies_a_toma_is_whole_or_it_is_not_there",)
 SIN_CUERPO = (C + "a_429_ends_the_toma_whatever_comes_of_its_body",)
 TRAS_UN_FALLO = (C + "after_a_failure_the_next_question_waits_too_even_if_it_is_another",)
 DE_UNA_EN_UNA = (C + "never_two_tomas_at_once_and_one_after_another_keep_the_pace",)
+TRAS_OTRA = (
+    C + "what_a_toma_gave_up_does_not_arrive_with_the_next_one",
+    C + "nor_does_what_was_given_up_by_one_that_ended_or_was_killed",
+    C + "however_a_toma_ends_the_next_one_keeps_the_pace",
+)
 TRIMESTRE = (C + "what_expires_with_a_quarter",)
 ENTREGA = (C + "the_minutes_of_a_delivery_are_the_last_ones_that_are_over",)
 
@@ -151,9 +156,17 @@ MUTANTES = (
         "una toma pregunta nada más acabar la de antes",
         "SB4",
         CAPTURA,
-        "self._siguiente = empieza + PRIMERA",
+        "self._siguiente = empieza + OTRA_VEZ",
         "self._siguiente = empieza",
         DE_UNA_EN_UNA,
+    ),
+    M(
+        "una toma solo espera un segundo, como si la de antes hubiera acabado bien (SOMB-12)",
+        "SB4",
+        CAPTURA,
+        "self._siguiente = empieza + OTRA_VEZ",
+        "self._siguiente = empieza + 1.0",
+        TRAS_OTRA,
     ),
     M(
         "dos tomas preguntan a la vez",
